@@ -15,6 +15,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/modules/cycle"
 	"github.com/infoflow/infoflow/backend/internal/modules/issue"
 	"github.com/infoflow/infoflow/backend/internal/modules/module"
+	"github.com/infoflow/infoflow/backend/internal/modules/node"
 	"github.com/infoflow/infoflow/backend/internal/modules/page"
 	"github.com/infoflow/infoflow/backend/internal/modules/project"
 	"github.com/infoflow/infoflow/backend/internal/modules/search"
@@ -35,6 +36,7 @@ type RuntimeDeps struct {
 	Backup        *backup.Service
 	HTTPCollector *telemetry.HTTPCollector
 	Reporter      *telemetry.Reporter
+	Nodes         *node.Handler
 }
 
 func New(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, store storage.ObjectStore) http.Handler {
@@ -87,6 +89,16 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 	pageH := page.NewHandler(pool, broker)
 	attH := attachment.NewHandler(pool, store, cfg.SigningSecret, cfg.MaxUploadBytes())
 	searchH := search.NewHandler(pool)
+	nodeH := deps.Nodes
+	if nodeH == nil {
+		nodeH = node.NewHandler(pool, rdb, broker, node.Options{
+			ReleasesDir:    cfg.AgentReleasesDir,
+			MaxBinaryMB:    cfg.AgentMaxBinaryMB,
+			SigningSecret:  cfg.SigningSecret,
+			PublicURL:      cfg.PublicURL,
+			AllowedOrigins: cfg.CORSOrigins,
+		})
+	}
 
 	// Health checks
 	r.Get("/healthz", sysH.Healthz)
@@ -107,6 +119,16 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 
 		// Attachment download supports signed URLs or authenticated cookie/Bearer
 		api.With(authenticator.OptionalAuth).Get("/workspaces/{wsId}/attachments/{attachmentId}", attH.Download)
+
+		// Sub-node agent public/agent-token endpoints
+		api.Get("/agent/install.sh", nodeH.ServeInstallScript)
+		api.Get("/agent/releases/latest", nodeH.GetLatestReleaseForAgent)
+		api.Get("/agent/releases/{releaseId}/download", nodeH.DownloadRelease)
+		api.Post("/agent/enroll", nodeH.Enroll)
+		api.Get("/agent/ws", nodeH.AgentWS)
+
+		// WebSSH terminal WS supports single-use ticket OR cookie session (Origin strictly checked inside handler)
+		api.With(authenticator.OptionalAuth).Get("/workspaces/{wsId}/nodes/{nodeId}/terminal/ws", nodeH.TerminalWS)
 
 		// Authenticated routes (Session or PAT)
 		api.Group(func(pr chi.Router) {
@@ -213,6 +235,64 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 
 			// Realtime SSE
 			pr.Get("/workspaces/{wsId}/events", broker.ServeSSE)
+
+			// Sub-node management (workspace RBAC enforced inside handlers)
+			pr.Get("/workspaces/{wsId}/nodes", nodeH.ListNodes)
+			pr.Get("/workspaces/{wsId}/nodes/auth-codes", nodeH.ListAuthCodes)
+			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/nodes/auth-codes", nodeH.CreateAuthCode)
+			pr.With(auth.RequireSessionOnly).Delete("/workspaces/{wsId}/nodes/auth-codes/{codeId}", nodeH.RevokeAuthCode)
+
+			pr.Post("/workspaces/{wsId}/nodes/exec/batch", nodeH.BatchExec)
+			pr.Post("/workspaces/{wsId}/nodes/update/batch", nodeH.BatchUpdate)
+
+			pr.Get("/workspaces/{wsId}/nodes/tasks", nodeH.ListTasks)
+			pr.Post("/workspaces/{wsId}/nodes/tasks", nodeH.CreateTask)
+			pr.Patch("/workspaces/{wsId}/nodes/tasks/{taskId}", nodeH.UpdateTask)
+			pr.Delete("/workspaces/{wsId}/nodes/tasks/{taskId}", nodeH.DeleteTask)
+			pr.Post("/workspaces/{wsId}/nodes/tasks/{taskId}/run", nodeH.RunTaskNow)
+			pr.Get("/workspaces/{wsId}/nodes/tasks/runs", nodeH.ListTaskRuns)
+
+			pr.Get("/workspaces/{wsId}/nodes/monitors", nodeH.ListMonitors)
+			pr.Post("/workspaces/{wsId}/nodes/monitors", nodeH.CreateMonitor)
+			pr.Delete("/workspaces/{wsId}/nodes/monitors/{monitorId}", nodeH.DeleteMonitor)
+			pr.Get("/workspaces/{wsId}/nodes/monitors/{monitorId}/results", nodeH.GetMonitorResults)
+
+			pr.Get("/workspaces/{wsId}/nodes/alerts/rules", nodeH.ListAlertRules)
+			pr.Post("/workspaces/{wsId}/nodes/alerts/rules", nodeH.CreateAlertRule)
+			pr.Delete("/workspaces/{wsId}/nodes/alerts/rules/{ruleId}", nodeH.DeleteAlertRule)
+			pr.Get("/workspaces/{wsId}/nodes/alerts/events", nodeH.ListAlertEvents)
+			pr.Post("/workspaces/{wsId}/nodes/alerts/events/{eventId}/resolve", nodeH.ResolveAlertEvent)
+
+			pr.Get("/workspaces/{wsId}/nodes/releases", nodeH.ListReleases)
+			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/nodes/releases", nodeH.UploadRelease)
+			pr.With(auth.RequireSessionOnly).Delete("/workspaces/{wsId}/nodes/releases/{releaseId}", nodeH.DeleteRelease)
+			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/nodes/releases/{releaseId}/latest", nodeH.SetLatestRelease)
+
+			pr.Get("/workspaces/{wsId}/nodes/audit-logs", nodeH.ListAuditLogs)
+
+			pr.Get("/workspaces/{wsId}/nodes/{nodeId}", nodeH.GetNode)
+			pr.Patch("/workspaces/{wsId}/nodes/{nodeId}", nodeH.UpdateNode)
+			pr.Delete("/workspaces/{wsId}/nodes/{nodeId}", nodeH.DeleteNode)
+			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/nodes/{nodeId}/revoke", nodeH.RevokeNode)
+			pr.Get("/workspaces/{wsId}/nodes/{nodeId}/metrics", nodeH.GetNodeMetrics)
+			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/nodes/{nodeId}/terminal/ticket", nodeH.CreateTerminalTicket)
+			pr.Post("/workspaces/{wsId}/nodes/{nodeId}/exec", nodeH.ExecCommand)
+			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/nodes/{nodeId}/power", nodeH.PowerAction)
+			pr.Post("/workspaces/{wsId}/nodes/{nodeId}/update", nodeH.TriggerNodeUpdate)
+
+			pr.Get("/workspaces/{wsId}/nodes/{nodeId}/files/list", nodeH.ListFiles)
+			pr.Get("/workspaces/{wsId}/nodes/{nodeId}/files/read", nodeH.ReadFile)
+			pr.Post("/workspaces/{wsId}/nodes/{nodeId}/files/write", nodeH.WriteFile)
+			pr.Post("/workspaces/{wsId}/nodes/{nodeId}/files/upload", nodeH.UploadFile)
+			pr.Get("/workspaces/{wsId}/nodes/{nodeId}/files/download", nodeH.DownloadFile)
+			pr.Post("/workspaces/{wsId}/nodes/{nodeId}/files/mkdir", nodeH.MkdirFile)
+			pr.Post("/workspaces/{wsId}/nodes/{nodeId}/files/rename", nodeH.RenameFile)
+			pr.Delete("/workspaces/{wsId}/nodes/{nodeId}/files/delete", nodeH.DeleteFile)
+
+			pr.Get("/workspaces/{wsId}/nodes/{nodeId}/processes", nodeH.ListProcesses)
+			pr.Post("/workspaces/{wsId}/nodes/{nodeId}/processes/{pid}/signal", nodeH.SignalProcess)
+			pr.Get("/workspaces/{wsId}/nodes/{nodeId}/services", nodeH.ListServices)
+			pr.Post("/workspaces/{wsId}/nodes/{nodeId}/services/{name}/{action}", nodeH.ControlService)
 
 			// Admin Ops (strictly restricted to instance owners; mutations require interactive session)
 			pr.Route("/admin", func(adm chi.Router) {

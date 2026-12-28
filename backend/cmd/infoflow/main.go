@@ -18,6 +18,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/backup"
 	"github.com/infoflow/infoflow/backend/internal/config"
 	"github.com/infoflow/infoflow/backend/internal/db"
+	"github.com/infoflow/infoflow/backend/internal/modules/node"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/infoflow/infoflow/backend/internal/router"
@@ -187,12 +188,23 @@ func runServe() {
 		os.Exit(1)
 	}
 
+	nodeH := node.NewHandler(dbMgr, rdb, broker, node.Options{
+		ReleasesDir:    cfg.AgentReleasesDir,
+		MaxBinaryMB:    cfg.AgentMaxBinaryMB,
+		SigningSecret:  cfg.SigningSecret,
+		PublicURL:      cfg.PublicURL,
+		AllowedOrigins: cfg.CORSOrigins,
+	})
+	startWorker(nodeH.StartSweeper)
+	startWorker(nodeH.StartTaskScheduler)
+
 	handler := router.NewWithRuntime(cfg, dbMgr, rdb, store, router.RuntimeDeps{
 		Sessions:      sessions,
 		Broker:        broker,
 		Backup:        backupSvc,
 		HTTPCollector: httpCollector,
 		Reporter:      reporter,
+		Nodes:         nodeH,
 	})
 	srv := &http.Server{
 		Addr:              cfg.Addr,

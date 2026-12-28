@@ -86,6 +86,7 @@ services:
       INFOFLOW_UPLOAD_DIR: "/app/data/uploads"
       INFOFLOW_BACKUP_DIR: "/app/data/backups"
       INFOFLOW_REPORT_DIR: "/app/data/reports"
+      INFOFLOW_AGENT_RELEASES_DIR: "/app/data/agent-releases"
       INFOFLOW_SERVE_UI: "false"
     ports:
       - "${API_PORT:-8080}:8080"
@@ -93,6 +94,7 @@ services:
       - uploads_data:/app/data/uploads
       - backups_data:/app/data/backups
       - reports_data:/app/data/reports
+      - agent_releases_data:/app/data/agent-releases
     profiles: ["split"]
 
   backend-ha:
@@ -129,6 +131,7 @@ services:
       INFOFLOW_REPORT_INTERVAL: "${INFOFLOW_REPORT_INTERVAL:-1h}"
       INFOFLOW_REPORT_WEBHOOK_URL: "${INFOFLOW_REPORT_WEBHOOK_URL:-}"
       INFOFLOW_REPORT_WEBHOOK_SECRET: "${INFOFLOW_REPORT_WEBHOOK_SECRET:-}"
+      INFOFLOW_AGENT_RELEASES_DIR: "/app/data/agent-releases"
       INFOFLOW_SERVE_UI: "false"
     ports:
       - "${API_PORT:-8080}:8080"
@@ -136,6 +139,7 @@ services:
       - uploads_data:/app/data/uploads
       - backups_data:/app/data/backups
       - reports_data:/app/data/reports
+      - agent_releases_data:/app/data/agent-releases
     profiles: ["ha"]
 
   frontend:
@@ -174,6 +178,7 @@ services:
       INFOFLOW_UPLOAD_DIR: "/app/data/uploads"
       INFOFLOW_BACKUP_DIR: "/app/data/backups"
       INFOFLOW_REPORT_DIR: "/app/data/reports"
+      INFOFLOW_AGENT_RELEASES_DIR: "/app/data/agent-releases"
       INFOFLOW_SERVE_UI: "true"
     ports:
       - "${APP_PORT:-8080}:8080"
@@ -181,6 +186,7 @@ services:
       - uploads_data:/app/data/uploads
       - backups_data:/app/data/backups
       - reports_data:/app/data/reports
+      - agent_releases_data:/app/data/agent-releases
     profiles: ["all-in-one"]
 
 volumes:
@@ -190,3 +196,4 @@ volumes:
   uploads_data:
   backups_data:
   reports_data:
+  agent_releases_data:
