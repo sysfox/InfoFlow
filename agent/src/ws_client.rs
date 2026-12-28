@@ -24,12 +24,13 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, error, info, warn};
 
 pub async fn run_agent_loop(initial_cfg: AgentConfig, config_path: PathBuf) {
+    let local_policy = initial_cfg.clone();
     let cfg = Arc::new(RwLock::new(initial_cfg));
     let mut backoff_secs = 1u64;
 
     loop {
         let snap_cfg = cfg.read().await.clone();
-        match connect_and_serve(cfg.clone(), &config_path, &snap_cfg).await {
+        match connect_and_serve(cfg.clone(), &local_policy, &config_path, &snap_cfg).await {
             Ok(()) => {
                 info!("agent session ended normally; reconnecting soon");
                 backoff_secs = 1;
@@ -49,6 +50,7 @@ pub async fn run_agent_loop(initial_cfg: AgentConfig, config_path: PathBuf) {
 
 async fn connect_and_serve(
     cfg_lock: Arc<RwLock<AgentConfig>>,
+    local_policy: &AgentConfig,
     config_path: &PathBuf,
     cfg: &AgentConfig,
 ) -> Result<(), String> {
@@ -158,11 +160,13 @@ async fn connect_and_serve(
                         if let Some(p) = env.payload {
                             if let Ok(w) = serde_json::from_value::<WelcomePayload>(p) {
                                 {
+                                    // Local config.toml acts as an immutable capability ceiling:
+                                    // Master can restrict further, never re-enable a locally disabled capability.
                                     let mut g = cfg_lock.write().await;
-                                    g.auto_update = w.auto_update;
-                                    g.allow_remote_exec = w.allow_remote_exec;
-                                    g.allow_terminal = w.allow_terminal;
-                                    g.allow_file_manage = w.allow_file_manage;
+                                    g.auto_update = local_policy.auto_update && w.auto_update;
+                                    g.allow_remote_exec = local_policy.allow_remote_exec && w.allow_remote_exec;
+                                    g.allow_terminal = local_policy.allow_terminal && w.allow_terminal;
+                                    g.allow_file_manage = local_policy.allow_file_manage && w.allow_file_manage;
                                 }
                                 monitor_runner.sync(w.monitors).await;
                             }
@@ -173,16 +177,16 @@ async fn connect_and_serve(
                             if let Ok(cs) = serde_json::from_value::<ConfigSyncPayload>(p) {
                                 let mut g = cfg_lock.write().await;
                                 if let Some(v) = cs.auto_update {
-                                    g.auto_update = v;
+                                    g.auto_update = local_policy.auto_update && v;
                                 }
                                 if let Some(v) = cs.allow_remote_exec {
-                                    g.allow_remote_exec = v;
+                                    g.allow_remote_exec = local_policy.allow_remote_exec && v;
                                 }
                                 if let Some(v) = cs.allow_terminal {
-                                    g.allow_terminal = v;
+                                    g.allow_terminal = local_policy.allow_terminal && v;
                                 }
                                 if let Some(v) = cs.allow_file_manage {
-                                    g.allow_file_manage = v;
+                                    g.allow_file_manage = local_policy.allow_file_manage && v;
                                 }
                             }
                         }

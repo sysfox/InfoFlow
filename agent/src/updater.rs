@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tracing::{error, info, warn};
+use tracing::{error, info};
 
 #[derive(Debug, Deserialize)]
 struct LatestReleaseEnvelope {
@@ -33,16 +33,35 @@ struct ReleaseMeta {
     size_bytes: i64,
 }
 
+pub fn verify_digest_hex(actual_hex: &str, expected_hex: &str) -> Result<(), String> {
+    if !actual_hex.eq_ignore_ascii_case(expected_hex.trim()) {
+        return Err(format!(
+            "SHA-256 mismatch: expected {}, got {}",
+            expected_hex, actual_hex
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_download_origin(download_url: &str, master_url: &str) -> Result<(), String> {
+    let master = master_url.trim_end_matches('/');
+    let dl = download_url.trim();
+    if dl == master || dl.starts_with(&format!("{}/", master)) {
+        Ok(())
+    } else {
+        Err(format!(
+            "refusing update download from untrusted origin (expected prefix '{}/')",
+            master
+        ))
+    }
+}
+
+#[cfg(test)]
 pub fn verify_sha256(bytes: &[u8], expected_hex: &str) -> Result<String, String> {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     let actual = hex::encode(hasher.finalize());
-    if !actual.eq_ignore_ascii_case(expected_hex.trim()) {
-        return Err(format!(
-            "SHA-256 mismatch: expected {}, got {}",
-            expected_hex, actual
-        ));
-    }
+    verify_digest_hex(&actual, expected_hex)?;
     Ok(actual)
 }
 
@@ -127,6 +146,10 @@ pub async fn perform_update(
         send_status(out_tx, &cmd, "failed", Some(err.clone())).await;
         return Err(err);
     }
+    if let Err(err) = validate_download_origin(&cmd.download_url, &cfg.master_url) {
+        send_status(out_tx, &cmd, "failed", Some(err.clone())).await;
+        return Err(err);
+    }
 
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("failed to locate current executable: {}", e))?;
@@ -187,9 +210,8 @@ pub async fn perform_update(
 
     send_status(out_tx, &cmd, "verifying", Some("verifying SHA-256".into())).await;
     let actual_sha = hex::encode(hasher.finalize());
-    if !actual_sha.eq_ignore_ascii_case(cmd.sha256.trim()) {
+    if let Err(msg) = verify_digest_hex(&actual_sha, &cmd.sha256) {
         let _ = fs::remove_file(&tmp_path);
-        let msg = format!("SHA-256 mismatch: expected {}, got {}", cmd.sha256, actual_sha);
         send_status(out_tx, &cmd, "failed", Some(msg.clone())).await;
         return Err(msg);
     }
@@ -218,7 +240,14 @@ pub async fn perform_update(
     }
     let out_str = String::from_utf8_lossy(&smoke.stdout);
     if !out_str.contains(&cmd.version) {
-        warn!(expected = %cmd.version, got = %out_str.trim(), "downloaded binary version string differs");
+        let _ = fs::remove_file(&tmp_path);
+        let msg = format!(
+            "smoke test version mismatch: expected '{}', got '{}'",
+            cmd.version,
+            out_str.trim()
+        );
+        send_status(out_tx, &cmd, "failed", Some(msg.clone())).await;
+        return Err(msg);
     }
 
     // Atomic backup & swap
@@ -287,5 +316,24 @@ mod tests {
         assert!(verify_sha256(data, &expected).is_ok());
         assert!(verify_sha256(data, &expected.to_uppercase()).is_ok());
         assert!(verify_sha256(b"tampered", &expected).is_err());
+    }
+
+    #[test]
+    fn test_validate_download_origin() {
+        assert!(validate_download_origin(
+            "https://panel.example.com/api/v1/agent/releases/abc/download?exp=1&sig=2",
+            "https://panel.example.com"
+        )
+        .is_ok());
+        assert!(validate_download_origin(
+            "https://evil.example.com/api/v1/agent/releases/abc/download",
+            "https://panel.example.com"
+        )
+        .is_err());
+        assert!(validate_download_origin(
+            "https://panel.example.com.evil.com/binary",
+            "https://panel.example.com"
+        )
+        .is_err());
     }
 }

@@ -272,7 +272,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 
 			pr.Get("/workspaces/{wsId}/nodes/{nodeId}", nodeH.GetNode)
 			pr.Patch("/workspaces/{wsId}/nodes/{nodeId}", nodeH.UpdateNode)
-			pr.Delete("/workspaces/{wsId}/nodes/{nodeId}", nodeH.DeleteNode)
+			pr.With(auth.RequireSessionOnly).Delete("/workspaces/{wsId}/nodes/{nodeId}", nodeH.DeleteNode)
 			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/nodes/{nodeId}/revoke", nodeH.RevokeNode)
 			pr.Get("/workspaces/{wsId}/nodes/{nodeId}/metrics", nodeH.GetNodeMetrics)
 			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/nodes/{nodeId}/terminal/ticket", nodeH.CreateTerminalTicket)

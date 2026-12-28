@@ -176,10 +176,10 @@ func (h *Handler) handleAgentHello(ctx context.Context, a nodeRowAuth, raw json.
 			platform = CASE WHEN $7 <> '' THEN $7 ELSE platform END,
 			virtualization = CASE WHEN $8 <> '' THEN $8 ELSE virtualization END,
 			cpu_model = CASE WHEN $9 <> '' THEN $9 ELSE cpu_model END,
-			cpu_cores = CASE WHEN $10 > 0 THEN $10 ELSE cpu_cores END,
-			mem_total_bytes = CASE WHEN $11 > 0 THEN $11 ELSE mem_total_bytes END,
-			swap_total_bytes = CASE WHEN $12 > 0 THEN $12 ELSE swap_total_bytes END,
-			disk_total_bytes = CASE WHEN $13 > 0 THEN $13 ELSE disk_total_bytes END,
+			cpu_cores = CASE WHEN $10::int > 0 THEN $10::int ELSE cpu_cores END,
+			mem_total_bytes = CASE WHEN $11::bigint > 0 THEN $11::bigint ELSE mem_total_bytes END,
+			swap_total_bytes = CASE WHEN $12::bigint > 0 THEN $12::bigint ELSE swap_total_bytes END,
+			disk_total_bytes = CASE WHEN $13::bigint > 0 THEN $13::bigint ELSE disk_total_bytes END,
 			ip_addresses = $14,
 			agent_version = CASE WHEN $15 <> '' THEN $15 ELSE agent_version END,
 			last_seen_at = NOW(),
@@ -225,8 +225,8 @@ func (h *Handler) handleAgentTelemetry(ctx context.Context, ac *AgentConn, a nod
 			UPDATE nodes SET
 				status = CASE WHEN status = 'revoked' THEN status ELSE 'online' END,
 				latest_metrics = $2,
-				net_total_in = GREATEST(net_total_in, $3),
-				net_total_out = GREATEST(net_total_out, $4),
+				net_total_in = GREATEST(net_total_in, $3::bigint),
+				net_total_out = GREATEST(net_total_out, $4::bigint),
 				last_seen_at = NOW(),
 				updated_at = NOW()
 			WHERE id = $1

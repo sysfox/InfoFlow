@@ -214,8 +214,8 @@ print(d if isinstance(d, str) else "")' "$json" "$key"
   elif command -v jq >/dev/null 2>&1; then
     printf '%s' "$json" | jq -r ".${key} // empty"
   else
-    # Fallback regex extraction for simple flat/nested JSON strings
-    printf '%s' "$json" | tr -d '\n' | sed -n "s/.*\"${key##*.}\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1
+    # Fallback regex extraction for simple flat/nested JSON strings (unescape \u0026)
+    printf '%s' "$json" | tr -d '\n' | sed -n "s/.*\"${key##*.}\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1 | sed 's/\\u0026/\&/g'
   fi
 }
 

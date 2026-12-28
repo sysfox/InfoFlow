@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	_ "embed"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -113,7 +114,7 @@ func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
+	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -264,7 +265,7 @@ func (h *Handler) DeleteRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
+	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -296,7 +297,7 @@ func (h *Handler) SetLatestRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
+	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -371,9 +372,15 @@ func (h *Handler) GetLatestReleaseForAgent(w http.ResponseWriter, r *http.Reques
 	masterURL := h.resolvePublicURL(r)
 	downloadURL := fmt.Sprintf("%s/api/v1/agent/releases/%s/download?exp=%d&sig=%s", masterURL, dto.ID.String(), expUnix, sig)
 
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"release":      dto,
-		"download_url": downloadURL,
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(map[string]any{
+		"data": map[string]any{
+			"release":      dto,
+			"download_url": downloadURL,
+		},
 	})
 }
 

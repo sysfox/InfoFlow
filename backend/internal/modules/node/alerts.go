@@ -241,7 +241,18 @@ func (h *Handler) dispatchAlertWebhook(targetURL string, payload map[string]any)
 		mac.Write(body)
 		req.Header.Set("X-InfoFlow-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	}
-	client := &http.Client{Timeout: 8 * time.Second}
+	client := &http.Client{
+		Timeout: 8 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return errors.New("too many redirects")
+			}
+			if isBlockedWebhookURL(req.URL.String()) {
+				return errors.New("redirect target blocked by SSRF guard")
+			}
+			return nil
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		slog.Warn("alert webhook delivery failed", "url", targetURL, "err", err)
