@@ -46,11 +46,22 @@ var BusinessTables = []TableSpec{
 	{Name: "module_issues"},
 	{Name: "pages", SelfRefColumn: "parent_id"},
 	{Name: "attachments"},
+	{Name: "node_releases"},
+	{Name: "node_auth_codes"},
+	{Name: "nodes"},
+	{Name: "node_tasks"},
+	{Name: "node_task_runs"},
+	{Name: "node_monitors"},
+	{Name: "node_alert_rules"},
+	{Name: "node_alert_events"},
+	{Name: "node_audit_logs"},
 }
 
 // ApplicationTables lists every application table including operational telemetry/backup tables.
 var ApplicationTables = append(
 	append([]TableSpec(nil), BusinessTables...),
+	TableSpec{Name: "node_metrics"},
+	TableSpec{Name: "node_monitor_results"},
 	TableSpec{Name: "backup_records"},
 	TableSpec{Name: "system_reports"},
 )

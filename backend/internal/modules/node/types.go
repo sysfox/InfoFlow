@@ -1,0 +1,413 @@
+package node
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+const (
+	AuthCodePrefix  = "ifac_"
+	NodeTokenPrefix = "ifnd_"
+
+	StatusOnline  = "online"
+	StatusOffline = "offline"
+	StatusRevoked = "revoked"
+
+	DefaultTelemetryIntervalSec = 2
+	MetricsPersistInterval      = 15 * time.Second
+	MaxRPCSize                  = 16 << 20 // 16 MiB WS frame limit
+)
+
+// Envelope is the unified JSON frame exchanged over /api/v1/agent/ws.
+type Envelope struct {
+	Type    string          `json:"type"`
+	ID      string          `json:"id,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+}
+
+type WelcomePayload struct {
+	NodeID               string        `json:"node_id"`
+	TelemetryIntervalSec int           `json:"telemetry_interval_sec"`
+	AutoUpdate           bool          `json:"auto_update"`
+	AllowRemoteExec      bool          `json:"allow_remote_exec"`
+	AllowTerminal        bool          `json:"allow_terminal"`
+	AllowFileManage      bool          `json:"allow_file_manage"`
+	Monitors             []MonitorSpec `json:"monitors"`
+	ServerTime           time.Time     `json:"server_time"`
+}
+
+type HostInfo struct {
+	Hostname       string   `json:"hostname"`
+	OSName         string   `json:"os_name"`
+	OSVersion      string   `json:"os_version"`
+	KernelVersion  string   `json:"kernel_version"`
+	Arch           string   `json:"arch"`
+	Platform       string   `json:"platform"`
+	Virtualization string   `json:"virtualization"`
+	CPUModel       string   `json:"cpu_model"`
+	CPUCores       int      `json:"cpu_cores"`
+	MemTotalBytes  int64    `json:"mem_total_bytes"`
+	SwapTotalBytes int64    `json:"swap_total_bytes"`
+	DiskTotalBytes int64    `json:"disk_total_bytes"`
+	IPAddresses    []string `json:"ip_addresses"`
+	AgentVersion   string   `json:"agent_version"`
+}
+
+type DiskMount struct {
+	MountPoint  string  `json:"mount_point"`
+	Device      string  `json:"device"`
+	FSType      string  `json:"fs_type"`
+	TotalBytes  int64   `json:"total_bytes"`
+	UsedBytes   int64   `json:"used_bytes"`
+	AvailBytes  int64   `json:"avail_bytes"`
+	UsedPercent float64 `json:"used_percent"`
+}
+
+type TempReading struct {
+	Label   string  `json:"label"`
+	Celsius float64 `json:"celsius"`
+}
+
+type TelemetrySnapshot struct {
+	Timestamp      time.Time     `json:"ts"`
+	CPUPercent     float64       `json:"cpu_percent"`
+	MemUsedBytes   int64         `json:"mem_used_bytes"`
+	MemTotalBytes  int64         `json:"mem_total_bytes"`
+	MemPercent     float64       `json:"mem_percent"`
+	SwapUsedBytes  int64         `json:"swap_used_bytes"`
+	SwapTotalBytes int64         `json:"swap_total_bytes"`
+	SwapPercent    float64       `json:"swap_percent"`
+	DiskUsedBytes  int64         `json:"disk_used_bytes"`
+	DiskTotalBytes int64         `json:"disk_total_bytes"`
+	DiskPercent    float64       `json:"disk_percent"`
+	Disks          []DiskMount   `json:"disks,omitempty"`
+	Load1          float64       `json:"load1"`
+	Load5          float64       `json:"load5"`
+	Load15         float64       `json:"load15"`
+	NetInSpeed     int64         `json:"net_in_speed"`
+	NetOutSpeed    int64         `json:"net_out_speed"`
+	NetTotalIn     int64         `json:"net_total_in"`
+	NetTotalOut    int64         `json:"net_total_out"`
+	DiskReadSpeed  int64         `json:"disk_read_speed"`
+	DiskWriteSpeed int64         `json:"disk_write_speed"`
+	TCPConns       int           `json:"tcp_conns"`
+	UDPConns       int           `json:"udp_conns"`
+	ProcessCount   int           `json:"process_count"`
+	UptimeSec      int64         `json:"uptime_sec"`
+	Temps          []TempReading `json:"temps,omitempty"`
+}
+
+type RPCRequest struct {
+	Op      string          `json:"op"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+}
+
+type RPCResponse struct {
+	OK      bool            `json:"ok"`
+	Error   string          `json:"error,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+}
+
+type PTYOpenPayload struct {
+	SessionID string `json:"session_id"`
+	Cols      int    `json:"cols"`
+	Rows      int    `json:"rows"`
+	Shell     string `json:"shell,omitempty"`
+}
+
+type PTYInputPayload struct {
+	SessionID string `json:"session_id"`
+	DataB64   string `json:"data_b64"`
+}
+
+type PTYResizePayload struct {
+	SessionID string `json:"session_id"`
+	Cols      int    `json:"cols"`
+	Rows      int    `json:"rows"`
+}
+
+type PTYClosePayload struct {
+	SessionID string `json:"session_id"`
+}
+
+type PTYOutputPayload struct {
+	SessionID string `json:"session_id"`
+	DataB64   string `json:"data_b64"`
+}
+
+type PTYExitPayload struct {
+	SessionID string `json:"session_id"`
+	ExitCode  int    `json:"exit_code"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+type MonitorSpec struct {
+	ID          uuid.UUID `json:"id"`
+	Name        string    `json:"name"`
+	MonitorType string    `json:"monitor_type"`
+	Target      string    `json:"target"`
+	IntervalSec int       `json:"interval_sec"`
+	TimeoutSec  int       `json:"timeout_sec"`
+}
+
+type MonitorResultPayload struct {
+	MonitorID  uuid.UUID `json:"monitor_id"`
+	Success    bool      `json:"success"`
+	LatencyMS  int       `json:"latency_ms"`
+	StatusCode int       `json:"status_code"`
+	ErrorMsg   string    `json:"error_msg"`
+	CheckedAt  time.Time `json:"checked_at"`
+}
+
+type UpdateCommandPayload struct {
+	ReleaseID   uuid.UUID `json:"release_id"`
+	Version     string    `json:"version"`
+	DownloadURL string    `json:"download_url"`
+	SHA256      string    `json:"sha256"`
+	Signature   string    `json:"signature"`
+	SizeBytes   int64     `json:"size_bytes"`
+}
+
+type UpdateStatusPayload struct {
+	ReleaseID string `json:"release_id,omitempty"`
+	Version   string `json:"version"`
+	Stage     string `json:"stage"` // downloading, verifying, smoke_test, replacing, restarting, failed, up_to_date
+	Message   string `json:"message,omitempty"`
+}
+
+type ExecRequestPayload struct {
+	Command    string `json:"command"`
+	WorkingDir string `json:"working_dir,omitempty"`
+	TimeoutSec int    `json:"timeout_sec"`
+}
+
+type ExecResultPayload struct {
+	ExitCode   int    `json:"exit_code"`
+	Stdout     string `json:"stdout"`
+	Stderr     string `json:"stderr"`
+	DurationMS int64  `json:"duration_ms"`
+	TimedOut   bool   `json:"timed_out"`
+}
+
+// API DTOs
+
+type NodeAuthCodeDTO struct {
+	ID          uuid.UUID  `json:"id"`
+	WorkspaceID uuid.UUID  `json:"workspace_id"`
+	Label       string     `json:"label"`
+	CodePrefix  string     `json:"code_prefix"`
+	NodeGroup   string     `json:"node_group"`
+	MaxUses     int        `json:"max_uses"`
+	UsedCount   int        `json:"used_count"`
+	ExpiresAt   time.Time  `json:"expires_at"`
+	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
+	CreatedBy   *uuid.UUID `json:"created_by,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+}
+
+type NodeDTO struct {
+	ID              uuid.UUID          `json:"id"`
+	WorkspaceID     uuid.UUID          `json:"workspace_id"`
+	AuthCodeID      *uuid.UUID         `json:"auth_code_id,omitempty"`
+	Name            string             `json:"name"`
+	NodeGroup       string             `json:"node_group"`
+	Tags            []string           `json:"tags"`
+	Note            string             `json:"note"`
+	MachineID       string             `json:"machine_id"`
+	Status          string             `json:"status"`
+	Connected       bool               `json:"connected"`
+	AutoUpdate      bool               `json:"auto_update"`
+	AllowRemoteExec bool               `json:"allow_remote_exec"`
+	AllowTerminal   bool               `json:"allow_terminal"`
+	AllowFileManage bool               `json:"allow_file_manage"`
+	Hostname        string             `json:"hostname"`
+	OSName          string             `json:"os_name"`
+	OSVersion       string             `json:"os_version"`
+	KernelVersion   string             `json:"kernel_version"`
+	Arch            string             `json:"arch"`
+	Platform        string             `json:"platform"`
+	Virtualization  string             `json:"virtualization"`
+	CPUModel        string             `json:"cpu_model"`
+	CPUCores        int                `json:"cpu_cores"`
+	MemTotalBytes   int64              `json:"mem_total_bytes"`
+	SwapTotalBytes  int64              `json:"swap_total_bytes"`
+	DiskTotalBytes  int64              `json:"disk_total_bytes"`
+	IPAddresses     []string           `json:"ip_addresses"`
+	PublicIP        string             `json:"public_ip"`
+	AgentVersion    string             `json:"agent_version"`
+	LatestMetrics   *TelemetrySnapshot `json:"latest_metrics,omitempty"`
+	NetTotalIn      int64              `json:"net_total_in"`
+	NetTotalOut     int64              `json:"net_total_out"`
+	LastSeenAt      *time.Time         `json:"last_seen_at,omitempty"`
+	EnrolledAt      time.Time          `json:"enrolled_at"`
+	CreatedAt       time.Time          `json:"created_at"`
+	UpdatedAt       time.Time          `json:"updated_at"`
+}
+
+type NodeMetricPointDTO struct {
+	RecordedAt     time.Time `json:"recorded_at"`
+	CPUPercent     float64   `json:"cpu_percent"`
+	MemPercent     float64   `json:"mem_percent"`
+	SwapPercent    float64   `json:"swap_percent"`
+	DiskPercent    float64   `json:"disk_percent"`
+	Load1          float64   `json:"load1"`
+	Load5          float64   `json:"load5"`
+	Load15         float64   `json:"load15"`
+	NetInSpeed     int64     `json:"net_in_speed"`
+	NetOutSpeed    int64     `json:"net_out_speed"`
+	NetTotalIn     int64     `json:"net_total_in"`
+	NetTotalOut    int64     `json:"net_total_out"`
+	DiskReadSpeed  int64     `json:"disk_read_speed"`
+	DiskWriteSpeed int64     `json:"disk_write_speed"`
+	TCPConns       int       `json:"tcp_conns"`
+	UDPConns       int       `json:"udp_conns"`
+	ProcessCount   int       `json:"process_count"`
+	UptimeSec      int64     `json:"uptime_sec"`
+}
+
+type NodeReleaseDTO struct {
+	ID           uuid.UUID  `json:"id"`
+	Version      string     `json:"version"`
+	OS           string     `json:"os"`
+	Arch         string     `json:"arch"`
+	Filename     string     `json:"filename"`
+	SHA256       string     `json:"sha256"`
+	Signature    string     `json:"signature"`
+	SizeBytes    int64      `json:"size_bytes"`
+	ReleaseNotes string     `json:"release_notes"`
+	IsLatest     bool       `json:"is_latest"`
+	UploadedBy   *uuid.UUID `json:"uploaded_by,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
+type NodeTaskDTO struct {
+	ID            uuid.UUID   `json:"id"`
+	WorkspaceID   uuid.UUID   `json:"workspace_id"`
+	Name          string      `json:"name"`
+	Command       string      `json:"command"`
+	WorkingDir    string      `json:"working_dir"`
+	TimeoutSec    int         `json:"timeout_sec"`
+	CronExpr      string      `json:"cron_expr"`
+	TargetNodeIDs []uuid.UUID `json:"target_node_ids"`
+	TargetGroup   string      `json:"target_group"`
+	Enabled       bool        `json:"enabled"`
+	LastRunAt     *time.Time  `json:"last_run_at,omitempty"`
+	NextRunAt     *time.Time  `json:"next_run_at,omitempty"`
+	CreatedBy     *uuid.UUID  `json:"created_by,omitempty"`
+	CreatedAt     time.Time   `json:"created_at"`
+	UpdatedAt     time.Time   `json:"updated_at"`
+}
+
+type NodeTaskRunDTO struct {
+	ID          uuid.UUID  `json:"id"`
+	WorkspaceID uuid.UUID  `json:"workspace_id"`
+	TaskID      *uuid.UUID `json:"task_id,omitempty"`
+	NodeID      uuid.UUID  `json:"node_id"`
+	NodeName    string     `json:"node_name,omitempty"`
+	Command     string     `json:"command"`
+	WorkingDir  string     `json:"working_dir"`
+	Status      string     `json:"status"`
+	ExitCode    *int       `json:"exit_code,omitempty"`
+	Stdout      string     `json:"stdout"`
+	Stderr      string     `json:"stderr"`
+	DurationMS  int64      `json:"duration_ms"`
+	TriggeredBy *uuid.UUID `json:"triggered_by,omitempty"`
+	StartedAt   *time.Time `json:"started_at,omitempty"`
+	FinishedAt  *time.Time `json:"finished_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+}
+
+type NodeMonitorDTO struct {
+	ID            uuid.UUID   `json:"id"`
+	WorkspaceID   uuid.UUID   `json:"workspace_id"`
+	Name          string      `json:"name"`
+	MonitorType   string      `json:"monitor_type"`
+	Target        string      `json:"target"`
+	IntervalSec   int         `json:"interval_sec"`
+	TimeoutSec    int         `json:"timeout_sec"`
+	TargetNodeIDs []uuid.UUID `json:"target_node_ids"`
+	Enabled       bool        `json:"enabled"`
+	CreatedBy     *uuid.UUID  `json:"created_by,omitempty"`
+	CreatedAt     time.Time   `json:"created_at"`
+	UpdatedAt     time.Time   `json:"updated_at"`
+	UptimePct24h  float64     `json:"uptime_pct_24h"`
+	AvgLatencyMS  float64     `json:"avg_latency_ms"`
+	LastSuccess   *bool       `json:"last_success,omitempty"`
+	LastCheckedAt *time.Time  `json:"last_checked_at,omitempty"`
+}
+
+type NodeMonitorResultDTO struct {
+	ID         int64     `json:"id"`
+	MonitorID  uuid.UUID `json:"monitor_id"`
+	NodeID     uuid.UUID `json:"node_id"`
+	NodeName   string    `json:"node_name,omitempty"`
+	Success    bool      `json:"success"`
+	LatencyMS  int       `json:"latency_ms"`
+	StatusCode int       `json:"status_code"`
+	ErrorMsg   string    `json:"error_msg"`
+	CheckedAt  time.Time `json:"checked_at"`
+}
+
+type NodeAlertRuleDTO struct {
+	ID            uuid.UUID   `json:"id"`
+	WorkspaceID   uuid.UUID   `json:"workspace_id"`
+	Name          string      `json:"name"`
+	Metric        string      `json:"metric"`
+	Operator      string      `json:"operator"`
+	Threshold     float64     `json:"threshold"`
+	DurationSec   int         `json:"duration_sec"`
+	CooldownSec   int         `json:"cooldown_sec"`
+	TargetNodeIDs []uuid.UUID `json:"target_node_ids"`
+	WebhookURL    string      `json:"webhook_url"`
+	Enabled       bool        `json:"enabled"`
+	CreatedBy     *uuid.UUID  `json:"created_by,omitempty"`
+	CreatedAt     time.Time   `json:"created_at"`
+	UpdatedAt     time.Time   `json:"updated_at"`
+}
+
+type NodeAlertEventDTO struct {
+	ID           uuid.UUID  `json:"id"`
+	WorkspaceID  uuid.UUID  `json:"workspace_id"`
+	RuleID       *uuid.UUID `json:"rule_id,omitempty"`
+	NodeID       *uuid.UUID `json:"node_id,omitempty"`
+	NodeName     string     `json:"node_name,omitempty"`
+	Severity     string     `json:"severity"`
+	Status       string     `json:"status"`
+	Metric       string     `json:"metric"`
+	CurrentValue float64    `json:"current_value"`
+	Threshold    float64    `json:"threshold"`
+	Message      string     `json:"message"`
+	TriggeredAt  time.Time  `json:"triggered_at"`
+	ResolvedAt   *time.Time `json:"resolved_at,omitempty"`
+}
+
+type NodeAuditLogDTO struct {
+	ID          uuid.UUID      `json:"id"`
+	WorkspaceID uuid.UUID      `json:"workspace_id"`
+	NodeID      *uuid.UUID     `json:"node_id,omitempty"`
+	NodeName    string         `json:"node_name,omitempty"`
+	ActorUserID *uuid.UUID     `json:"actor_user_id,omitempty"`
+	ActorName   string         `json:"actor_name,omitempty"`
+	Action      string         `json:"action"`
+	Target      string         `json:"target"`
+	Details     map[string]any `json:"details"`
+	SourceIP    string         `json:"source_ip"`
+	CreatedAt   time.Time      `json:"created_at"`
+}
+
+type FleetSummaryDTO struct {
+	TotalNodes      int   `json:"total_nodes"`
+	OnlineNodes     int   `json:"online_nodes"`
+	OfflineNodes    int   `json:"offline_nodes"`
+	RevokedNodes    int   `json:"revoked_nodes"`
+	TotalCPUCores   int   `json:"total_cpu_cores"`
+	AvgCPUPercent   float64 `json:"avg_cpu_percent"`
+	AvgMemPercent   float64 `json:"avg_mem_percent"`
+	TotalNetInSpeed int64 `json:"total_net_in_speed"`
+	TotalNetOutSpeed int64 `json:"total_net_out_speed"`
+	TotalNetIn      int64 `json:"total_net_in"`
+	TotalNetOut     int64 `json:"total_net_out"`
+	FiringAlerts    int   `json:"firing_alerts"`
+}

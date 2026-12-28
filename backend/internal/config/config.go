@@ -53,6 +53,9 @@ type Config struct {
 	ReportWebhookURL     string
 	ReportWebhookSecret  string
 	RateLimitPerMin      int64
+	AgentReleasesDir     string
+	AgentMaxBinaryMB     int64
+	PublicURL            string
 }
 
 func Load() (*Config, error) {
@@ -96,6 +99,9 @@ func Load() (*Config, error) {
 		ReportWebhookURL:     strings.TrimSpace(os.Getenv("INFOFLOW_REPORT_WEBHOOK_URL")),
 		ReportWebhookSecret:  strings.TrimSpace(os.Getenv("INFOFLOW_REPORT_WEBHOOK_SECRET")),
 		RateLimitPerMin:      envInt64("INFOFLOW_RATE_LIMIT_PER_MIN", 300),
+		AgentReleasesDir:     envOr("INFOFLOW_AGENT_RELEASES_DIR", "./data/agent-releases"),
+		AgentMaxBinaryMB:     envInt64("INFOFLOW_AGENT_MAX_BINARY_MB", 64),
+		PublicURL:            strings.TrimRight(strings.TrimSpace(os.Getenv("INFOFLOW_PUBLIC_URL")), "/"),
 	}
 
 	if rawOrigins := strings.TrimSpace(os.Getenv("INFOFLOW_CORS_ORIGINS")); rawOrigins != "" {
@@ -112,6 +118,9 @@ func Load() (*Config, error) {
 	}
 	if cfg.MaxUploadMB <= 0 {
 		return nil, errors.New("INFOFLOW_MAX_UPLOAD_MB must be greater than 0")
+	}
+	if cfg.AgentMaxBinaryMB <= 0 {
+		return nil, errors.New("INFOFLOW_AGENT_MAX_BINARY_MB must be greater than 0")
 	}
 	if cfg.SessionTTL <= 0 {
 		return nil, errors.New("INFOFLOW_SESSION_TTL must be greater than 0")

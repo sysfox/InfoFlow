@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -194,6 +195,18 @@ func (sw *statusWriter) Flush() {
 	}
 }
 
+func (sw *statusWriter) Unwrap() http.ResponseWriter {
+	return sw.ResponseWriter
+}
+
+func (sw *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := sw.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("http.Hijacker not supported")
+	}
+	return hj.Hijack()
+}
+
 func LoggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -297,7 +310,7 @@ func RateLimitMiddleware(limiter RateLimiter, limitPerMin int64) func(http.Handl
 		limitHeader := strconv.FormatInt(limitPerMin, 10)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			p := r.URL.Path
-			if p == "/healthz" || p == "/readyz" || strings.HasSuffix(p, "/events") {
+			if p == "/healthz" || p == "/readyz" || strings.HasSuffix(p, "/events") || p == "/api/v1/agent/ws" || strings.HasSuffix(p, "/terminal/ws") {
 				next.ServeHTTP(w, r)
 				return
 			}

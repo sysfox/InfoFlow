@@ -1,7 +1,10 @@
 package telemetry
 
 import (
+	"bufio"
+	"errors"
 	"math"
+	"net"
 	"net/http"
 	"sort"
 	"sync"
@@ -90,6 +93,18 @@ func (w *metricsResponseWriter) Flush() {
 	if fl, ok := w.ResponseWriter.(http.Flusher); ok {
 		fl.Flush()
 	}
+}
+
+func (w *metricsResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *metricsResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("http.Hijacker not supported")
+	}
+	return hj.Hijack()
 }
 
 // Middleware records HTTP metrics for every request, skipping /healthz noise.

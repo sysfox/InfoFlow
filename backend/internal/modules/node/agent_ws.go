@@ -1,0 +1,270 @@
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/infoflow/infoflow/backend/internal/httpx"
+)
+
+var agentUpgrader = websocket.Upgrader{
+	ReadBufferSize:  8192,
+	WriteBufferSize: 8192,
+	// Agents authenticate via Bearer token header, not browser cookies.
+	CheckOrigin: func(_ *http.Request) bool { return true },
+}
+
+// AgentWS handles persistent bidirectional WebSocket sessions from Linux Rust agents.
+func (h *Handler) AgentWS(w http.ResponseWriter, r *http.Request) {
+	agentAuth, err := h.authenticateAgent(r.Context(), r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	conn, err := agentUpgrader.Upgrade(w, r, nil)
+	if err != nil {
+		slog.Warn("agent websocket upgrade failed", "node_id", agentAuth.ID, "err", err)
+		return
+	}
+
+	conn.SetReadLimit(MaxRPCSize)
+	_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+	conn.SetPongHandler(func(_ string) error {
+		_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+		return nil
+	})
+
+	ac := newAgentConn(agentAuth.ID, agentAuth.WorkspaceID, conn)
+	h.hub.Register(ac)
+
+	clientIP := httpx.ClientIP(r)
+	bgCtx := context.Background()
+	_, _ = h.db.Exec(bgCtx, `
+		UPDATE nodes SET status = 'online', public_ip = $2, last_seen_at = NOW(), updated_at = NOW()
+		WHERE id = $1 AND status != 'revoked'
+	`, agentAuth.ID, clientIP)
+	h.publishEvent(bgCtx, agentAuth.WorkspaceID, "node.online", agentAuth.ID)
+
+	if h.onOnline != nil {
+		h.onOnline(bgCtx, agentAuth.WorkspaceID, agentAuth.ID, agentAuth.Name)
+	}
+
+	// Send initial welcome config + active monitors.
+	monitors := h.loadMonitorsForNode(bgCtx, agentAuth.WorkspaceID, agentAuth.ID)
+	welcomeBytes, _ := json.Marshal(WelcomePayload{
+		NodeID:               agentAuth.ID.String(),
+		TelemetryIntervalSec: DefaultTelemetryIntervalSec,
+		AutoUpdate:           agentAuth.AutoUpdate,
+		AllowRemoteExec:      agentAuth.AllowRemoteExec,
+		AllowTerminal:        agentAuth.AllowTerminal,
+		AllowFileManage:      agentAuth.AllowFileManage,
+		Monitors:             monitors,
+		ServerTime:           time.Now().UTC(),
+	})
+	_ = ac.Send(Envelope{Type: "welcome", Payload: welcomeBytes})
+
+	// Ping watchdog goroutine.
+	pingDone := make(chan struct{})
+	go func() {
+		defer close(pingDone)
+		ticker := time.NewTicker(25 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ac.done:
+				return
+			case <-ticker.C:
+				if err := ac.SendPing(); err != nil {
+					ac.Close(websocket.CloseGoingAway, "ping failed")
+					return
+				}
+			}
+		}
+	}()
+
+	defer func() {
+		ac.Close(websocket.CloseNormalClosure, "")
+		<-pingDone
+		if h.hub.Unregister(ac) {
+			_, _ = h.db.Exec(context.Background(), `
+				UPDATE nodes SET status = 'offline', updated_at = NOW()
+				WHERE id = $1 AND status = 'online'
+			`, agentAuth.ID)
+			h.publishEvent(context.Background(), agentAuth.WorkspaceID, "node.offline", agentAuth.ID)
+			if h.onOffline != nil {
+				h.onOffline(context.Background(), agentAuth.WorkspaceID, agentAuth.ID, agentAuth.Name)
+			}
+		}
+	}()
+
+	for {
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			if websocket.IsUnexpectedCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+				slog.Debug("agent websocket closed", "node_id", agentAuth.ID, "err", err)
+			}
+			return
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+
+		var env Envelope
+		if err := json.Unmarshal(data, &env); err != nil {
+			slog.Warn("invalid agent envelope JSON", "node_id", agentAuth.ID, "err", err)
+			continue
+		}
+
+		switch env.Type {
+		case "hello":
+			h.handleAgentHello(bgCtx, agentAuth, env.Payload)
+		case "telemetry":
+			h.handleAgentTelemetry(bgCtx, ac, agentAuth, env.Payload)
+		case "response":
+			var resp RPCResponse
+			if err := json.Unmarshal(env.Payload, &resp); err == nil {
+				ac.resolveRPC(env.ID, resp)
+			}
+		case "pty_output":
+			var out PTYOutputPayload
+			if err := json.Unmarshal(env.Payload, &out); err == nil {
+				h.hub.DispatchPTYOutput(out)
+			}
+		case "pty_exit":
+			var ex PTYExitPayload
+			if err := json.Unmarshal(env.Payload, &ex); err == nil {
+				h.hub.DispatchPTYExit(ex)
+			}
+		case "monitor_result":
+			var mr MonitorResultPayload
+			if err := json.Unmarshal(env.Payload, &mr); err == nil {
+				h.handleMonitorResult(bgCtx, agentAuth, mr)
+			}
+		case "update_status":
+			var us UpdateStatusPayload
+			if err := json.Unmarshal(env.Payload, &us); err == nil {
+				h.handleUpdateStatus(bgCtx, agentAuth, us)
+			}
+		case "ping":
+			_ = ac.Send(Envelope{Type: "pong"})
+		default:
+			slog.Debug("unknown agent message type", "node_id", agentAuth.ID, "type", env.Type)
+		}
+	}
+}
+
+func (h *Handler) handleAgentHello(ctx context.Context, a nodeRowAuth, raw json.RawMessage) {
+	var info HostInfo
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return
+	}
+	ipsJSON, _ := json.Marshal(info.IPAddresses)
+	if len(ipsJSON) == 0 || string(ipsJSON) == "null" {
+		ipsJSON = []byte("[]")
+	}
+	_, err := h.db.Exec(ctx, `
+		UPDATE nodes SET
+			hostname = CASE WHEN $2 <> '' THEN $2 ELSE hostname END,
+			os_name = CASE WHEN $3 <> '' THEN $3 ELSE os_name END,
+			os_version = CASE WHEN $4 <> '' THEN $4 ELSE os_version END,
+			kernel_version = CASE WHEN $5 <> '' THEN $5 ELSE kernel_version END,
+			arch = CASE WHEN $6 <> '' THEN $6 ELSE arch END,
+			platform = CASE WHEN $7 <> '' THEN $7 ELSE platform END,
+			virtualization = CASE WHEN $8 <> '' THEN $8 ELSE virtualization END,
+			cpu_model = CASE WHEN $9 <> '' THEN $9 ELSE cpu_model END,
+			cpu_cores = CASE WHEN $10 > 0 THEN $10 ELSE cpu_cores END,
+			mem_total_bytes = CASE WHEN $11 > 0 THEN $11 ELSE mem_total_bytes END,
+			swap_total_bytes = CASE WHEN $12 > 0 THEN $12 ELSE swap_total_bytes END,
+			disk_total_bytes = CASE WHEN $13 > 0 THEN $13 ELSE disk_total_bytes END,
+			ip_addresses = $14,
+			agent_version = CASE WHEN $15 <> '' THEN $15 ELSE agent_version END,
+			last_seen_at = NOW(),
+			updated_at = NOW()
+		WHERE id = $1
+	`, a.ID,
+		strings.TrimSpace(info.Hostname),
+		strings.TrimSpace(info.OSName),
+		strings.TrimSpace(info.OSVersion),
+		strings.TrimSpace(info.KernelVersion),
+		strings.TrimSpace(info.Arch),
+		strings.TrimSpace(info.Platform),
+		strings.TrimSpace(info.Virtualization),
+		strings.TrimSpace(info.CPUModel),
+		info.CPUCores,
+		info.MemTotalBytes,
+		info.SwapTotalBytes,
+		info.DiskTotalBytes,
+		ipsJSON,
+		strings.TrimSpace(info.AgentVersion),
+	)
+	if err != nil {
+		slog.Warn("failed to update node hello info", "node_id", a.ID, "err", err)
+	}
+}
+
+func (h *Handler) handleAgentTelemetry(ctx context.Context, ac *AgentConn, a nodeRowAuth, raw json.RawMessage) {
+	var snap TelemetrySnapshot
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		return
+	}
+	if snap.Timestamp.IsZero() {
+		snap.Timestamp = time.Now().UTC()
+	}
+	h.hub.SetLatestMetrics(a.ID, snap)
+
+	now := time.Now().UTC()
+	// Update live row in nodes every >= 2 seconds (normal tick interval).
+	if now.Sub(ac.lastSeenUpdateAt) >= 1500*time.Millisecond {
+		ac.lastSeenUpdateAt = now
+		snapBytes, _ := json.Marshal(snap)
+		_, _ = h.db.Exec(ctx, `
+			UPDATE nodes SET
+				status = CASE WHEN status = 'revoked' THEN status ELSE 'online' END,
+				latest_metrics = $2,
+				net_total_in = GREATEST(net_total_in, $3),
+				net_total_out = GREATEST(net_total_out, $4),
+				last_seen_at = NOW(),
+				updated_at = NOW()
+			WHERE id = $1
+		`, a.ID, snapBytes, snap.NetTotalIn, snap.NetTotalOut)
+	}
+
+	// Persist historical sample every MetricsPersistInterval (15s).
+	if ac.lastPersistAt.IsZero() || now.Sub(ac.lastPersistAt) >= MetricsPersistInterval {
+		ac.lastPersistAt = now
+		_, err := h.db.Exec(ctx, `
+			INSERT INTO node_metrics (
+				node_id, recorded_at, cpu_percent, mem_percent, swap_percent, disk_percent,
+				load1, load5, load15, net_in_speed, net_out_speed, net_total_in, net_total_out,
+				disk_read_speed, disk_write_speed, tcp_conns, udp_conns, process_count, uptime_sec
+			) VALUES (
+				$1, $2, $3, $4, $5, $6,
+				$7, $8, $9, $10, $11, $12, $13,
+				$14, $15, $16, $17, $18, $19
+			)
+		`, a.ID, snap.Timestamp, snap.CPUPercent, snap.MemPercent, snap.SwapPercent, snap.DiskPercent,
+			snap.Load1, snap.Load5, snap.Load15, snap.NetInSpeed, snap.NetOutSpeed, snap.NetTotalIn, snap.NetTotalOut,
+			snap.DiskReadSpeed, snap.DiskWriteSpeed, snap.TCPConns, snap.UDPConns, snap.ProcessCount, snap.UptimeSec)
+		if err != nil {
+			slog.Warn("failed to persist node telemetry", "node_id", a.ID, "err", err)
+		}
+	}
+
+	if h.onTelemetry != nil {
+		h.onTelemetry(ctx, a.WorkspaceID, a.ID, a.Name, snap)
+	}
+}
+
+func (h *Handler) handleUpdateStatus(ctx context.Context, a nodeRowAuth, us UpdateStatusPayload) {
+	slog.Info("agent update status", "node_id", a.ID, "version", us.Version, "stage", us.Stage, "msg", us.Message)
+	h.recordAudit(ctx, a.WorkspaceID, &a.ID, nil, "node.update_status", us.Version, map[string]any{
+		"release_id": us.ReleaseID,
+		"stage":      us.Stage,
+		"message":    us.Message,
+	}, "")
+	h.publishEvent(ctx, a.WorkspaceID, "node.updated", a.ID)
+}
