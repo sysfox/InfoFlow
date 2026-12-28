@@ -43,8 +43,15 @@ type Config struct {
 	BackupIncludeUploads bool
 	BackupBeforeMigrate  bool
 	ServeUI              bool
-	AutoMigrate       bool
-	LogLevel          slog.Level
+	AutoMigrate          bool
+	LogLevel             slog.Level
+	LogFile              string
+	SlowRequestMS        int64
+	ReportEnabled        bool
+	ReportInterval       time.Duration
+	ReportDir            string
+	ReportWebhookURL     string
+	ReportWebhookSecret  string
 }
 
 func Load() (*Config, error) {
@@ -78,8 +85,15 @@ func Load() (*Config, error) {
 		BackupIncludeUploads: envBool("INFOFLOW_BACKUP_INCLUDE_UPLOADS", true),
 		BackupBeforeMigrate:  envBool("INFOFLOW_BACKUP_BEFORE_MIGRATE", false),
 		ServeUI:              envBool("INFOFLOW_SERVE_UI", true),
-		AutoMigrate:       envBool("INFOFLOW_AUTO_MIGRATE", true),
-		LogLevel:          parseLogLevel(envOr("INFOFLOW_LOG_LEVEL", "info")),
+		AutoMigrate:          envBool("INFOFLOW_AUTO_MIGRATE", true),
+		LogLevel:             parseLogLevel(envOr("INFOFLOW_LOG_LEVEL", "info")),
+		LogFile:              strings.TrimSpace(os.Getenv("INFOFLOW_LOG_FILE")),
+		SlowRequestMS:        envInt64("INFOFLOW_SLOW_REQUEST_MS", 500),
+		ReportEnabled:        envBool("INFOFLOW_REPORT_ENABLED", true),
+		ReportInterval:       envDuration("INFOFLOW_REPORT_INTERVAL", time.Hour),
+		ReportDir:            envOr("INFOFLOW_REPORT_DIR", "./data/reports"),
+		ReportWebhookURL:     strings.TrimSpace(os.Getenv("INFOFLOW_REPORT_WEBHOOK_URL")),
+		ReportWebhookSecret:  strings.TrimSpace(os.Getenv("INFOFLOW_REPORT_WEBHOOK_SECRET")),
 	}
 
 	if rawOrigins := strings.TrimSpace(os.Getenv("INFOFLOW_CORS_ORIGINS")); rawOrigins != "" {

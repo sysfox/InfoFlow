@@ -21,6 +21,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/infoflow/infoflow/backend/internal/router"
 	"github.com/infoflow/infoflow/backend/internal/storage"
+	"github.com/infoflow/infoflow/backend/internal/telemetry"
 	"github.com/infoflow/infoflow/backend/internal/webui"
 )
 
@@ -48,8 +49,14 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "report":
+			if err := runReportCLI(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "report error: %v\n", err)
+				os.Exit(1)
+			}
+			return
 		default:
-			fmt.Fprintf(os.Stderr, "unknown command: %s (expected serve|migrate|db|backup)\n", os.Args[1])
+			fmt.Fprintf(os.Stderr, "unknown command: %s (expected serve|migrate|db|backup|report)\n", os.Args[1])
 			os.Exit(1)
 		}
 	}
@@ -76,8 +83,13 @@ func runServe() {
 		os.Exit(1)
 	}
 
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
-	slog.SetDefault(logger)
+	logStats, logHandler, logCloser, err := telemetry.NewMultiHandler(cfg.LogLevel, cfg.LogFile)
+	if err != nil {
+		slog.Error("failed to initialize logger", "err", err)
+		os.Exit(1)
+	}
+	defer func() { _ = logCloser.Close() }()
+	slog.SetDefault(slog.New(logHandler))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -147,6 +159,16 @@ func runServe() {
 
 	broker := realtime.NewBroker(rdb, dbMgr)
 	go broker.Start(ctx)
+
+	httpCollector := telemetry.NewHTTPCollector(time.Duration(cfg.SlowRequestMS) * time.Millisecond)
+	reporter := telemetry.NewReporter(telemetry.ReportOptions{
+		Enabled:       cfg.ReportEnabled,
+		Interval:      cfg.ReportInterval,
+		ReportDir:     cfg.ReportDir,
+		WebhookURL:    cfg.ReportWebhookURL,
+		WebhookSecret: cfg.ReportWebhookSecret,
+	}, logStats, httpCollector, dbMgr, rdb, backupSvc, broker.ActiveConnections)
+	go reporter.StartScheduler(ctx)
 
 	store, err := storage.NewLocalDiskStore(cfg.UploadDir)
 	if err != nil {
@@ -414,6 +436,78 @@ func runBackupCLI(args []string) error {
 	default:
 		return fmt.Errorf("unknown backup action %q", args[0])
 	}
+}
+
+func runReportCLI(args []string) error {
+	if len(args) == 0 || args[0] != "generate" {
+		return errors.New("usage: infoflow report generate [--format json|markdown]")
+	}
+	fs := flag.NewFlagSet("report generate", flag.ContinueOnError)
+	format := fs.String("format", "markdown", "output format (markdown|json)")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	logStats, logHandler, logCloser, err := telemetry.NewMultiHandler(cfg.LogLevel, cfg.LogFile)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = logCloser.Close() }()
+	slog.SetDefault(slog.New(logHandler))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	mgr, err := newDBManager(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer mgr.Close()
+
+	rdb, err := redisx.ConnectOptional(ctx, cfg.RedisURL, redisx.Options{
+		HealthInterval:  cfg.RedisHealthInterval,
+		CircuitCooldown: cfg.RedisCircuitCooldown,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rdb.Close() }()
+
+	backupSvc, err := backup.NewService(mgr, backup.Options{
+		BackupDir:      cfg.BackupDir,
+		UploadDir:      cfg.UploadDir,
+		Enabled:        cfg.BackupEnabled,
+		Interval:       cfg.BackupInterval,
+		Jitter:         cfg.BackupJitter,
+		RetentionCount: cfg.BackupRetentionCount,
+		RetentionDays:  cfg.BackupRetentionDays,
+		IncludeUploads: cfg.BackupIncludeUploads,
+	})
+	if err != nil {
+		return err
+	}
+
+	reporter := telemetry.NewReporter(telemetry.ReportOptions{
+		Enabled:       cfg.ReportEnabled,
+		Interval:      cfg.ReportInterval,
+		ReportDir:     cfg.ReportDir,
+		WebhookURL:    cfg.ReportWebhookURL,
+		WebhookSecret: cfg.ReportWebhookSecret,
+	}, logStats, telemetry.NewHTTPCollector(time.Duration(cfg.SlowRequestMS)*time.Millisecond), mgr, rdb, backupSvc, nil)
+
+	stored, err := reporter.GenerateAndDispatch(ctx, telemetry.ReportTriggerCLI, false)
+	if err != nil {
+		return err
+	}
+	if *format == "json" {
+		return printJSON(stored)
+	}
+	fmt.Print(stored.SummaryMarkdown)
+	return nil
 }
 
 func printJSON(v any) error {
