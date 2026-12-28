@@ -1,0 +1,97 @@
+# InfoFlow
+
+基于 **Go + PostgreSQL + Redis** 与 **Plane 设计系统（`@makeplane/propel`）** 构建的极简高能团队协作面板。
+
+- **前后端完全可独立部署**：纯静态 SPA（`frontend/dist/`）+ 无状态 Go API 二进制（无 CGO，`12.53 MB`）。
+- **可选单二进制一体化部署**：编译时加入 `-tags embed_ui` 即可通过 `go:embed` 内嵌前端（`14.16 MB`），生产环境零 Node 运行时依赖。
+- **低资源占用 + 水平扩容**：PostgreSQL 负责持久存储与全文检索，Redis 负责会话、热点缓存、限流与多副本 SSE Pub/Sub 实时同步。
+
+## 核心功能
+
+- **认证与权限**：首启初始化向导、邮箱/密码（`argon2id`）、可选公开注册开关、Cookie + Bearer 双模式认证、Personal API Token（敏感操作隔离）、工作区/项目双层 RBAC（`owner`/`admin`/`member`/`guest` + `is_private`）。
+- **邀请机制**：支持绑定邮箱的单次邀请与可重复公开链接，支持预分配项目，有效邀请支持未登录用户一步完成注册并加入。
+- **任务协作**：项目自动初始化 5 组默认状态；支持 **看板（`@dnd-kit` + base-62 分数排序拖拽）**、**列表**、**表格** 三视图、多维筛选、子任务、Markdown 详情抽屉、评论、活动日志与附件（HMAC 签名短期直链 + 防 XSS 嗅探）。
+- **规划与文档**：Iterations/Cycles（迭代）、Modules（模块）、嵌套层级 Markdown 文档（工作区级/项目级，支持图片粘贴/上传插入）以及 `Ctrl/Cmd+K` 全局搜索面板（PG `tsvector` + 中文 `ILIKE`）。
+- **实时同步**：基于 `fetch` 流式读取的 SSE（支持跨域 Bearer 头），由 Redis Pub/Sub 跨副本广播最小失效事件并按项目权限过滤。
+
+## 目录结构
+
+```text
+InfoFlow/
+├── backend/       # Go 1.26 API 服务（chi/v5, pgx/v5, go-redis/v9）
+├── frontend/      # React 19 + Vite + TypeScript + Tailwind CSS v4 + @makeplane/propel
+├── deploy/        # Dockerfile.backend / Dockerfile.frontend / docker-compose.yml / nginx.conf
+├── scripts/       # build.ps1 构建脚本
+└── docs/          # 设计文档与实施计划
+```
+
+## 快速启动
+
+### 1. Docker Compose（推荐）
+
+```bash
+# 仅开发依赖（PostgreSQL + Redis）
+docker compose -f deploy/docker-compose.yml --profile dev up -d
+
+# 前后端分离部署（PG + Redis + API + Nginx 前端）
+docker compose -f deploy/docker-compose.yml --profile split up -d --build
+
+# 一体化单容器部署（PG + Redis + 内嵌前端的 Go 单二进制）
+docker compose -f deploy/docker-compose.yml --profile all-in-one up -d --build
+```
+
+### 2. 本地源码构建（Windows PowerShell）
+
+```powershell
+# 一键构建 API 二进制、独立前端、以及内嵌前端的单二进制
+.\scripts\build.ps1 -Target all
+
+# 或分别构建
+.\scripts\build.ps1 -Target api        # -> dist/infoflow-api.exe
+.\scripts\build.ps1 -Target frontend   # -> frontend/dist/
+.\scripts\build.ps1 -Target embedded   # -> dist/infoflow.exe
+```
+
+### 3. 本地开发联调
+
+```powershell
+# 终端 1：启动后端（需先启动 PG 与 Redis）
+cd backend
+$env:INFOFLOW_DATABASE_URL="postgres://infoflow:infoflow@localhost:5432/infoflow?sslmode=disable"
+$env:INFOFLOW_REDIS_URL="redis://localhost:6379/0"
+$env:INFOFLOW_CORS_ORIGINS="http://localhost:3000"
+go run ./cmd/infoflow
+
+# 终端 2：启动前端（Vite 默认将 /api 代理至 127.0.0.1:8080）
+cd frontend
+pnpm install
+pnpm dev
+```
+
+首次访问打开 `/setup` 创建初始管理员与工作区即可开始使用。
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `INFOFLOW_ADDR` | `:8080` | 后端监听地址 |
+| `INFOFLOW_DATABASE_URL` | *必填* | PostgreSQL 连接串 |
+| `INFOFLOW_REDIS_URL` | *必填* | Redis 连接串 |
+| `INFOFLOW_CORS_ORIGINS` | `""` | 分离部署跨域白名单（逗号分隔） |
+| `INFOFLOW_ALLOW_REGISTRATION` | `false` | 是否开放自助注册（有效邀请始终可用） |
+| `INFOFLOW_COOKIE_SECURE` | `false` | HTTPS 环境设为 `true` |
+| `INFOFLOW_COOKIE_DOMAIN` | `""` | 同站子域共享 Cookie（如 `.example.com`） |
+| `INFOFLOW_SIGNING_SECRET` | 随机生成 | 附件短期签名 URL 密钥（多副本务必保持一致） |
+| `INFOFLOW_SESSION_TTL` | `168h` | 会话有效期 |
+| `INFOFLOW_UPLOAD_DIR` | `./data/uploads` | 本地附件存储目录 |
+| `INFOFLOW_MAX_UPLOAD_MB` | `20` | 单文件上传上限（MB） |
+| `INFOFLOW_SERVE_UI` | `true` | 使用 `-tags embed_ui` 编译时是否托管内嵌前端 |
+| `INFOFLOW_LOG_LEVEL` | `info` | `debug\|info\|warn\|error` |
+
+前端独立部署时可通过构建变量 `VITE_API_BASE_URL` 或在 `index.html` 中注入 `window.__INFOFLOW_CONFIG__ = { apiBaseUrl: "https://api.example.com" }` 指定后端地址；同源部署（反向代理或单二进制内嵌）留空即可。
+
+## 分支说明与开源协议
+
+- **`master`**：InfoFlow 全新重写主分支。
+- **`plane-master` / `preview`**：完整保留的上游 Plane 参照历史（仅本地，未推送至 `origin`）。
+- **协议**：详见 [LICENSE](LICENSE)。`backend/`、`deploy/`、`scripts/` 为干净重写的 MIT 协议；`frontend/` 使用了 Plane 的 `@makeplane/propel` 设计系统组件与样式（`AGPL-3.0-only`），分发包含前端的产物（含 `-tags embed_ui` 单二进制）时前端部分需遵循 `AGPL-3.0-only`。
