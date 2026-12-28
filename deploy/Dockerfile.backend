@@ -1,0 +1,38 @@
+# syntax=docker/dockerfile:1
+
+ARG BUILD_EMBED_UI=0
+
+FROM --platform=$BUILDPLATFORM node:24-alpine AS frontend-builder
+ARG BUILD_EMBED_UI
+WORKDIR /src/frontend
+RUN corepack enable && corepack prepare pnpm@11.10.0 --activate
+COPY frontend/package.json frontend/pnpm-lock.yaml* ./
+RUN if [ "$BUILD_EMBED_UI" = "1" ]; then pnpm install --frozen-lockfile || pnpm install; fi
+COPY frontend/ ./
+RUN if [ "$BUILD_EMBED_UI" = "1" ]; then pnpm build; else mkdir -p dist; fi
+
+FROM golang:1.26-alpine AS backend-builder
+ARG BUILD_EMBED_UI
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+WORKDIR /src/backend
+COPY backend/go.mod backend/go.sum ./
+RUN go mod download
+COPY backend/ ./
+COPY --from=frontend-builder /src/frontend/dist ./internal/webui/dist
+RUN if [ "$BUILD_EMBED_UI" = "1" ]; then \
+      CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags embed_ui -trimpath -ldflags="-s -w" -o /out/infoflow ./cmd/infoflow; \
+    else \
+      CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/infoflow ./cmd/infoflow; \
+    fi
+
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates tzdata && adduser -D -H -u 10001 infoflow
+WORKDIR /app
+COPY --from=backend-builder /out/infoflow /app/infoflow
+RUN mkdir -p /app/data/uploads && chown -R infoflow:infoflow /app
+USER infoflow
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
+ENTRYPOINT ["/app/infoflow"]

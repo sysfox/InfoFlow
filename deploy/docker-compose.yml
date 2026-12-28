@@ -1,0 +1,118 @@
+# InfoFlow Docker Compose
+# Profiles:
+#   dev         -> postgres + redis only (run Go/Vite locally)
+#   split       -> postgres + redis + API-only backend + standalone nginx frontend
+#   all-in-one  -> postgres + redis + single embedded-UI Go binary
+#
+# Examples:
+#   docker compose -f deploy/docker-compose.yml --profile dev up -d
+#   docker compose -f deploy/docker-compose.yml --profile split up -d --build
+#   docker compose -f deploy/docker-compose.yml --profile all-in-one up -d --build
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-infoflow}
+      POSTGRES_USER: ${POSTGRES_USER:-infoflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-infoflow}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-infoflow} -d ${POSTGRES_DB:-infoflow}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    profiles: ["dev", "split", "all-in-one"]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    profiles: ["dev", "split", "all-in-one"]
+
+  backend:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+      args:
+        BUILD_EMBED_UI: "0"
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      INFOFLOW_ADDR: ":8080"
+      INFOFLOW_DATABASE_URL: "postgres://${POSTGRES_USER:-infoflow}:${POSTGRES_PASSWORD:-infoflow}@postgres:5432/${POSTGRES_DB:-infoflow}?sslmode=disable"
+      INFOFLOW_REDIS_URL: "redis://redis:6379/0"
+      INFOFLOW_CORS_ORIGINS: "${INFOFLOW_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}"
+      INFOFLOW_ALLOW_REGISTRATION: "${INFOFLOW_ALLOW_REGISTRATION:-false}"
+      INFOFLOW_COOKIE_SECURE: "${INFOFLOW_COOKIE_SECURE:-false}"
+      INFOFLOW_SIGNING_SECRET: "${INFOFLOW_SIGNING_SECRET:-}"
+      INFOFLOW_UPLOAD_DIR: "/app/data/uploads"
+      INFOFLOW_SERVE_UI: "false"
+    ports:
+      - "${API_PORT:-8080}:8080"
+    volumes:
+      - uploads_data:/app/data/uploads
+    profiles: ["split"]
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.frontend
+      args:
+        VITE_API_BASE_URL: "${VITE_API_BASE_URL:-}"
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${WEB_PORT:-3000}:80"
+    profiles: ["split"]
+
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+      args:
+        BUILD_EMBED_UI: "1"
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      INFOFLOW_ADDR: ":8080"
+      INFOFLOW_DATABASE_URL: "postgres://${POSTGRES_USER:-infoflow}:${POSTGRES_PASSWORD:-infoflow}@postgres:5432/${POSTGRES_DB:-infoflow}?sslmode=disable"
+      INFOFLOW_REDIS_URL: "redis://redis:6379/0"
+      INFOFLOW_CORS_ORIGINS: "${INFOFLOW_CORS_ORIGINS:-}"
+      INFOFLOW_ALLOW_REGISTRATION: "${INFOFLOW_ALLOW_REGISTRATION:-false}"
+      INFOFLOW_COOKIE_SECURE: "${INFOFLOW_COOKIE_SECURE:-false}"
+      INFOFLOW_SIGNING_SECRET: "${INFOFLOW_SIGNING_SECRET:-}"
+      INFOFLOW_UPLOAD_DIR: "/app/data/uploads"
+      INFOFLOW_SERVE_UI: "true"
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    volumes:
+      - uploads_data:/app/data/uploads
+    profiles: ["all-in-one"]
+
+volumes:
+  pg_data:
+  redis_data:
+  uploads_data:
