@@ -1,0 +1,1246 @@
+package workspace
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/httpx"
+	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/realtime"
+	"github.com/infoflow/infoflow/backend/internal/redisx"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var (
+	slugRe        = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+	nonSlugCharRe = regexp.MustCompile(`[^a-z0-9]+`)
+	avatarPalette = []string{"#3f76ff", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#06b6d4", "#ec4899"}
+)
+
+type Handler struct {
+	db        *pgxpool.Pool
+	redis     *redisx.Client
+	sessions  *auth.SessionStore
+	cookieCfg auth.CookieConfig
+	broker    *realtime.Broker
+}
+
+func NewHandler(db *pgxpool.Pool, redis *redisx.Client, sessions *auth.SessionStore, cookieCfg auth.CookieConfig, broker *realtime.Broker) *Handler {
+	return &Handler{
+		db:        db,
+		redis:     redis,
+		sessions:  sessions,
+		cookieCfg: cookieCfg,
+		broker:    broker,
+	}
+}
+
+type Workspace struct {
+	ID          uuid.UUID `json:"id"`
+	Name        string    `json:"name"`
+	Slug        string    `json:"slug"`
+	Description string    `json:"description"`
+	OwnerID     uuid.UUID `json:"owner_id"`
+	Role        string    `json:"role"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+type Member struct {
+	UserID      uuid.UUID `json:"user_id"`
+	Email       string    `json:"email"`
+	Name        string    `json:"name"`
+	AvatarColor string    `json:"avatar_color"`
+	Role        string    `json:"role"`
+	JoinedAt    time.Time `json:"joined_at"`
+}
+
+type Invite struct {
+	ID          uuid.UUID   `json:"id"`
+	WorkspaceID uuid.UUID   `json:"workspace_id"`
+	Email       *string     `json:"email"`
+	Role        string      `json:"role"`
+	ProjectIDs  []uuid.UUID `json:"project_ids"`
+	MaxUses     *int        `json:"max_uses"`
+	UseCount    int         `json:"use_count"`
+	InvitedBy   uuid.UUID   `json:"invited_by"`
+	ExpiresAt   time.Time   `json:"expires_at"`
+	CreatedAt   time.Time   `json:"created_at"`
+}
+
+type InvitePreview struct {
+	WorkspaceName string    `json:"workspace_name"`
+	WorkspaceSlug string    `json:"workspace_slug"`
+	Role          string    `json:"role"`
+	EmailRequired bool      `json:"email_required"`
+	EmailHint     string    `json:"email_hint,omitempty"`
+	ExpiresAt     time.Time `json:"expires_at"`
+}
+
+type AcceptedUser struct {
+	ID          uuid.UUID `json:"id"`
+	Email       string    `json:"email"`
+	Name        string    `json:"name"`
+	AvatarColor string    `json:"avatar_color"`
+}
+
+type AcceptInviteResponse struct {
+	WorkspaceID   uuid.UUID    `json:"workspace_id"`
+	WorkspaceName string       `json:"workspace_name"`
+	WorkspaceSlug string       `json:"workspace_slug"`
+	Role          string       `json:"role"`
+	User          AcceptedUser `json:"user"`
+	Token         string       `json:"token,omitempty"`
+}
+
+func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
+	principal := auth.MustPrincipal(r.Context())
+
+	rows, err := h.db.Query(r.Context(), `
+		SELECT w.id, w.name, w.slug, w.description, w.owner_id, wm.role, w.created_at, w.updated_at
+		FROM workspaces w
+		JOIN workspace_members wm ON wm.workspace_id = w.id
+		WHERE wm.user_id = $1
+		ORDER BY w.created_at ASC
+	`, principal.UserID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	defer rows.Close()
+
+	items := []Workspace{}
+	for rows.Next() {
+		var ws Workspace
+		if err := rows.Scan(&ws.ID, &ws.Name, &ws.Slug, &ws.Description, &ws.OwnerID, &ws.Role, &ws.CreatedAt, &ws.UpdatedAt); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		items = append(items, ws)
+	}
+	if err := rows.Err(); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	httpx.WriteJSON(w, http.StatusOK, items)
+}
+
+func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
+	principal := auth.MustPrincipal(r.Context())
+
+	var req struct {
+		Name        string  `json:"name"`
+		Slug        *string `json:"slug"`
+		Description *string `json:"description"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	name := strings.TrimSpace(req.Name)
+	if name == "" || len(name) > 120 {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_NAME", "workspace name must be between 1 and 120 characters"))
+		return
+	}
+
+	description := ""
+	if req.Description != nil {
+		description = strings.TrimSpace(*req.Description)
+		if len(description) > 1000 {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_DESCRIPTION", "description must be at most 1000 characters"))
+			return
+		}
+	}
+
+	explicitSlug := false
+	slug := ""
+	if req.Slug != nil && strings.TrimSpace(*req.Slug) != "" {
+		explicitSlug = true
+		slug = strings.ToLower(strings.TrimSpace(*req.Slug))
+		if !isValidSlug(slug) {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_SLUG", "slug must be 2-64 lowercase alphanumeric characters or internal hyphens"))
+			return
+		}
+	} else {
+		slug = generateSlug(name)
+	}
+
+	var ws Workspace
+	maxAttempts := 1
+	if !explicitSlug {
+		maxAttempts = 5
+	}
+
+	baseSlug := slug
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		candidate := baseSlug
+		if attempt > 0 {
+			suffix := randomHex(2)
+			maxBase := 64 - len(suffix) - 1
+			if len(baseSlug) > maxBase {
+				candidate = strings.TrimRight(baseSlug[:maxBase], "-") + "-" + suffix
+			} else {
+				candidate = baseSlug + "-" + suffix
+			}
+		}
+
+		tx, err := h.db.Begin(r.Context())
+		if err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+
+		wsID := id.New()
+		err = tx.QueryRow(r.Context(), `
+			INSERT INTO workspaces (id, name, slug, description, owner_id)
+			VALUES ($1, $2, $3, $4, $5)
+			RETURNING id, name, slug, description, owner_id, created_at, updated_at
+		`, wsID, name, candidate, description, principal.UserID).Scan(
+			&ws.ID, &ws.Name, &ws.Slug, &ws.Description, &ws.OwnerID, &ws.CreatedAt, &ws.UpdatedAt,
+		)
+		if err != nil {
+			_ = tx.Rollback(r.Context())
+			if isUniqueViolation(err) {
+				if explicitSlug || attempt == maxAttempts-1 {
+					httpx.WriteError(w, httpx.Conflict("SLUG_TAKEN", "workspace slug is already in use"))
+					return
+				}
+				continue
+			}
+			httpx.WriteError(w, err)
+			return
+		}
+
+		_, err = tx.Exec(r.Context(), `
+			INSERT INTO workspace_members (workspace_id, user_id, role)
+			VALUES ($1, $2, $3)
+		`, wsID, principal.UserID, auth.RoleOwner)
+		if err != nil {
+			_ = tx.Rollback(r.Context())
+			httpx.WriteError(w, err)
+			return
+		}
+
+		if err := tx.Commit(r.Context()); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+
+		ws.Role = auth.RoleOwner
+		httpx.WriteJSON(w, http.StatusCreated, ws)
+		return
+	}
+}
+
+func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	principal := auth.MustPrincipal(r.Context())
+
+	var ws Workspace
+	err = h.db.QueryRow(r.Context(), `
+		SELECT w.id, w.name, w.slug, w.description, w.owner_id, wm.role, w.created_at, w.updated_at
+		FROM workspaces w
+		JOIN workspace_members wm ON wm.workspace_id = w.id
+		WHERE w.id = $1 AND wm.user_id = $2
+	`, wsID, principal.UserID).Scan(
+		&ws.ID, &ws.Name, &ws.Slug, &ws.Description, &ws.OwnerID, &ws.Role, &ws.CreatedAt, &ws.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.NotFound("workspace not found"))
+			return
+		}
+		httpx.WriteError(w, err)
+		return
+	}
+
+	httpx.WriteJSON(w, http.StatusOK, ws)
+}
+
+func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	principal := auth.MustPrincipal(r.Context())
+
+	wsRole, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, principal.UserID, auth.RoleOwner, auth.RoleAdmin)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	var req struct {
+		Name        *string `json:"name"`
+		Slug        *string `json:"slug"`
+		Description *string `json:"description"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	var name *string
+	if req.Name != nil {
+		trimmed := strings.TrimSpace(*req.Name)
+		if trimmed == "" || len(trimmed) > 120 {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_NAME", "workspace name must be between 1 and 120 characters"))
+			return
+		}
+		name = &trimmed
+	}
+
+	var slug *string
+	if req.Slug != nil {
+		trimmed := strings.ToLower(strings.TrimSpace(*req.Slug))
+		if !isValidSlug(trimmed) {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_SLUG", "slug must be 2-64 lowercase alphanumeric characters or internal hyphens"))
+			return
+		}
+		slug = &trimmed
+	}
+
+	var description *string
+	if req.Description != nil {
+		trimmed := strings.TrimSpace(*req.Description)
+		if len(trimmed) > 1000 {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_DESCRIPTION", "description must be at most 1000 characters"))
+			return
+		}
+		description = &trimmed
+	}
+
+	var ws Workspace
+	err = h.db.QueryRow(r.Context(), `
+		UPDATE workspaces
+		SET name        = COALESCE($2, name),
+		    slug        = COALESCE($3, slug),
+		    description = COALESCE($4, description),
+		    updated_at  = NOW()
+		WHERE id = $1
+		RETURNING id, name, slug, description, owner_id, created_at, updated_at
+	`, wsID, name, slug, description).Scan(
+		&ws.ID, &ws.Name, &ws.Slug, &ws.Description, &ws.OwnerID, &ws.CreatedAt, &ws.UpdatedAt,
+	)
+	if err != nil {
+		if isUniqueViolation(err) {
+			httpx.WriteError(w, httpx.Conflict("SLUG_TAKEN", "workspace slug is already in use"))
+			return
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.NotFound("workspace not found"))
+			return
+		}
+		httpx.WriteError(w, err)
+		return
+	}
+
+	ws.Role = wsRole
+	httpx.WriteJSON(w, http.StatusOK, ws)
+}
+
+func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	principal := auth.MustPrincipal(r.Context())
+
+	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, principal.UserID, auth.RoleOwner); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	tx, err := h.db.Begin(r.Context())
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(r.Context()) }()
+
+	// Delete issues before workspace so issues.state_id ON DELETE RESTRICT cannot trip during cascade.
+	if _, err := tx.Exec(r.Context(), "DELETE FROM issues WHERE workspace_id = $1", wsID); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	tag, err := tx.Exec(r.Context(), "DELETE FROM workspaces WHERE id = $1", wsID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		httpx.WriteError(w, httpx.NotFound("workspace not found"))
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) ListMembers(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	principal := auth.MustPrincipal(r.Context())
+
+	wsRole, err := auth.GetWorkspaceRole(r.Context(), h.db, wsID, principal.UserID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	var rows pgx.Rows
+	if wsRole == auth.RoleGuest {
+		rows, err = h.db.Query(r.Context(), `
+			SELECT u.id, u.email, u.name, u.avatar_color, wm.role, wm.joined_at
+			FROM workspace_members wm
+			JOIN users u ON u.id = wm.user_id
+			WHERE wm.workspace_id = $1 AND wm.user_id = $2
+		`, wsID, principal.UserID)
+	} else {
+		rows, err = h.db.Query(r.Context(), `
+			SELECT u.id, u.email, u.name, u.avatar_color, wm.role, wm.joined_at
+			FROM workspace_members wm
+			JOIN users u ON u.id = wm.user_id
+			WHERE wm.workspace_id = $1
+			ORDER BY
+				CASE wm.role
+					WHEN 'owner' THEN 1
+					WHEN 'admin' THEN 2
+					WHEN 'member' THEN 3
+					WHEN 'guest' THEN 4
+					ELSE 5
+				END ASC,
+				wm.joined_at ASC
+		`, wsID)
+	}
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	defer rows.Close()
+
+	members := []Member{}
+	for rows.Next() {
+		var m Member
+		if err := rows.Scan(&m.UserID, &m.Email, &m.Name, &m.AvatarColor, &m.Role, &m.JoinedAt); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		members = append(members, m)
+	}
+	if err := rows.Err(); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	httpx.WriteJSON(w, http.StatusOK, members)
+}
+
+func (h *Handler) UpdateMember(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	targetUserID, err := httpx.ParseUUIDParam(r, "userId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	principal := auth.MustPrincipal(r.Context())
+
+	callerRole, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, principal.UserID, auth.RoleOwner, auth.RoleAdmin)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	var req struct {
+		Role string `json:"role"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	newRole := strings.TrimSpace(req.Role)
+	if !isValidWorkspaceRole(newRole) {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_ROLE", "role must be one of owner, admin, member, guest"))
+		return
+	}
+	if callerRole == auth.RoleAdmin && newRole == auth.RoleOwner {
+		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "admins cannot promote members to owner"))
+		return
+	}
+
+	tx, err := h.db.Begin(r.Context())
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(r.Context()) }()
+
+	var currentRole string
+	err = tx.QueryRow(r.Context(), `
+		SELECT role FROM workspace_members
+		WHERE workspace_id = $1 AND user_id = $2
+		FOR UPDATE
+	`, wsID, targetUserID).Scan(&currentRole)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.NotFound("member not found"))
+			return
+		}
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if callerRole == auth.RoleAdmin && currentRole == auth.RoleOwner {
+		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "admins cannot modify workspace owners"))
+		return
+	}
+
+	if currentRole == auth.RoleOwner && newRole != auth.RoleOwner {
+		ownerCount, err := countOwnersForUpdate(r, tx, wsID)
+		if err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		if ownerCount <= 1 {
+			httpx.WriteError(w, httpx.Conflict("LAST_OWNER", "cannot demote the last workspace owner"))
+			return
+		}
+	}
+
+	var member Member
+	err = tx.QueryRow(r.Context(), `
+		UPDATE workspace_members wm
+		SET role = $3
+		FROM users u
+		WHERE wm.workspace_id = $1 AND wm.user_id = $2 AND u.id = wm.user_id
+		RETURNING u.id, u.email, u.name, u.avatar_color, wm.role, wm.joined_at
+	`, wsID, targetUserID, newRole).Scan(
+		&member.UserID, &member.Email, &member.Name, &member.AvatarColor, &member.Role, &member.JoinedAt,
+	)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if err := tx.Commit(r.Context()); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	h.broker.Publish(r.Context(), realtime.Event{
+		Type:        "member.updated",
+		WorkspaceID: wsID,
+		EntityID:    &targetUserID,
+	})
+
+	httpx.WriteJSON(w, http.StatusOK, member)
+}
+
+func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	targetUserID, err := httpx.ParseUUIDParam(r, "userId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	principal := auth.MustPrincipal(r.Context())
+
+	callerRole, err := auth.GetWorkspaceRole(r.Context(), h.db, wsID, principal.UserID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	isSelf := principal.UserID == targetUserID
+	if !isSelf && !auth.IsWorkspaceManager(callerRole) {
+		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient workspace permissions"))
+		return
+	}
+
+	tx, err := h.db.Begin(r.Context())
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(r.Context()) }()
+
+	var currentRole string
+	err = tx.QueryRow(r.Context(), `
+		SELECT role FROM workspace_members
+		WHERE workspace_id = $1 AND user_id = $2
+		FOR UPDATE
+	`, wsID, targetUserID).Scan(&currentRole)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.NotFound("member not found"))
+			return
+		}
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if !isSelf && callerRole == auth.RoleAdmin && currentRole == auth.RoleOwner {
+		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "admins cannot remove workspace owners"))
+		return
+	}
+
+	if currentRole == auth.RoleOwner {
+		ownerCount, err := countOwnersForUpdate(r, tx, wsID)
+		if err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		if ownerCount <= 1 {
+			httpx.WriteError(w, httpx.Conflict("LAST_OWNER", "cannot remove the last workspace owner"))
+			return
+		}
+	}
+
+	if _, err := tx.Exec(r.Context(), `
+		DELETE FROM project_members pm
+		USING projects p
+		WHERE pm.project_id = p.id AND p.workspace_id = $1 AND pm.user_id = $2
+	`, wsID, targetUserID); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if _, err := tx.Exec(r.Context(), `
+		DELETE FROM workspace_members
+		WHERE workspace_id = $1 AND user_id = $2
+	`, wsID, targetUserID); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if err := tx.Commit(r.Context()); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	h.broker.Publish(r.Context(), realtime.Event{
+		Type:        "member.removed",
+		WorkspaceID: wsID,
+		EntityID:    &targetUserID,
+	})
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) ListInvites(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	principal := auth.MustPrincipal(r.Context())
+
+	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, principal.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	rows, err := h.db.Query(r.Context(), `
+		SELECT id, workspace_id, email, role, project_ids, max_uses, use_count, invited_by, expires_at, created_at
+		FROM workspace_invites
+		WHERE workspace_id = $1
+		ORDER BY created_at DESC
+	`, wsID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	defer rows.Close()
+
+	invites := []Invite{}
+	for rows.Next() {
+		var inv Invite
+		if err := rows.Scan(
+			&inv.ID, &inv.WorkspaceID, &inv.Email, &inv.Role, &inv.ProjectIDs,
+			&inv.MaxUses, &inv.UseCount, &inv.InvitedBy, &inv.ExpiresAt, &inv.CreatedAt,
+		); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		if inv.ProjectIDs == nil {
+			inv.ProjectIDs = []uuid.UUID{}
+		}
+		invites = append(invites, inv)
+	}
+	if err := rows.Err(); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	httpx.WriteJSON(w, http.StatusOK, invites)
+}
+
+func (h *Handler) CreateInvite(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	principal := auth.MustPrincipal(r.Context())
+
+	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, principal.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	var req struct {
+		Email          *string     `json:"email"`
+		Role           string      `json:"role"`
+		ProjectIDs     []uuid.UUID `json:"project_ids"`
+		ExpiresInHours *int        `json:"expires_in_hours"`
+		MaxUses        *int        `json:"max_uses"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	role := strings.TrimSpace(req.Role)
+	if role != auth.RoleAdmin && role != auth.RoleMember && role != auth.RoleGuest {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_ROLE", "invite role must be one of admin, member, guest"))
+		return
+	}
+
+	var email *string
+	if req.Email != nil {
+		trimmed := strings.ToLower(strings.TrimSpace(*req.Email))
+		if trimmed != "" {
+			if !isValidEmail(trimmed) {
+				httpx.WriteError(w, httpx.BadRequest("INVALID_EMAIL", "invalid email address"))
+				return
+			}
+			email = &trimmed
+		}
+	}
+
+	var maxUses *int
+	if email != nil {
+		one := 1
+		maxUses = &one
+	} else if req.MaxUses != nil {
+		if *req.MaxUses <= 0 {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_MAX_USES", "max_uses must be a positive integer"))
+			return
+		}
+		v := *req.MaxUses
+		maxUses = &v
+	}
+
+	expiresInHours := 168
+	if req.ExpiresInHours != nil {
+		if *req.ExpiresInHours < 1 || *req.ExpiresInHours > 8760 {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_EXPIRY", "expires_in_hours must be between 1 and 8760"))
+			return
+		}
+		expiresInHours = *req.ExpiresInHours
+	}
+	expiresAt := time.Now().UTC().Add(time.Duration(expiresInHours) * time.Hour)
+
+	projectIDs := dedupeUUIDs(req.ProjectIDs)
+	if len(projectIDs) > 0 {
+		var matched int
+		if err := h.db.QueryRow(r.Context(), `
+			SELECT COUNT(*) FROM projects
+			WHERE workspace_id = $1 AND id = ANY($2)
+		`, wsID, projectIDs).Scan(&matched); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		if matched != len(projectIDs) {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_PROJECT", "one or more project_ids do not belong to this workspace"))
+			return
+		}
+	}
+
+	rawToken, tokenHash, err := auth.GenerateOpaqueToken("if_inv_")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	var inv Invite
+	err = h.db.QueryRow(r.Context(), `
+		INSERT INTO workspace_invites (id, workspace_id, email, role, project_ids, token_hash, max_uses, invited_by, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		RETURNING id, workspace_id, email, role, project_ids, max_uses, use_count, invited_by, expires_at, created_at
+	`, id.New(), wsID, email, role, projectIDs, tokenHash, maxUses, principal.UserID, expiresAt).Scan(
+		&inv.ID, &inv.WorkspaceID, &inv.Email, &inv.Role, &inv.ProjectIDs,
+		&inv.MaxUses, &inv.UseCount, &inv.InvitedBy, &inv.ExpiresAt, &inv.CreatedAt,
+	)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if inv.ProjectIDs == nil {
+		inv.ProjectIDs = []uuid.UUID{}
+	}
+
+	httpx.WriteJSON(w, http.StatusCreated, map[string]any{
+		"token":  rawToken,
+		"invite": inv,
+	})
+}
+
+func (h *Handler) DeleteInvite(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	inviteID, err := httpx.ParseUUIDParam(r, "inviteId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	principal := auth.MustPrincipal(r.Context())
+
+	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, principal.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	tag, err := h.db.Exec(r.Context(), `
+		DELETE FROM workspace_invites
+		WHERE id = $1 AND workspace_id = $2
+	`, inviteID, wsID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		httpx.WriteError(w, httpx.NotFound("invite not found"))
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) PreviewInvite(w http.ResponseWriter, r *http.Request) {
+	rawToken := strings.TrimSpace(chi.URLParam(r, "token"))
+	if rawToken == "" {
+		httpx.WriteError(w, httpx.NotFound("invite not found"))
+		return
+	}
+	tokenHash := auth.HashToken(rawToken)
+
+	var (
+		wsName    string
+		wsSlug    string
+		role      string
+		email     *string
+		maxUses   *int
+		useCount  int
+		expiresAt time.Time
+	)
+	err := h.db.QueryRow(r.Context(), `
+		SELECT w.name, w.slug, i.role, i.email, i.max_uses, i.use_count, i.expires_at
+		FROM workspace_invites i
+		JOIN workspaces w ON w.id = i.workspace_id
+		WHERE i.token_hash = $1
+	`, tokenHash).Scan(&wsName, &wsSlug, &role, &email, &maxUses, &useCount, &expiresAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.NotFound("invite not found"))
+			return
+		}
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if time.Now().After(expiresAt) {
+		httpx.WriteError(w, httpx.NewError(http.StatusGone, "INVITE_EXPIRED", "this invite link has expired"))
+		return
+	}
+	if maxUses != nil && useCount >= *maxUses {
+		httpx.WriteError(w, httpx.NewError(http.StatusGone, "INVITE_EXHAUSTED", "this invite link has reached its maximum number of uses"))
+		return
+	}
+
+	preview := InvitePreview{
+		WorkspaceName: wsName,
+		WorkspaceSlug: wsSlug,
+		Role:          role,
+		EmailRequired: email != nil,
+		ExpiresAt:     expiresAt,
+	}
+	if email != nil {
+		preview.EmailHint = maskEmail(*email)
+	}
+
+	httpx.WriteJSON(w, http.StatusOK, preview)
+}
+
+func (h *Handler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
+	rawToken := strings.TrimSpace(chi.URLParam(r, "token"))
+	if rawToken == "" {
+		httpx.WriteError(w, httpx.NotFound("invite not found"))
+		return
+	}
+	tokenHash := auth.HashToken(rawToken)
+
+	principal, authenticated := auth.PrincipalFromContext(r.Context())
+
+	var req struct {
+		Name     string `json:"name"`
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if r.Body != nil && r.Body != http.NoBody {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+		_ = r.Body.Close()
+		if err != nil {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_JSON", "failed to read request body"))
+			return
+		}
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) > 0 {
+			dec := json.NewDecoder(bytes.NewReader(trimmed))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&req); err != nil {
+				httpx.WriteError(w, httpx.BadRequest("INVALID_JSON", "invalid request body: "+err.Error()))
+				return
+			}
+			if dec.More() {
+				httpx.WriteError(w, httpx.BadRequest("INVALID_JSON", "request body must contain a single JSON object"))
+				return
+			}
+		} else if !authenticated {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_JSON", "request body is required"))
+			return
+		}
+	}
+
+	tx, err := h.db.Begin(r.Context())
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(r.Context()) }()
+
+	var (
+		invID      uuid.UUID
+		wsID       uuid.UUID
+		wsName     string
+		wsSlug     string
+		invEmail   *string
+		invRole    string
+		projectIDs []uuid.UUID
+		maxUses    *int
+		useCount   int
+		expiresAt  time.Time
+	)
+	err = tx.QueryRow(r.Context(), `
+		SELECT i.id, i.workspace_id, i.email, i.role, i.project_ids, i.max_uses, i.use_count, i.expires_at,
+		       w.name, w.slug
+		FROM workspace_invites i
+		JOIN workspaces w ON w.id = i.workspace_id
+		WHERE i.token_hash = $1
+		FOR UPDATE OF i
+	`, tokenHash).Scan(
+		&invID, &wsID, &invEmail, &invRole, &projectIDs, &maxUses, &useCount, &expiresAt, &wsName, &wsSlug,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.NotFound("invite not found"))
+			return
+		}
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if time.Now().After(expiresAt) {
+		httpx.WriteError(w, httpx.NewError(http.StatusGone, "INVITE_EXPIRED", "this invite link has expired"))
+		return
+	}
+	if maxUses != nil && useCount >= *maxUses {
+		httpx.WriteError(w, httpx.NewError(http.StatusGone, "INVITE_EXHAUSTED", "this invite link has reached its maximum number of uses"))
+		return
+	}
+
+	var user AcceptedUser
+	if authenticated {
+		var isActive bool
+		err = tx.QueryRow(r.Context(), `
+			SELECT id, email, name, avatar_color, is_active
+			FROM users
+			WHERE id = $1
+		`, principal.UserID).Scan(&user.ID, &user.Email, &user.Name, &user.AvatarColor, &isActive)
+		if err != nil {
+			httpx.WriteError(w, httpx.Unauthorized("account not found"))
+			return
+		}
+		if !isActive {
+			httpx.WriteError(w, httpx.Forbidden("ACCOUNT_DISABLED", "account is disabled"))
+			return
+		}
+		if invEmail != nil && !strings.EqualFold(*invEmail, user.Email) {
+			httpx.WriteError(w, httpx.Forbidden("INVITE_EMAIL_MISMATCH", "this invite is bound to a different email address"))
+			return
+		}
+	} else {
+		name := strings.TrimSpace(req.Name)
+		email := strings.ToLower(strings.TrimSpace(req.Email))
+		if name == "" || len(name) > 120 {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_NAME", "name must be between 1 and 120 characters"))
+			return
+		}
+		if !isValidEmail(email) {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_EMAIL", "a valid email address is required"))
+			return
+		}
+		if invEmail != nil && !strings.EqualFold(*invEmail, email) {
+			httpx.WriteError(w, httpx.Forbidden("INVITE_EMAIL_MISMATCH", "this invite is bound to a different email address"))
+			return
+		}
+		if len(req.Password) < 8 {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_PASSWORD", "password must be at least 8 characters"))
+			return
+		}
+
+		var exists bool
+		if err := tx.QueryRow(r.Context(), "SELECT EXISTS(SELECT 1 FROM users WHERE LOWER(email) = LOWER($1))", email).Scan(&exists); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		if exists {
+			httpx.WriteError(w, httpx.Conflict("ACCOUNT_EXISTS", "an account with this email already exists; please log in first"))
+			return
+		}
+
+		pwHash, err := auth.HashPassword(req.Password)
+		if err != nil {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_PASSWORD", err.Error()))
+			return
+		}
+
+		userID := id.New()
+		avatarColor := avatarPalette[int(userID[len(userID)-1])%len(avatarPalette)]
+		err = tx.QueryRow(r.Context(), `
+			INSERT INTO users (id, email, name, password_hash, avatar_color)
+			VALUES ($1, $2, $3, $4, $5)
+			RETURNING id, email, name, avatar_color
+		`, userID, email, name, pwHash, avatarColor).Scan(&user.ID, &user.Email, &user.Name, &user.AvatarColor)
+		if err != nil {
+			if isUniqueViolation(err) {
+				httpx.WriteError(w, httpx.Conflict("ACCOUNT_EXISTS", "an account with this email already exists; please log in first"))
+				return
+			}
+			httpx.WriteError(w, err)
+			return
+		}
+	}
+
+	if _, err := tx.Exec(r.Context(), `
+		UPDATE workspace_invites
+		SET use_count = use_count + 1
+		WHERE id = $1
+	`, invID); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	var effectiveRole string
+	err = tx.QueryRow(r.Context(), `
+		INSERT INTO workspace_members (workspace_id, user_id, role)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (workspace_id, user_id) DO UPDATE
+		SET role = CASE
+			WHEN (CASE workspace_members.role WHEN 'owner' THEN 4 WHEN 'admin' THEN 3 WHEN 'member' THEN 2 WHEN 'guest' THEN 1 ELSE 0 END)
+			   >= (CASE EXCLUDED.role        WHEN 'owner' THEN 4 WHEN 'admin' THEN 3 WHEN 'member' THEN 2 WHEN 'guest' THEN 1 ELSE 0 END)
+			THEN workspace_members.role
+			ELSE EXCLUDED.role
+		END
+		RETURNING role
+	`, wsID, user.ID, invRole).Scan(&effectiveRole)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if len(projectIDs) > 0 {
+		projRole := auth.ProjectRoleMember
+		if invRole == auth.RoleGuest {
+			projRole = auth.ProjectRoleViewer
+		}
+		if _, err := tx.Exec(r.Context(), `
+			INSERT INTO project_members (project_id, user_id, role)
+			SELECT p.id, $2, $3
+			FROM projects p
+			WHERE p.workspace_id = $1 AND p.id = ANY($4)
+			ON CONFLICT (project_id, user_id) DO NOTHING
+		`, wsID, user.ID, projRole, projectIDs); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+	}
+
+	if err := tx.Commit(r.Context()); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	resp := AcceptInviteResponse{
+		WorkspaceID:   wsID,
+		WorkspaceName: wsName,
+		WorkspaceSlug: wsSlug,
+		Role:          effectiveRole,
+		User:          user,
+	}
+
+	if !authenticated {
+		rawSess, _, err := h.sessions.Create(r.Context(), user.ID, user.Email, user.Name)
+		if err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		auth.SetSessionCookie(w, rawSess, h.cookieCfg)
+		if strings.EqualFold(r.Header.Get("X-Auth-Mode"), "bearer") {
+			resp.Token = rawSess
+		}
+	}
+
+	h.broker.Publish(r.Context(), realtime.Event{
+		Type:        "member.joined",
+		WorkspaceID: wsID,
+		EntityID:    &user.ID,
+	})
+
+	httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+func countOwnersForUpdate(r *http.Request, tx pgx.Tx, wsID uuid.UUID) (int, error) {
+	rows, err := tx.Query(r.Context(), `
+		SELECT user_id FROM workspace_members
+		WHERE workspace_id = $1 AND role = $2
+		FOR UPDATE
+	`, wsID, auth.RoleOwner)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		count++
+	}
+	return count, rows.Err()
+}
+
+func isValidWorkspaceRole(role string) bool {
+	switch role {
+	case auth.RoleOwner, auth.RoleAdmin, auth.RoleMember, auth.RoleGuest:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidSlug(s string) bool {
+	return len(s) >= 2 && len(s) <= 64 && slugRe.MatchString(s)
+}
+
+func generateSlug(name string) string {
+	s := strings.ToLower(strings.TrimSpace(name))
+	s = nonSlugCharRe.ReplaceAllString(s, "-")
+	s = strings.Trim(s, "-")
+	if len(s) > 64 {
+		s = strings.TrimRight(s[:64], "-")
+	}
+	if len(s) < 2 {
+		if s == "" {
+			return "ws-" + randomHex(3)
+		}
+		return s + "-" + randomHex(2)
+	}
+	return s
+}
+
+func isValidEmail(email string) bool {
+	if len(email) < 3 || len(email) > 254 || strings.ContainsAny(email, " \t\r\n") {
+		return false
+	}
+	local, domain, ok := strings.Cut(email, "@")
+	if !ok || local == "" || domain == "" || strings.Contains(domain, "@") {
+		return false
+	}
+	dot := strings.IndexByte(domain, '.')
+	return dot > 0 && dot < len(domain)-1
+}
+
+func maskEmail(email string) string {
+	local, domain, ok := strings.Cut(email, "@")
+	if !ok || local == "" {
+		return "***"
+	}
+	return local[:1] + "***@" + domain
+}
+
+func dedupeUUIDs(in []uuid.UUID) []uuid.UUID {
+	if len(in) == 0 {
+		return []uuid.UUID{}
+	}
+	seen := make(map[uuid.UUID]struct{}, len(in))
+	out := make([]uuid.UUID, 0, len(in))
+	for _, u := range in {
+		if u == uuid.Nil {
+			continue
+		}
+		if _, ok := seen[u]; ok {
+			continue
+		}
+		seen[u] = struct{}{}
+		out = append(out, u)
+	}
+	return out
+}
+
+func randomHex(nBytes int) string {
+	buf := make([]byte, nBytes)
+	_, _ = rand.Read(buf)
+	return hex.EncodeToString(buf)
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
