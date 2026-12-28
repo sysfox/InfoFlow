@@ -13,8 +13,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/config"
 	"github.com/infoflow/infoflow/backend/internal/db"
+	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/infoflow/infoflow/backend/internal/router"
 	"github.com/infoflow/infoflow/backend/internal/storage"
@@ -70,12 +72,22 @@ func runServe() {
 		slog.Info("auto-migrate disabled by configuration")
 	}
 
-	rdb, err := redisx.Connect(ctx, cfg.RedisURL)
+	rdb, err := redisx.ConnectOptional(ctx, cfg.RedisURL, redisx.Options{
+		HealthInterval:  cfg.RedisHealthInterval,
+		CircuitCooldown: cfg.RedisCircuitCooldown,
+	})
 	if err != nil {
-		slog.Error("failed to connect redis", "err", err)
+		slog.Error("invalid redis configuration", "err", err)
 		os.Exit(1)
 	}
 	defer func() { _ = rdb.Close() }()
+	go rdb.StartHealthMonitor(ctx)
+
+	sessions := auth.NewSessionStore(pool, rdb, cfg.SessionTTL)
+	go sessions.StartCleanupLoop(ctx)
+
+	broker := realtime.NewBroker(rdb, pool)
+	go broker.Start(ctx)
 
 	store, err := storage.NewLocalDiskStore(cfg.UploadDir)
 	if err != nil {
@@ -83,7 +95,7 @@ func runServe() {
 		os.Exit(1)
 	}
 
-	handler := router.New(cfg, pool, rdb, store)
+	handler := router.NewWithRuntime(cfg, pool, rdb, store, sessions, broker)
 	srv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           handler,

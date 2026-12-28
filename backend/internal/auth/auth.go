@@ -7,9 +7,9 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -127,12 +127,13 @@ func HashToken(raw string) string {
 }
 
 type SessionStore struct {
+	db    *pgxpool.Pool
 	redis *redisx.Client
 	ttl   time.Duration
 }
 
-func NewSessionStore(redis *redisx.Client, ttl time.Duration) *SessionStore {
-	return &SessionStore{redis: redis, ttl: ttl}
+func NewSessionStore(db *pgxpool.Pool, redis *redisx.Client, ttl time.Duration) *SessionStore {
+	return &SessionStore{db: db, redis: redis, ttl: ttl}
 }
 
 func (s *SessionStore) Create(ctx context.Context, userID uuid.UUID, email, name string) (rawToken string, hash string, err error) {
@@ -140,63 +141,122 @@ func (s *SessionStore) Create(ctx context.Context, userID uuid.UUID, email, name
 	if err != nil {
 		return "", "", err
 	}
-	payload, err := json.Marshal(SessionData{
+	now := time.Now().UTC()
+	expiresAt := now.Add(s.ttl)
+	data := SessionData{
 		UserID:    userID,
 		Email:     email,
 		Name:      name,
-		CreatedAt: time.Now().UTC(),
-	})
-	if err != nil {
-		return "", "", err
+		CreatedAt: now,
 	}
-	sessKey := "if:sess:" + hash
-	idxKey := "if:user_sess:" + userID.String()
 
-	pipe := s.redis.RDB.TxPipeline()
-	pipe.Set(ctx, sessKey, payload, s.ttl)
-	pipe.SAdd(ctx, idxKey, hash)
-	pipe.Expire(ctx, idxKey, s.ttl+time.Hour)
-	if _, err := pipe.Exec(ctx); err != nil {
-		return "", "", err
+	if s.db != nil {
+		if _, err := s.db.Exec(ctx, `
+			INSERT INTO user_sessions (token_hash, user_id, email, name, expires_at, created_at, last_seen_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $6)
+		`, hash, userID, email, name, expiresAt, now); err != nil {
+			return "", "", err
+		}
+	}
+
+	if s.redis != nil && s.redis.IsAvailable() {
+		s.redis.SetJSON(ctx, "if:sess:"+hash, data, s.ttl)
 	}
 	return rawToken, hash, nil
 }
 
 func (s *SessionStore) Get(ctx context.Context, hash string) (*SessionData, error) {
-	val, err := s.redis.RDB.Get(ctx, "if:sess:"+hash).Result()
+	// 1. Fast path: Redis cache when available.
+	if s.redis != nil && s.redis.IsAvailable() {
+		var cached SessionData
+		if s.redis.GetJSON(ctx, "if:sess:"+hash, &cached) && cached.UserID != uuid.Nil {
+			return &cached, nil
+		}
+	}
+
+	// 2. Source of truth: PostgreSQL user_sessions table.
+	if s.db == nil {
+		return nil, errors.New("session not found")
+	}
+	var data SessionData
+	var expiresAt time.Time
+	err := s.db.QueryRow(ctx, `
+		SELECT user_id, email, name, created_at, expires_at
+		FROM user_sessions
+		WHERE token_hash = $1 AND expires_at > NOW()
+	`, hash).Scan(&data.UserID, &data.Email, &data.Name, &data.CreatedAt, &expiresAt)
 	if err != nil {
 		return nil, err
 	}
-	var data SessionData
-	if err := json.Unmarshal([]byte(val), &data); err != nil {
-		return nil, err
+
+	// Best-effort cache backfill with remaining TTL.
+	if s.redis != nil && s.redis.IsAvailable() {
+		remaining := time.Until(expiresAt)
+		if remaining > 0 {
+			s.redis.SetJSON(ctx, "if:sess:"+hash, data, remaining)
+		}
 	}
 	return &data, nil
 }
 
 func (s *SessionStore) Revoke(ctx context.Context, userID uuid.UUID, hash string) error {
-	pipe := s.redis.RDB.TxPipeline()
-	pipe.Del(ctx, "if:sess:"+hash)
-	if userID != uuid.Nil {
-		pipe.SRem(ctx, "if:user_sess:"+userID.String(), hash)
+	var dbErr error
+	if s.db != nil {
+		_, dbErr = s.db.Exec(ctx, "DELETE FROM user_sessions WHERE token_hash = $1", hash)
 	}
-	_, err := pipe.Exec(ctx)
-	return err
+	if s.redis != nil {
+		s.redis.Del(ctx, "if:sess:"+hash)
+	}
+	return dbErr
 }
 
 func (s *SessionStore) RevokeAll(ctx context.Context, userID uuid.UUID) error {
-	idxKey := "if:user_sess:" + userID.String()
-	hashes, err := s.redis.RDB.SMembers(ctx, idxKey).Result()
+	if s.db == nil {
+		return nil
+	}
+	rows, err := s.db.Query(ctx, "DELETE FROM user_sessions WHERE user_id = $1 RETURNING token_hash", userID)
 	if err != nil {
 		return err
 	}
-	pipe := s.redis.RDB.TxPipeline()
-	for _, h := range hashes {
-		pipe.Del(ctx, "if:sess:"+h)
+	defer rows.Close()
+
+	var keys []string
+	for rows.Next() {
+		var h string
+		if scanErr := rows.Scan(&h); scanErr == nil {
+			keys = append(keys, "if:sess:"+h)
+		}
 	}
-	pipe.Del(ctx, idxKey)
-	_, err = pipe.Exec(ctx)
-	return err
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if s.redis != nil && len(keys) > 0 {
+		s.redis.Del(ctx, keys...)
+	}
+	return nil
+}
+
+// StartCleanupLoop periodically purges expired rows from user_sessions.
+func (s *SessionStore) StartCleanupLoop(ctx context.Context) {
+	if s == nil || s.db == nil {
+		return
+	}
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			tag, err := s.db.Exec(ctx, "DELETE FROM user_sessions WHERE expires_at < NOW()")
+			if err != nil {
+				slog.Warn("expired session cleanup failed", "err", err)
+			} else if tag.RowsAffected() > 0 {
+				slog.Info("purged expired sessions", "count", tag.RowsAffected())
+			}
+		}
+	}
 }
 
 type CookieConfig struct {

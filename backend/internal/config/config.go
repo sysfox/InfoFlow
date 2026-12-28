@@ -15,8 +15,11 @@ import (
 type Config struct {
 	Addr              string
 	DatabaseURL       string
-	RedisURL          string
-	CORSOrigins       []string
+	RedisURL             string
+	RedisHealthInterval  time.Duration
+	RedisCircuitCooldown time.Duration
+	ReadyRequireRedis    bool
+	CORSOrigins          []string
 	AllowRegistration bool
 	CookieSecure      bool
 	CookieDomain      string
@@ -33,7 +36,10 @@ func Load() (*Config, error) {
 	cfg := &Config{
 		Addr:              envOr("INFOFLOW_ADDR", ":8080"),
 		DatabaseURL:       strings.TrimSpace(os.Getenv("INFOFLOW_DATABASE_URL")),
-		RedisURL:          strings.TrimSpace(os.Getenv("INFOFLOW_REDIS_URL")),
+		RedisURL:             strings.TrimSpace(os.Getenv("INFOFLOW_REDIS_URL")),
+		RedisHealthInterval:  envDuration("INFOFLOW_REDIS_HEALTH_INTERVAL", 10*time.Second),
+		RedisCircuitCooldown: envDuration("INFOFLOW_REDIS_CIRCUIT_COOLDOWN", 15*time.Second),
+		ReadyRequireRedis:    envBool("INFOFLOW_READY_REQUIRE_REDIS", false),
 		AllowRegistration: envBool("INFOFLOW_ALLOW_REGISTRATION", false),
 		CookieSecure:      envBool("INFOFLOW_COOKIE_SECURE", false),
 		CookieDomain:      strings.TrimSpace(os.Getenv("INFOFLOW_COOKIE_DOMAIN")),
@@ -57,9 +63,6 @@ func Load() (*Config, error) {
 
 	if cfg.DatabaseURL == "" {
 		return nil, errors.New("INFOFLOW_DATABASE_URL is required")
-	}
-	if cfg.RedisURL == "" {
-		return nil, errors.New("INFOFLOW_REDIS_URL is required")
 	}
 	if cfg.MaxUploadMB <= 0 {
 		return nil, errors.New("INFOFLOW_MAX_UPLOAD_MB must be greater than 0")

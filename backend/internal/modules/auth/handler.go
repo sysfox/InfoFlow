@@ -622,10 +622,14 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) checkRateLimit(r *http.Request, action string) error {
+	if h.redis == nil {
+		return nil
+	}
 	key := "if:rl:" + action + ":" + httpx.ClientIP(r)
 	allowed, err := h.redis.AllowFixedWindow(r.Context(), key, rateLimitPerMinute, time.Minute)
 	if err != nil {
-		return httpx.ServiceUnavailable("rate limiter unavailable")
+		// AllowFixedWindow falls back to in-memory on Redis outages; fail open only on unexpected errors.
+		return nil
 	}
 	if !allowed {
 		return httpx.TooManyRequests("too many requests, please try again later")

@@ -27,6 +27,12 @@ import (
 )
 
 func New(cfg *config.Config, pool *pgxpool.Pool, rdb *redisx.Client, store storage.ObjectStore) http.Handler {
+	sessions := auth.NewSessionStore(pool, rdb, cfg.SessionTTL)
+	broker := realtime.NewBroker(rdb, pool)
+	return NewWithRuntime(cfg, pool, rdb, store, sessions, broker)
+}
+
+func NewWithRuntime(cfg *config.Config, pool *pgxpool.Pool, rdb *redisx.Client, store storage.ObjectStore, sessions *auth.SessionStore, broker *realtime.Broker) http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(middleware.Recoverer)
@@ -35,16 +41,14 @@ func New(cfg *config.Config, pool *pgxpool.Pool, rdb *redisx.Client, store stora
 	r.Use(httpx.LoggingMiddleware)
 	r.Use(httpx.CORSMiddleware(cfg.CORSOrigins))
 
-	sessions := auth.NewSessionStore(rdb, cfg.SessionTTL)
 	cookieCfg := auth.CookieConfig{
 		Secure: cfg.CookieSecure,
 		Domain: cfg.CookieDomain,
 		TTL:    cfg.SessionTTL,
 	}
 	authenticator := auth.NewAuthenticator(sessions, pool, cfg.CORSOrigins)
-	broker := realtime.NewBroker(rdb, pool)
 
-	sysH := system.NewHandler(pool, rdb, cfg.AllowRegistration, cfg.ServeUI)
+	sysH := system.NewHandler(pool, rdb, cfg.AllowRegistration, cfg.ServeUI, cfg.ReadyRequireRedis)
 	authH := authmod.NewHandler(pool, rdb, sessions, cookieCfg, cfg.AllowRegistration)
 	tokenH := token.NewHandler(pool)
 	wsH := workspace.NewHandler(pool, rdb, sessions, cookieCfg, broker)
