@@ -32,9 +32,17 @@ type Config struct {
 	CookieDomain      string
 	SigningSecret     string
 	SessionTTL        time.Duration
-	UploadDir         string
-	MaxUploadMB       int64
-	ServeUI           bool
+	UploadDir            string
+	MaxUploadMB          int64
+	BackupDir            string
+	BackupEnabled        bool
+	BackupInterval       time.Duration
+	BackupJitter         time.Duration
+	BackupRetentionCount int
+	BackupRetentionDays  int
+	BackupIncludeUploads bool
+	BackupBeforeMigrate  bool
+	ServeUI              bool
 	AutoMigrate       bool
 	LogLevel          slog.Level
 }
@@ -59,9 +67,17 @@ func Load() (*Config, error) {
 		CookieDomain:      strings.TrimSpace(os.Getenv("INFOFLOW_COOKIE_DOMAIN")),
 		SigningSecret:     strings.TrimSpace(os.Getenv("INFOFLOW_SIGNING_SECRET")),
 		SessionTTL:        envDuration("INFOFLOW_SESSION_TTL", 168*time.Hour),
-		UploadDir:         envOr("INFOFLOW_UPLOAD_DIR", "./data/uploads"),
-		MaxUploadMB:       envInt64("INFOFLOW_MAX_UPLOAD_MB", 20),
-		ServeUI:           envBool("INFOFLOW_SERVE_UI", true),
+		UploadDir:            envOr("INFOFLOW_UPLOAD_DIR", "./data/uploads"),
+		MaxUploadMB:          envInt64("INFOFLOW_MAX_UPLOAD_MB", 20),
+		BackupDir:            envOr("INFOFLOW_BACKUP_DIR", "./data/backups"),
+		BackupEnabled:        envBool("INFOFLOW_BACKUP_ENABLED", true),
+		BackupInterval:       envDuration("INFOFLOW_BACKUP_INTERVAL", 24*time.Hour),
+		BackupJitter:         envDuration("INFOFLOW_BACKUP_JITTER", 0),
+		BackupRetentionCount: int(envInt64("INFOFLOW_BACKUP_RETENTION_COUNT", 14)),
+		BackupRetentionDays:  int(envInt64("INFOFLOW_BACKUP_RETENTION_DAYS", 30)),
+		BackupIncludeUploads: envBool("INFOFLOW_BACKUP_INCLUDE_UPLOADS", true),
+		BackupBeforeMigrate:  envBool("INFOFLOW_BACKUP_BEFORE_MIGRATE", false),
+		ServeUI:              envBool("INFOFLOW_SERVE_UI", true),
 		AutoMigrate:       envBool("INFOFLOW_AUTO_MIGRATE", true),
 		LogLevel:          parseLogLevel(envOr("INFOFLOW_LOG_LEVEL", "info")),
 	}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/backup"
 	"github.com/infoflow/infoflow/backend/internal/config"
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
@@ -41,8 +42,14 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "backup":
+			if err := runBackupCLI(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "backup error: %v\n", err)
+				os.Exit(1)
+			}
+			return
 		default:
-			fmt.Fprintf(os.Stderr, "unknown command: %s (expected serve|migrate|db)\n", os.Args[1])
+			fmt.Fprintf(os.Stderr, "unknown command: %s (expected serve|migrate|db|backup)\n", os.Args[1])
 			os.Exit(1)
 		}
 	}
@@ -82,7 +89,36 @@ func runServe() {
 	}
 	defer dbMgr.Close()
 
+	backupSvc, err := backup.NewService(dbMgr, backup.Options{
+		BackupDir:      cfg.BackupDir,
+		UploadDir:      cfg.UploadDir,
+		Enabled:        cfg.BackupEnabled,
+		Interval:       cfg.BackupInterval,
+		Jitter:         cfg.BackupJitter,
+		RetentionCount: cfg.BackupRetentionCount,
+		RetentionDays:  cfg.BackupRetentionDays,
+		IncludeUploads: cfg.BackupIncludeUploads,
+	})
+	if err != nil {
+		slog.Error("failed to initialize backup service", "err", err)
+		os.Exit(1)
+	}
+
 	if cfg.AutoMigrate {
+		if cfg.BackupBeforeMigrate {
+			if activePool := dbMgr.ActivePool(); activePool != nil {
+				if plan, pErr := db.DryRun(ctx, activePool, "up", 0); pErr == nil && len(plan) > 0 {
+					slog.Info("pending migrations detected; creating pre_migration backup", "pending", len(plan))
+					if _, bErr := backupSvc.CreateBackup(ctx, backup.CreateOptions{
+						Trigger: backup.TriggerPreMigration,
+						Note:    fmt.Sprintf("auto backup before %d migration(s)", len(plan)),
+					}); bErr != nil {
+						slog.Error("pre-migration backup failed; aborting startup", "err", bErr)
+						os.Exit(1)
+					}
+				}
+			}
+		}
 		if err := db.MigrateAll(ctx, dbMgr); err != nil {
 			slog.Error("failed to run database migrations", "err", err)
 			os.Exit(1)
@@ -93,6 +129,7 @@ func runServe() {
 
 	go dbMgr.StartHealthMonitor(ctx)
 	go dbMgr.StartStandbySyncLoop(ctx)
+	go backupSvc.StartScheduler(ctx)
 
 	rdb, err := redisx.ConnectOptional(ctx, cfg.RedisURL, redisx.Options{
 		HealthInterval:  cfg.RedisHealthInterval,
@@ -266,6 +303,116 @@ func runDBCLI(args []string) error {
 		return printJSON(report)
 	default:
 		return fmt.Errorf("unknown db action %q", args[0])
+	}
+}
+
+func runBackupCLI(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: infoflow backup <create|list|verify|restore> [flags]")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel})))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+
+	switch args[0] {
+	case "verify":
+		if len(args) < 2 {
+			return errors.New("usage: infoflow backup verify <archive.tar.gz>")
+		}
+		res, err := backup.VerifyArchive(args[1])
+		if err != nil {
+			return err
+		}
+		if err := printJSON(res); err != nil {
+			return err
+		}
+		if !res.Valid {
+			return errors.New("backup archive verification failed")
+		}
+		return nil
+
+	case "create":
+		fs := flag.NewFlagSet("backup create", flag.ContinueOnError)
+		note := fs.String("note", "", "optional note describing this backup")
+		includeUploads := fs.Bool("include-uploads", cfg.BackupIncludeUploads, "include uploaded files in archive")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		mgr, err := newDBManager(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		defer mgr.Close()
+		svc, err := backup.NewService(mgr, backup.Options{
+			BackupDir:      cfg.BackupDir,
+			UploadDir:      cfg.UploadDir,
+			Enabled:        cfg.BackupEnabled,
+			RetentionCount: cfg.BackupRetentionCount,
+			RetentionDays:  cfg.BackupRetentionDays,
+			IncludeUploads: cfg.BackupIncludeUploads,
+		})
+		if err != nil {
+			return err
+		}
+		rec, err := svc.CreateBackup(ctx, backup.CreateOptions{
+			Trigger:        backup.TriggerCLI,
+			Note:           *note,
+			IncludeUploads: includeUploads,
+		})
+		if err != nil {
+			return err
+		}
+		return printJSON(rec)
+
+	case "list":
+		mgr, err := newDBManager(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		defer mgr.Close()
+		svc, err := backup.NewService(mgr, backup.Options{BackupDir: cfg.BackupDir, UploadDir: cfg.UploadDir})
+		if err != nil {
+			return err
+		}
+		list, err := svc.ListBackups(ctx)
+		if err != nil {
+			return err
+		}
+		return printJSON(list)
+
+	case "restore":
+		fs := flag.NewFlagSet("backup restore", flag.ContinueOnError)
+		yes := fs.Bool("yes", false, "confirm destructive database restore")
+		restoreUploads := fs.Bool("restore-uploads", true, "restore uploaded attachments")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() < 1 {
+			return errors.New("usage: infoflow backup restore [--yes] [--restore-uploads=true|false] <archive.tar.gz>")
+		}
+		if !*yes {
+			return errors.New("refusing to restore without --yes confirmation flag")
+		}
+		mgr, err := newDBManager(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		defer mgr.Close()
+		res, err := backup.RestoreArchive(ctx, mgr, cfg.UploadDir, fs.Arg(0), backup.RestoreOptions{
+			RestoreUploads: *restoreUploads,
+		})
+		if err != nil {
+			return err
+		}
+		return printJSON(res)
+
+	default:
+		return fmt.Errorf("unknown backup action %q", args[0])
 	}
 }
 
