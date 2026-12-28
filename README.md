@@ -13,6 +13,7 @@
 - **任务协作**：项目自动初始化 5 组默认状态；支持 **看板（`@dnd-kit` + base-62 分数排序拖拽）**、**列表**、**表格** 三视图、多维筛选、子任务、Markdown 详情抽屉、评论、活动日志与附件（HMAC 签名短期直链 + 防 XSS 嗅探）。
 - **规划与文档**：Iterations/Cycles（迭代）、Modules（模块）、嵌套层级 Markdown 文档（工作区级/项目级，支持图片粘贴/上传插入）以及 `Ctrl/Cmd+K` 全局搜索面板（PG `tsvector` + 中文 `ILIKE`）。
 - **实时同步**：基于 `fetch` 流式读取的 SSE（支持跨域 Bearer 头），由 Redis Pub/Sub 跨副本广播最小失效事件并按项目权限过滤。
+- **子节点管理（类哪吒面板）**：内置 Linux Rust 轻量级后台守护进程（`agent/`，静态 musl ~5.5 MB），支持主节点授权码强制绑定（防伪/防复用/过期吊销）、实时状态遥测与历史图表（CPU/内存/Swap/磁盘/网络速率与总流量/负载/连接数/温度/进程）、交互式 WebSSH PTY 终端、远程命令与批量/Cron 任务、文件管理、进程与 systemd 服务控制、电源管理、TCP/HTTP 服务监控、阈值告警与 HMAC Webhook、带 SHA-256 校验与 `--version` 冒烟测试的原子自动更新、以及一键引导式安装脚本（`/api/v1/agent/install.sh`）。详见 [安全与功能审计报告](docs/audits/2026-12-29-node-management-audit.md)。
 
 ## 目录结构
 
@@ -20,9 +21,10 @@
 InfoFlow/
 ├── backend/       # Go 1.26 API 服务（chi/v5, pgx/v5, go-redis/v9）
 ├── frontend/      # React 19 + Vite + TypeScript + Tailwind CSS v4 + @makeplane/propel
-├── deploy/        # Dockerfile.backend / Dockerfile.frontend / docker-compose.yml / nginx.conf
-├── scripts/       # build.ps1 构建脚本
-└── docs/          # 设计文档与实施计划
+├── agent/         # Rust Linux 子节点后台守护程序（tokio, rustls, openpty）
+├── deploy/        # Dockerfile.backend / Dockerfile.frontend / Dockerfile.agent / docker-compose.yml / nginx.conf
+├── scripts/       # build.ps1 / install-agent.sh / verify-nodes-e2e.py
+└── docs/          # 设计文档、实施计划与审计报告
 ```
 
 ## 快速启动
@@ -102,6 +104,19 @@ pnpm dev
 | `INFOFLOW_REPORT_INTERVAL` | `1h` | 汇报周期 |
 | `INFOFLOW_REPORT_WEBHOOK_URL` | `""` | 可选：汇报 Webhook 推送地址（支持 HMAC-SHA256 签名） |
 | `INFOFLOW_RATE_LIMIT_PER_MIN` | `300` | 全局单 IP 每分钟限流（`0` 关闭） |
+| `INFOFLOW_AGENT_RELEASES_DIR` | `./data/agent-releases` | 子节点 Rust Agent 二进制发布存储目录 |
+| `INFOFLOW_AGENT_MAX_BINARY_MB` | `64` | 单个 Agent 发布包上传上限（MB） |
+| `INFOFLOW_PUBLIC_URL` | `""` | 可选：外部访问地址（用于生成一键安装脚本与更新下载 URL） |
+
+## 子节点快速接入（Linux）
+
+1. 在主节点进入 **Nodes → Releases** 上传编译好的 Linux `infoflow-agent`（`amd64`/`arm64`，可通过 `deploy/Dockerfile.agent` 构建静态 musl 二进制）。
+2. 进入 **Nodes → Auth Codes & Install** 创建授权码（支持限制使用次数与有效期，仅展示一次明文）。
+3. 在目标 Linux 主机执行引导式一键安装脚本（也可追加 `--master`/`--auth-code`/`--yes` 无交互安装，或 `--upgrade`/`--status`/`--uninstall`）：
+
+```bash
+curl -fsSL https://your-infoflow.example.com/api/v1/agent/install.sh | sudo bash
+```
 
 ## 运维与高可用 CLI / API
 
