@@ -239,7 +239,9 @@ Every Redis failure during cache reads degrades gracefully to PostgreSQL (logged
 
 ## 9. Frontend Architecture (`frontend/`)
 
-- **Stack**: React 19, Vite 6+, TypeScript (strict), Tailwind CSS v4, React Router v7, TanStack Query v5, `@dnd-kit/core` (Kanban drag-and-drop), `lucide-react`, `react-markdown` + `remark-gfm` (safe Markdown rendering).
+- **UI Port Strategy**: Port **Plane's actual visual design system** (`@makeplane/propel` tokens, light/dark themes keyed by `[data-theme="light"|"dark"]`, `Inter` + `IBM Plex Mono` typography, workspace switcher, collapsible left sidebar, project nav, Kanban/List/Table layouts, peek-overview issue drawer, and Power-K command palette) onto a lean React 19 SPA wired directly to InfoFlow's `/api/v1` backend. (This avoids carrying ~3,900 Django/MobX/Hocuspocus-coupled files while faithfully delivering Plane's look & feel.)
+- **Licensing Note**: Because `frontend/` consumes `@makeplane/propel` (`AGPL-3.0-only`), the frontend and embedded-UI combined binaries follow `AGPL-3.0-only` terms; `backend/` and `deploy/` remain a clean-room MIT implementation.
+- **Stack**: React 19, Vite 6+, TypeScript (strict), Tailwind CSS v4 + `@makeplane/propel/styles`, React Router v7, TanStack Query v5, `@dnd-kit/core` (Kanban drag-and-drop), `lucide-react`, `cmdk`, `react-markdown` + `remark-gfm`.
 - **Zero-Coupling API Configuration**:
   ```ts
   const baseUrl =

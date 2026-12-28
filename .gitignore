@@ -1,0 +1,29 @@
+# Binaries & build artifacts
+/dist/
+/backend/infoflow
+/backend/infoflow.exe
+/backend/infoflow-api
+/backend/infoflow-api.exe
+/backend/internal/webui/dist/
+*.exe
+*.test
+*.out
+coverage.out
+
+# Node / Frontend
+node_modules/
+/frontend/dist/
+/frontend/.vite/
+*.tsbuildinfo
+
+# Local data & env
+/data/
+.env
+.env.local
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
