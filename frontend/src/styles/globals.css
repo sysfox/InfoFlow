@@ -1,0 +1,170 @@
+@import "tailwindcss";
+@import "@makeplane/propel/styles";
+
+/* Convenience aliases so standard Tailwind typography utilities remain valid alongside Propel's numeric scale */
+@theme {
+  --font-sans: var(--font-body);
+  --font-mono: var(--font-code);
+
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.4;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.5;
+  --text-base: 1rem;
+  --text-base--line-height: 1.5;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.4;
+  --text-xl: 1.25rem;
+  --text-xl--line-height: 1.3;
+  --text-2xl: 1.5rem;
+  --text-2xl--line-height: 1.25;
+}
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+  }
+
+  :root[data-theme="light"],
+  :root:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  :root[data-theme="dark"],
+  :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+  }
+
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--txt-primary);
+    font-family: var(--font-body);
+    font-size: var(--text-13);
+    font-weight: var(--font-weight-regular);
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    accent-color: var(--bg-accent-primary);
+  }
+
+  code,
+  pre,
+  kbd,
+  samp {
+    font-family: var(--font-code);
+  }
+
+  ::selection {
+    background-color: var(--bg-accent-subtle);
+    color: var(--txt-primary);
+  }
+
+  button:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+}
+
+/* Native <dialog> modal scroll containment & Plane backdrop */
+dialog.if-modal {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  max-width: min(92vw, 42rem);
+  width: 100%;
+  margin: auto;
+  overflow: visible;
+}
+
+dialog.if-modal:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.if-modal::backdrop {
+  background-color: var(--bg-backdrop, rgba(0, 0, 0, 0.5));
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Markdown prose polish */
+.if-prose {
+  color: var(--txt-primary);
+  font-size: var(--text-14);
+  line-height: 1.6;
+}
+.if-prose h1,
+.if-prose h2,
+.if-prose h3 {
+  font-family: var(--font-heading);
+  font-weight: 600;
+  margin-top: 1.25em;
+  margin-bottom: 0.5em;
+}
+.if-prose p {
+  margin: 0.6em 0;
+}
+.if-prose ul,
+.if-prose ol {
+  padding-left: 1.5em;
+  margin: 0.5em 0;
+}
+.if-prose ul {
+  list-style: disc;
+}
+.if-prose ol {
+  list-style: decimal;
+}
+.if-prose code {
+  background: var(--bg-layer-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+  font-size: 0.875em;
+}
+.if-prose pre {
+  background: var(--bg-layer-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 0.85em 1em;
+  overflow-x: auto;
+}
+.if-prose pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+.if-prose a {
+  color: var(--txt-link-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.if-prose blockquote {
+  border-left: 3px solid var(--border-strong);
+  padding-left: 0.9em;
+  color: var(--txt-secondary);
+  margin: 0.75em 0;
+}
+.if-prose table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.75em 0;
+}
+.if-prose th,
+.if-prose td {
+  border: 1px solid var(--border-subtle);
+  padding: 0.45em 0.75em;
+  text-align: left;
+}
+.if-prose th {
+  background: var(--bg-layer-1);
+  font-weight: 600;
+}

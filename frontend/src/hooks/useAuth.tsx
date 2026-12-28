@@ -1,0 +1,160 @@
+import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, ApiError, setBearerToken } from "../api/client";
+import type { AuthResponse, SystemStatus, User } from "../types/api";
+
+export interface LoginPayload {
+  email: string;
+  password: string;
+}
+
+export interface RegisterPayload {
+  name: string;
+  email: string;
+  password: string;
+}
+
+export interface SetupPayload {
+  name: string;
+  email: string;
+  password: string;
+  workspace_name?: string;
+  workspace_slug?: string;
+}
+
+interface AuthContextValue {
+  status: SystemStatus | null;
+  statusLoading: boolean;
+  user: User | null;
+  userLoading: boolean;
+  isLoading: boolean;
+  isAuthenticated: boolean;
+  refetchAuth: () => Promise<void>;
+  login: (payload: LoginPayload) => Promise<AuthResponse>;
+  register: (payload: RegisterPayload) => Promise<AuthResponse>;
+  setup: (payload: SetupPayload) => Promise<AuthResponse>;
+  logout: () => Promise<void>;
+  setSessionUser: (auth: AuthResponse) => void;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+export const authQueryKeys = {
+  status: ["system", "status"] as const,
+  me: ["auth", "me"] as const,
+};
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const queryClient = useQueryClient();
+
+  const statusQuery = useQuery({
+    queryKey: authQueryKeys.status,
+    queryFn: () => api.getData<SystemStatus>("/api/v1/system/status"),
+    staleTime: 30_000,
+    retry: 1,
+  });
+
+  const meQuery = useQuery({
+    queryKey: authQueryKeys.me,
+    queryFn: async () => {
+      try {
+        return await api.getData<User>("/api/v1/auth/me");
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          return null;
+        }
+        throw err;
+      }
+    },
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const setSessionUser = useCallback(
+    (auth: AuthResponse) => {
+      if (auth.token) {
+        setBearerToken(auth.token);
+      }
+      queryClient.setQueryData(authQueryKeys.me, auth.user);
+      queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+    },
+    [queryClient]
+  );
+
+  const login = useCallback(
+    async (payload: LoginPayload) => {
+      const auth = await api.postData<AuthResponse>("/api/v1/auth/login", payload);
+      setSessionUser(auth);
+      return auth;
+    },
+    [setSessionUser]
+  );
+
+  const register = useCallback(
+    async (payload: RegisterPayload) => {
+      const auth = await api.postData<AuthResponse>("/api/v1/auth/register", payload);
+      setSessionUser(auth);
+      return auth;
+    },
+    [setSessionUser]
+  );
+
+  const setup = useCallback(
+    async (payload: SetupPayload) => {
+      const auth = await api.postData<AuthResponse>("/api/v1/auth/setup", payload);
+      if (auth.token) {
+        setBearerToken(auth.token);
+      }
+      queryClient.setQueryData(authQueryKeys.me, auth.user);
+      await queryClient.invalidateQueries({ queryKey: authQueryKeys.status });
+      await queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+      return auth;
+    },
+    [queryClient]
+  );
+
+  const logout = useCallback(async () => {
+    try {
+      await api.post("/api/v1/auth/logout");
+    } catch {
+      // always clear local session state
+    }
+    setBearerToken(null);
+    queryClient.setQueryData(authQueryKeys.me, null);
+    queryClient.removeQueries({
+      predicate: (query) => query.queryKey[0] !== "system",
+    });
+  }, [queryClient]);
+
+  const refetchAuth = useCallback(async () => {
+    await Promise.all([statusQuery.refetch(), meQuery.refetch()]);
+  }, [statusQuery, meQuery]);
+
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      status: statusQuery.data ?? null,
+      statusLoading: statusQuery.isLoading,
+      user: meQuery.data ?? null,
+      userLoading: meQuery.isLoading,
+      isLoading: statusQuery.isLoading || meQuery.isLoading,
+      isAuthenticated: Boolean(meQuery.data),
+      refetchAuth,
+      login,
+      register,
+      setup,
+      logout,
+      setSessionUser,
+    }),
+    [statusQuery.data, statusQuery.isLoading, meQuery.data, meQuery.isLoading, refetchAuth, login, register, setup, logout, setSessionUser]
+  );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error("useAuth must be used inside <AuthProvider>");
+  }
+  return ctx;
+}
