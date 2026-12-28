@@ -4,10 +4,12 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/backup"
 	"github.com/infoflow/infoflow/backend/internal/config"
+	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
+	"github.com/infoflow/infoflow/backend/internal/modules/admin"
 	"github.com/infoflow/infoflow/backend/internal/modules/attachment"
 	authmod "github.com/infoflow/infoflow/backend/internal/modules/auth"
 	"github.com/infoflow/infoflow/backend/internal/modules/cycle"
@@ -22,24 +24,49 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/infoflow/infoflow/backend/internal/storage"
+	"github.com/infoflow/infoflow/backend/internal/telemetry"
 	"github.com/infoflow/infoflow/backend/internal/webui"
-	"github.com/infoflow/infoflow/backend/internal/db"
 )
+
+// RuntimeDeps bundles optional background services wired into the HTTP router.
+type RuntimeDeps struct {
+	Sessions      *auth.SessionStore
+	Broker        *realtime.Broker
+	Backup        *backup.Service
+	HTTPCollector *telemetry.HTTPCollector
+	Reporter      *telemetry.Reporter
+}
 
 func New(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, store storage.ObjectStore) http.Handler {
 	sessions := auth.NewSessionStore(pool, rdb, cfg.SessionTTL)
 	broker := realtime.NewBroker(rdb, pool)
-	return NewWithRuntime(cfg, pool, rdb, store, sessions, broker)
+	return NewWithRuntime(cfg, pool, rdb, store, RuntimeDeps{
+		Sessions: sessions,
+		Broker:   broker,
+	})
 }
 
-func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, store storage.ObjectStore, sessions *auth.SessionStore, broker *realtime.Broker) http.Handler {
+func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, store storage.ObjectStore, deps RuntimeDeps) http.Handler {
+	sessions := deps.Sessions
+	if sessions == nil {
+		sessions = auth.NewSessionStore(pool, rdb, cfg.SessionTTL)
+	}
+	broker := deps.Broker
+	if broker == nil {
+		broker = realtime.NewBroker(rdb, pool)
+	}
+
 	r := chi.NewRouter()
 
-	r.Use(middleware.Recoverer)
 	r.Use(httpx.RequestIDMiddleware)
+	r.Use(httpx.RecovererMiddleware)
 	r.Use(httpx.SecurityHeadersMiddleware)
+	if deps.HTTPCollector != nil {
+		r.Use(deps.HTTPCollector.Middleware)
+	}
 	r.Use(httpx.LoggingMiddleware)
 	r.Use(httpx.CORSMiddleware(cfg.CORSOrigins))
+	r.Use(httpx.RateLimitMiddleware(rdb, cfg.RateLimitPerMin))
 
 	cookieCfg := auth.CookieConfig{
 		Secure: cfg.CookieSecure,
@@ -47,6 +74,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 		TTL:    cfg.SessionTTL,
 	}
 	authenticator := auth.NewAuthenticator(sessions, pool, cfg.CORSOrigins)
+	adminH := admin.NewHandler(pool, rdb, deps.Backup, deps.Reporter)
 
 	sysH := system.NewHandler(pool, rdb, cfg.AllowRegistration, cfg.ServeUI, cfg.ReadyRequireRedis)
 	authH := authmod.NewHandler(pool, rdb, sessions, cookieCfg, cfg.AllowRegistration)
@@ -185,6 +213,25 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 
 			// Realtime SSE
 			pr.Get("/workspaces/{wsId}/events", broker.ServeSSE)
+
+			// Admin Ops (strictly restricted to instance owners; mutations require interactive session)
+			pr.Route("/admin", func(adm chi.Router) {
+				adm.Use(auth.RequireSystemOwner(pool))
+				adm.Get("/overview", adminH.Overview)
+				adm.Get("/migrations", adminH.Migrations)
+				adm.Get("/db/status", adminH.DBStatus)
+				adm.With(auth.RequireSessionOnly).Post("/db/failover", adminH.DBFailover)
+				adm.With(auth.RequireSessionOnly).Post("/db/sync", adminH.DBSync)
+				adm.Get("/backups", adminH.ListBackups)
+				adm.With(auth.RequireSessionOnly).Post("/backups", adminH.CreateBackup)
+				adm.Post("/backups/{backupId}/verify", adminH.VerifyBackup)
+				adm.With(auth.RequireSessionOnly).Get("/backups/{backupId}/download", adminH.DownloadBackup)
+				adm.With(auth.RequireSessionOnly).Delete("/backups/{backupId}", adminH.DeleteBackup)
+				adm.Get("/metrics/live", adminH.LiveMetrics)
+				adm.Get("/reports", adminH.ListReports)
+				adm.Get("/reports/{reportId}", adminH.GetReport)
+				adm.With(auth.RequireSessionOnly).Post("/reports/generate", adminH.GenerateReport)
+			})
 		})
 	})
 

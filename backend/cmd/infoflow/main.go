@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -139,9 +140,19 @@ func runServe() {
 		slog.Info("auto-migrate disabled by configuration")
 	}
 
-	go dbMgr.StartHealthMonitor(ctx)
-	go dbMgr.StartStandbySyncLoop(ctx)
-	go backupSvc.StartScheduler(ctx)
+	workerCtx, cancelWorkers := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	startWorker := func(fn func(context.Context)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fn(workerCtx)
+		}()
+	}
+
+	startWorker(dbMgr.StartHealthMonitor)
+	startWorker(dbMgr.StartStandbySyncLoop)
+	startWorker(backupSvc.StartScheduler)
 
 	rdb, err := redisx.ConnectOptional(ctx, cfg.RedisURL, redisx.Options{
 		HealthInterval:  cfg.RedisHealthInterval,
@@ -152,13 +163,13 @@ func runServe() {
 		os.Exit(1)
 	}
 	defer func() { _ = rdb.Close() }()
-	go rdb.StartHealthMonitor(ctx)
+	startWorker(rdb.StartHealthMonitor)
 
 	sessions := auth.NewSessionStore(dbMgr, rdb, cfg.SessionTTL)
-	go sessions.StartCleanupLoop(ctx)
+	startWorker(sessions.StartCleanupLoop)
 
 	broker := realtime.NewBroker(rdb, dbMgr)
-	go broker.Start(ctx)
+	startWorker(broker.Start)
 
 	httpCollector := telemetry.NewHTTPCollector(time.Duration(cfg.SlowRequestMS) * time.Millisecond)
 	reporter := telemetry.NewReporter(telemetry.ReportOptions{
@@ -168,7 +179,7 @@ func runServe() {
 		WebhookURL:    cfg.ReportWebhookURL,
 		WebhookSecret: cfg.ReportWebhookSecret,
 	}, logStats, httpCollector, dbMgr, rdb, backupSvc, broker.ActiveConnections)
-	go reporter.StartScheduler(ctx)
+	startWorker(reporter.StartScheduler)
 
 	store, err := storage.NewLocalDiskStore(cfg.UploadDir)
 	if err != nil {
@@ -176,7 +187,13 @@ func runServe() {
 		os.Exit(1)
 	}
 
-	handler := router.NewWithRuntime(cfg, dbMgr, rdb, store, sessions, broker)
+	handler := router.NewWithRuntime(cfg, dbMgr, rdb, store, router.RuntimeDeps{
+		Sessions:      sessions,
+		Broker:        broker,
+		Backup:        backupSvc,
+		HTTPCollector: httpCollector,
+		Reporter:      reporter,
+	})
 	srv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           handler,
@@ -205,10 +222,23 @@ func runServe() {
 	<-ctx.Done()
 	slog.Info("shutting down infoflow server")
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		slog.Error("graceful shutdown error", "err", err)
+	}
+
+	cancelWorkers()
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		slog.Info("all background workers stopped cleanly")
+	case <-time.After(15 * time.Second):
+		slog.Warn("timed out waiting for background workers to exit")
 	}
 }
 

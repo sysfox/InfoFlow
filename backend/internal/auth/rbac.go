@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
@@ -164,4 +165,39 @@ func AccessibleProjectIDs(ctx context.Context, db *db.Manager, wsID, userID uuid
 		ids[pid] = struct{}{}
 	}
 	return ids, false, wsRole, rows.Err()
+}
+
+// IsInstanceOwner reports whether userID holds the owner role in at least one workspace.
+func IsInstanceOwner(ctx context.Context, db *db.Manager, userID uuid.UUID) (bool, error) {
+	var ok bool
+	err := db.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM workspace_members
+			WHERE user_id = $1 AND role = 'owner'
+		)
+	`, userID).Scan(&ok)
+	return ok, err
+}
+
+// RequireSystemOwner restricts operational admin routes to authenticated workspace owners.
+func RequireSystemOwner(db *db.Manager) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p, ok := PrincipalFromContext(r.Context())
+			if !ok {
+				httpx.WriteError(w, httpx.Unauthorized("authentication required"))
+				return
+			}
+			isOwner, err := IsInstanceOwner(r.Context(), db, p.UserID)
+			if err != nil {
+				httpx.WriteError(w, err)
+				return
+			}
+			if !isOwner {
+				httpx.WriteError(w, httpx.Forbidden("ADMIN_REQUIRED", "system owner privileges are required"))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }

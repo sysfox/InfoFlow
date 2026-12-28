@@ -52,6 +52,7 @@ type Config struct {
 	ReportDir            string
 	ReportWebhookURL     string
 	ReportWebhookSecret  string
+	RateLimitPerMin      int64
 }
 
 func Load() (*Config, error) {
@@ -94,6 +95,7 @@ func Load() (*Config, error) {
 		ReportDir:            envOr("INFOFLOW_REPORT_DIR", "./data/reports"),
 		ReportWebhookURL:     strings.TrimSpace(os.Getenv("INFOFLOW_REPORT_WEBHOOK_URL")),
 		ReportWebhookSecret:  strings.TrimSpace(os.Getenv("INFOFLOW_REPORT_WEBHOOK_SECRET")),
+		RateLimitPerMin:      envInt64("INFOFLOW_RATE_LIMIT_PER_MIN", 300),
 	}
 
 	if rawOrigins := strings.TrimSpace(os.Getenv("INFOFLOW_CORS_ORIGINS")); rawOrigins != "" {

@@ -76,7 +76,7 @@ pnpm dev
 | :--- | :--- | :--- |
 | `INFOFLOW_ADDR` | `:8080` | 后端监听地址 |
 | `INFOFLOW_DATABASE_URL` | *必填* | PostgreSQL 连接串 |
-| `INFOFLOW_REDIS_URL` | *必填* | Redis 连接串 |
+| `INFOFLOW_REDIS_URL` | `""` | 可选：Redis 连接串（留空或异常时自动降级为 PG 会话 + 内存限流/缓存 + 本地 SSE） |
 | `INFOFLOW_CORS_ORIGINS` | `""` | 分离部署跨域白名单（逗号分隔） |
 | `INFOFLOW_ALLOW_REGISTRATION` | `false` | 是否开放自助注册（有效邀请始终可用） |
 | `INFOFLOW_COOKIE_SECURE` | `false` | HTTPS 环境设为 `true` |
@@ -87,6 +87,50 @@ pnpm dev
 | `INFOFLOW_MAX_UPLOAD_MB` | `20` | 单文件上传上限（MB） |
 | `INFOFLOW_SERVE_UI` | `true` | 使用 `-tags embed_ui` 编译时是否托管内嵌前端 |
 | `INFOFLOW_LOG_LEVEL` | `info` | `debug\|info\|warn\|error` |
+| `INFOFLOW_LOG_FILE` | `""` | 可选：同时追加 JSON 日志至本地文件 |
+| `INFOFLOW_AUTO_MIGRATE` | `true` | 启动时是否自动执行数据库迁移 |
+| `INFOFLOW_SECONDARY_DATABASE_URL` | `""` | 可选：备库 PostgreSQL 连接串（双库防崩盘） |
+| `INFOFLOW_DB_MODE` | `failover` | `failover\|read_replica\|standby_sync` |
+| `INFOFLOW_DB_AUTO_FAILBACK` | `false` | 主库恢复后是否自动回切（默认关闭防脑裂） |
+| `INFOFLOW_DB_SYNC_INTERVAL` | `5m` | `standby_sync` 模式下逻辑同步间隔 |
+| `INFOFLOW_BACKUP_ENABLED` | `true` | 是否开启定期备份调度 |
+| `INFOFLOW_BACKUP_INTERVAL` | `24h` | 备份基准周期（`0` 关闭定时备份，仍可手动备份） |
+| `INFOFLOW_BACKUP_JITTER` | `0` | 可选：不定期随机抖动范围（如 `30m`） |
+| `INFOFLOW_BACKUP_RETENTION_COUNT` | `14` | 最多保留备份数（始终保留最新一份） |
+| `INFOFLOW_BACKUP_BEFORE_MIGRATE` | `false` | 有待执行迁移时是否先自动备份 |
+| `INFOFLOW_REPORT_ENABLED` | `true` | 是否开启定期日志统计与运维汇报 |
+| `INFOFLOW_REPORT_INTERVAL` | `1h` | 汇报周期 |
+| `INFOFLOW_REPORT_WEBHOOK_URL` | `""` | 可选：汇报 Webhook 推送地址（支持 HMAC-SHA256 签名） |
+| `INFOFLOW_RATE_LIMIT_PER_MIN` | `300` | 全局单 IP 每分钟限流（`0` 关闭） |
+
+## 运维与高可用 CLI / API
+
+```powershell
+# 数据库双向迁移与回滚
+infoflow migrate status
+infoflow migrate dry-run --direction up
+infoflow migrate up
+infoflow migrate down --steps 1
+infoflow migrate to 0001_init
+
+# 双库状态与手动逻辑同步
+infoflow db status
+infoflow db sync
+
+# 系统备份、校验与恢复（支持定时 + 不定期抖动 + 手动）
+infoflow backup create --note "before release"
+infoflow backup list
+infoflow backup verify ./data/backups/infoflow-backup-xxx.tar.gz
+infoflow backup restore --yes ./data/backups/infoflow-backup-xxx.tar.gz
+
+# 立即生成日志与性能统计汇报
+infoflow report generate --format markdown
+```
+
+系统拥有者（`owner`）可通过 `/api/v1/admin/*`（变更操作仅限交互式会话）进行集中运维：
+- `GET /overview`、`GET /migrations`、`GET /db/status`、`POST /db/failover`、`POST /db/sync`
+- `GET /backups`、`POST /backups`、`POST /backups/{backupId}/verify`、`GET /backups/{backupId}/download`、`DELETE /backups/{backupId}`
+- `GET /metrics/live`、`GET /reports`、`GET /reports/{reportId}?format=markdown`、`POST /reports/generate`
 
 前端独立部署时可通过构建变量 `VITE_API_BASE_URL` 或在 `index.html` 中注入 `window.__INFOFLOW_CONFIG__ = { apiBaseUrl: "https://api.example.com" }` 指定后端地址；同源部署（反向代理或单二进制内嵌）留空即可。
 

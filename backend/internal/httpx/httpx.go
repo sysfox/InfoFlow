@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -248,4 +249,72 @@ func IsSameOriginOrAllowed(origin, reqHost string, allowedOrigins []string) bool
 		return false
 	}
 	return strings.EqualFold(u.Host, reqHost)
+}
+
+// RecovererMiddleware catches panics, emits a structured slog.Error record (captured by telemetry),
+// and responds with a clean JSON 500 error including request_id.
+func RecovererMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				if rec == http.ErrAbortHandler {
+					panic(rec)
+				}
+				reqID, _ := r.Context().Value(RequestIDKey).(string)
+				slog.Error("http_panic_recovered",
+					"panic", fmt.Sprint(rec),
+					"method", r.Method,
+					"path", r.URL.Path,
+					"request_id", reqID,
+					"stack", string(debug.Stack()),
+				)
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": map[string]any{
+						"code":       "INTERNAL_ERROR",
+						"message":    "internal server error",
+						"request_id": reqID,
+					},
+				})
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// RateLimiter is the minimal interface satisfied by *redisx.Client (with in-memory fallback).
+type RateLimiter interface {
+	AllowFixedWindow(ctx context.Context, key string, limit int64, window time.Duration) (bool, error)
+}
+
+// RateLimitMiddleware applies a global per-IP fixed-window rate limit, exempting health probes and SSE streams.
+func RateLimitMiddleware(limiter RateLimiter, limitPerMin int64) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		if limiter == nil || limitPerMin <= 0 {
+			return next
+		}
+		limitHeader := strconv.FormatInt(limitPerMin, 10)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p := r.URL.Path
+			if p == "/healthz" || p == "/readyz" || strings.HasSuffix(p, "/events") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			key := "if:rl:global:" + ClientIP(r)
+			allowed, err := limiter.AllowFixedWindow(r.Context(), key, limitPerMin, time.Minute)
+			w.Header().Set("X-RateLimit-Limit", limitHeader)
+			if err != nil {
+				// Fail open on unexpected limiter error so API stays available.
+				next.ServeHTTP(w, r)
+				return
+			}
+			if !allowed {
+				w.Header().Set("Retry-After", "60")
+				WriteError(w, TooManyRequests("global rate limit exceeded, please retry shortly"))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }

@@ -3,11 +3,13 @@
 #   dev         -> postgres + redis only (run Go/Vite locally)
 #   split       -> postgres + redis + API-only backend + standalone nginx frontend
 #   all-in-one  -> postgres + redis + single embedded-UI Go binary
+#   ha          -> primary + secondary postgres (standby_sync) + redis + backend + frontend
 #
 # Examples:
 #   docker compose -f deploy/docker-compose.yml --profile dev up -d
 #   docker compose -f deploy/docker-compose.yml --profile split up -d --build
 #   docker compose -f deploy/docker-compose.yml --profile all-in-one up -d --build
+#   docker compose -f deploy/docker-compose.yml --profile ha up -d --build
 
 services:
   postgres:
@@ -26,7 +28,25 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
-    profiles: ["dev", "split", "all-in-one"]
+    profiles: ["dev", "split", "all-in-one", "ha"]
+
+  postgres-secondary:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-infoflow}
+      POSTGRES_USER: ${POSTGRES_USER:-infoflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-infoflow}
+    ports:
+      - "${POSTGRES_SECONDARY_PORT:-5433}:5432"
+    volumes:
+      - pg_secondary_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-infoflow} -d ${POSTGRES_DB:-infoflow}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    profiles: ["ha"]
 
   redis:
     image: redis:7-alpine
@@ -41,7 +61,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
-    profiles: ["dev", "split", "all-in-one"]
+    profiles: ["dev", "split", "all-in-one", "ha"]
 
   backend:
     build:
@@ -64,12 +84,59 @@ services:
       INFOFLOW_COOKIE_SECURE: "${INFOFLOW_COOKIE_SECURE:-false}"
       INFOFLOW_SIGNING_SECRET: "${INFOFLOW_SIGNING_SECRET:-}"
       INFOFLOW_UPLOAD_DIR: "/app/data/uploads"
+      INFOFLOW_BACKUP_DIR: "/app/data/backups"
+      INFOFLOW_REPORT_DIR: "/app/data/reports"
       INFOFLOW_SERVE_UI: "false"
     ports:
       - "${API_PORT:-8080}:8080"
     volumes:
       - uploads_data:/app/data/uploads
+      - backups_data:/app/data/backups
+      - reports_data:/app/data/reports
     profiles: ["split"]
+
+  backend-ha:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+      args:
+        BUILD_EMBED_UI: "0"
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      postgres-secondary:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      INFOFLOW_ADDR: ":8080"
+      INFOFLOW_DATABASE_URL: "postgres://${POSTGRES_USER:-infoflow}:${POSTGRES_PASSWORD:-infoflow}@postgres:5432/${POSTGRES_DB:-infoflow}?sslmode=disable"
+      INFOFLOW_SECONDARY_DATABASE_URL: "postgres://${POSTGRES_USER:-infoflow}:${POSTGRES_PASSWORD:-infoflow}@postgres-secondary:5432/${POSTGRES_DB:-infoflow}?sslmode=disable"
+      INFOFLOW_DB_MODE: "${INFOFLOW_DB_MODE:-standby_sync}"
+      INFOFLOW_DB_SYNC_INTERVAL: "${INFOFLOW_DB_SYNC_INTERVAL:-5m}"
+      INFOFLOW_REDIS_URL: "redis://redis:6379/0"
+      INFOFLOW_CORS_ORIGINS: "${INFOFLOW_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}"
+      INFOFLOW_ALLOW_REGISTRATION: "${INFOFLOW_ALLOW_REGISTRATION:-false}"
+      INFOFLOW_COOKIE_SECURE: "${INFOFLOW_COOKIE_SECURE:-false}"
+      INFOFLOW_SIGNING_SECRET: "${INFOFLOW_SIGNING_SECRET:-}"
+      INFOFLOW_UPLOAD_DIR: "/app/data/uploads"
+      INFOFLOW_BACKUP_DIR: "/app/data/backups"
+      INFOFLOW_BACKUP_INTERVAL: "${INFOFLOW_BACKUP_INTERVAL:-24h}"
+      INFOFLOW_BACKUP_JITTER: "${INFOFLOW_BACKUP_JITTER:-30m}"
+      INFOFLOW_BACKUP_BEFORE_MIGRATE: "${INFOFLOW_BACKUP_BEFORE_MIGRATE:-true}"
+      INFOFLOW_REPORT_DIR: "/app/data/reports"
+      INFOFLOW_REPORT_INTERVAL: "${INFOFLOW_REPORT_INTERVAL:-1h}"
+      INFOFLOW_REPORT_WEBHOOK_URL: "${INFOFLOW_REPORT_WEBHOOK_URL:-}"
+      INFOFLOW_REPORT_WEBHOOK_SECRET: "${INFOFLOW_REPORT_WEBHOOK_SECRET:-}"
+      INFOFLOW_SERVE_UI: "false"
+    ports:
+      - "${API_PORT:-8080}:8080"
+    volumes:
+      - uploads_data:/app/data/uploads
+      - backups_data:/app/data/backups
+      - reports_data:/app/data/reports
+    profiles: ["ha"]
 
   frontend:
     build:
@@ -105,14 +172,21 @@ services:
       INFOFLOW_COOKIE_SECURE: "${INFOFLOW_COOKIE_SECURE:-false}"
       INFOFLOW_SIGNING_SECRET: "${INFOFLOW_SIGNING_SECRET:-}"
       INFOFLOW_UPLOAD_DIR: "/app/data/uploads"
+      INFOFLOW_BACKUP_DIR: "/app/data/backups"
+      INFOFLOW_REPORT_DIR: "/app/data/reports"
       INFOFLOW_SERVE_UI: "true"
     ports:
       - "${APP_PORT:-8080}:8080"
     volumes:
       - uploads_data:/app/data/uploads
+      - backups_data:/app/data/backups
+      - reports_data:/app/data/reports
     profiles: ["all-in-one"]
 
 volumes:
   pg_data:
+  pg_secondary_data:
   redis_data:
   uploads_data:
+  backups_data:
+  reports_data:
