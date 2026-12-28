@@ -1,13 +1,19 @@
 import { useState, type ReactNode } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { CircleDot, Contrast, FileText, FolderKanban, Layers, Settings } from "lucide-react";
+import { FolderKanban } from "lucide-react";
 import { api } from "./api/client";
 import { useAuth } from "./hooks/useAuth";
 import type { Project, Workspace } from "./types/api";
 import { AppShell } from "./components/layout/AppShell";
 import { EmptyState, Spinner } from "./components/ui";
 import { InviteAcceptPage, LoginPage, RegisterPage, SetupPage } from "./features/auth";
+import { ProjectIssuesPage } from "./features/issues";
+import { CyclesPage } from "./features/cycles";
+import { ModulesPage } from "./features/modules";
+import { PagesPage } from "./features/pages";
+import { CommandPalette } from "./features/search";
+import { ProjectSettingsPage, WorkspaceSettingsPage } from "./features/settings";
 
 function FullPageLoader() {
   return (
@@ -65,7 +71,7 @@ function HomeRedirect() {
   );
 }
 
-function WorkspaceOverviewPlaceholder() {
+function WorkspaceOverview() {
   const { wsId } = useParams<{ wsId: string }>();
   const projectsQuery = useQuery({
     queryKey: ["projects", wsId],
@@ -123,25 +129,26 @@ function WorkspaceOverviewPlaceholder() {
   );
 }
 
-function SectionPlaceholder({
-  title,
-  description,
-  icon,
-}: {
-  title: string;
-  description: string;
-  icon: ReactNode;
-}) {
+function WorkspaceShell() {
+  const { wsId, projId } = useParams<{ wsId: string; projId?: string }>();
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+
   return (
-    <div className="p-6 lg:p-8 max-w-4xl mx-auto">
-      <EmptyState icon={icon} title={title} description={description} />
-    </div>
+    <>
+      <AppShell onOpenCommandPalette={() => setCommandPaletteOpen(true)} />
+      {wsId && (
+        <CommandPalette
+          open={commandPaletteOpen}
+          onClose={() => setCommandPaletteOpen(false)}
+          workspaceId={wsId}
+          projectId={projId}
+        />
+      )}
+    </>
   );
 }
 
 export function App() {
-  const [, setCommandPaletteOpen] = useState(false);
-
   return (
     <Routes>
       <Route path="/setup" element={<SetupPage />} />
@@ -155,83 +162,20 @@ export function App() {
         path="/w/:wsId"
         element={
           <RequireAuth>
-            <AppShell onOpenCommandPalette={() => setCommandPaletteOpen(true)} />
+            <WorkspaceShell />
           </RequireAuth>
         }
       >
-        <Route index element={<WorkspaceOverviewPlaceholder />} />
-        <Route
-          path="pages"
-          element={
-            <SectionPlaceholder
-              icon={<FileText className="h-5 w-5" />}
-              title="Workspace Pages"
-              description="Nested Markdown documentation will plug into this route."
-            />
-          }
-        />
-        <Route
-          path="settings"
-          element={
-            <SectionPlaceholder
-              icon={<Settings className="h-5 w-5" />}
-              title="Workspace Settings"
-              description="Members, invites, Personal API Tokens, and profile settings will plug into this route."
-            />
-          }
-        />
+        <Route index element={<WorkspaceOverview />} />
+        <Route path="pages" element={<PagesPage />} />
+        <Route path="settings" element={<WorkspaceSettingsPage />} />
         <Route path="projects/:projId">
           <Route index element={<Navigate to="issues" replace />} />
-          <Route
-            path="issues"
-            element={
-              <SectionPlaceholder
-                icon={<CircleDot className="h-5 w-5" />}
-                title="Issues"
-                description="Kanban board, list view, table view, and issue detail drawer will plug into this route."
-              />
-            }
-          />
-          <Route
-            path="cycles"
-            element={
-              <SectionPlaceholder
-                icon={<Contrast className="h-5 w-5" />}
-                title="Cycles"
-                description="Sprint cycles and progress tracking will plug into this route."
-              />
-            }
-          />
-          <Route
-            path="modules"
-            element={
-              <SectionPlaceholder
-                icon={<Layers className="h-5 w-5" />}
-                title="Modules"
-                description="Feature modules and progress tracking will plug into this route."
-              />
-            }
-          />
-          <Route
-            path="pages"
-            element={
-              <SectionPlaceholder
-                icon={<FileText className="h-5 w-5" />}
-                title="Project Pages"
-                description="Project-scoped Markdown docs will plug into this route."
-              />
-            }
-          />
-          <Route
-            path="settings"
-            element={
-              <SectionPlaceholder
-                icon={<Settings className="h-5 w-5" />}
-                title="Project Settings"
-                description="Project states, labels, and member roles will plug into this route."
-              />
-            }
-          />
+          <Route path="issues" element={<ProjectIssuesPage />} />
+          <Route path="cycles" element={<CyclesPage />} />
+          <Route path="modules" element={<ModulesPage />} />
+          <Route path="pages" element={<PagesPage />} />
+          <Route path="settings" element={<ProjectSettingsPage />} />
         </Route>
       </Route>
 
