@@ -1,0 +1,533 @@
+package page
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/httpx"
+	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/realtime"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Handler struct {
+	db     *pgxpool.Pool
+	broker *realtime.Broker
+}
+
+func NewHandler(db *pgxpool.Pool, broker *realtime.Broker) *Handler {
+	return &Handler{db: db, broker: broker}
+}
+
+type AuthorSummary struct {
+	ID          uuid.UUID `json:"id"`
+	Name        string    `json:"name"`
+	AvatarColor string    `json:"avatar_color"`
+}
+
+type Page struct {
+	ID          uuid.UUID      `json:"id"`
+	WorkspaceID uuid.UUID      `json:"workspace_id"`
+	ProjectID   *uuid.UUID     `json:"project_id"`
+	ParentID    *uuid.UUID     `json:"parent_id"`
+	Title       string         `json:"title"`
+	Content     string         `json:"content"`
+	IsLocked    bool           `json:"is_locked"`
+	AuthorID    uuid.UUID      `json:"author_id"`
+	Author      *AuthorSummary `json:"author"`
+	UpdatedBy   uuid.UUID      `json:"updated_by"`
+	CreatedAt   time.Time      `json:"created_at"`
+	UpdatedAt   time.Time      `json:"updated_at"`
+}
+
+type optionalString struct {
+	set   bool
+	value *string
+}
+
+func (o *optionalString) UnmarshalJSON(data []byte) error {
+	o.set = true
+	if string(data) == "null" {
+		o.value = nil
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+	o.value = &s
+	return nil
+}
+
+type createRequest struct {
+	ProjectID *uuid.UUID `json:"project_id"`
+	ParentID  *uuid.UUID `json:"parent_id"`
+	Title     string     `json:"title"`
+	Content   string     `json:"content"`
+	IsLocked  bool       `json:"is_locked"`
+}
+
+type updateRequest struct {
+	ParentID optionalString `json:"parent_id"`
+	Title    *string        `json:"title"`
+	Content  *string        `json:"content"`
+	IsLocked *bool          `json:"is_locked"`
+}
+
+type scopeAccess struct {
+	canRead  bool
+	canWrite bool
+	canAdmin bool
+}
+
+func (h *Handler) resolveScopeAccess(ctx context.Context, wsID uuid.UUID, projectID *uuid.UUID, userID uuid.UUID) (scopeAccess, error) {
+	if projectID == nil {
+		wsRole, err := auth.GetWorkspaceRole(ctx, h.db, wsID, userID)
+		if err != nil {
+			return scopeAccess{}, err
+		}
+		if wsRole == auth.RoleGuest {
+			return scopeAccess{canRead: false, canWrite: false, canAdmin: false}, nil
+		}
+		return scopeAccess{
+			canRead:  true,
+			canWrite: true,
+			canAdmin: auth.IsWorkspaceManager(wsRole),
+		}, nil
+	}
+	access, err := auth.GetProjectAccess(ctx, h.db, wsID, *projectID, userID)
+	if err != nil {
+		return scopeAccess{}, err
+	}
+	return scopeAccess{
+		canRead:  access.CanRead,
+		canWrite: access.CanWrite,
+		canAdmin: access.CanAdmin,
+	}, nil
+}
+
+func (h *Handler) validateParent(ctx context.Context, wsID uuid.UUID, projectID *uuid.UUID, selfID uuid.UUID, parentID *uuid.UUID) error {
+	if parentID == nil {
+		return nil
+	}
+	if selfID != uuid.Nil && *parentID == selfID {
+		return httpx.BadRequest("INVALID_PARENT", "page cannot be its own parent")
+	}
+
+	var parentProjID *uuid.UUID
+	err := h.db.QueryRow(ctx, `
+		SELECT project_id FROM pages WHERE id = $1 AND workspace_id = $2
+	`, *parentID, wsID).Scan(&parentProjID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpx.BadRequest("INVALID_PARENT", "parent page not found")
+		}
+		return err
+	}
+
+	sameScope := (projectID == nil && parentProjID == nil) ||
+		(projectID != nil && parentProjID != nil && *projectID == *parentProjID)
+	if !sameScope {
+		return httpx.BadRequest("INVALID_PARENT", "parent page must belong to the same scope")
+	}
+
+	if selfID != uuid.Nil {
+		var createsCycle bool
+		err = h.db.QueryRow(ctx, `
+			WITH RECURSIVE ancestors AS (
+				SELECT id, parent_id FROM pages WHERE id = $1 AND workspace_id = $2
+				UNION ALL
+				SELECT p.id, p.parent_id
+				FROM pages p
+				JOIN ancestors a ON p.id = a.parent_id
+			)
+			SELECT EXISTS(SELECT 1 FROM ancestors WHERE id = $3)
+		`, *parentID, wsID, selfID).Scan(&createsCycle)
+		if err != nil {
+			return err
+		}
+		if createsCycle {
+			return httpx.BadRequest("INVALID_PARENT", "parent assignment would create a cycle")
+		}
+	}
+	return nil
+}
+
+const pageSelectSQL = `
+	SELECT p.id, p.workspace_id, p.project_id, p.parent_id,
+	       p.title, p.content, p.is_locked,
+	       p.author_id, u.name, u.avatar_color,
+	       p.updated_by, p.created_at, p.updated_at
+	FROM pages p
+	JOIN users u ON u.id = p.author_id
+`
+
+func scanPage(row pgx.Row) (Page, error) {
+	var p Page
+	var authorName, authorColor string
+	err := row.Scan(
+		&p.ID, &p.WorkspaceID, &p.ProjectID, &p.ParentID,
+		&p.Title, &p.Content, &p.IsLocked,
+		&p.AuthorID, &authorName, &authorColor,
+		&p.UpdatedBy, &p.CreatedAt, &p.UpdatedAt,
+	)
+	if err != nil {
+		return Page{}, err
+	}
+	p.Author = &AuthorSummary{
+		ID:          p.AuthorID,
+		Name:        authorName,
+		AvatarColor: authorColor,
+	}
+	return p, nil
+}
+
+func (h *Handler) fetchPage(ctx context.Context, wsID, pageID uuid.UUID) (Page, error) {
+	row := h.db.QueryRow(ctx, pageSelectSQL+`
+		WHERE p.id = $1 AND p.workspace_id = $2
+	`, pageID, wsID)
+	p, err := scanPage(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Page{}, httpx.NotFound("page not found")
+		}
+		return Page{}, err
+	}
+	return p, nil
+}
+
+func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	principal := auth.MustPrincipal(r.Context())
+	rawProjID := strings.TrimSpace(r.URL.Query().Get("project_id"))
+
+	var rows pgx.Rows
+	if rawProjID != "" {
+		projID, parseErr := id.Parse(rawProjID)
+		if parseErr != nil {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_ID", "invalid project_id"))
+			return
+		}
+		if _, err := auth.GetProjectAccess(r.Context(), h.db, wsID, projID, principal.UserID); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		rows, err = h.db.Query(r.Context(), pageSelectSQL+`
+			WHERE p.workspace_id = $1 AND p.project_id = $2
+			ORDER BY p.updated_at DESC
+		`, wsID, projID)
+	} else {
+		allowedIDs, allProjects, wsRole, aclErr := auth.AccessibleProjectIDs(r.Context(), h.db, wsID, principal.UserID)
+		if aclErr != nil {
+			httpx.WriteError(w, aclErr)
+			return
+		}
+		switch {
+		case allProjects:
+			rows, err = h.db.Query(r.Context(), pageSelectSQL+`
+				WHERE p.workspace_id = $1
+				ORDER BY p.updated_at DESC
+			`, wsID)
+		case wsRole == auth.RoleGuest:
+			projIDs := make([]uuid.UUID, 0, len(allowedIDs))
+			for pid := range allowedIDs {
+				projIDs = append(projIDs, pid)
+			}
+			if len(projIDs) == 0 {
+				httpx.WriteJSON(w, http.StatusOK, make([]Page, 0))
+				return
+			}
+			rows, err = h.db.Query(r.Context(), pageSelectSQL+`
+				WHERE p.workspace_id = $1 AND p.project_id = ANY($2)
+				ORDER BY p.updated_at DESC
+			`, wsID, projIDs)
+		default:
+			projIDs := make([]uuid.UUID, 0, len(allowedIDs))
+			for pid := range allowedIDs {
+				projIDs = append(projIDs, pid)
+			}
+			rows, err = h.db.Query(r.Context(), pageSelectSQL+`
+				WHERE p.workspace_id = $1 AND (p.project_id IS NULL OR p.project_id = ANY($2))
+				ORDER BY p.updated_at DESC
+			`, wsID, projIDs)
+		}
+	}
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	defer rows.Close()
+
+	items := make([]Page, 0)
+	for rows.Next() {
+		p, scanErr := scanPage(rows)
+		if scanErr != nil {
+			httpx.WriteError(w, scanErr)
+			return
+		}
+		items = append(items, p)
+	}
+	if err := rows.Err(); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, items)
+}
+
+func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	principal := auth.MustPrincipal(r.Context())
+
+	var req createRequest
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	access, err := h.resolveScopeAccess(r.Context(), wsID, req.ProjectID, principal.UserID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if !access.canWrite {
+		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to create pages"))
+		return
+	}
+	if req.IsLocked && !access.canAdmin {
+		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "only admins can create locked pages"))
+		return
+	}
+
+	title := strings.TrimSpace(req.Title)
+	if title == "" || len(title) > 300 {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_TITLE", "title must be between 1 and 300 characters"))
+		return
+	}
+	if err := h.validateParent(r.Context(), wsID, req.ProjectID, uuid.Nil, req.ParentID); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	pageID := id.New()
+	_, err = h.db.Exec(r.Context(), `
+		INSERT INTO pages (id, workspace_id, project_id, parent_id, title, content, is_locked, author_id, updated_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
+	`, pageID, wsID, req.ProjectID, req.ParentID, title, req.Content, req.IsLocked, principal.UserID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	created, err := h.fetchPage(r.Context(), wsID, pageID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	h.broker.Publish(r.Context(), realtime.Event{
+		Type:        "page.created",
+		WorkspaceID: wsID,
+		ProjectID:   created.ProjectID,
+		EntityID:    &pageID,
+	})
+	httpx.WriteJSON(w, http.StatusCreated, created)
+}
+
+func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	pageID, err := httpx.ParseUUIDParam(r, "pageId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	principal := auth.MustPrincipal(r.Context())
+
+	p, err := h.fetchPage(r.Context(), wsID, pageID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	access, err := h.resolveScopeAccess(r.Context(), wsID, p.ProjectID, principal.UserID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if !access.canRead {
+		httpx.WriteError(w, httpx.NotFound("page not found"))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, p)
+}
+
+func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	pageID, err := httpx.ParseUUIDParam(r, "pageId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	principal := auth.MustPrincipal(r.Context())
+
+	cur, err := h.fetchPage(r.Context(), wsID, pageID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	access, err := h.resolveScopeAccess(r.Context(), wsID, cur.ProjectID, principal.UserID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if !access.canRead {
+		httpx.WriteError(w, httpx.NotFound("page not found"))
+		return
+	}
+	if !access.canWrite {
+		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to update pages"))
+		return
+	}
+
+	var req updateRequest
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if cur.IsLocked && !access.canAdmin {
+		httpx.WriteError(w, httpx.Forbidden("PAGE_LOCKED", "page is locked and can only be edited by admins"))
+		return
+	}
+	if req.IsLocked != nil && *req.IsLocked != cur.IsLocked && !access.canAdmin {
+		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "only admins can lock or unlock pages"))
+		return
+	}
+
+	if req.Title != nil {
+		title := strings.TrimSpace(*req.Title)
+		if title == "" || len(title) > 300 {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_TITLE", "title must be between 1 and 300 characters"))
+			return
+		}
+		cur.Title = title
+	}
+	if req.Content != nil {
+		cur.Content = *req.Content
+	}
+	if req.IsLocked != nil {
+		cur.IsLocked = *req.IsLocked
+	}
+	if req.ParentID.set {
+		if req.ParentID.value == nil || strings.TrimSpace(*req.ParentID.value) == "" {
+			cur.ParentID = nil
+		} else {
+			pid, parseErr := id.Parse(strings.TrimSpace(*req.ParentID.value))
+			if parseErr != nil {
+				httpx.WriteError(w, httpx.BadRequest("INVALID_PARENT", "invalid parent_id"))
+				return
+			}
+			if err := h.validateParent(r.Context(), wsID, cur.ProjectID, pageID, &pid); err != nil {
+				httpx.WriteError(w, err)
+				return
+			}
+			cur.ParentID = &pid
+		}
+	}
+
+	_, err = h.db.Exec(r.Context(), `
+		UPDATE pages
+		SET parent_id = $1, title = $2, content = $3, is_locked = $4,
+		    updated_by = $5, updated_at = NOW()
+		WHERE id = $6 AND workspace_id = $7
+	`, cur.ParentID, cur.Title, cur.Content, cur.IsLocked, principal.UserID, pageID, wsID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	updated, err := h.fetchPage(r.Context(), wsID, pageID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	h.broker.Publish(r.Context(), realtime.Event{
+		Type:        "page.updated",
+		WorkspaceID: wsID,
+		ProjectID:   updated.ProjectID,
+		EntityID:    &pageID,
+	})
+	httpx.WriteJSON(w, http.StatusOK, updated)
+}
+
+func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	pageID, err := httpx.ParseUUIDParam(r, "pageId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	principal := auth.MustPrincipal(r.Context())
+
+	cur, err := h.fetchPage(r.Context(), wsID, pageID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	access, err := h.resolveScopeAccess(r.Context(), wsID, cur.ProjectID, principal.UserID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if !access.canRead {
+		httpx.WriteError(w, httpx.NotFound("page not found"))
+		return
+	}
+	if !access.canWrite {
+		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to delete pages"))
+		return
+	}
+	if cur.IsLocked && !access.canAdmin {
+		httpx.WriteError(w, httpx.Forbidden("PAGE_LOCKED", "page is locked and can only be deleted by admins"))
+		return
+	}
+
+	if _, err := h.db.Exec(r.Context(), `
+		DELETE FROM pages WHERE id = $1 AND workspace_id = $2
+	`, pageID, wsID); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	h.broker.Publish(r.Context(), realtime.Event{
+		Type:        "page.deleted",
+		WorkspaceID: wsID,
+		ProjectID:   cur.ProjectID,
+		EntityID:    &pageID,
+	})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": pageID})
+}
