@@ -21,7 +21,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/infoflow/infoflow/backend/internal/db"
 )
 
 var (
@@ -31,14 +31,14 @@ var (
 )
 
 type Handler struct {
-	db        *pgxpool.Pool
+	db        *db.Manager
 	redis     *redisx.Client
 	sessions  *auth.SessionStore
 	cookieCfg auth.CookieConfig
 	broker    *realtime.Broker
 }
 
-func NewHandler(db *pgxpool.Pool, redis *redisx.Client, sessions *auth.SessionStore, cookieCfg auth.CookieConfig, broker *realtime.Broker) *Handler {
+func NewHandler(db *db.Manager, redis *redisx.Client, sessions *auth.SessionStore, cookieCfg auth.CookieConfig, broker *realtime.Broker) *Handler {
 	return &Handler{
 		db:        db,
 		redis:     redis,

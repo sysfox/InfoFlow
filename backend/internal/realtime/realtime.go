@@ -16,7 +16,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/infoflow/infoflow/backend/internal/db"
 )
 
 const (
@@ -45,7 +45,7 @@ func ChannelForWorkspace(wsID uuid.UUID) string {
 // - When Redis is available, events are also broadcast across peer replicas via a single shared PSubscribe loop.
 type Broker struct {
 	redis      *redisx.Client
-	db         *pgxpool.Pool
+	db         *db.Manager
 	instanceID string
 
 	mu          sync.RWMutex
@@ -53,7 +53,7 @@ type Broker struct {
 	activeCount atomic.Int64
 }
 
-func NewBroker(redis *redisx.Client, db *pgxpool.Pool) *Broker {
+func NewBroker(redis *redisx.Client, db *db.Manager) *Broker {
 	return &Broker{
 		redis:      redis,
 		db:         db,

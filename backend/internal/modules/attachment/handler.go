@@ -22,7 +22,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/infoflow/infoflow/backend/internal/db"
 )
 
 const (
@@ -31,13 +31,13 @@ const (
 )
 
 type Handler struct {
-	db             *pgxpool.Pool
+	db             *db.Manager
 	store          storage.ObjectStore
 	signingSecret  string
 	maxUploadBytes int64
 }
 
-func NewHandler(db *pgxpool.Pool, store storage.ObjectStore, signingSecret string, maxUploadBytes int64) *Handler {
+func NewHandler(db *db.Manager, store storage.ObjectStore, signingSecret string, maxUploadBytes int64) *Handler {
 	if maxUploadBytes <= 0 {
 		maxUploadBytes = defaultMaxUploadBytes
 	}

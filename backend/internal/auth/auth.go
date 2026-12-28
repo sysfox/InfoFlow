@@ -19,7 +19,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/infoflow/infoflow/backend/internal/db"
 	"golang.org/x/crypto/argon2"
 )
 
@@ -127,12 +127,12 @@ func HashToken(raw string) string {
 }
 
 type SessionStore struct {
-	db    *pgxpool.Pool
+	db    *db.Manager
 	redis *redisx.Client
 	ttl   time.Duration
 }
 
-func NewSessionStore(db *pgxpool.Pool, redis *redisx.Client, ttl time.Duration) *SessionStore {
+func NewSessionStore(db *db.Manager, redis *redisx.Client, ttl time.Duration) *SessionStore {
 	return &SessionStore{db: db, redis: redis, ttl: ttl}
 }
 
@@ -307,11 +307,11 @@ func ContextWithPrincipal(ctx context.Context, p Principal) context.Context {
 
 type Authenticator struct {
 	sessions       *SessionStore
-	db             *pgxpool.Pool
+	db             *db.Manager
 	allowedOrigins []string
 }
 
-func NewAuthenticator(sessions *SessionStore, db *pgxpool.Pool, allowedOrigins []string) *Authenticator {
+func NewAuthenticator(sessions *SessionStore, db *db.Manager, allowedOrigins []string) *Authenticator {
 	return &Authenticator{
 		sessions:       sessions,
 		db:             db,

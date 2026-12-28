@@ -12,7 +12,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/infoflow/infoflow/backend/internal/db"
 )
 
 const (
@@ -24,11 +24,11 @@ const (
 
 // Handler serves Personal API Token management endpoints (/api/v1/tokens).
 type Handler struct {
-	db *pgxpool.Pool
+	db *db.Manager
 }
 
 // NewHandler constructs a token module Handler.
-func NewHandler(db *pgxpool.Pool) *Handler {
+func NewHandler(db *db.Manager) *Handler {
 	return &Handler{db: db}
 }
 

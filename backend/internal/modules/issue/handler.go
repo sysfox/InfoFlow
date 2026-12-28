@@ -16,7 +16,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/infoflow/infoflow/backend/internal/db"
 )
 
 const dateLayout = "2006-01-02"
@@ -30,11 +30,11 @@ var validPriorities = map[string]bool{
 }
 
 type Handler struct {
-	db     *pgxpool.Pool
+	db     *db.Manager
 	broker *realtime.Broker
 }
 
-func NewHandler(db *pgxpool.Pool, broker *realtime.Broker) *Handler {
+func NewHandler(db *db.Manager, broker *realtime.Broker) *Handler {
 	return &Handler{db: db, broker: broker}
 }
 

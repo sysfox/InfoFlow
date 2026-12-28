@@ -18,7 +18,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/infoflow/infoflow/backend/internal/db"
 )
 
 const (
@@ -77,7 +77,7 @@ var defaultSeedStates = []seedState{
 
 // Handler serves authentication, initial instance setup, and current-user profile endpoints.
 type Handler struct {
-	db                *pgxpool.Pool
+	db                *db.Manager
 	redis             *redisx.Client
 	sessions          *auth.SessionStore
 	cookieCfg         auth.CookieConfig
@@ -85,7 +85,7 @@ type Handler struct {
 }
 
 // NewHandler constructs an auth module Handler.
-func NewHandler(db *pgxpool.Pool, redis *redisx.Client, sessions *auth.SessionStore, cookieCfg auth.CookieConfig, allowRegistration bool) *Handler {
+func NewHandler(db *db.Manager, redis *redisx.Client, sessions *auth.SessionStore, cookieCfg auth.CookieConfig, allowRegistration bool) *Handler {
 	return &Handler{
 		db:                db,
 		redis:             redis,

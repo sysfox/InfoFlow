@@ -7,7 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/infoflow/infoflow/backend/internal/db"
 )
 
 const (
@@ -31,7 +31,7 @@ type ProjectAccess struct {
 	CanDeleteProject bool
 }
 
-func GetWorkspaceRole(ctx context.Context, db *pgxpool.Pool, wsID, userID uuid.UUID) (string, error) {
+func GetWorkspaceRole(ctx context.Context, db *db.Manager, wsID, userID uuid.UUID) (string, error) {
 	var role string
 	err := db.QueryRow(ctx, `
 		SELECT role FROM workspace_members
@@ -46,7 +46,7 @@ func GetWorkspaceRole(ctx context.Context, db *pgxpool.Pool, wsID, userID uuid.U
 	return role, nil
 }
 
-func RequireWorkspaceRole(ctx context.Context, db *pgxpool.Pool, wsID, userID uuid.UUID, allowed ...string) (string, error) {
+func RequireWorkspaceRole(ctx context.Context, db *db.Manager, wsID, userID uuid.UUID, allowed ...string) (string, error) {
 	role, err := GetWorkspaceRole(ctx, db, wsID, userID)
 	if err != nil {
 		return "", err
@@ -67,7 +67,7 @@ func IsWorkspaceManager(role string) bool {
 // - workspace owner/admin: implicit admin + delete on all projects (including private)
 // - workspace member: implicit member on public projects (overridden by project_members); explicit only on private
 // - workspace guest: strictly read-only on explicitly assigned project_members rows
-func GetProjectAccess(ctx context.Context, db *pgxpool.Pool, wsID, projID, userID uuid.UUID) (ProjectAccess, error) {
+func GetProjectAccess(ctx context.Context, db *db.Manager, wsID, projID, userID uuid.UUID) (ProjectAccess, error) {
 	wsRole, err := GetWorkspaceRole(ctx, db, wsID, userID)
 	if err != nil {
 		return ProjectAccess{}, err
@@ -129,7 +129,7 @@ func GetProjectAccess(ctx context.Context, db *pgxpool.Pool, wsID, projID, userI
 
 // AccessibleProjectIDs returns the set of project IDs visible to userID in wsID.
 // If allProjects is true (owner/admin), callers may skip filtering by project ID.
-func AccessibleProjectIDs(ctx context.Context, db *pgxpool.Pool, wsID, userID uuid.UUID) (ids map[uuid.UUID]struct{}, allProjects bool, wsRole string, err error) {
+func AccessibleProjectIDs(ctx context.Context, db *db.Manager, wsID, userID uuid.UUID) (ids map[uuid.UUID]struct{}, allProjects bool, wsRole string, err error) {
 	wsRole, err = GetWorkspaceRole(ctx, db, wsID, userID)
 	if err != nil {
 		return nil, false, "", err

@@ -14,7 +14,14 @@ import (
 
 type Config struct {
 	Addr              string
-	DatabaseURL       string
+	DatabaseURL          string
+	SecondaryDatabaseURL string
+	DBMode               string
+	DBHealthInterval     time.Duration
+	DBFailoverThreshold  int
+	DBRecoveryThreshold  int
+	DBAutoFailback       bool
+	DBSyncInterval       time.Duration
 	RedisURL             string
 	RedisHealthInterval  time.Duration
 	RedisCircuitCooldown time.Duration
@@ -35,7 +42,14 @@ type Config struct {
 func Load() (*Config, error) {
 	cfg := &Config{
 		Addr:              envOr("INFOFLOW_ADDR", ":8080"),
-		DatabaseURL:       strings.TrimSpace(os.Getenv("INFOFLOW_DATABASE_URL")),
+		DatabaseURL:          strings.TrimSpace(os.Getenv("INFOFLOW_DATABASE_URL")),
+		SecondaryDatabaseURL: strings.TrimSpace(os.Getenv("INFOFLOW_SECONDARY_DATABASE_URL")),
+		DBMode:               strings.ToLower(envOr("INFOFLOW_DB_MODE", "failover")),
+		DBHealthInterval:     envDuration("INFOFLOW_DB_HEALTH_INTERVAL", 5*time.Second),
+		DBFailoverThreshold:  int(envInt64("INFOFLOW_DB_FAILOVER_THRESHOLD", 3)),
+		DBRecoveryThreshold:  int(envInt64("INFOFLOW_DB_RECOVERY_THRESHOLD", 3)),
+		DBAutoFailback:       envBool("INFOFLOW_DB_AUTO_FAILBACK", false),
+		DBSyncInterval:       envDuration("INFOFLOW_DB_SYNC_INTERVAL", 5*time.Minute),
 		RedisURL:             strings.TrimSpace(os.Getenv("INFOFLOW_REDIS_URL")),
 		RedisHealthInterval:  envDuration("INFOFLOW_REDIS_HEALTH_INTERVAL", 10*time.Second),
 		RedisCircuitCooldown: envDuration("INFOFLOW_REDIS_CIRCUIT_COOLDOWN", 15*time.Second),

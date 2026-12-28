@@ -10,16 +10,16 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/infoflow/infoflow/backend/internal/db"
 )
 
 const maxResultsPerType = 20
 
 type Handler struct {
-	db *pgxpool.Pool
+	db *db.Manager
 }
 
-func NewHandler(db *pgxpool.Pool) *Handler {
+func NewHandler(db *db.Manager) *Handler {
 	return &Handler{db: db}
 }
 

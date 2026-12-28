@@ -23,16 +23,16 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/infoflow/infoflow/backend/internal/webui"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/infoflow/infoflow/backend/internal/db"
 )
 
-func New(cfg *config.Config, pool *pgxpool.Pool, rdb *redisx.Client, store storage.ObjectStore) http.Handler {
+func New(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, store storage.ObjectStore) http.Handler {
 	sessions := auth.NewSessionStore(pool, rdb, cfg.SessionTTL)
 	broker := realtime.NewBroker(rdb, pool)
 	return NewWithRuntime(cfg, pool, rdb, store, sessions, broker)
 }
 
-func NewWithRuntime(cfg *config.Config, pool *pgxpool.Pool, rdb *redisx.Client, store storage.ObjectStore, sessions *auth.SessionStore, broker *realtime.Broker) http.Handler {
+func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, store storage.ObjectStore, sessions *auth.SessionStore, broker *realtime.Broker) http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(middleware.Recoverer)

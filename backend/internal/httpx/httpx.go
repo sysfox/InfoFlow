@@ -69,12 +69,27 @@ func WriteList(w http.ResponseWriter, status int, data any, total int64, limit, 
 	})
 }
 
+// HTTPErrorProvider allows lower-level packages (e.g. db) to supply structured HTTP errors without importing httpx.
+type HTTPErrorProvider interface {
+	HTTPStatusError() (status int, code, message string)
+}
+
 func WriteError(w http.ResponseWriter, err error) {
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(apiErr.Status)
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": apiErr})
+		return
+	}
+	var prov HTTPErrorProvider
+	if errors.As(err, &prov) {
+		status, code, msg := prov.HTTPStatusError()
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": &APIError{Status: status, Code: code, Message: msg},
+		})
 		return
 	}
 	slog.Error("unhandled server error", "err", err)

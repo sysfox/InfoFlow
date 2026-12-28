@@ -35,12 +35,31 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "db":
+			if err := runDBCLI(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "db error: %v\n", err)
+				os.Exit(1)
+			}
+			return
 		default:
-			fmt.Fprintf(os.Stderr, "unknown command: %s (expected serve|migrate)\n", os.Args[1])
+			fmt.Fprintf(os.Stderr, "unknown command: %s (expected serve|migrate|db)\n", os.Args[1])
 			os.Exit(1)
 		}
 	}
 	runServe()
+}
+
+func newDBManager(ctx context.Context, cfg *config.Config) (*db.Manager, error) {
+	return db.NewManager(ctx, db.ManagerConfig{
+		PrimaryURL:        cfg.DatabaseURL,
+		SecondaryURL:      cfg.SecondaryDatabaseURL,
+		Mode:              db.DBMode(cfg.DBMode),
+		HealthInterval:    cfg.DBHealthInterval,
+		FailoverThreshold: cfg.DBFailoverThreshold,
+		RecoveryThreshold: cfg.DBRecoveryThreshold,
+		AutoFailback:      cfg.DBAutoFailback,
+		SyncInterval:      cfg.DBSyncInterval,
+	})
 }
 
 func runServe() {
@@ -56,21 +75,24 @@ func runServe() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := db.Connect(ctx, cfg.DatabaseURL)
+	dbMgr, err := newDBManager(ctx, cfg)
 	if err != nil {
-		slog.Error("failed to connect postgres", "err", err)
+		slog.Error("failed to initialize database manager", "err", err)
 		os.Exit(1)
 	}
-	defer pool.Close()
+	defer dbMgr.Close()
 
 	if cfg.AutoMigrate {
-		if err := db.Migrate(ctx, pool); err != nil {
+		if err := db.MigrateAll(ctx, dbMgr); err != nil {
 			slog.Error("failed to run database migrations", "err", err)
 			os.Exit(1)
 		}
 	} else {
 		slog.Info("auto-migrate disabled by configuration")
 	}
+
+	go dbMgr.StartHealthMonitor(ctx)
+	go dbMgr.StartStandbySyncLoop(ctx)
 
 	rdb, err := redisx.ConnectOptional(ctx, cfg.RedisURL, redisx.Options{
 		HealthInterval:  cfg.RedisHealthInterval,
@@ -83,10 +105,10 @@ func runServe() {
 	defer func() { _ = rdb.Close() }()
 	go rdb.StartHealthMonitor(ctx)
 
-	sessions := auth.NewSessionStore(pool, rdb, cfg.SessionTTL)
+	sessions := auth.NewSessionStore(dbMgr, rdb, cfg.SessionTTL)
 	go sessions.StartCleanupLoop(ctx)
 
-	broker := realtime.NewBroker(rdb, pool)
+	broker := realtime.NewBroker(rdb, dbMgr)
 	go broker.Start(ctx)
 
 	store, err := storage.NewLocalDiskStore(cfg.UploadDir)
@@ -95,7 +117,7 @@ func runServe() {
 		os.Exit(1)
 	}
 
-	handler := router.NewWithRuntime(cfg, pool, rdb, store, sessions, broker)
+	handler := router.NewWithRuntime(cfg, dbMgr, rdb, store, sessions, broker)
 	srv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           handler,
@@ -106,9 +128,14 @@ func runServe() {
 	}
 
 	go func() {
+		st := dbMgr.Status()
 		slog.Info("infoflow server starting",
 			"addr", cfg.Addr,
 			"ui_embedded", webui.Embedded && cfg.ServeUI,
+			"db_state", st.State,
+			"db_active_node", st.ActiveNode,
+			"db_secondary_configured", st.Secondary.Configured,
+			"redis_mode", rdb.Mode(),
 		)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("http server error", "err", err)
@@ -206,6 +233,39 @@ func runMigrateCLI(args []string) error {
 
 	default:
 		return fmt.Errorf("unknown migrate action %q", action)
+	}
+}
+
+func runDBCLI(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: infoflow db <status|sync>")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel})))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+
+	mgr, err := newDBManager(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer mgr.Close()
+
+	switch args[0] {
+	case "status":
+		return printJSON(mgr.Status())
+	case "sync":
+		report, err := mgr.SyncStandby(ctx)
+		if err != nil {
+			return err
+		}
+		return printJSON(report)
+	default:
+		return fmt.Errorf("unknown db action %q", args[0])
 	}
 }
 
