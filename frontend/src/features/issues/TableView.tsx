@@ -1,0 +1,364 @@
+import { useMemo, useState } from "react";
+import { ArrowDown, ArrowUp, ChevronsUpDown, GitBranch } from "lucide-react";
+import { Avatar, EmptyState, cn } from "../../components/ui";
+import {
+  LabelChip,
+  PRIORITY_OPTIONS,
+  PriorityIcon,
+  STATE_GROUP_DEFAULT_COLORS,
+  StateGroupIcon,
+  formatDateShort,
+  getPriorityMeta,
+  isDateOverdue,
+  sortStatesByPosition,
+} from "./issueMeta";
+import type { IssueItem, IssuePriority, State, UpdateIssuePayload } from "./types";
+
+type SortKey =
+  | "identifier"
+  | "title"
+  | "state"
+  | "priority"
+  | "assignee"
+  | "due_date"
+  | "estimate";
+
+type SortDir = "asc" | "desc";
+
+export interface TableViewProps {
+  states: State[];
+  issues: IssueItem[];
+  selectedIssueId?: string | null;
+  canWrite: boolean;
+  onSelectIssue: (issueId: string) => void;
+  onQuickUpdateIssue: (issueId: string, payload: UpdateIssuePayload) => void;
+}
+
+export function TableView({
+  states,
+  issues,
+  selectedIssueId,
+  canWrite,
+  onSelectIssue,
+  onQuickUpdateIssue,
+}: TableViewProps) {
+  const [sortKey, setSortKey] = useState<SortKey>("identifier");
+  const [sortDir, setSortDir] = useState<SortDir>("asc");
+
+  const sortedStates = useMemo(() => sortStatesByPosition(states), [states]);
+  const stateMap = useMemo(() => new Map(sortedStates.map((s) => [s.id, s])), [sortedStates]);
+  const stateRank = useMemo(
+    () => new Map(sortedStates.map((s, idx) => [s.id, idx])),
+    [sortedStates]
+  );
+
+  const handleSort = (key: SortKey) => {
+    if (sortKey === key) {
+      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortKey(key);
+      setSortDir("asc");
+    }
+  };
+
+  const sortedIssues = useMemo(() => {
+    const dir = sortDir === "asc" ? 1 : -1;
+    return [...issues].sort((a, b) => {
+      switch (sortKey) {
+        case "identifier":
+          return (a.sequence_id - b.sequence_id) * dir;
+        case "title":
+          return a.title.localeCompare(b.title) * dir;
+        case "state": {
+          const ra = stateRank.get(a.state_id) ?? 999;
+          const rb = stateRank.get(b.state_id) ?? 999;
+          return (ra - rb) * dir || a.sequence_id - b.sequence_id;
+        }
+        case "priority": {
+          const pa = getPriorityMeta(a.priority).rank;
+          const pb = getPriorityMeta(b.priority).rank;
+          return (pa - pb) * dir || a.sequence_id - b.sequence_id;
+        }
+        case "assignee": {
+          const na = a.assignee?.name ?? "\uffff";
+          const nb = b.assignee?.name ?? "\uffff";
+          return na.localeCompare(nb) * dir;
+        }
+        case "due_date": {
+          const da = a.due_date ?? "9999-99-99";
+          const db = b.due_date ?? "9999-99-99";
+          return da.localeCompare(db) * dir;
+        }
+        case "estimate": {
+          const ea = a.estimate ?? Number.POSITIVE_INFINITY;
+          const eb = b.estimate ?? Number.POSITIVE_INFINITY;
+          return (ea - eb) * dir;
+        }
+        default:
+          return 0;
+      }
+    });
+  }, [issues, sortKey, sortDir, stateRank]);
+
+  const renderSortIcon = (key: SortKey) => {
+    if (sortKey !== key) {
+      return <ChevronsUpDown className="h-3 w-3 text-icon-tertiary opacity-60" />;
+    }
+    return sortDir === "asc" ? (
+      <ArrowUp className="h-3 w-3 text-accent-primary" />
+    ) : (
+      <ArrowDown className="h-3 w-3 text-accent-primary" />
+    );
+  };
+
+  if (issues.length === 0) {
+    return (
+      <div className="p-6">
+        <EmptyState
+          title="No issues match your view"
+          description="Try adjusting your search or filter criteria, or create a new issue."
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="h-full overflow-auto scrollbar-sm bg-canvas">
+      <table className="w-full min-w-[920px] border-collapse text-left">
+        <thead className="sticky top-0 z-10 bg-layer-1 border-b border-subtle">
+          <tr className="text-11 font-semibold uppercase tracking-wide text-tertiary">
+            <th className="w-[100px] px-3 py-2 border-r border-subtle/60">
+              <button
+                type="button"
+                onClick={() => handleSort("identifier")}
+                className="inline-flex items-center gap-1 hover:text-primary transition-colors"
+              >
+                ID {renderSortIcon("identifier")}
+              </button>
+            </th>
+            <th className="min-w-[260px] px-3 py-2 border-r border-subtle/60">
+              <button
+                type="button"
+                onClick={() => handleSort("title")}
+                className="inline-flex items-center gap-1 hover:text-primary transition-colors"
+              >
+                Title {renderSortIcon("title")}
+              </button>
+            </th>
+            <th className="w-[150px] px-3 py-2 border-r border-subtle/60">
+              <button
+                type="button"
+                onClick={() => handleSort("state")}
+                className="inline-flex items-center gap-1 hover:text-primary transition-colors"
+              >
+                State {renderSortIcon("state")}
+              </button>
+            </th>
+            <th className="w-[120px] px-3 py-2 border-r border-subtle/60">
+              <button
+                type="button"
+                onClick={() => handleSort("priority")}
+                className="inline-flex items-center gap-1 hover:text-primary transition-colors"
+              >
+                Priority {renderSortIcon("priority")}
+              </button>
+            </th>
+            <th className="w-[160px] px-3 py-2 border-r border-subtle/60">
+              <button
+                type="button"
+                onClick={() => handleSort("assignee")}
+                className="inline-flex items-center gap-1 hover:text-primary transition-colors"
+              >
+                Assignee {renderSortIcon("assignee")}
+              </button>
+            </th>
+            <th className="w-[190px] px-3 py-2 border-r border-subtle/60">Labels</th>
+            <th className="w-[110px] px-3 py-2 border-r border-subtle/60">
+              <button
+                type="button"
+                onClick={() => handleSort("due_date")}
+                className="inline-flex items-center gap-1 hover:text-primary transition-colors"
+              >
+                Due Date {renderSortIcon("due_date")}
+              </button>
+            </th>
+            <th className="w-[88px] px-3 py-2 text-right">
+              <button
+                type="button"
+                onClick={() => handleSort("estimate")}
+                className="inline-flex items-center justify-end gap-1 hover:text-primary transition-colors"
+              >
+                Est {renderSortIcon("estimate")}
+              </button>
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-subtle/70 bg-surface-1">
+          {sortedIssues.map((issue) => {
+            const state = stateMap.get(issue.state_id);
+            const stateGroup = state?.state_group ?? issue.state?.state_group;
+            const dotColor =
+              state?.color ??
+              issue.state?.color ??
+              STATE_GROUP_DEFAULT_COLORS[stateGroup ?? "unstarted"] ??
+              "#64748b";
+            const overdue = isDateOverdue(issue.due_date, stateGroup);
+            const selected = selectedIssueId === issue.id;
+            const labels = issue.labels ?? [];
+
+            return (
+              <tr
+                key={issue.id}
+                onClick={() => onSelectIssue(issue.id)}
+                className={cn(
+                  "cursor-pointer transition-colors text-13",
+                  selected ? "bg-accent-subtle/50" : "hover:bg-layer-1"
+                )}
+              >
+                <td className="px-3 py-2 border-r border-subtle/40 font-mono text-11 font-medium text-tertiary whitespace-nowrap">
+                  {issue.identifier}
+                </td>
+
+                <td className="px-3 py-2 border-r border-subtle/40">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {issue.parent_id && (
+                      <GitBranch
+                        className="h-3 w-3 text-icon-tertiary shrink-0"
+                        aria-label="Sub-issue"
+                      />
+                    )}
+                    <span className="font-medium text-primary truncate max-w-[420px]">
+                      {issue.title}
+                    </span>
+                  </div>
+                </td>
+
+                <td
+                  className="px-2 py-1.5 border-r border-subtle/40"
+                  onClick={(e) => {
+                    if (canWrite) e.stopPropagation();
+                  }}
+                >
+                  {canWrite ? (
+                    <div className="flex items-center gap-1.5 px-1">
+                      <StateGroupIcon group={stateGroup} color={dotColor} />
+                      <select
+                        aria-label={`State for ${issue.identifier}`}
+                        value={issue.state_id}
+                        onChange={(e) =>
+                          onQuickUpdateIssue(issue.id, { state_id: e.target.value })
+                        }
+                        className="w-full bg-transparent text-12 text-primary outline-none cursor-pointer rounded hover:bg-layer-2 px-1 py-0.5"
+                      >
+                        {sortedStates.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5 px-1 text-12 text-secondary">
+                      <StateGroupIcon group={stateGroup} color={dotColor} />
+                      <span className="truncate">{state?.name ?? issue.state?.name ?? "—"}</span>
+                    </div>
+                  )}
+                </td>
+
+                <td
+                  className="px-2 py-1.5 border-r border-subtle/40"
+                  onClick={(e) => {
+                    if (canWrite) e.stopPropagation();
+                  }}
+                >
+                  {canWrite ? (
+                    <div className="flex items-center gap-1.5 px-1">
+                      <PriorityIcon priority={issue.priority} />
+                      <select
+                        aria-label={`Priority for ${issue.identifier}`}
+                        value={issue.priority}
+                        onChange={(e) =>
+                          onQuickUpdateIssue(issue.id, {
+                            priority: e.target.value as IssuePriority,
+                          })
+                        }
+                        className="w-full bg-transparent text-12 text-primary outline-none cursor-pointer rounded hover:bg-layer-2 px-1 py-0.5"
+                      >
+                        {PRIORITY_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5 px-1 text-12 text-secondary">
+                      <PriorityIcon priority={issue.priority} />
+                      <span>{getPriorityMeta(issue.priority).label}</span>
+                    </div>
+                  )}
+                </td>
+
+                <td className="px-3 py-2 border-r border-subtle/40">
+                  {issue.assignee ? (
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Avatar
+                        name={issue.assignee.name}
+                        color={issue.assignee.avatar_color}
+                        size="sm"
+                      />
+                      <span className="text-12 text-primary truncate">{issue.assignee.name}</span>
+                    </div>
+                  ) : (
+                    <span className="text-12 text-tertiary">Unassigned</span>
+                  )}
+                </td>
+
+                <td className="px-3 py-2 border-r border-subtle/40">
+                  {labels.length > 0 ? (
+                    <div className="flex items-center gap-1 overflow-hidden">
+                      {labels.slice(0, 2).map((label) => (
+                        <LabelChip
+                          key={label.id}
+                          name={label.name}
+                          color={label.color}
+                          className="h-[18px] px-1.5 text-10"
+                        />
+                      ))}
+                      {labels.length > 2 && (
+                        <span className="text-10 text-tertiary font-medium shrink-0">
+                          +{labels.length - 2}
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <span className="text-12 text-tertiary">—</span>
+                  )}
+                </td>
+
+                <td className="px-3 py-2 border-r border-subtle/40 whitespace-nowrap">
+                  {issue.due_date ? (
+                    <span
+                      className={cn(
+                        "text-12 font-medium tabular-nums",
+                        overdue ? "text-danger-primary" : "text-secondary"
+                      )}
+                    >
+                      {formatDateShort(issue.due_date)}
+                    </span>
+                  ) : (
+                    <span className="text-12 text-tertiary">—</span>
+                  )}
+                </td>
+
+                <td className="px-3 py-2 text-right tabular-nums text-12 text-secondary">
+                  {issue.estimate !== null && issue.estimate !== undefined ? issue.estimate : "—"}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}

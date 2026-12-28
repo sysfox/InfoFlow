@@ -1,0 +1,282 @@
+import {
+  AlertCircle,
+  Ban,
+  CheckCircle2,
+  Circle,
+  CircleDashed,
+  CircleDotDashed,
+  SignalHigh,
+  SignalLow,
+  SignalMedium,
+} from "lucide-react";
+import { cn } from "../../components/ui";
+import type { IssuePriority, NormalizedMember, State, StateGroup, WorkspaceMember } from "./types";
+
+export interface PriorityMeta {
+  value: IssuePriority;
+  label: string;
+  rank: number;
+  iconColorClass: string;
+  badgeClass: string;
+}
+
+export const PRIORITY_OPTIONS: PriorityMeta[] = [
+  {
+    value: "urgent",
+    label: "Urgent",
+    rank: 1,
+    iconColorClass: "text-danger-primary",
+    badgeClass: "bg-danger-subtle text-danger-primary border-danger-subtle",
+  },
+  {
+    value: "high",
+    label: "High",
+    rank: 2,
+    iconColorClass: "text-warning-primary",
+    badgeClass: "bg-warning-subtle text-warning-primary border-warning-subtle",
+  },
+  {
+    value: "medium",
+    label: "Medium",
+    rank: 3,
+    iconColorClass: "text-info-primary",
+    badgeClass: "bg-info-subtle text-info-primary border-info-subtle",
+  },
+  {
+    value: "low",
+    label: "Low",
+    rank: 4,
+    iconColorClass: "text-success-primary",
+    badgeClass: "bg-success-subtle text-success-primary border-success-subtle",
+  },
+  {
+    value: "none",
+    label: "None",
+    rank: 5,
+    iconColorClass: "text-icon-tertiary",
+    badgeClass: "bg-layer-2 text-tertiary border-subtle",
+  },
+];
+
+export const PRIORITY_MAP: Record<IssuePriority, PriorityMeta> = PRIORITY_OPTIONS.reduce(
+  (acc, item) => {
+    acc[item.value] = item;
+    return acc;
+  },
+  {} as Record<IssuePriority, PriorityMeta>
+);
+
+export function getPriorityMeta(priority?: string | null): PriorityMeta {
+  if (priority && priority in PRIORITY_MAP) {
+    return PRIORITY_MAP[priority as IssuePriority];
+  }
+  return PRIORITY_MAP.none;
+}
+
+export function PriorityIcon({
+  priority,
+  className,
+}: {
+  priority?: IssuePriority | string | null;
+  className?: string;
+}) {
+  const meta = getPriorityMeta(priority);
+  const iconClass = cn("h-3.5 w-3.5 shrink-0", meta.iconColorClass, className);
+
+  switch (meta.value) {
+    case "urgent":
+      return <AlertCircle className={iconClass} aria-hidden="true" />;
+    case "high":
+      return <SignalHigh className={iconClass} aria-hidden="true" />;
+    case "medium":
+      return <SignalMedium className={iconClass} aria-hidden="true" />;
+    case "low":
+      return <SignalLow className={iconClass} aria-hidden="true" />;
+    default:
+      return <Ban className={cn("h-3 w-3 shrink-0 text-icon-tertiary", className)} aria-hidden="true" />;
+  }
+}
+
+export function PriorityBadge({
+  priority,
+  showLabel = true,
+  className,
+}: {
+  priority?: IssuePriority | string | null;
+  showLabel?: boolean;
+  className?: string;
+}) {
+  const meta = getPriorityMeta(priority);
+  return (
+    <span
+      title={`Priority: ${meta.label}`}
+      className={cn(
+        "inline-flex items-center gap-1 rounded-md border px-1.5 h-5 text-11 font-medium whitespace-nowrap shrink-0",
+        meta.badgeClass,
+        className
+      )}
+    >
+      <PriorityIcon priority={meta.value} className="h-3 w-3" />
+      {showLabel && <span>{meta.label}</span>}
+    </span>
+  );
+}
+
+export const STATE_GROUP_LABELS: Record<StateGroup, string> = {
+  backlog: "Backlog",
+  unstarted: "Unstarted",
+  started: "Started",
+  completed: "Completed",
+  cancelled: "Cancelled",
+};
+
+export const STATE_GROUP_DEFAULT_COLORS: Record<StateGroup, string> = {
+  backlog: "#94a3b8",
+  unstarted: "#64748b",
+  started: "#f59e0b",
+  completed: "#10b981",
+  cancelled: "#ef4444",
+};
+
+export function StateGroupIcon({
+  group,
+  color,
+  className,
+}: {
+  group?: StateGroup | string | null;
+  color?: string | null;
+  className?: string;
+}) {
+  const effectiveColor = color || STATE_GROUP_DEFAULT_COLORS[(group as StateGroup) ?? "unstarted"] || "#64748b";
+  const style = { color: effectiveColor };
+  const cls = cn("h-3.5 w-3.5 shrink-0", className);
+
+  switch (group) {
+    case "backlog":
+      return <CircleDashed className={cls} style={style} aria-hidden="true" />;
+    case "started":
+      return <CircleDotDashed className={cls} style={style} aria-hidden="true" />;
+    case "completed":
+      return <CheckCircle2 className={cls} style={style} aria-hidden="true" />;
+    case "cancelled":
+      return <Ban className={cls} style={style} aria-hidden="true" />;
+    case "unstarted":
+    default:
+      return <Circle className={cls} style={style} aria-hidden="true" />;
+  }
+}
+
+export function LabelChip({
+  name,
+  color,
+  className,
+  onClick,
+  active,
+}: {
+  name: string;
+  color?: string | null;
+  className?: string;
+  onClick?: () => void;
+  active?: boolean;
+}) {
+  const dot = color || "#64748b";
+  const baseClasses = cn(
+    "inline-flex items-center gap-1.5 rounded-full border px-2 h-5 text-11 font-medium whitespace-nowrap max-w-[140px] transition-colors",
+    active
+      ? "bg-accent-subtle text-accent-primary border-accent-strong"
+      : "bg-layer-1 text-secondary border-subtle",
+    onClick && "hover:bg-layer-2-hover cursor-pointer",
+    className
+  );
+
+  if (onClick) {
+    return (
+      <button type="button" onClick={onClick} className={baseClasses} aria-pressed={active}>
+        <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: dot }} aria-hidden="true" />
+        <span className="truncate">{name}</span>
+      </button>
+    );
+  }
+
+  return (
+    <span className={baseClasses} title={name}>
+      <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: dot }} aria-hidden="true" />
+      <span className="truncate">{name}</span>
+    </span>
+  );
+}
+
+export function sortStatesByPosition(states: State[]): State[] {
+  return [...states].sort((a, b) => {
+    if (a.position < b.position) return -1;
+    if (a.position > b.position) return 1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+export function normalizeMembers(raw: WorkspaceMember[]): NormalizedMember[] {
+  return raw.map((m) => ({
+    user_id: m.user_id ?? m.user?.id ?? "",
+    name: m.name ?? m.user?.name ?? m.email ?? m.user?.email ?? "Unknown",
+    email: m.email ?? m.user?.email ?? "",
+    avatar_color: m.avatar_color ?? m.user?.avatar_color ?? "#3f76ff",
+    role: m.role,
+  }));
+}
+
+export function formatDateShort(dateStr?: string | null): string {
+  if (!dateStr) return "";
+  const parts = dateStr.split("-");
+  if (parts.length === 3) {
+    const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    if (!Number.isNaN(d.getTime())) {
+      return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    }
+  }
+  const parsed = new Date(dateStr);
+  if (Number.isNaN(parsed.getTime())) return dateStr;
+  return parsed.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+export function isDateOverdue(dateStr?: string | null, stateGroup?: StateGroup | string | null): boolean {
+  if (!dateStr) return false;
+  if (stateGroup === "completed" || stateGroup === "cancelled") return false;
+  const parts = dateStr.split("-");
+  if (parts.length !== 3) return false;
+  const due = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  due.setHours(23, 59, 59, 999);
+  return due.getTime() < Date.now();
+}
+
+export function formatRelativeTime(iso?: string | null): string {
+  if (!iso) return "";
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return "";
+  const diffSec = Math.round((Date.now() - ts) / 1000);
+  if (diffSec < 60) return "just now";
+  const diffMin = Math.round(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.round(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d ago`;
+  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+export function formatFileSize(bytes?: number | null): string {
+  if (!bytes || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function isSafeInlineImageType(contentType?: string | null): boolean {
+  const mt = (contentType || "").split(";")[0].trim().toLowerCase();
+  return mt === "image/png" || mt === "image/jpeg" || mt === "image/gif" || mt === "image/webp";
+}
+
+export function compareLexPosition(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}

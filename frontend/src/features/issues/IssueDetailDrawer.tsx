@@ -1,0 +1,1739 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import {
+  Activity,
+  Calendar,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  Eye,
+  FileText,
+  GitBranch,
+  Layers,
+  Link2,
+  MessageSquare,
+  Paperclip,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Send,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
+import { ApiError } from "../../api/client";
+import { useAuth } from "../../hooks/useAuth";
+import { Avatar, Badge, Button, Modal, Spinner, cn } from "../../components/ui";
+import {
+  addIssueToCycle,
+  addIssueToModule,
+  createIssueComment,
+  deleteAttachment,
+  deleteIssue,
+  deleteIssueComment,
+  fetchIssueActivities,
+  fetchIssueComments,
+  fetchIssueDetail,
+  fetchProjectCycles,
+  fetchProjectDetail,
+  fetchProjectModules,
+  fetchWorkspaceMembers,
+  removeIssueFromCycle,
+  removeIssueFromModule,
+  signAttachmentUrl,
+  updateIssue,
+  updateIssueComment,
+  uploadIssueAttachment,
+} from "./api";
+import {
+  LabelChip,
+  PRIORITY_OPTIONS,
+  PriorityIcon,
+  STATE_GROUP_DEFAULT_COLORS,
+  StateGroupIcon,
+  formatDateShort,
+  formatFileSize,
+  formatRelativeTime,
+  getPriorityMeta,
+  isDateOverdue,
+  isSafeInlineImageType,
+  normalizeMembers,
+  sortStatesByPosition,
+} from "./issueMeta";
+import {
+  issueQueryKeys,
+  type AttachmentSummary,
+  type Cycle,
+  type IssueActivityItem,
+  type IssueCommentItem,
+  type IssuePriority,
+  type Label,
+  type Module,
+  type NormalizedMember,
+  type State,
+  type UpdateIssuePayload,
+} from "./types";
+
+export interface IssueDetailDrawerProps {
+  wsId: string;
+  projId: string;
+  issueId: string | null;
+  onClose: () => void;
+  onSelectIssue?: (issueId: string) => void;
+  states?: State[];
+  labels?: Label[];
+  members?: NormalizedMember[];
+  cycles?: Cycle[];
+  modules?: Module[];
+  canWrite?: boolean;
+  canAdmin?: boolean;
+  onRequestCreateSubIssue?: (parentId: string, parentIdentifier: string) => void;
+}
+
+function parseJsonString(val: unknown): string | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === "string") return val;
+  if (typeof val === "number" || typeof val === "boolean") return String(val);
+  return null;
+}
+
+function AttachmentImagePreview({
+  wsId,
+  attachment,
+}: {
+  wsId: string;
+  attachment: AttachmentSummary;
+}) {
+  const signQuery = useQuery({
+    queryKey: ["attachment-sign", wsId, attachment.id],
+    queryFn: () => signAttachmentUrl(wsId, attachment.id),
+    staleTime: 8 * 60 * 1000,
+    retry: 1,
+  });
+
+  if (signQuery.isLoading) {
+    return (
+      <div className="flex h-24 w-full items-center justify-center rounded-md bg-layer-1 border border-subtle">
+        <Spinner size="xs" />
+      </div>
+    );
+  }
+
+  if (signQuery.isError || !signQuery.data?.url) {
+    return null;
+  }
+
+  return (
+    <a
+      href={signQuery.data.url}
+      target="_blank"
+      rel="noreferrer"
+      className="group/img relative block overflow-hidden rounded-md border border-subtle bg-layer-1"
+      title={`Open ${attachment.filename}`}
+    >
+      <img
+        src={signQuery.data.url}
+        alt={attachment.filename}
+        className="max-h-40 w-full object-contain bg-canvas transition-transform group-hover/img:scale-[1.01]"
+        loading="lazy"
+      />
+      <span className="absolute right-1.5 top-1.5 inline-flex h-6 w-6 items-center justify-center rounded bg-surface-1/90 border border-subtle text-icon-secondary opacity-0 group-hover/img:opacity-100 transition-opacity">
+        <ExternalLink className="h-3 w-3" />
+      </span>
+    </a>
+  );
+}
+
+function ActivityRow({
+  activity,
+  stateMap,
+  memberMap,
+}: {
+  activity: IssueActivityItem;
+  stateMap: Map<string, State>;
+  memberMap: Map<string, NormalizedMember>;
+}) {
+  const actorName = activity.actor?.name || "System";
+
+  const describe = () => {
+    const oldStr = parseJsonString(activity.old_value);
+    const newStr = parseJsonString(activity.new_value);
+
+    switch (activity.action) {
+      case "issue.created":
+        return <span>created this issue</span>;
+      case "state.changed": {
+        const oldState = oldStr ? stateMap.get(oldStr) : undefined;
+        const newState = newStr ? stateMap.get(newStr) : undefined;
+        return (
+          <span>
+            changed state from{" "}
+            <span className="font-medium text-primary">{oldState?.name || "unknown"}</span> to{" "}
+            <span className="font-medium text-primary">{newState?.name || "unknown"}</span>
+          </span>
+        );
+      }
+      case "priority.changed": {
+        const oldP = getPriorityMeta(oldStr).label;
+        const newP = getPriorityMeta(newStr).label;
+        return (
+          <span>
+            changed priority from <span className="font-medium text-primary">{oldP}</span> to{" "}
+            <span className="font-medium text-primary">{newP}</span>
+          </span>
+        );
+      }
+      case "assignee.changed": {
+        const oldM = oldStr ? memberMap.get(oldStr)?.name || "someone" : "Unassigned";
+        const newM = newStr ? memberMap.get(newStr)?.name || "someone" : "Unassigned";
+        return (
+          <span>
+            changed assignee from <span className="font-medium text-primary">{oldM}</span> to{" "}
+            <span className="font-medium text-primary">{newM}</span>
+          </span>
+        );
+      }
+      case "due_date.changed":
+        return (
+          <span>
+            changed due date from{" "}
+            <span className="font-medium text-primary">
+              {oldStr ? formatDateShort(oldStr) : "none"}
+            </span>{" "}
+            to{" "}
+            <span className="font-medium text-primary">
+              {newStr ? formatDateShort(newStr) : "none"}
+            </span>
+          </span>
+        );
+      case "estimate.changed":
+        return (
+          <span>
+            changed estimate from{" "}
+            <span className="font-medium text-primary">{oldStr ?? "none"}</span> to{" "}
+            <span className="font-medium text-primary">{newStr ?? "none"}</span>
+          </span>
+        );
+      case "issue.updated":
+        if (activity.field === "title") {
+          return (
+            <span>
+              renamed this issue to{" "}
+              <span className="font-medium text-primary">&ldquo;{newStr || ""}&rdquo;</span>
+            </span>
+          );
+        }
+        return <span>updated {activity.field || "this issue"}</span>;
+      case "comment.created":
+        return <span>added a comment</span>;
+      default:
+        return (
+          <span>
+            {activity.action.replace(/\./g, " ")}
+            {activity.field ? ` (${activity.field})` : ""}
+          </span>
+        );
+    }
+  };
+
+  return (
+    <div className="flex items-start gap-2.5 py-2 text-12 text-secondary">
+      {activity.actor ? (
+        <Avatar
+          name={activity.actor.name}
+          color={activity.actor.avatar_color}
+          size="sm"
+          className="mt-0.5"
+        />
+      ) : (
+        <span className="mt-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-layer-2 text-icon-tertiary shrink-0">
+          <Activity className="h-3 w-3" />
+        </span>
+      )}
+      <div className="min-w-0 flex-1 leading-relaxed">
+        <span className="font-medium text-primary">{actorName}</span> {describe()}
+      </div>
+      <span className="text-11 text-tertiary whitespace-nowrap shrink-0 mt-0.5">
+        {formatRelativeTime(activity.created_at)}
+      </span>
+    </div>
+  );
+}
+
+export function IssueDetailDrawer({
+  wsId,
+  projId,
+  issueId,
+  onClose,
+  onSelectIssue,
+  states: statesProp,
+  labels: labelsProp,
+  members: membersProp,
+  cycles: cyclesProp,
+  modules: modulesProp,
+  canWrite: canWriteProp,
+  canAdmin: canAdminProp,
+  onRequestCreateSubIssue,
+}: IssueDetailDrawerProps) {
+  const queryClient = useQueryClient();
+  const { user } = useAuth();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [titleDraft, setTitleDraft] = useState("");
+  const [editingTitle, setEditingTitle] = useState(false);
+
+  const [editingDesc, setEditingDesc] = useState(false);
+  const [descDraft, setDescDraft] = useState("");
+  const [descMode, setDescMode] = useState<"edit" | "preview">("edit");
+
+  const [activeTab, setActiveTab] = useState<"comments" | "activity">("comments");
+  const [commentDraft, setCommentDraft] = useState("");
+  const [commentMode, setCommentMode] = useState<"edit" | "preview">("edit");
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [editingCommentBody, setEditingCommentBody] = useState("");
+
+  const [estimateDraft, setEstimateDraft] = useState("");
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [copiedState, setCopiedState] = useState<"id" | "link" | null>(null);
+  const [actionError, setActionError] = useState("");
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+
+  // Fallback queries when drawer is opened standalone without parent-supplied metadata
+  const projectQuery = useQuery({
+    queryKey: issueQueryKeys.project(wsId, projId),
+    queryFn: () => fetchProjectDetail(wsId, projId),
+    enabled: Boolean(issueId && (!statesProp || !labelsProp || canWriteProp === undefined)),
+  });
+
+  const membersQuery = useQuery({
+    queryKey: issueQueryKeys.workspaceMembers(wsId),
+    queryFn: () => fetchWorkspaceMembers(wsId),
+    enabled: Boolean(issueId && !membersProp),
+  });
+
+  const cyclesQuery = useQuery({
+    queryKey: issueQueryKeys.cycles(wsId, projId),
+    queryFn: () => fetchProjectCycles(wsId, projId),
+    enabled: Boolean(issueId && !cyclesProp),
+  });
+
+  const modulesQuery = useQuery({
+    queryKey: issueQueryKeys.modules(wsId, projId),
+    queryFn: () => fetchProjectModules(wsId, projId),
+    enabled: Boolean(issueId && !modulesProp),
+  });
+
+  const states = useMemo(
+    () => sortStatesByPosition(statesProp ?? projectQuery.data?.states ?? []),
+    [statesProp, projectQuery.data?.states]
+  );
+  const labels = labelsProp ?? projectQuery.data?.labels ?? [];
+  const members = useMemo(
+    () => membersProp ?? normalizeMembers(membersQuery.data ?? []),
+    [membersProp, membersQuery.data]
+  );
+  const cycles = cyclesProp ?? cyclesQuery.data ?? [];
+  const modules = modulesProp ?? modulesQuery.data ?? [];
+  const canWrite = canWriteProp ?? projectQuery.data?.access?.can_write ?? false;
+  const canAdmin = canAdminProp ?? projectQuery.data?.access?.can_admin ?? false;
+
+  const stateMap = useMemo(() => new Map(states.map((s) => [s.id, s])), [states]);
+  const memberMap = useMemo(() => new Map(members.map((m) => [m.user_id, m])), [members]);
+
+  // Issue detail query
+  const issueQuery = useQuery({
+    queryKey: issueQueryKeys.issueDetail(wsId, issueId ?? ""),
+    queryFn: () => fetchIssueDetail(wsId, projId, issueId!),
+    enabled: Boolean(issueId && wsId && projId),
+  });
+
+  const commentsQuery = useQuery({
+    queryKey: issueQueryKeys.issueComments(wsId, issueId ?? ""),
+    queryFn: () => fetchIssueComments(wsId, projId, issueId!),
+    enabled: Boolean(issueId && wsId && projId),
+  });
+
+  const activitiesQuery = useQuery({
+    queryKey: issueQueryKeys.issueActivities(wsId, issueId ?? ""),
+    queryFn: () => fetchIssueActivities(wsId, projId, issueId!),
+    enabled: Boolean(issueId && wsId && projId),
+  });
+
+  const issue = issueQuery.data;
+  const comments: IssueCommentItem[] = commentsQuery.data?.data ?? [];
+  const activities: IssueActivityItem[] = activitiesQuery.data?.data ?? [];
+
+  // Reset local editor state whenever switching issue
+  useEffect(() => {
+    setEditingTitle(false);
+    setEditingDesc(false);
+    setDescMode("edit");
+    setCommentDraft("");
+    setCommentMode("edit");
+    setEditingCommentId(null);
+    setEditingCommentBody("");
+    setConfirmDeleteOpen(false);
+    setActionError("");
+    setCopiedState(null);
+  }, [issueId]);
+
+  useEffect(() => {
+    if (!issue) return;
+    setTitleDraft(issue.title);
+    setDescDraft(issue.description ?? "");
+    setEstimateDraft(
+      issue.estimate !== null && issue.estimate !== undefined ? String(issue.estimate) : ""
+    );
+  }, [issue?.id, issue?.title, issue?.description, issue?.estimate]);
+
+  // Escape key closes drawer (unless delete modal is open or inline edit is active)
+  useEffect(() => {
+    if (!issueId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !confirmDeleteOpen) {
+        if (editingTitle) {
+          setEditingTitle(false);
+          if (issue) setTitleDraft(issue.title);
+          return;
+        }
+        if (editingDesc) {
+          setEditingDesc(false);
+          if (issue) setDescDraft(issue.description ?? "");
+          return;
+        }
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [issueId, confirmDeleteOpen, editingTitle, editingDesc, issue, onClose]);
+
+  const invalidateIssueCaches = useCallback(() => {
+    if (!issueId) return;
+    void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issueDetail(wsId, issueId) });
+    void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issueActivities(wsId, issueId) });
+    void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issuesRoot(wsId, projId) });
+  }, [queryClient, wsId, projId, issueId]);
+
+  const updateMutation = useMutation({
+    mutationFn: (payload: UpdateIssuePayload) => updateIssue(wsId, projId, issueId!, payload),
+    onSuccess: () => {
+      setActionError("");
+      invalidateIssueCaches();
+    },
+    onError: (err) => {
+      setActionError(err instanceof ApiError ? err.message : "Failed to update issue.");
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: () => deleteIssue(wsId, projId, issueId!),
+    onSuccess: () => {
+      setConfirmDeleteOpen(false);
+      void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issuesRoot(wsId, projId) });
+      void queryClient.invalidateQueries({ queryKey: issueQueryKeys.project(wsId, projId) });
+      void queryClient.invalidateQueries({ queryKey: issueQueryKeys.cycles(wsId, projId) });
+      void queryClient.invalidateQueries({ queryKey: issueQueryKeys.modules(wsId, projId) });
+      onClose();
+    },
+    onError: (err) => {
+      setActionError(err instanceof ApiError ? err.message : "Failed to delete issue.");
+    },
+  });
+
+  const addCommentMutation = useMutation({
+    mutationFn: (body: string) => createIssueComment(wsId, projId, issueId!, body),
+    onSuccess: () => {
+      setCommentDraft("");
+      setCommentMode("edit");
+      setActionError("");
+      void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issueComments(wsId, issueId!) });
+      void queryClient.invalidateQueries({
+        queryKey: issueQueryKeys.issueActivities(wsId, issueId!),
+      });
+      void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issuesRoot(wsId, projId) });
+    },
+    onError: (err) => {
+      setActionError(err instanceof ApiError ? err.message : "Failed to post comment.");
+    },
+  });
+
+  const editCommentMutation = useMutation({
+    mutationFn: ({ commentId, body }: { commentId: string; body: string }) =>
+      updateIssueComment(wsId, projId, issueId!, commentId, body),
+    onSuccess: () => {
+      setEditingCommentId(null);
+      setEditingCommentBody("");
+      setActionError("");
+      void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issueComments(wsId, issueId!) });
+    },
+    onError: (err) => {
+      setActionError(err instanceof ApiError ? err.message : "Failed to update comment.");
+    },
+  });
+
+  const deleteCommentMutation = useMutation({
+    mutationFn: (commentId: string) => deleteIssueComment(wsId, projId, issueId!, commentId),
+    onSuccess: () => {
+      setActionError("");
+      void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issueComments(wsId, issueId!) });
+      void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issuesRoot(wsId, projId) });
+    },
+    onError: (err) => {
+      setActionError(err instanceof ApiError ? err.message : "Failed to delete comment.");
+    },
+  });
+
+  const uploadMutation = useMutation({
+    mutationFn: (file: File) => uploadIssueAttachment(wsId, projId, issueId!, file),
+    onSuccess: () => {
+      setActionError("");
+      void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issueDetail(wsId, issueId!) });
+    },
+    onError: (err) => {
+      setActionError(err instanceof ApiError ? err.message : "Failed to upload attachment.");
+    },
+  });
+
+  const deleteAttachmentMutation = useMutation({
+    mutationFn: (attachmentId: string) => deleteAttachment(wsId, attachmentId),
+    onSuccess: () => {
+      setActionError("");
+      void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issueDetail(wsId, issueId!) });
+    },
+    onError: (err) => {
+      setActionError(err instanceof ApiError ? err.message : "Failed to delete attachment.");
+    },
+  });
+
+  const toggleCycleMutation = useMutation({
+    mutationFn: ({ cycleId, linked }: { cycleId: string; linked: boolean }) =>
+      linked
+        ? removeIssueFromCycle(wsId, projId, cycleId, issueId!)
+        : addIssueToCycle(wsId, projId, cycleId, issueId!),
+    onSuccess: () => {
+      setActionError("");
+      invalidateIssueCaches();
+      void queryClient.invalidateQueries({ queryKey: issueQueryKeys.cycles(wsId, projId) });
+    },
+    onError: (err) => {
+      setActionError(err instanceof ApiError ? err.message : "Failed to update cycle link.");
+    },
+  });
+
+  const toggleModuleMutation = useMutation({
+    mutationFn: ({ moduleId, linked }: { moduleId: string; linked: boolean }) =>
+      linked
+        ? removeIssueFromModule(wsId, projId, moduleId, issueId!)
+        : addIssueToModule(wsId, projId, moduleId, issueId!),
+    onSuccess: () => {
+      setActionError("");
+      invalidateIssueCaches();
+      void queryClient.invalidateQueries({ queryKey: issueQueryKeys.modules(wsId, projId) });
+    },
+    onError: (err) => {
+      setActionError(err instanceof ApiError ? err.message : "Failed to update module link.");
+    },
+  });
+
+  if (!issueId) return null;
+
+  const commitTitle = () => {
+    setEditingTitle(false);
+    if (!issue) return;
+    const trimmed = titleDraft.trim();
+    if (!trimmed) {
+      setTitleDraft(issue.title);
+      return;
+    }
+    if (trimmed !== issue.title) {
+      updateMutation.mutate({ title: trimmed });
+    }
+  };
+
+  const commitDescription = () => {
+    if (!issue) return;
+    setEditingDesc(false);
+    if (descDraft !== (issue.description ?? "")) {
+      updateMutation.mutate({ description: descDraft });
+    }
+  };
+
+  const commitEstimate = () => {
+    if (!issue) return;
+    const trimmed = estimateDraft.trim();
+    if (trimmed === "") {
+      if (issue.estimate !== null && issue.estimate !== undefined) {
+        updateMutation.mutate({ estimate: null });
+      }
+      return;
+    }
+    const num = Number(trimmed);
+    if (!Number.isInteger(num) || num < 0) {
+      setActionError("Estimate must be a non-negative integer.");
+      setEstimateDraft(
+        issue.estimate !== null && issue.estimate !== undefined ? String(issue.estimate) : ""
+      );
+      return;
+    }
+    if (num !== issue.estimate) {
+      updateMutation.mutate({ estimate: num });
+    }
+  };
+
+  const handleToggleLabel = (labelId: string) => {
+    if (!issue || !canWrite) return;
+    const current = (issue.labels ?? []).map((l) => l.id);
+    const next = current.includes(labelId)
+      ? current.filter((id) => id !== labelId)
+      : [...current, labelId];
+    updateMutation.mutate({ label_ids: next });
+  };
+
+  const handleCopy = async (kind: "id" | "link") => {
+    if (!issue) return;
+    try {
+      const value =
+        kind === "id"
+          ? issue.identifier
+          : `${window.location.origin}${window.location.pathname}?issue=${encodeURIComponent(issue.id)}`;
+      await navigator.clipboard.writeText(value);
+      setCopiedState(kind);
+      setTimeout(() => setCopiedState(null), 1500);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleDownloadAttachment = async (attachment: AttachmentSummary) => {
+    try {
+      const signed = await signAttachmentUrl(wsId, attachment.id);
+      const a = document.createElement("a");
+      a.href = signed.url;
+      a.target = "_blank";
+      a.rel = "noreferrer";
+      a.download = attachment.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : "Failed to generate download link.");
+    }
+  };
+
+  const handleFilesSelected = (files: FileList | null) => {
+    if (!files || !canWrite) return;
+    for (const file of Array.from(files)) {
+      uploadMutation.mutate(file);
+    }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingFile(false);
+    if (!canWrite) return;
+    handleFilesSelected(e.dataTransfer.files);
+  };
+
+  const currentState = issue ? stateMap.get(issue.state_id) : undefined;
+  const stateGroup = currentState?.state_group ?? issue?.state?.state_group;
+  const stateColor =
+    currentState?.color ??
+    issue?.state?.color ??
+    STATE_GROUP_DEFAULT_COLORS[stateGroup ?? "unstarted"] ??
+    "#64748b";
+  const overdue = issue ? isDateOverdue(issue.due_date, stateGroup) : false;
+  const linkedLabelIds = new Set((issue?.labels ?? []).map((l) => l.id));
+  const linkedCycleIds = new Set(issue?.cycle_ids ?? []);
+  const linkedModuleIds = new Set(issue?.module_ids ?? []);
+  const subIssues = issue?.sub_issues ?? [];
+  const attachments = issue?.attachments ?? [];
+  const completedSubIssues = subIssues.filter((s) => s.state?.state_group === "completed").length;
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={issue ? `${issue.identifier} ${issue.title}` : "Issue details"}>
+      {/* Backdrop */}
+      <div
+        className="absolute inset-0 bg-black/40 backdrop-blur-[1px] transition-opacity"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+
+      {/* Slide-over Panel */}
+      <aside className="relative z-10 flex h-full w-full max-w-[920px] flex-col bg-surface-1 border-l border-subtle shadow-overlay-200">
+        {/* Top Bar */}
+        <header className="flex items-center justify-between gap-3 border-b border-subtle bg-layer-1 px-4 py-2.5 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            {issue?.parent_id && onSelectIssue && (
+              <button
+                type="button"
+                onClick={() => onSelectIssue(issue.parent_id!)}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-11 font-medium text-tertiary hover:text-primary hover:bg-layer-2 transition-colors shrink-0"
+                title="Open parent issue"
+              >
+                <GitBranch className="h-3 w-3" />
+                Parent
+              </button>
+            )}
+            {issue ? (
+              <button
+                type="button"
+                onClick={() => void handleCopy("id")}
+                className="inline-flex items-center gap-1.5 rounded-md bg-layer-2 border border-subtle px-2 h-6 font-mono text-12 font-semibold text-primary hover:bg-layer-2-hover transition-colors"
+                title="Copy identifier"
+              >
+                <StateGroupIcon group={stateGroup} color={stateColor} className="h-3.5 w-3.5" />
+                <span>{issue.identifier}</span>
+                {copiedState === "id" ? (
+                  <Check className="h-3 w-3 text-success-primary" />
+                ) : (
+                  <Copy className="h-3 w-3 text-icon-tertiary" />
+                )}
+              </button>
+            ) : (
+              <span className="text-12 text-tertiary">Loading issue...</span>
+            )}
+            {!canWrite && issue && (
+              <Badge variant="neutral" size="sm">
+                Read-only
+              </Badge>
+            )}
+            {updateMutation.isPending && (
+              <span className="inline-flex items-center gap-1 text-11 text-tertiary">
+                <Spinner size="xs" /> Saving...
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {issue && (
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => void handleCopy("link")}
+                title={copiedState === "link" ? "Copied link!" : "Copy deep link"}
+                aria-label="Copy deep link"
+              >
+                {copiedState === "link" ? (
+                  <Check className="h-4 w-4 text-success-primary" />
+                ) : (
+                  <Link2 className="h-4 w-4" />
+                )}
+              </Button>
+            )}
+            {canWrite && issue && (
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => setConfirmDeleteOpen(true)}
+                title="Delete issue"
+                aria-label="Delete issue"
+                className="hover:text-danger-primary hover:bg-danger-subtle"
+              >
+                <Trash2 className="h-4 w-4" />
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={onClose}
+              title="Close (Esc)"
+              aria-label="Close issue drawer"
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+        </header>
+
+        {/* Action Error Banner */}
+        {actionError && (
+          <div className="flex items-center justify-between gap-2 bg-danger-subtle border-b border-danger-subtle px-4 py-2 text-12 text-danger-primary shrink-0">
+            <span>{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError("")}
+              className="p-0.5 hover:opacity-75"
+              aria-label="Dismiss error"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Body */}
+        {issueQuery.isLoading ? (
+          <div className="flex flex-1 items-center justify-center">
+            <Spinner size="lg" />
+          </div>
+        ) : issueQuery.isError || !issue ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+            <p className="text-14 font-medium text-primary">Unable to load issue</p>
+            <p className="text-12 text-secondary">
+              {issueQuery.error instanceof ApiError
+                ? issueQuery.error.message
+                : "This issue may have been deleted or you don't have access."}
+            </p>
+            <Button variant="secondary" size="sm" onClick={onClose}>
+              Close
+            </Button>
+          </div>
+        ) : (
+          <div className="flex flex-1 flex-col lg:flex-row min-h-0 overflow-hidden">
+            {/* Left Main Content Pane */}
+            <div className="flex-1 overflow-y-auto scrollbar-sm px-5 py-5 space-y-6 min-w-0">
+              {/* Title */}
+              <div>
+                {canWrite && editingTitle ? (
+                  <input
+                    type="text"
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    onBlur={commitTitle}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        commitTitle();
+                      } else if (e.key === "Escape") {
+                        setTitleDraft(issue.title);
+                        setEditingTitle(false);
+                      }
+                    }}
+                    autoFocus
+                    className="w-full rounded-md bg-canvas border border-accent-strong px-2.5 py-1.5 text-20 font-semibold text-primary outline-none ring-2 ring-accent-subtle"
+                  />
+                ) : (
+                  <h2
+                    onClick={() => {
+                      if (canWrite) setEditingTitle(true);
+                    }}
+                    className={cn(
+                      "text-20 font-semibold text-primary leading-snug break-words rounded-md px-1 -mx-1 py-0.5 transition-colors",
+                      canWrite && "hover:bg-layer-1 cursor-text"
+                    )}
+                    title={canWrite ? "Click to edit title" : undefined}
+                  >
+                    {issue.title}
+                  </h2>
+                )}
+              </div>
+
+              {/* Description (Markdown Edit / Preview) */}
+              <section className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-12 font-semibold uppercase tracking-wide text-tertiary">
+                    Description
+                  </h3>
+                  {canWrite && !editingDesc && (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        setDescDraft(issue.description ?? "");
+                        setDescMode("edit");
+                        setEditingDesc(true);
+                      }}
+                    >
+                      <Pencil className="h-3 w-3" /> Edit
+                    </Button>
+                  )}
+                  {canWrite && editingDesc && (
+                    <div className="inline-flex items-center rounded-md border border-subtle bg-layer-1 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setDescMode("edit")}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded px-2 py-0.5 text-11 font-medium transition-colors",
+                          descMode === "edit"
+                            ? "bg-surface-1 text-primary shadow-raised-100"
+                            : "text-tertiary hover:text-primary"
+                        )}
+                      >
+                        <Pencil className="h-3 w-3" /> Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDescMode("preview")}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded px-2 py-0.5 text-11 font-medium transition-colors",
+                          descMode === "preview"
+                            ? "bg-surface-1 text-primary shadow-raised-100"
+                            : "text-tertiary hover:text-primary"
+                        )}
+                      >
+                        <Eye className="h-3 w-3" /> Preview
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {editingDesc && canWrite ? (
+                  <div className="space-y-2">
+                    {descMode === "edit" ? (
+                      <textarea
+                        rows={7}
+                        value={descDraft}
+                        onChange={(e) => setDescDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                            e.preventDefault();
+                            commitDescription();
+                          }
+                        }}
+                        placeholder="Add a detailed description using Markdown..."
+                        autoFocus
+                        className="w-full rounded-lg bg-canvas border border-subtle px-3 py-2.5 text-13 text-primary placeholder:text-placeholder outline-none resize-y focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
+                      />
+                    ) : (
+                      <div className="min-h-[140px] rounded-lg border border-subtle bg-layer-1 px-4 py-3">
+                        {descDraft.trim() ? (
+                          <div className="if-prose">
+                            <ReactMarkdown remarkPlugins={[remarkGfm]}>{descDraft}</ReactMarkdown>
+                          </div>
+                        ) : (
+                          <p className="text-12 text-tertiary italic">Nothing to preview.</p>
+                        )}
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-11 text-tertiary">
+                        Markdown supported · Ctrl/⌘+Enter to save
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => {
+                            setDescDraft(issue.description ?? "");
+                            setEditingDesc(false);
+                          }}
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          variant="primary"
+                          size="xs"
+                          loading={updateMutation.isPending}
+                          onClick={commitDescription}
+                        >
+                          Save
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    onClick={() => {
+                      if (canWrite) {
+                        setDescDraft(issue.description ?? "");
+                        setDescMode("edit");
+                        setEditingDesc(true);
+                      }
+                    }}
+                    className={cn(
+                      "rounded-lg border border-transparent px-2 -mx-2 py-1.5 transition-colors",
+                      canWrite && "hover:bg-layer-1 hover:border-subtle cursor-text"
+                    )}
+                  >
+                    {issue.description?.trim() ? (
+                      <div className="if-prose">
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                          {issue.description}
+                        </ReactMarkdown>
+                      </div>
+                    ) : (
+                      <p className="text-13 text-placeholder italic">
+                        {canWrite ? "Click to add a description..." : "No description provided."}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </section>
+
+              {/* Sub-issues Summary */}
+              <section className="space-y-2 border-t border-subtle pt-5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <GitBranch className="h-3.5 w-3.5 text-icon-tertiary" />
+                    <h3 className="text-12 font-semibold uppercase tracking-wide text-tertiary">
+                      Sub-issues
+                    </h3>
+                    <span className="rounded-full bg-layer-2 border border-subtle px-1.5 h-5 inline-flex items-center text-11 font-medium text-secondary tabular-nums">
+                      {subIssues.length > 0
+                        ? `${completedSubIssues}/${subIssues.length}`
+                        : "0"}
+                    </span>
+                  </div>
+                  {canWrite && onRequestCreateSubIssue && (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => onRequestCreateSubIssue(issue.id, issue.identifier)}
+                    >
+                      <Plus className="h-3 w-3" /> Add sub-issue
+                    </Button>
+                  )}
+                </div>
+
+                {subIssues.length > 0 ? (
+                  <div className="rounded-lg border border-subtle divide-y divide-subtle/70 bg-layer-1/50 overflow-hidden">
+                    {subIssues.map((sub) => (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => onSelectIssue?.(sub.id)}
+                        className="flex w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-layer-1 transition-colors"
+                      >
+                        <StateGroupIcon
+                          group={sub.state?.state_group}
+                          color={sub.state?.color}
+                        />
+                        <span className="font-mono text-11 text-tertiary shrink-0">
+                          {sub.identifier}
+                        </span>
+                        <span className="text-13 text-primary truncate flex-1">{sub.title}</span>
+                        <PriorityIcon priority={sub.priority} />
+                        {sub.assignee && (
+                          <Avatar
+                            name={sub.assignee.name}
+                            color={sub.assignee.avatar_color}
+                            size="xs"
+                          />
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-12 text-tertiary">No sub-issues linked.</p>
+                )}
+              </section>
+
+              {/* Attachments Section */}
+              <section
+                className="space-y-2.5 border-t border-subtle pt-5"
+                onDragOver={(e) => {
+                  if (!canWrite) return;
+                  e.preventDefault();
+                  setIsDraggingFile(true);
+                }}
+                onDragLeave={() => setIsDraggingFile(false)}
+                onDrop={handleDrop}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Paperclip className="h-3.5 w-3.5 text-icon-tertiary" />
+                    <h3 className="text-12 font-semibold uppercase tracking-wide text-tertiary">
+                      Attachments
+                    </h3>
+                    <span className="rounded-full bg-layer-2 border border-subtle px-1.5 h-5 inline-flex items-center text-11 font-medium text-secondary tabular-nums">
+                      {attachments.length}
+                    </span>
+                  </div>
+                  {canWrite && (
+                    <>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        multiple
+                        className="hidden"
+                        onChange={(e) => {
+                          handleFilesSelected(e.target.files);
+                          e.target.value = "";
+                        }}
+                      />
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        loading={uploadMutation.isPending}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        <Upload className="h-3 w-3" /> Upload
+                      </Button>
+                    </>
+                  )}
+                </div>
+
+                {isDraggingFile && canWrite && (
+                  <div className="rounded-lg border-2 border-dashed border-accent-strong bg-accent-subtle/40 px-4 py-6 text-center text-12 font-medium text-accent-primary">
+                    Drop files here to attach
+                  </div>
+                )}
+
+                {attachments.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {attachments.map((att) => {
+                      const isImage = isSafeInlineImageType(att.content_type);
+                      return (
+                        <div
+                          key={att.id}
+                          className="rounded-lg border border-subtle bg-layer-1 p-2.5 space-y-2"
+                        >
+                          {isImage && (
+                            <AttachmentImagePreview wsId={wsId} attachment={att} />
+                          )}
+                          <div className="flex items-center gap-2 min-w-0">
+                            <FileText className="h-4 w-4 text-icon-tertiary shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <p
+                                className="text-12 font-medium text-primary truncate"
+                                title={att.filename}
+                              >
+                                {att.filename}
+                              </p>
+                              <p className="text-10 text-tertiary">
+                                {formatFileSize(att.size_bytes)} ·{" "}
+                                {formatRelativeTime(att.created_at)}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadAttachment(att)}
+                                className="rounded p-1 text-icon-tertiary hover:text-icon-primary hover:bg-layer-2 transition-colors"
+                                title="Download"
+                                aria-label={`Download ${att.filename}`}
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                              </button>
+                              {canWrite && (
+                                <button
+                                  type="button"
+                                  onClick={() => deleteAttachmentMutation.mutate(att.id)}
+                                  disabled={deleteAttachmentMutation.isPending}
+                                  className="rounded p-1 text-icon-tertiary hover:text-danger-primary hover:bg-danger-subtle transition-colors"
+                                  title="Delete attachment"
+                                  aria-label={`Delete ${att.filename}`}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-12 text-tertiary">
+                    {canWrite
+                      ? "No attachments yet. Click Upload or drag files here."
+                      : "No attachments."}
+                  </p>
+                )}
+              </section>
+
+              {/* Comments & Activity Tabs */}
+              <section className="space-y-4 border-t border-subtle pt-5">
+                <div className="flex items-center gap-4 border-b border-subtle">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("comments")}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 border-b-2 pb-2 text-12 font-semibold transition-colors -mb-px",
+                      activeTab === "comments"
+                        ? "border-accent-primary text-primary"
+                        : "border-transparent text-tertiary hover:text-primary"
+                    )}
+                  >
+                    <MessageSquare className="h-3.5 w-3.5" />
+                    Comments
+                    <span className="rounded-full bg-layer-2 px-1.5 text-10 text-secondary tabular-nums">
+                      {comments.length}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("activity")}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 border-b-2 pb-2 text-12 font-semibold transition-colors -mb-px",
+                      activeTab === "activity"
+                        ? "border-accent-primary text-primary"
+                        : "border-transparent text-tertiary hover:text-primary"
+                    )}
+                  >
+                    <Activity className="h-3.5 w-3.5" />
+                    Activity
+                    <span className="rounded-full bg-layer-2 px-1.5 text-10 text-secondary tabular-nums">
+                      {activities.length}
+                    </span>
+                  </button>
+                </div>
+
+                {activeTab === "comments" ? (
+                  <div className="space-y-4">
+                    {commentsQuery.isLoading ? (
+                      <div className="py-4 flex justify-center">
+                        <Spinner size="sm" />
+                      </div>
+                    ) : comments.length === 0 ? (
+                      <p className="text-12 text-tertiary">No comments yet.</p>
+                    ) : (
+                      <div className="space-y-3">
+                        {comments.map((comment) => {
+                          const canModify =
+                            user?.id === comment.author_id || canAdmin;
+                          const isEditing = editingCommentId === comment.id;
+
+                          return (
+                            <div
+                              key={comment.id}
+                              className="rounded-lg border border-subtle bg-layer-1/60 p-3 space-y-2"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <Avatar
+                                    name={comment.author?.name || "User"}
+                                    color={comment.author?.avatar_color}
+                                    size="sm"
+                                  />
+                                  <span className="text-12 font-semibold text-primary truncate">
+                                    {comment.author?.name || "Unknown"}
+                                  </span>
+                                  <span className="text-11 text-tertiary whitespace-nowrap">
+                                    {formatRelativeTime(comment.created_at)}
+                                  </span>
+                                </div>
+                                {canModify && !isEditing && (
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingCommentId(comment.id);
+                                        setEditingCommentBody(comment.body);
+                                      }}
+                                      className="rounded p-1 text-icon-tertiary hover:text-icon-primary hover:bg-layer-2"
+                                      title="Edit comment"
+                                      aria-label="Edit comment"
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => deleteCommentMutation.mutate(comment.id)}
+                                      className="rounded p-1 text-icon-tertiary hover:text-danger-primary hover:bg-danger-subtle"
+                                      title="Delete comment"
+                                      aria-label="Delete comment"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+
+                              {isEditing ? (
+                                <div className="space-y-2">
+                                  <textarea
+                                    rows={3}
+                                    value={editingCommentBody}
+                                    onChange={(e) => setEditingCommentBody(e.target.value)}
+                                    autoFocus
+                                    className="w-full rounded-md bg-surface-1 border border-subtle px-2.5 py-2 text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
+                                  />
+                                  <div className="flex justify-end gap-1.5">
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      onClick={() => {
+                                        setEditingCommentId(null);
+                                        setEditingCommentBody("");
+                                      }}
+                                    >
+                                      Cancel
+                                    </Button>
+                                    <Button
+                                      variant="primary"
+                                      size="xs"
+                                      loading={editCommentMutation.isPending}
+                                      disabled={!editingCommentBody.trim()}
+                                      onClick={() =>
+                                        editCommentMutation.mutate({
+                                          commentId: comment.id,
+                                          body: editingCommentBody.trim(),
+                                        })
+                                      }
+                                    >
+                                      Save
+                                    </Button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="if-prose pl-7">
+                                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                                    {comment.body}
+                                  </ReactMarkdown>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* New Comment Composer */}
+                    {canWrite && (
+                      <div className="rounded-lg border border-subtle bg-canvas p-2.5 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-11 font-medium text-tertiary">
+                            Add a comment (Markdown)
+                          </span>
+                          <div className="inline-flex items-center rounded border border-subtle bg-layer-1 p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setCommentMode("edit")}
+                              className={cn(
+                                "rounded px-1.5 py-0.5 text-10 font-medium",
+                                commentMode === "edit"
+                                  ? "bg-surface-1 text-primary shadow-raised-100"
+                                  : "text-tertiary hover:text-primary"
+                              )}
+                            >
+                              Write
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCommentMode("preview")}
+                              className={cn(
+                                "rounded px-1.5 py-0.5 text-10 font-medium",
+                                commentMode === "preview"
+                                  ? "bg-surface-1 text-primary shadow-raised-100"
+                                  : "text-tertiary hover:text-primary"
+                              )}
+                            >
+                              Preview
+                            </button>
+                          </div>
+                        </div>
+
+                        {commentMode === "edit" ? (
+                          <textarea
+                            rows={3}
+                            value={commentDraft}
+                            onChange={(e) => setCommentDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                                e.preventDefault();
+                                if (commentDraft.trim()) {
+                                  addCommentMutation.mutate(commentDraft.trim());
+                                }
+                              }
+                            }}
+                            placeholder="Write a comment... (Ctrl/⌘+Enter to post)"
+                            className="w-full rounded-md bg-surface-1 border border-subtle px-2.5 py-2 text-13 text-primary placeholder:text-placeholder outline-none resize-y focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
+                          />
+                        ) : (
+                          <div className="min-h-[76px] rounded-md border border-subtle bg-surface-1 px-3 py-2">
+                            {commentDraft.trim() ? (
+                              <div className="if-prose">
+                                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                                  {commentDraft}
+                                </ReactMarkdown>
+                              </div>
+                            ) : (
+                              <p className="text-12 text-tertiary italic">Nothing to preview.</p>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="flex justify-end">
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            loading={addCommentMutation.isPending}
+                            disabled={!commentDraft.trim()}
+                            onClick={() => addCommentMutation.mutate(commentDraft.trim())}
+                          >
+                            <Send className="h-3.5 w-3.5" /> Comment
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div>
+                    {activitiesQuery.isLoading ? (
+                      <div className="py-4 flex justify-center">
+                        <Spinner size="sm" />
+                      </div>
+                    ) : activities.length === 0 ? (
+                      <p className="text-12 text-tertiary">No activity recorded yet.</p>
+                    ) : (
+                      <div className="divide-y divide-subtle/60">
+                        {activities.map((act) => (
+                          <ActivityRow
+                            key={act.id}
+                            activity={act}
+                            stateMap={stateMap}
+                            memberMap={memberMap}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            </div>
+
+            {/* Right Properties Sidebar */}
+            <aside className="w-full lg:w-[276px] lg:min-w-[276px] border-t lg:border-t-0 lg:border-l border-subtle bg-layer-1/60 overflow-y-auto scrollbar-sm p-4 space-y-4 shrink-0">
+              <h3 className="text-11 font-semibold uppercase tracking-wide text-tertiary">
+                Properties
+              </h3>
+
+              {/* State */}
+              <div className="grid grid-cols-[88px_1fr] items-center gap-2">
+                <span className="text-12 text-secondary">State</span>
+                {canWrite ? (
+                  <div className="flex items-center gap-1.5 rounded-md border border-subtle bg-surface-1 px-2 h-8">
+                    <StateGroupIcon group={stateGroup} color={stateColor} />
+                    <select
+                      aria-label="Issue state"
+                      value={issue.state_id}
+                      onChange={(e) => updateMutation.mutate({ state_id: e.target.value })}
+                      className="w-full bg-transparent text-12 font-medium text-primary outline-none cursor-pointer"
+                    >
+                      {states.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 text-12 font-medium text-primary">
+                    <StateGroupIcon group={stateGroup} color={stateColor} />
+                    <span className="truncate">{currentState?.name ?? issue.state?.name ?? "—"}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Priority */}
+              <div className="grid grid-cols-[88px_1fr] items-center gap-2">
+                <span className="text-12 text-secondary">Priority</span>
+                {canWrite ? (
+                  <div className="flex items-center gap-1.5 rounded-md border border-subtle bg-surface-1 px-2 h-8">
+                    <PriorityIcon priority={issue.priority} />
+                    <select
+                      aria-label="Issue priority"
+                      value={issue.priority}
+                      onChange={(e) =>
+                        updateMutation.mutate({ priority: e.target.value as IssuePriority })
+                      }
+                      className="w-full bg-transparent text-12 font-medium text-primary outline-none cursor-pointer"
+                    >
+                      {PRIORITY_OPTIONS.map((p) => (
+                        <option key={p.value} value={p.value}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 text-12 font-medium text-primary">
+                    <PriorityIcon priority={issue.priority} />
+                    <span>{getPriorityMeta(issue.priority).label}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Assignee */}
+              <div className="grid grid-cols-[88px_1fr] items-center gap-2">
+                <span className="text-12 text-secondary">Assignee</span>
+                {canWrite ? (
+                  <div className="flex items-center gap-1.5 rounded-md border border-subtle bg-surface-1 px-2 h-8">
+                    {issue.assignee ? (
+                      <Avatar
+                        name={issue.assignee.name}
+                        color={issue.assignee.avatar_color}
+                        size="xs"
+                      />
+                    ) : null}
+                    <select
+                      aria-label="Issue assignee"
+                      value={issue.assignee_id ?? ""}
+                      onChange={(e) =>
+                        updateMutation.mutate({ assignee_id: e.target.value || null })
+                      }
+                      className="w-full bg-transparent text-12 font-medium text-primary outline-none cursor-pointer truncate"
+                    >
+                      <option value="">Unassigned</option>
+                      {members.map((m) => (
+                        <option key={m.user_id} value={m.user_id}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : issue.assignee ? (
+                  <div className="flex items-center gap-1.5 text-12 font-medium text-primary min-w-0">
+                    <Avatar
+                      name={issue.assignee.name}
+                      color={issue.assignee.avatar_color}
+                      size="xs"
+                    />
+                    <span className="truncate">{issue.assignee.name}</span>
+                  </div>
+                ) : (
+                  <span className="text-12 text-tertiary">Unassigned</span>
+                )}
+              </div>
+
+              {/* Start Date */}
+              <div className="grid grid-cols-[88px_1fr] items-center gap-2">
+                <span className="text-12 text-secondary">Start date</span>
+                {canWrite ? (
+                  <input
+                    type="date"
+                    aria-label="Start date"
+                    value={issue.start_date ?? ""}
+                    onChange={(e) =>
+                      updateMutation.mutate({ start_date: e.target.value || null })
+                    }
+                    className="h-8 w-full rounded-md border border-subtle bg-surface-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
+                  />
+                ) : (
+                  <span className="text-12 text-primary">
+                    {issue.start_date ? formatDateShort(issue.start_date) : "—"}
+                  </span>
+                )}
+              </div>
+
+              {/* Due Date */}
+              <div className="grid grid-cols-[88px_1fr] items-center gap-2">
+                <span className="text-12 text-secondary">Due date</span>
+                {canWrite ? (
+                  <input
+                    type="date"
+                    aria-label="Due date"
+                    value={issue.due_date ?? ""}
+                    onChange={(e) =>
+                      updateMutation.mutate({ due_date: e.target.value || null })
+                    }
+                    className={cn(
+                      "h-8 w-full rounded-md border bg-surface-1 px-2 text-12 outline-none focus:border-accent-strong",
+                      overdue
+                        ? "border-danger-strong text-danger-primary"
+                        : "border-subtle text-primary"
+                    )}
+                  />
+                ) : (
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1 text-12",
+                      overdue ? "text-danger-primary font-medium" : "text-primary"
+                    )}
+                  >
+                    {issue.due_date ? (
+                      <>
+                        <Calendar className="h-3 w-3" />
+                        {formatDateShort(issue.due_date)}
+                      </>
+                    ) : (
+                      "—"
+                    )}
+                  </span>
+                )}
+              </div>
+
+              {/* Estimate */}
+              <div className="grid grid-cols-[88px_1fr] items-center gap-2">
+                <span className="text-12 text-secondary">Estimate</span>
+                {canWrite ? (
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    aria-label="Estimate"
+                    placeholder="None"
+                    value={estimateDraft}
+                    onChange={(e) => setEstimateDraft(e.target.value)}
+                    onBlur={commitEstimate}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    className="h-8 w-full rounded-md border border-subtle bg-surface-1 px-2 text-12 text-primary placeholder:text-placeholder outline-none focus:border-accent-strong tabular-nums"
+                  />
+                ) : (
+                  <span className="text-12 text-primary tabular-nums">
+                    {issue.estimate !== null && issue.estimate !== undefined ? issue.estimate : "—"}
+                  </span>
+                )}
+              </div>
+
+              {/* Labels */}
+              <div className="space-y-2 border-t border-subtle pt-3">
+                <span className="text-12 font-medium text-secondary block">Labels</span>
+                {labels.length === 0 ? (
+                  <span className="text-11 text-tertiary">No labels in project</span>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {labels.map((label) => {
+                      const active = linkedLabelIds.has(label.id);
+                      if (!canWrite && !active) return null;
+                      return (
+                        <LabelChip
+                          key={label.id}
+                          name={label.name}
+                          color={label.color}
+                          active={active}
+                          onClick={canWrite ? () => handleToggleLabel(label.id) : undefined}
+                        />
+                      );
+                    })}
+                    {!canWrite && linkedLabelIds.size === 0 && (
+                      <span className="text-11 text-tertiary">None</span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Cycles */}
+              <div className="space-y-2 border-t border-subtle pt-3">
+                <span className="inline-flex items-center gap-1.5 text-12 font-medium text-secondary">
+                  <RefreshCw className="h-3 w-3 text-icon-tertiary" /> Cycles
+                </span>
+                {cycles.length === 0 ? (
+                  <span className="text-11 text-tertiary block">No cycles yet</span>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {cycles.map((cycle) => {
+                      const linked = linkedCycleIds.has(cycle.id);
+                      if (!canWrite && !linked) return null;
+                      const cls = cn(
+                        "inline-flex items-center gap-1 rounded-full border px-2 h-5 text-11 font-medium transition-colors max-w-full",
+                        linked
+                          ? "bg-accent-subtle text-accent-primary border-accent-strong"
+                          : "bg-surface-1 text-secondary border-subtle",
+                        canWrite && "hover:bg-layer-2 cursor-pointer"
+                      );
+                      return canWrite ? (
+                        <button
+                          key={cycle.id}
+                          type="button"
+                          disabled={toggleCycleMutation.isPending}
+                          onClick={() =>
+                            toggleCycleMutation.mutate({ cycleId: cycle.id, linked })
+                          }
+                          className={cls}
+                        >
+                          <span className="truncate">{cycle.name}</span>
+                        </button>
+                      ) : (
+                        <span key={cycle.id} className={cls}>
+                          <span className="truncate">{cycle.name}</span>
+                        </span>
+                      );
+                    })}
+                    {!canWrite && linkedCycleIds.size === 0 && (
+                      <span className="text-11 text-tertiary">None</span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Modules */}
+              <div className="space-y-2 border-t border-subtle pt-3">
+                <span className="inline-flex items-center gap-1.5 text-12 font-medium text-secondary">
+                  <Layers className="h-3 w-3 text-icon-tertiary" /> Modules
+                </span>
+                {modules.length === 0 ? (
+                  <span className="text-11 text-tertiary block">No modules yet</span>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {modules.map((mod) => {
+                      const linked = linkedModuleIds.has(mod.id);
+                      if (!canWrite && !linked) return null;
+                      const cls = cn(
+                        "inline-flex items-center gap-1 rounded-full border px-2 h-5 text-11 font-medium transition-colors max-w-full",
+                        linked
+                          ? "bg-accent-subtle text-accent-primary border-accent-strong"
+                          : "bg-surface-1 text-secondary border-subtle",
+                        canWrite && "hover:bg-layer-2 cursor-pointer"
+                      );
+                      return canWrite ? (
+                        <button
+                          key={mod.id}
+                          type="button"
+                          disabled={toggleModuleMutation.isPending}
+                          onClick={() =>
+                            toggleModuleMutation.mutate({ moduleId: mod.id, linked })
+                          }
+                          className={cls}
+                        >
+                          <span className="truncate">{mod.name}</span>
+                        </button>
+                      ) : (
+                        <span key={mod.id} className={cls}>
+                          <span className="truncate">{mod.name}</span>
+                        </span>
+                      );
+                    })}
+                    {!canWrite && linkedModuleIds.size === 0 && (
+                      <span className="text-11 text-tertiary">None</span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Footer timestamps */}
+              <div className="border-t border-subtle pt-3 space-y-1 text-11 text-tertiary">
+                <div className="flex items-center justify-between gap-2">
+                  <span>Reporter</span>
+                  <span className="text-secondary truncate">
+                    {memberMap.get(issue.reporter_id)?.name ?? "Unknown"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span>Created</span>
+                  <span>{formatRelativeTime(issue.created_at)}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span>Updated</span>
+                  <span>{formatRelativeTime(issue.updated_at)}</span>
+                </div>
+              </div>
+            </aside>
+          </div>
+        )}
+      </aside>
+
+      {/* Delete Confirmation Modal */}
+      <Modal
+        open={confirmDeleteOpen}
+        onClose={() => setConfirmDeleteOpen(false)}
+        title="Delete issue"
+        description={
+          issue
+            ? `Are you sure you want to permanently delete ${issue.identifier} "${issue.title}"? This action cannot be undone.`
+            : "This action cannot be undone."
+        }
+        size="sm"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              onClick={() => setConfirmDeleteOpen(false)}
+              disabled={deleteMutation.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              loading={deleteMutation.isPending}
+              onClick={() => deleteMutation.mutate()}
+            >
+              Delete issue
+            </Button>
+          </>
+        }
+      >
+        <p className="text-13 text-secondary">
+          All comments, activity history, and linked metadata for this issue will be removed.
+        </p>
+      </Modal>
+    </div>
+  );
+}

@@ -1,0 +1,272 @@
+import { useMemo, useState } from "react";
+import {
+  Calendar,
+  ChevronDown,
+  ChevronRight,
+  GitBranch,
+  MessageSquare,
+  Plus,
+} from "lucide-react";
+import { Avatar, cn } from "../../components/ui";
+import {
+  LabelChip,
+  PriorityBadge,
+  STATE_GROUP_DEFAULT_COLORS,
+  StateGroupIcon,
+  compareLexPosition,
+  formatDateShort,
+  isDateOverdue,
+  sortStatesByPosition,
+} from "./issueMeta";
+import type { IssueItem, State } from "./types";
+
+export interface ListViewProps {
+  states: State[];
+  issues: IssueItem[];
+  selectedIssueId?: string | null;
+  canWrite: boolean;
+  onSelectIssue: (issueId: string) => void;
+  onCreateIssueInState: (stateId: string) => void;
+}
+
+export function ListView({
+  states,
+  issues,
+  selectedIssueId,
+  canWrite,
+  onSelectIssue,
+  onCreateIssueInState,
+}: ListViewProps) {
+  const sortedStates = useMemo(() => sortStatesByPosition(states), [states]);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+
+  const grouped = useMemo(() => {
+    const map = new Map<string, IssueItem[]>();
+    for (const s of sortedStates) {
+      map.set(s.id, []);
+    }
+    for (const issue of issues) {
+      const list = map.get(issue.state_id);
+      if (list) {
+        list.push(issue);
+      } else {
+        map.set(issue.state_id, [issue]);
+      }
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => {
+        const cmp = compareLexPosition(a.position, b.position);
+        if (cmp !== 0) return cmp;
+        return a.sequence_id - b.sequence_id;
+      });
+    }
+    return map;
+  }, [sortedStates, issues]);
+
+  const toggleGroup = (stateId: string) => {
+    setCollapsed((prev) => ({ ...prev, [stateId]: !prev[stateId] }));
+  };
+
+  return (
+    <div className="h-full overflow-y-auto scrollbar-sm p-4 space-y-3">
+      {sortedStates.map((state) => {
+        const items = grouped.get(state.id) ?? [];
+        const isCollapsed = Boolean(collapsed[state.id]);
+        const dotColor = state.color || STATE_GROUP_DEFAULT_COLORS[state.state_group] || "#64748b";
+
+        return (
+          <section
+            key={state.id}
+            className="rounded-xl border border-subtle bg-surface-1 overflow-hidden shadow-raised-100"
+          >
+            {/* Group Header */}
+            <div className="flex items-center justify-between gap-2 px-3 py-2 bg-layer-1 border-b border-subtle">
+              <button
+                type="button"
+                onClick={() => toggleGroup(state.id)}
+                className="flex items-center gap-2 min-w-0 text-left flex-1 py-0.5 rounded hover:text-primary transition-colors"
+                aria-expanded={!isCollapsed}
+              >
+                {isCollapsed ? (
+                  <ChevronRight className="h-3.5 w-3.5 text-icon-tertiary shrink-0" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5 text-icon-tertiary shrink-0" />
+                )}
+                <span
+                  className="h-2 w-2 rounded-full shrink-0"
+                  style={{ backgroundColor: dotColor }}
+                  aria-hidden="true"
+                />
+                <StateGroupIcon group={state.state_group} color={dotColor} />
+                <span className="text-13 font-semibold text-primary truncate">{state.name}</span>
+                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-layer-2 border border-subtle px-1.5 text-11 font-medium text-secondary tabular-nums">
+                  {items.length}
+                </span>
+              </button>
+
+              {canWrite && (
+                <button
+                  type="button"
+                  onClick={() => onCreateIssueInState(state.id)}
+                  title={`Add issue to ${state.name}`}
+                  aria-label={`Add issue to ${state.name}`}
+                  className="inline-flex items-center gap-1 rounded-md px-2 h-6 text-11 font-medium text-tertiary hover:text-primary hover:bg-layer-transparent-hover transition-colors shrink-0"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Add</span>
+                </button>
+              )}
+            </div>
+
+            {/* Rows */}
+            {!isCollapsed && (
+              <div className="divide-y divide-subtle/70">
+                {items.length === 0 ? (
+                  <div className="px-4 py-4 text-12 text-tertiary flex items-center justify-between">
+                    <span>No issues in {state.name}</span>
+                    {canWrite && (
+                      <button
+                        type="button"
+                        onClick={() => onCreateIssueInState(state.id)}
+                        className="text-12 font-medium text-accent-primary hover:underline"
+                      >
+                        + Add issue
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  items.map((issue) => {
+                    const selected = selectedIssueId === issue.id;
+                    const overdue = isDateOverdue(issue.due_date, state.state_group);
+                    const labels = issue.labels ?? [];
+                    const visibleLabels = labels.slice(0, 2);
+                    const extraLabels = Math.max(0, labels.length - visibleLabels.length);
+                    const commentCount = issue.comment_count ?? 0;
+                    const subIssueCount = issue.sub_issue_count ?? 0;
+
+                    return (
+                      <button
+                        key={issue.id}
+                        type="button"
+                        onClick={() => onSelectIssue(issue.id)}
+                        className={cn(
+                          "flex w-full items-center gap-3 px-4 py-2 text-left transition-colors",
+                          selected
+                            ? "bg-accent-subtle/60"
+                            : "hover:bg-layer-1"
+                        )}
+                      >
+                        {/* Identifier */}
+                        <span className="font-mono text-11 font-medium text-tertiary w-[76px] shrink-0 truncate">
+                          {issue.identifier}
+                        </span>
+
+                        {/* State Icon */}
+                        <StateGroupIcon group={state.state_group} color={dotColor} />
+
+                        {/* Title */}
+                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                          {issue.parent_id && (
+                            <GitBranch
+                              className="h-3 w-3 text-icon-tertiary shrink-0"
+                              aria-label="Sub-issue"
+                            />
+                          )}
+                          <span className="text-13 font-medium text-primary truncate">
+                            {issue.title}
+                          </span>
+                        </div>
+
+                        {/* Metadata cluster */}
+                        <div className="flex items-center gap-2 shrink-0">
+                          <PriorityBadge
+                            priority={issue.priority}
+                            showLabel={false}
+                            className="hidden sm:inline-flex px-1"
+                          />
+
+                          <div className="hidden md:flex items-center gap-1">
+                            {visibleLabels.map((label) => (
+                              <LabelChip
+                                key={label.id}
+                                name={label.name}
+                                color={label.color}
+                                className="h-[18px] px-1.5 text-10"
+                              />
+                            ))}
+                            {extraLabels > 0 && (
+                              <span className="inline-flex items-center h-[18px] rounded-full border border-subtle bg-layer-2 px-1.5 text-10 text-tertiary">
+                                +{extraLabels}
+                              </span>
+                            )}
+                          </div>
+
+                          {issue.due_date && (
+                            <span
+                              className={cn(
+                                "hidden lg:inline-flex items-center gap-1 rounded px-1.5 h-5 text-11 font-medium whitespace-nowrap",
+                                overdue
+                                  ? "bg-danger-subtle text-danger-primary"
+                                  : "text-secondary bg-layer-1 border border-subtle"
+                              )}
+                            >
+                              <Calendar className="h-3 w-3 shrink-0" />
+                              {formatDateShort(issue.due_date)}
+                            </span>
+                          )}
+
+                          {issue.estimate !== null && issue.estimate !== undefined && (
+                            <span className="hidden xl:inline-flex items-center justify-center rounded bg-layer-2 border border-subtle px-1.5 h-5 text-11 font-medium text-secondary tabular-nums min-w-[24px]">
+                              {issue.estimate}
+                            </span>
+                          )}
+
+                          {subIssueCount > 0 && (
+                            <span
+                              className="hidden sm:inline-flex items-center gap-0.5 text-11 text-tertiary tabular-nums w-8 justify-end"
+                              title={`${subIssueCount} sub-issues`}
+                            >
+                              <GitBranch className="h-3 w-3" />
+                              {subIssueCount}
+                            </span>
+                          )}
+
+                          {commentCount > 0 && (
+                            <span
+                              className="hidden sm:inline-flex items-center gap-0.5 text-11 text-tertiary tabular-nums w-8 justify-end"
+                              title={`${commentCount} comments`}
+                            >
+                              <MessageSquare className="h-3 w-3" />
+                              {commentCount}
+                            </span>
+                          )}
+
+                          <div className="w-6 flex justify-end shrink-0">
+                            {issue.assignee ? (
+                              <Avatar
+                                name={issue.assignee.name}
+                                color={issue.assignee.avatar_color}
+                                size="sm"
+                              />
+                            ) : (
+                              <span
+                                className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-dashed border-strong text-10 text-tertiary"
+                                title="Unassigned"
+                              >
+                                —
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
