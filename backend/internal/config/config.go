@@ -25,6 +25,7 @@ type Config struct {
 	UploadDir         string
 	MaxUploadMB       int64
 	ServeUI           bool
+	AutoMigrate       bool
 	LogLevel          slog.Level
 }
 
@@ -41,6 +42,7 @@ func Load() (*Config, error) {
 		UploadDir:         envOr("INFOFLOW_UPLOAD_DIR", "./data/uploads"),
 		MaxUploadMB:       envInt64("INFOFLOW_MAX_UPLOAD_MB", 20),
 		ServeUI:           envBool("INFOFLOW_SERVE_UI", true),
+		AutoMigrate:       envBool("INFOFLOW_AUTO_MIGRATE", true),
 		LogLevel:          parseLogLevel(envOr("INFOFLOW_LOG_LEVEL", "info")),
 	}
 
