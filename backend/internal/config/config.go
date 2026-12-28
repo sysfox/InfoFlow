@@ -1,0 +1,138 @@
+package config
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Config struct {
+	Addr              string
+	DatabaseURL       string
+	RedisURL          string
+	CORSOrigins       []string
+	AllowRegistration bool
+	CookieSecure      bool
+	CookieDomain      string
+	SigningSecret     string
+	SessionTTL        time.Duration
+	UploadDir         string
+	MaxUploadMB       int64
+	ServeUI           bool
+	LogLevel          slog.Level
+}
+
+func Load() (*Config, error) {
+	cfg := &Config{
+		Addr:              envOr("INFOFLOW_ADDR", ":8080"),
+		DatabaseURL:       strings.TrimSpace(os.Getenv("INFOFLOW_DATABASE_URL")),
+		RedisURL:          strings.TrimSpace(os.Getenv("INFOFLOW_REDIS_URL")),
+		AllowRegistration: envBool("INFOFLOW_ALLOW_REGISTRATION", false),
+		CookieSecure:      envBool("INFOFLOW_COOKIE_SECURE", false),
+		CookieDomain:      strings.TrimSpace(os.Getenv("INFOFLOW_COOKIE_DOMAIN")),
+		SigningSecret:     strings.TrimSpace(os.Getenv("INFOFLOW_SIGNING_SECRET")),
+		SessionTTL:        envDuration("INFOFLOW_SESSION_TTL", 168*time.Hour),
+		UploadDir:         envOr("INFOFLOW_UPLOAD_DIR", "./data/uploads"),
+		MaxUploadMB:       envInt64("INFOFLOW_MAX_UPLOAD_MB", 20),
+		ServeUI:           envBool("INFOFLOW_SERVE_UI", true),
+		LogLevel:          parseLogLevel(envOr("INFOFLOW_LOG_LEVEL", "info")),
+	}
+
+	if rawOrigins := strings.TrimSpace(os.Getenv("INFOFLOW_CORS_ORIGINS")); rawOrigins != "" {
+		for _, part := range strings.Split(rawOrigins, ",") {
+			origin := strings.TrimSpace(part)
+			if origin != "" {
+				cfg.CORSOrigins = append(cfg.CORSOrigins, strings.TrimRight(origin, "/"))
+			}
+		}
+	}
+
+	if cfg.DatabaseURL == "" {
+		return nil, errors.New("INFOFLOW_DATABASE_URL is required")
+	}
+	if cfg.RedisURL == "" {
+		return nil, errors.New("INFOFLOW_REDIS_URL is required")
+	}
+	if cfg.MaxUploadMB <= 0 {
+		return nil, errors.New("INFOFLOW_MAX_UPLOAD_MB must be greater than 0")
+	}
+	if cfg.SessionTTL <= 0 {
+		return nil, errors.New("INFOFLOW_SESSION_TTL must be greater than 0")
+	}
+
+	if cfg.SigningSecret == "" {
+		buf := make([]byte, 32)
+		if _, err := rand.Read(buf); err != nil {
+			return nil, fmt.Errorf("generate signing secret: %w", err)
+		}
+		cfg.SigningSecret = hex.EncodeToString(buf)
+	}
+
+	return cfg, nil
+}
+
+func (c *Config) MaxUploadBytes() int64 {
+	return c.MaxUploadMB * 1024 * 1024
+}
+
+func envOr(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func envBool(key string, fallback bool) bool {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return fallback
+	}
+	return b
+}
+
+func envInt64(key string, fallback int64) int64 {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return fallback
+	}
+	return n
+}
+
+func envDuration(key string, fallback time.Duration) time.Duration {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return fallback
+	}
+	return d
+}
+
+func parseLogLevel(raw string) slog.Level {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
