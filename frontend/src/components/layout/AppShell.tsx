@@ -19,6 +19,7 @@ import {
   PanelLeftOpen,
   Plus,
   Search,
+  Server,
   Settings,
   Sun,
   X,
@@ -307,6 +308,12 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
         {wsId && (
           <div className="space-y-0.5">
             <SidebarLink to={`/w/${wsId}`} end collapsed={collapsed} icon={<Home className="h-4 w-4" />} label="Overview" />
+            <SidebarLink
+              to={`/w/${wsId}/nodes`}
+              collapsed={collapsed}
+              icon={<Server className="h-4 w-4" />}
+              label="Nodes"
+            />
             <SidebarLink
               to={`/w/${wsId}/pages`}
               collapsed={collapsed}

@@ -1,0 +1,202 @@
+import { useEffect, useRef, useState } from "react";
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import "@xterm/xterm/css/xterm.css";
+import { RefreshCw, Trash2 } from "lucide-react";
+import { buildWsUrl, nodesApi } from "./api";
+import { Button, Badge } from "../../components/ui";
+
+function utf8ToBase64(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export function NodeTerminal({
+  wsId,
+  nodeId,
+  nodeName,
+  disabled,
+}: {
+  wsId: string;
+  nodeId: string;
+  nodeName: string;
+  disabled?: boolean;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const fitRef = useRef<FitAddon | null>(null);
+  const socketRef = useRef<WebSocket | null>(null);
+  const [status, setStatus] = useState<"idle" | "connecting" | "connected" | "closed" | "error">("idle");
+  const [statusMsg, setStatusMsg] = useState("");
+  const [connectSeq, setConnectSeq] = useState(0);
+
+  useEffect(() => {
+    if (disabled || !containerRef.current) return;
+
+    const term = new Terminal({
+      cursorBlink: true,
+      fontSize: 13,
+      fontFamily: '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
+      theme: {
+        background: "#0d1117",
+        foreground: "#e6edf3",
+        cursor: "#58a6ff",
+        selectionBackground: "#264f78",
+      },
+    });
+    const fitAddon = new FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(containerRef.current);
+    fitAddon.fit();
+    termRef.current = term;
+    fitRef.current = fitAddon;
+
+    let cancelled = false;
+    let ws: WebSocket | null = null;
+
+    const connect = async () => {
+      setStatus("connecting");
+      setStatusMsg("Requesting terminal ticket...");
+      term.writeln(`\x1b[36mConnecting to ${nodeName}...\x1b[0m`);
+      try {
+        const { ticket } = await nodesApi.createTerminalTicket(wsId, nodeId);
+        if (cancelled) return;
+        const url = buildWsUrl(
+          `/api/v1/workspaces/${wsId}/nodes/${nodeId}/terminal/ws?ticket=${encodeURIComponent(ticket)}`
+        );
+        ws = new WebSocket(url);
+        socketRef.current = ws;
+
+        ws.onopen = () => {
+          if (cancelled) return;
+          setStatus("connected");
+          setStatusMsg("");
+          fitAddon.fit();
+          ws?.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+          term.focus();
+        };
+
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(String(ev.data)) as {
+              type: string;
+              data?: string;
+              exit_code?: number;
+              reason?: string;
+            };
+            if (msg.type === "output" && msg.data) {
+              term.write(base64ToBytes(msg.data));
+            } else if (msg.type === "exit") {
+              term.writeln(
+                `\r\n\x1b[33m[session closed: exit=${msg.exit_code ?? 0} ${msg.reason ?? ""}]\x1b[0m`
+              );
+              setStatus("closed");
+              setStatusMsg(msg.reason || `exit ${msg.exit_code ?? 0}`);
+            }
+          } catch {
+            // ignore malformed frame
+          }
+        };
+
+        ws.onerror = () => {
+          if (cancelled) return;
+          setStatus("error");
+          setStatusMsg("WebSocket connection error");
+        };
+
+        ws.onclose = () => {
+          if (cancelled) return;
+          setStatus((prev) => (prev === "error" ? prev : "closed"));
+        };
+
+        term.onData((data) => {
+          if (ws?.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "input", data: utf8ToBase64(data) }));
+          }
+        });
+      } catch (err) {
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : "Failed to open terminal";
+        setStatus("error");
+        setStatusMsg(message);
+        term.writeln(`\x1b[31mError: ${message}\x1b[0m`);
+      }
+    };
+
+    void connect();
+
+    const onResize = () => {
+      fitAddon.fit();
+      if (socketRef.current?.readyState === WebSocket.OPEN) {
+        socketRef.current.send(
+          JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows })
+        );
+      }
+    };
+    window.addEventListener("resize", onResize);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("resize", onResize);
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.close();
+      }
+      socketRef.current = null;
+      term.dispose();
+      termRef.current = null;
+      fitRef.current = null;
+    };
+  }, [wsId, nodeId, nodeName, disabled, connectSeq]);
+
+  const badgeVariant =
+    status === "connected" ? "success" : status === "connecting" ? "warning" : status === "error" ? "danger" : "neutral";
+
+  return (
+    <div className="rounded-xl border border-subtle bg-surface-1 overflow-hidden flex flex-col">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-subtle bg-surface-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-12 font-semibold text-primary truncate">WebSSH · {nodeName}</span>
+          <Badge
+            variant={badgeVariant}
+            dotColor={
+              status === "connected" ? "var(--bg-success-primary)" : status === "connecting" ? "var(--bg-warning-primary)" : undefined
+            }
+          >
+            {status}
+          </Badge>
+          {statusMsg && <span className="text-11 text-tertiary truncate">{statusMsg}</span>}
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <Button size="sm" variant="ghost" onClick={() => termRef.current?.clear()}>
+            <Trash2 className="h-3.5 w-3.5" />
+            Clear
+          </Button>
+          <Button size="sm" variant="secondary" disabled={disabled} onClick={() => setConnectSeq((s) => s + 1)}>
+            <RefreshCw className="h-3.5 w-3.5" />
+            Reconnect
+          </Button>
+        </div>
+      </div>
+      {disabled ? (
+        <div className="p-8 text-center text-13 text-secondary">
+          Terminal is unavailable (node is offline or terminal access is disabled).
+        </div>
+      ) : (
+        <div ref={containerRef} className="w-full h-[520px] bg-[#0d1117] p-2" />
+      )}
+    </div>
+  );
+}

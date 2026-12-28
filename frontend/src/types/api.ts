@@ -291,6 +291,314 @@ export interface InfoFlowRuntimeConfig {
   authMode?: "cookie" | "bearer";
 }
 
+// --- Sub-Node Management ---
+
+export type NodeStatus = "online" | "offline" | "revoked";
+
+export interface DiskMount {
+  mount_point: string;
+  device: string;
+  fs_type: string;
+  total_bytes: number;
+  used_bytes: number;
+  avail_bytes: number;
+  used_percent: number;
+}
+
+export interface TempReading {
+  label: string;
+  celsius: number;
+}
+
+export interface TelemetrySnapshot {
+  ts: string;
+  cpu_percent: number;
+  mem_used_bytes: number;
+  mem_total_bytes: number;
+  mem_percent: number;
+  swap_used_bytes: number;
+  swap_total_bytes: number;
+  swap_percent: number;
+  disk_used_bytes: number;
+  disk_total_bytes: number;
+  disk_percent: number;
+  disks?: DiskMount[];
+  load1: number;
+  load5: number;
+  load15: number;
+  net_in_speed: number;
+  net_out_speed: number;
+  net_total_in: number;
+  net_total_out: number;
+  disk_read_speed: number;
+  disk_write_speed: number;
+  tcp_conns: number;
+  udp_conns: number;
+  process_count: number;
+  uptime_sec: number;
+  temps?: TempReading[];
+}
+
+export interface ManagedNode {
+  id: string;
+  workspace_id: string;
+  auth_code_id?: string | null;
+  name: string;
+  node_group: string;
+  tags: string[];
+  note: string;
+  machine_id: string;
+  status: NodeStatus;
+  connected: boolean;
+  auto_update: boolean;
+  allow_remote_exec: boolean;
+  allow_terminal: boolean;
+  allow_file_manage: boolean;
+  hostname: string;
+  os_name: string;
+  os_version: string;
+  kernel_version: string;
+  arch: string;
+  platform: string;
+  virtualization: string;
+  cpu_model: string;
+  cpu_cores: number;
+  mem_total_bytes: number;
+  swap_total_bytes: number;
+  disk_total_bytes: number;
+  ip_addresses: string[];
+  public_ip: string;
+  agent_version: string;
+  latest_metrics?: TelemetrySnapshot | null;
+  net_total_in: number;
+  net_total_out: number;
+  last_seen_at?: string | null;
+  enrolled_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FleetSummary {
+  total_nodes: number;
+  online_nodes: number;
+  offline_nodes: number;
+  revoked_nodes: number;
+  total_cpu_cores: number;
+  avg_cpu_percent: number;
+  avg_mem_percent: number;
+  total_net_in_speed: number;
+  total_net_out_speed: number;
+  total_net_in: number;
+  total_net_out: number;
+  firing_alerts: number;
+}
+
+export interface NodeAuthCode {
+  id: string;
+  workspace_id: string;
+  label: string;
+  code_prefix: string;
+  node_group: string;
+  max_uses: number;
+  used_count: number;
+  expires_at: string;
+  revoked_at?: string | null;
+  created_by?: string | null;
+  created_at: string;
+}
+
+export interface NodeAuthCodeCreateResult {
+  auth_code: NodeAuthCode;
+  code: string;
+  install_cmd_guided: string;
+  install_cmd_headless: string;
+}
+
+export interface NodeMetricPoint {
+  recorded_at: string;
+  cpu_percent: number;
+  mem_percent: number;
+  swap_percent: number;
+  disk_percent: number;
+  load1: number;
+  load5: number;
+  load15: number;
+  net_in_speed: number;
+  net_out_speed: number;
+  net_total_in: number;
+  net_total_out: number;
+  disk_read_speed: number;
+  disk_write_speed: number;
+  tcp_conns: number;
+  udp_conns: number;
+  process_count: number;
+  uptime_sec: number;
+}
+
+export interface NodeRelease {
+  id: string;
+  version: string;
+  os: string;
+  arch: "amd64" | "arm64";
+  filename: string;
+  sha256: string;
+  signature: string;
+  size_bytes: number;
+  release_notes: string;
+  is_latest: boolean;
+  uploaded_by?: string | null;
+  created_at: string;
+}
+
+export interface NodeTask {
+  id: string;
+  workspace_id: string;
+  name: string;
+  command: string;
+  working_dir: string;
+  timeout_sec: number;
+  cron_expr: string;
+  target_node_ids: string[];
+  target_group: string;
+  enabled: boolean;
+  last_run_at?: string | null;
+  next_run_at?: string | null;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NodeTaskRun {
+  id: string;
+  workspace_id: string;
+  task_id?: string | null;
+  node_id: string;
+  node_name?: string;
+  command: string;
+  working_dir: string;
+  status: "pending" | "running" | "succeeded" | "failed" | "timeout" | "offline";
+  exit_code?: number | null;
+  stdout: string;
+  stderr: string;
+  duration_ms: number;
+  triggered_by?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+  created_at: string;
+}
+
+export interface NodeMonitor {
+  id: string;
+  workspace_id: string;
+  name: string;
+  monitor_type: "tcp" | "http";
+  target: string;
+  interval_sec: number;
+  timeout_sec: number;
+  target_node_ids: string[];
+  enabled: boolean;
+  uptime_pct_24h: number;
+  avg_latency_ms: number;
+  last_success?: boolean | null;
+  last_checked_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NodeMonitorResult {
+  id: number;
+  monitor_id: string;
+  node_id: string;
+  node_name?: string;
+  success: boolean;
+  latency_ms: number;
+  status_code: number;
+  error_msg: string;
+  checked_at: string;
+}
+
+export interface NodeAlertRule {
+  id: string;
+  workspace_id: string;
+  name: string;
+  metric: "offline" | "cpu" | "memory" | "disk" | "load1" | "net_traffic";
+  operator: "gt" | "lt" | "eq";
+  threshold: number;
+  duration_sec: number;
+  cooldown_sec: number;
+  target_node_ids: string[];
+  webhook_url: string;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NodeAlertEvent {
+  id: string;
+  workspace_id: string;
+  rule_id?: string | null;
+  node_id?: string | null;
+  node_name?: string;
+  severity: "info" | "warning" | "critical";
+  status: "firing" | "resolved";
+  metric: string;
+  current_value: number;
+  threshold: number;
+  message: string;
+  triggered_at: string;
+  resolved_at?: string | null;
+}
+
+export interface NodeAuditLog {
+  id: string;
+  workspace_id: string;
+  node_id?: string | null;
+  node_name?: string;
+  actor_user_id?: string | null;
+  actor_name?: string;
+  action: string;
+  target: string;
+  details: Record<string, unknown>;
+  source_ip: string;
+  created_at: string;
+}
+
+export interface RemoteFileEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  is_symlink: boolean;
+  size: number;
+  mode: string;
+  modified_at: number;
+}
+
+export interface RemoteFileReadResult {
+  path: string;
+  name: string;
+  size: number;
+  is_text: boolean;
+  content_b64: string;
+  content_text?: string | null;
+}
+
+export interface RemoteProcess {
+  pid: number;
+  name: string;
+  state: string;
+  uid: number;
+  rss_bytes: number;
+  cmdline: string;
+}
+
+export interface RemoteService {
+  name: string;
+  load_state: string;
+  active_state: string;
+  sub_state: string;
+  description: string;
+}
+
 declare global {
   interface Window {
     __INFOFLOW_CONFIG__?: InfoFlowRuntimeConfig;
