@@ -135,3 +135,18 @@ func TestServeInstallScriptInjectsMasterAndLF(t *testing.T) {
 		t.Fatal("install script must use Unix LF line endings without CR")
 	}
 }
+
+func TestIsValidReleaseVersion(t *testing.T) {
+	valid := []string{"0.1.0", "0.2.0", "1.2.3-rc.1", "v1.0.0+build.123"}
+	for _, v := range valid {
+		if !isValidReleaseVersion(v) {
+			t.Errorf("expected version %q to be valid", v)
+		}
+	}
+	invalid := []string{"", "../evil", "0.1/0", "0.1\\0", "0.1 0", "a..b", ".hidden"}
+	for _, v := range invalid {
+		if isValidReleaseVersion(v) {
+			t.Errorf("expected version %q to be rejected", v)
+		}
+	}
+}

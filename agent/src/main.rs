@@ -1,0 +1,154 @@
+mod config;
+mod enroll;
+mod exec;
+mod files;
+mod monitor;
+mod process;
+mod protocol;
+mod pty;
+mod telemetry;
+mod updater;
+mod ws_client;
+
+use clap::{Parser, Subcommand};
+use config::{AgentConfig, AGENT_VERSION, DEFAULT_CONFIG_PATH};
+use enroll::{run_enroll, EnrollOptions};
+use std::path::PathBuf;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Parser)]
+#[command(
+    name = "infoflow-agent",
+    version = AGENT_VERSION,
+    about = "Lightweight Linux sub-node agent for InfoFlow"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Print agent version
+    Version,
+    /// Bind this node to an InfoFlow master using an authorization code
+    Enroll {
+        #[arg(long)]
+        master: String,
+        #[arg(long)]
+        auth_code: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = DEFAULT_CONFIG_PATH)]
+        config: PathBuf,
+        #[arg(long)]
+        no_exec: bool,
+        #[arg(long)]
+        no_terminal: bool,
+        #[arg(long)]
+        no_files: bool,
+        #[arg(long)]
+        no_auto_update: bool,
+    },
+    /// Run the agent background daemon
+    Run {
+        #[arg(long, default_value = DEFAULT_CONFIG_PATH)]
+        config: PathBuf,
+    },
+    /// Show configured node status
+    Status {
+        #[arg(long, default_value = DEFAULT_CONFIG_PATH)]
+        config: PathBuf,
+    },
+    /// Remove saved node credentials
+    Uninstall {
+        #[arg(long, default_value = DEFAULT_CONFIG_PATH)]
+        config: PathBuf,
+    },
+}
+
+#[tokio::main]
+async fn main() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Version => {
+            println!("infoflow-agent {}", AGENT_VERSION);
+        }
+        Commands::Enroll {
+            master,
+            auth_code,
+            name,
+            config,
+            no_exec,
+            no_terminal,
+            no_files,
+            no_auto_update,
+        } => {
+            let res = run_enroll(EnrollOptions {
+                master_url: master,
+                auth_code,
+                name,
+                config_path: config.clone(),
+                auto_update: !no_auto_update,
+                allow_remote_exec: !no_exec,
+                allow_terminal: !no_terminal,
+                allow_file_manage: !no_files,
+            })
+            .await;
+            match res {
+                Ok(cfg) => {
+                    println!(
+                        "Enrolled successfully! node_id={} master={} config={}",
+                        cfg.node_id,
+                        cfg.master_url,
+                        config.display()
+                    );
+                }
+                Err(e) => {
+                    eprintln!("Enrollment failed: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        Commands::Run { config } => {
+            let cfg = match AgentConfig::load(&config) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("Configuration error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            ws_client::run_agent_loop(cfg, config).await;
+        }
+        Commands::Status { config } => {
+            println!("version: {}", AGENT_VERSION);
+            match AgentConfig::load(&config) {
+                Ok(cfg) => {
+                    println!("config: {}", config.display());
+                    println!("master_url: {}", cfg.master_url);
+                    println!("node_id: {}", cfg.node_id);
+                    println!("auto_update: {}", cfg.auto_update);
+                    println!("allow_remote_exec: {}", cfg.allow_remote_exec);
+                    println!("allow_terminal: {}", cfg.allow_terminal);
+                    println!("allow_file_manage: {}", cfg.allow_file_manage);
+                }
+                Err(e) => {
+                    eprintln!("not enrolled: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        Commands::Uninstall { config } => {
+            if config.exists() {
+                if let Err(e) = std::fs::remove_file(&config) {
+                    eprintln!("Failed to remove {}: {}", config.display(), e);
+                    std::process::exit(1);
+                }
+            }
+            println!("Removed agent config at {}", config.display());
+        }
+    }
+}

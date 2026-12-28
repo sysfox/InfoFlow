@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,12 @@ import (
 
 //go:embed install_agent.sh
 var installScriptTemplate string
+
+var validVersionRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$`)
+
+func isValidReleaseVersion(v string) bool {
+	return validVersionRe.MatchString(v) && !strings.Contains(v, "..")
+}
 
 func (h *Handler) signRelease(version, osName, arch, shaHex string) string {
 	mac := hmac.New(sha256.New, []byte(h.signingSecret))
@@ -129,7 +136,7 @@ func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 	releaseNotes := strings.TrimSpace(r.FormValue("release_notes"))
 	isLatest := strings.EqualFold(r.FormValue("is_latest"), "true") || r.FormValue("is_latest") == "1"
 
-	if version == "" || len(version) > 64 || strings.ContainsAny(version, "/\\.. ") {
+	if !isValidReleaseVersion(version) {
 		httpx.WriteError(w, httpx.BadRequest("INVALID_VERSION", "invalid version string"))
 		return
 	}
