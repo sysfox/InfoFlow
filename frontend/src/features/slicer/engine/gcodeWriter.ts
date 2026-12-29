@@ -103,8 +103,9 @@ export function writeGcode(input: WriteGcodeInput): string {
 
   const lines: string[] = [];
 
-  // Optional embedded PNG thumbnail block (FlashForge / Orca / Prusa convention)
-  if (thumbnailPng && thumbnailPng.length > 0) {
+  // Optional embedded PNG thumbnail block (FlashForge / Orca / Prusa convention).
+  // Bambu Lab `.gcode.3mf` requires `Metadata/plate_1.gcode` to start directly at `; HEADER_BLOCK_START`.
+  if (printer.brand !== "bambulab" && thumbnailPng && thumbnailPng.length > 0) {
     const b64 = uint8ToBase64(thumbnailPng);
     lines.push(`; thumbnail begin 256x256 ${b64.length}`);
     for (let i = 0; i < b64.length; i += 78) {
@@ -327,7 +328,7 @@ export function writeGcodeFromBuffers(input: WriteGcodeFromBuffersInput): string
 
   const chunks: string[] = [];
 
-  if (thumbnailPng && thumbnailPng.length > 0) {
+  if (printer.brand !== "bambulab" && thumbnailPng && thumbnailPng.length > 0) {
     const b64 = uint8ToBase64(thumbnailPng);
     chunks.push(`; thumbnail begin 256x256 ${b64.length}\n`);
     for (let i = 0; i < b64.length; i += 78) {

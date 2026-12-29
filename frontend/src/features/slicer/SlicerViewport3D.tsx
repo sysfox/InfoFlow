@@ -323,7 +323,26 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
         layFaceMesh.visible = false;
         layFaceArrow.visible = false;
         renderer.render(scene, camera);
-        const dataUrl = renderer.domElement.toDataURL("image/png");
+        let dataUrl: string;
+        const thumbSize = 256;
+        const offscreen = document.createElement("canvas");
+        offscreen.width = thumbSize;
+        offscreen.height = thumbSize;
+        const offCtx = offscreen.getContext("2d");
+        if (offCtx) {
+          offCtx.fillStyle = "#0f172a";
+          offCtx.fillRect(0, 0, thumbSize, thumbSize);
+          const src = renderer.domElement;
+          const sw = src.width || thumbSize;
+          const sh = src.height || thumbSize;
+          const scale = Math.min(thumbSize / sw, thumbSize / sh);
+          const dw = sw * scale;
+          const dh = sh * scale;
+          offCtx.drawImage(src, (thumbSize - dw) / 2, (thumbSize - dh) / 2, dw, dh);
+          dataUrl = offscreen.toDataURL("image/png");
+        } else {
+          dataUrl = renderer.domElement.toDataURL("image/png");
+        }
         modelGroup.visible = prevModeVis;
         previewGroup.visible = prevPrevVis;
         gizmoHelper.visible = prevGizmoVis;

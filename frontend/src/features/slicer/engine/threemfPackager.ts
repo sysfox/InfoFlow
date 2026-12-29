@@ -31,7 +31,7 @@ export function packageBambu3mf(
   process: ProcessProfile,
   thumbnails?: Map<number, Uint8Array>
 ): Uint8Array {
-  const files: Record<string, Uint8Array> = {};
+  const files: Record<string, Uint8Array | [Uint8Array, { level: 0 }]> = {};
 
   files["[Content_Types].xml"] = strToU8(
     `<?xml version="1.0" encoding="UTF-8"?>` +
@@ -40,9 +40,6 @@ export function packageBambu3mf(
       `<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>` +
       `<Default Extension="png" ContentType="image/png"/>` +
       `<Default Extension="gcode" ContentType="text/x.gcode"/>` +
-      `<Default Extension="md5" ContentType="text/plain"/>` +
-      `<Default Extension="json" ContentType="application/json"/>` +
-      `<Default Extension="config" ContentType="text/xml"/>` +
       `</Types>`
   );
 
@@ -50,6 +47,9 @@ export function packageBambu3mf(
     `<?xml version="1.0" encoding="UTF-8"?>` +
       `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
       `<Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>` +
+      `<Relationship Target="/Metadata/plate_1.png" Id="rel-2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/>` +
+      `<Relationship Target="/Metadata/plate_1.png" Id="rel-4" Type="http://schemas.bambulab.com/package/2021/cover-thumbnail-middle"/>` +
+      `<Relationship Target="/Metadata/plate_1_small.png" Id="rel-5" Type="http://schemas.bambulab.com/package/2021/cover-thumbnail-small"/>` +
       `</Relationships>`
   );
 
@@ -64,47 +64,110 @@ export function packageBambu3mf(
 
   const slicePlateXml: string[] = [];
   const modelSettingsXml: string[] = [];
+  const filamentSequence: Record<
+    string,
+    { nozzle_sequence: number[]; optimal_assignment: number[]; sequence: number[] }
+  > = {};
 
   for (const plate of plates) {
     const num = plate.plateIndex + 1;
     const gcodeBytes = strToU8(plate.gcode);
-    const gcodeMd5 = md5Bytes(gcodeBytes);
+    const gcodeMd5 = md5Bytes(gcodeBytes).toUpperCase();
     const thumb = thumbnails?.get(plate.plateIndex) ?? FALLBACK_PNG;
 
     files[`Metadata/plate_${num}.gcode`] = gcodeBytes;
     files[`Metadata/plate_${num}.gcode.md5`] = strToU8(gcodeMd5);
-    files[`Metadata/plate_${num}.png`] = thumb;
+    files[`Metadata/plate_${num}.png`] = [thumb, { level: 0 }];
+    files[`Metadata/plate_${num}_small.png`] = [thumb, { level: 0 }];
 
     const filamentIds = plate.stats.perFilament.map((f) => f.slot);
+    const filamentColors = plate.stats.perFilament.map((f) => f.color);
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const o of plate.objectsMeta) {
+      if (o.bbox.length >= 4) {
+        minX = Math.min(minX, o.bbox[0]);
+        minY = Math.min(minY, o.bbox[1]);
+        maxX = Math.max(maxX, o.bbox[2]);
+        maxY = Math.max(maxY, o.bbox[3]);
+      }
+    }
+    const bboxAll = Number.isFinite(minX)
+      ? [minX, minY, maxX, maxY]
+      : [0, 0, printer.bedWidth, printer.bedDepth];
+
     const plateJson = {
+      bbox_all: bboxAll,
       bbox_objects: plate.objectsMeta.map((o) => ({
         id: o.id,
         name: o.name,
         bbox: o.bbox,
       })),
+      bed_type: "textured_plate",
+      filament_colors: filamentColors,
       filament_ids: filamentIds,
       first_extruder: filamentIds[0] ?? 0,
+      is_seq_print: false,
+      nozzle_diameter: printer.nozzleDiameter,
       version: 2,
     };
     files[`Metadata/plate_${num}.json`] = strToU8(JSON.stringify(plateJson));
 
-    const filXml = plate.stats.perFilament
+    filamentSequence[`plate_${num}`] = {
+      nozzle_sequence: [0],
+      optimal_assignment: filamentIds.length > 0 ? filamentIds : [0],
+      sequence: filamentIds.length > 0 ? filamentIds.map((id) => id + 1) : [1],
+    };
+
+    const objSliceXml = plate.objectsMeta
       .map(
-        (f) =>
-          `    <filament id="${f.slot + 1}" tray_info_idx="" type="${xmlEscape(f.material)}" color="${xmlEscape(f.color)}" used_m="${(f.lengthMm / 1000).toFixed(3)}" used_g="${f.weightG.toFixed(2)}"/>`
+        (o) =>
+          `    <object identify_id="${o.id}" name="${xmlEscape(o.name)}" skipped="false"/>`
       )
       .join("\n");
 
+    const filXml = plate.stats.perFilament
+      .map(
+        (f) =>
+          `    <filament id="${f.slot + 1}" tray_info_idx="" type="${xmlEscape(f.material)}" color="${xmlEscape(f.color)}" used_m="${(f.lengthMm / 1000).toFixed(3)}" used_g="${f.weightG.toFixed(2)}" group_id="0" nozzle_diameter="${printer.nozzleDiameter.toFixed(2)}" volume_type="Standard" used_for_object="true" used_for_support="false"/>`
+      )
+      .join("\n");
+
+    const maxLayerIdx = Math.max(0, plate.stats.layerCount - 1);
+    const firstFilList = filamentIds.length > 0 ? filamentIds.join(" ") : "0";
     slicePlateXml.push(
       `  <plate>\n` +
         `    <metadata key="index" value="${num}"/>\n` +
+        `    <metadata key="extruder_type" value="0"/>\n` +
         `    <metadata key="printer_model_id" value="${xmlEscape(printer.modelCode)}"/>\n` +
         `    <metadata key="nozzle_diameters" value="${printer.nozzleDiameter}"/>\n` +
+        `    <metadata key="timelapse_type" value="0"/>\n` +
         `    <metadata key="prediction" value="${plate.stats.estimatedSeconds}"/>\n` +
         `    <metadata key="weight" value="${plate.stats.filamentWeightG.toFixed(2)}"/>\n` +
+        `    <metadata key="support_used" value="${process.support.enabled ? "true" : "false"}"/>\n` +
+        `    <metadata key="label_object_enabled" value="true"/>\n` +
+        `    <metadata key="filament_maps" value="1"/>\n` +
+        (objSliceXml ? `${objSliceXml}\n` : "") +
+        `${filXml}\n` +
+        `    <nozzle id="0" extruder_id="1" nozzle_diameter="${printer.nozzleDiameter}" volume_type="Standard"/>\n` +
+        `    <layer_filament_lists>\n` +
+        `      <layer_filament_list filament_list="${firstFilList}" layer_ranges="0 ${maxLayerIdx}"/>\n` +
+        `    </layer_filament_lists>\n` +
+        `  </plate>`
+    );
+
+    modelSettingsXml.push(
+      `  <plate>\n` +
+        `    <metadata key="plater_id" value="${num}"/>\n` +
+        `    <metadata key="plater_name" value=""/>\n` +
+        `    <metadata key="locked" value="false"/>\n` +
+        `    <metadata key="filament_map_mode" value="Auto For Flush"/>\n` +
+        `    <metadata key="filament_maps" value="1"/>\n` +
         `    <metadata key="gcode_file" value="Metadata/plate_${num}.gcode"/>\n` +
         `    <metadata key="thumbnail_file" value="Metadata/plate_${num}.png"/>\n` +
-        `${filXml}\n` +
+        `    <metadata key="pattern_bbox_file" value="Metadata/plate_${num}.json"/>\n` +
         `  </plate>`
     );
 
@@ -118,12 +181,21 @@ export function packageBambu3mf(
   }
 
   files["Metadata/slice_info.config"] = strToU8(
-    `<?xml version="1.0" encoding="UTF-8"?>\n<config>\n${slicePlateXml.join("\n")}\n</config>\n`
+    `<?xml version="1.0" encoding="UTF-8"?>\n` +
+      `<config>\n` +
+      `  <header>\n` +
+      `    <header_item key="X-BBL-Client-Type" value="slicer"/>\n` +
+      `    <header_item key="X-BBL-Client-Version" value="02.09.02.62"/>\n` +
+      `  </header>\n` +
+      `${slicePlateXml.join("\n")}\n` +
+      `</config>\n`
   );
 
   files["Metadata/model_settings.config"] = strToU8(
     `<?xml version="1.0" encoding="UTF-8"?>\n<config>\n${modelSettingsXml.join("\n")}\n</config>\n`
   );
+
+  files["Metadata/filament_sequence.json"] = strToU8(JSON.stringify(filamentSequence));
 
   files["Metadata/project_settings.config"] = strToU8(
     JSON.stringify(

@@ -232,21 +232,47 @@ describe("slicerCore & packager", () => {
       printer,
       filaments: [fil0, fil1],
       process: proc,
+      thumbnailPng: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
     });
+    expect(out.gcode.startsWith("; HEADER_BLOCK_START")).toBe(true);
+    expect(out.gcode).not.toContain("; thumbnail begin");
     expect(out.gcode).toContain("T1");
     expect(out.stats.perFilament.length).toBe(2);
 
     const archive = packageBambu3mf([out], printer, [fil0, fil1], proc);
     const files = unzipSync(archive);
     expect(files["Metadata/plate_1.gcode"]).toBeDefined();
+    const gcodeText = strFromU8(files["Metadata/plate_1.gcode"]);
+    expect(gcodeText.startsWith("; HEADER_BLOCK_START")).toBe(true);
+    expect(gcodeText).not.toContain("; thumbnail begin");
     expect(files["Metadata/plate_1.gcode.md5"]).toBeDefined();
-    expect(strFromU8(files["Metadata/plate_1.gcode.md5"])).toBe(md5String(out.gcode));
+    expect(strFromU8(files["Metadata/plate_1.gcode.md5"])).toBe(md5String(out.gcode).toUpperCase());
     expect(files["Metadata/plate_1.png"][0]).toBe(0x89);
     expect(files["Metadata/plate_1.png"][1]).toBe(0x50); // PNG magic
+    expect(files["Metadata/plate_1_small.png"]).toBeDefined();
+
+    const rels = strFromU8(files["_rels/.rels"]);
+    expect(rels).toContain("/Metadata/plate_1.png");
 
     const meta = JSON.parse(strFromU8(files["Metadata/plate_1.json"]));
     expect(meta.bbox_objects.map((o: { id: number }) => o.id)).toEqual([7, 8]);
+    expect(meta.bbox_all).toHaveLength(4);
+    expect(meta.bed_type).toBe("textured_plate");
+    expect(meta.filament_colors).toEqual([fil0.color, fil1.color]);
+    expect(meta.nozzle_diameter).toBe(printer.nozzleDiameter);
+
     expect(files["Metadata/slice_info.config"]).toBeDefined();
+    const sliceInfo = strFromU8(files["Metadata/slice_info.config"]);
+    expect(sliceInfo).toContain("<header>");
+    expect(sliceInfo).toContain("<object identify_id=");
+    expect(sliceInfo).toContain("<nozzle ");
+    expect(sliceInfo).toContain("<layer_filament_lists>");
+
+    const modelSettings = strFromU8(files["Metadata/model_settings.config"]);
+    expect(modelSettings).toContain("<plate>");
+    expect(modelSettings).toContain('key="gcode_file"');
+
+    expect(files["Metadata/filament_sequence.json"]).toBeDefined();
 
     // Round-trip parse3mfToPreview
     const roundTrip = parse3mfToPreview(archive, 0, [fil0, fil1]);
@@ -308,7 +334,7 @@ describe("slicerCore & packager", () => {
     expect(deferredGcode).toContain("; HEADER_BLOCK_START");
     const archive = packageBambu3mf([{ ...merged, gcode: deferredGcode }], printer, [fil0], processBase);
     const files = unzipSync(archive);
-    expect(strFromU8(files["Metadata/plate_1.gcode.md5"])).toBe(md5String(deferredGcode));
+    expect(strFromU8(files["Metadata/plate_1.gcode.md5"])).toBe(md5String(deferredGcode).toUpperCase());
   });
 });
 

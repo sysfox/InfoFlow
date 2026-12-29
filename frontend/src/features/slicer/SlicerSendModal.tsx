@@ -65,7 +65,7 @@ export function SlicerSendModal(props: SlicerSendModalProps) {
         filename: finalName,
         options: {
           ...options,
-          material_mapping: materialMapping,
+          material_mapping: options.use_material_system ? materialMapping : [],
         },
       });
       props.onSent(t("send.success", { name: finalName, printer: targetPrinter?.name ?? "" }));
