@@ -3,6 +3,7 @@ use crate::enroll::{run_enroll, EnrollOptions};
 use crate::env_probe;
 use crate::executor;
 use crate::telemetry;
+use crate::updater;
 use crate::ws_client::ComputeRuntime;
 use agent_common::ota::constant_time_eq;
 use agent_common::protocol::SharedDataDir;
@@ -23,6 +24,7 @@ const TOKEN_HEADER: &str = "x-infoflow-local-token";
 const TOKEN_COOKIE: &str = "infoflow_local_token";
 const MAX_HTTP_HEADER_BYTES: usize = 32 * 1024;
 const MAX_HTTP_BODY_BYTES: usize = 256 * 1024;
+const MAX_UPLOAD_BODY_BYTES: usize = 128 * 1024 * 1024;
 const PORT_SCAN_LIMIT: u16 = 32;
 
 const CSP_HEADER: &str = "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'";
@@ -189,7 +191,9 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                 .map(|j| json!({ "job_id": j.job_id, "name": j.name, "status": j.status }))
                 .collect();
             let host = telemetry::collect_host_info(&cfg.data_root_path());
-            let (disk_free, _) = telemetry::disk_space(&cfg.data_root_path());
+            let (disk_free, disk_total) = telemetry::disk_space(&cfg.data_root_path());
+            let update_status = rt.update_state.read().await.clone();
+            let envs_count = rt.envs.read().await.len();
             LocalHttpResponse::json(
                 200,
                 json!({
@@ -201,9 +205,22 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                     "data_root": cfg.data_root,
                     "paused": cfg.paused,
                     "hostname": host.hostname,
+                    "os_name": host.os_name,
+                    "os_version": host.os_version,
+                    "arch": host.arch,
+                    "cpu_model": host.cpu_model,
+                    "cpu_cores": host.cpu_cores,
+                    "cpu_percent": snap.as_ref().map(|s| s.cpu_percent).unwrap_or(0.0),
                     "mem_used_bytes": snap.as_ref().map(|s| s.mem_used_bytes).unwrap_or(0),
                     "mem_total_bytes": snap.as_ref().map(|s| s.mem_total_bytes).unwrap_or(0),
                     "disk_free_bytes": disk_free,
+                    "disk_total_bytes": disk_total,
+                    "uptime_sec": telemetry::uptime_sec(),
+                    "auto_update": cfg.auto_update,
+                    "global_max_concurrency": cfg.global_max_concurrency,
+                    "default_timeout_sec": cfg.default_timeout_sec,
+                    "envs_count": envs_count,
+                    "update_status": update_status,
                     "gpus": snap.as_ref().map(|s| &s.gpus).cloned().unwrap_or_default(),
                     "active_jobs": active_jobs,
                 }),
@@ -225,6 +242,178 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
         ("POST", "/api/kill") => {
             rt.executor.kill_all_active().await;
             LocalHttpResponse::json(200, json!({ "ok": true }))
+        }
+        ("POST", "/api/jobs/cancel") => {
+            #[derive(Deserialize)]
+            struct Body {
+                job_id: String,
+            }
+            let Ok(b) = serde_json::from_slice::<Body>(&req.body) else {
+                return LocalHttpResponse::json(400, json!({ "error": "invalid JSON" }));
+            };
+            let job_id = b.job_id.trim();
+            if job_id.is_empty() || !executor::is_safe_id(job_id) {
+                return LocalHttpResponse::json(400, json!({ "error": "invalid job_id" }));
+            }
+            let cancelled = rt.executor.cancel_job(job_id).await;
+            if cancelled {
+                LocalHttpResponse::json(200, json!({ "ok": true, "cancelled": true }))
+            } else {
+                LocalHttpResponse::json(404, json!({ "error": "job not active" }))
+            }
+        }
+        ("GET", "/api/update/status") => {
+            let cfg = rt.cfg.read().await.clone();
+            let state = rt.update_state.read().await.clone();
+            LocalHttpResponse::json(
+                200,
+                json!({
+                    "current_version": AGENT_VERSION,
+                    "os": telemetry::normalized_os(),
+                    "arch": telemetry::normalized_arch(),
+                    "auto_update": cfg.auto_update,
+                    "master_url": cfg.master_url,
+                    "state": state,
+                }),
+            )
+        }
+        ("POST", "/api/update/check") => {
+            let cfg = rt.cfg.read().await.clone();
+            match updater::check_latest_release(&cfg, Some(&rt.update_state)).await {
+                Ok(available) => {
+                    let state = rt.update_state.read().await.clone();
+                    LocalHttpResponse::json(
+                        200,
+                        json!({
+                            "ok": true,
+                            "available_release": available,
+                            "state": state,
+                        }),
+                    )
+                }
+                Err(e) => {
+                    let state = rt.update_state.read().await.clone();
+                    LocalHttpResponse::json(502, json!({ "error": e, "state": state }))
+                }
+            }
+        }
+        ("POST", "/api/update/apply") => {
+            let cfg = rt.cfg.read().await.clone();
+            if !cfg.is_enrolled() {
+                return LocalHttpResponse::json(
+                    400,
+                    json!({ "error": "node is not enrolled to a Master server" }),
+                );
+            }
+            let (cached_release, resp_state) = {
+                let mut g = rt.update_state.write().await;
+                if matches!(
+                    g.stage.as_str(),
+                    "checking"
+                        | "downloading"
+                        | "verifying"
+                        | "smoke_test"
+                        | "replacing"
+                        | "restarting"
+                ) {
+                    return LocalHttpResponse::json(
+                        409,
+                        json!({ "error": "an update is already in progress", "state": g.clone() }),
+                    );
+                }
+                let rel = g.available_release.clone();
+                g.stage = if rel.is_some() {
+                    "downloading".to_string()
+                } else {
+                    "checking".to_string()
+                };
+                g.progress_pct = 0;
+                g.source = Some("manual_master".to_string());
+                g.message = Some(if rel.is_some() {
+                    "starting download from Master".to_string()
+                } else {
+                    "checking Master for updates".to_string()
+                });
+                (rel, g.clone())
+            };
+            let rt_c = rt.clone();
+            tokio::spawn(async move {
+                let rel_opt = match cached_release {
+                    Some(r) => Some(r),
+                    None => updater::check_latest_release(&cfg, Some(&rt_c.update_state))
+                        .await
+                        .ok()
+                        .flatten(),
+                };
+                let Some(info) = rel_opt else {
+                    return;
+                };
+                let cmd = agent_common::protocol::UpdateCommandPayload {
+                    release_id: info.release_id,
+                    version: info.version,
+                    download_url: info.download_url,
+                    sha256: info.sha256,
+                    signature: info.signature,
+                    size_bytes: info.size_bytes,
+                };
+                let out_tx = rt_c.out_tx.read().await.clone();
+                if let Err(e) = updater::perform_update_with_options(
+                    &cfg,
+                    &rt_c.config_path,
+                    cmd,
+                    out_tx.as_ref(),
+                    Some(&rt_c.update_state),
+                    true,
+                    "manual_master",
+                )
+                .await
+                {
+                    warn!(error = %e, "manual update from Master failed");
+                }
+            });
+            LocalHttpResponse::json(202, json!({ "ok": true, "state": resp_state }))
+        }
+        // Accepts raw application/octet-stream binary bytes of infoflow-compute-agent (up to 128 MiB).
+        ("POST", "/api/update/upload") => {
+            if req.body.is_empty() {
+                return LocalHttpResponse::json(400, json!({ "error": "uploaded binary is empty" }));
+            }
+            if req.body.len() > MAX_UPLOAD_BODY_BYTES {
+                return LocalHttpResponse::json(
+                    413,
+                    json!({ "error": "uploaded binary exceeds 128 MiB limit" }),
+                );
+            }
+            let out_tx = rt.out_tx.read().await.clone();
+            match updater::apply_local_binary_bytes(
+                &rt.config_path,
+                &req.body,
+                out_tx.as_ref(),
+                Some(&rt.update_state),
+            )
+            .await
+            {
+                Ok(target_version) => {
+                    let state = rt.update_state.read().await.clone();
+                    LocalHttpResponse::json(
+                        202,
+                        json!({
+                            "ok": true,
+                            "target_version": target_version,
+                            "state": state,
+                        }),
+                    )
+                }
+                Err(e) => {
+                    let state = rt.update_state.read().await.clone();
+                    let status = if e.contains("already in progress") {
+                        409
+                    } else {
+                        400
+                    };
+                    LocalHttpResponse::json(status, json!({ "error": e, "state": state }))
+                }
+            }
         }
         ("GET", "/api/envs") => {
             let envs = rt.envs.read().await.clone();
@@ -275,9 +464,11 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                     "master_url": cfg.master_url,
                     "data_root": cfg.data_root,
                     "global_max_concurrency": cfg.global_max_concurrency,
+                    "default_timeout_sec": cfg.default_timeout_sec,
                     "gc_retention_days": cfg.gc_retention_days,
                     "gc_disk_high_watermark_pct": cfg.gc_disk_high_watermark_pct,
                     "max_bundle_mb": cfg.max_bundle_mb,
+                    "auto_update": cfg.auto_update,
                     "paused": cfg.paused,
                     "shared_data_dirs": cfg.shared_data_dirs,
                 }),
@@ -288,9 +479,11 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
             struct Body {
                 data_root: Option<String>,
                 global_max_concurrency: Option<i32>,
+                default_timeout_sec: Option<i32>,
                 gc_retention_days: Option<i32>,
                 gc_disk_high_watermark_pct: Option<i32>,
                 max_bundle_mb: Option<i64>,
+                auto_update: Option<bool>,
                 shared_data_dirs: Option<HashMap<String, Vec<SharedDataDir>>>,
             }
             let Ok(b) = serde_json::from_slice::<Body>(&req.body) else {
@@ -306,6 +499,9 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                 if let Some(c) = b.global_max_concurrency {
                     g.global_max_concurrency = c;
                 }
+                if let Some(t) = b.default_timeout_sec {
+                    g.default_timeout_sec = t;
+                }
                 if let Some(d) = b.gc_retention_days {
                     g.gc_retention_days = d;
                 }
@@ -314,6 +510,9 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                 }
                 if let Some(mb) = b.max_bundle_mb {
                     g.max_bundle_mb = mb;
+                }
+                if let Some(au) = b.auto_update {
+                    g.auto_update = au;
                 }
                 if let Some(sd) = b.shared_data_dirs {
                     g.shared_data_dirs = sd;
@@ -631,11 +830,55 @@ async fn handle_connection(rt: Arc<ComputeRuntime>, mut stream: TcpStream) -> Re
         }
     }
 
+    let is_upload = method == "POST" && path == "/api/update/upload";
+    if is_upload {
+        // Reject unauthorized or cross-origin upload requests BEFORE buffering up to 128 MiB.
+        if let Some(host) = headers.get("host") {
+            if !is_loopback_host(host) {
+                write_response(
+                    &mut stream,
+                    &LocalHttpResponse::json(403, json!({ "error": "non-loopback Host rejected" })),
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+        if let Some(origin) = headers.get("origin") {
+            if !is_allowed_origin(origin) {
+                write_response(
+                    &mut stream,
+                    &LocalHttpResponse::json(403, json!({ "error": "cross-origin request rejected" })),
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+        let expected_token = rt.cfg.read().await.gui_token.clone();
+        let hdr_tok = headers.get(TOKEN_HEADER).map(String::as_str).unwrap_or("");
+        let cookie_tok = extract_cookie(&headers, TOKEN_COOKIE).unwrap_or_default();
+        if !token_matches(hdr_tok, &expected_token) && !token_matches(&cookie_tok, &expected_token) {
+            write_response(
+                &mut stream,
+                &LocalHttpResponse::json(
+                    401,
+                    json!({ "error": "missing or invalid local GUI token" }),
+                ),
+            )
+            .await?;
+            return Ok(());
+        }
+    }
+
+    let max_body_bytes = if is_upload {
+        MAX_UPLOAD_BODY_BYTES
+    } else {
+        MAX_HTTP_BODY_BYTES
+    };
     let content_length: usize = headers
         .get("content-length")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    if content_length > MAX_HTTP_BODY_BYTES {
+    if content_length > max_body_bytes {
         write_response(
             &mut stream,
             &LocalHttpResponse::json(413, json!({ "error": "request body too large" })),
@@ -645,17 +888,23 @@ async fn handle_connection(rt: Arc<ComputeRuntime>, mut stream: TcpStream) -> Re
     }
 
     let body_start = header_end + 4;
-    let mut body = buf[body_start..].to_vec();
+    let mut body = Vec::with_capacity(content_length.min(1024 * 1024));
+    body.extend_from_slice(&buf[body_start..]);
+    let mut read_buf = if is_upload {
+        vec![0u8; 64 * 1024]
+    } else {
+        vec![0u8; 4096]
+    };
     while body.len() < content_length {
         let n = stream
-            .read(&mut tmp)
+            .read(&mut read_buf)
             .await
             .map_err(|e| format!("body read error: {}", e))?;
         if n == 0 {
             break;
         }
-        body.extend_from_slice(&tmp[..n]);
-        if body.len() > MAX_HTTP_BODY_BYTES {
+        body.extend_from_slice(&read_buf[..n]);
+        if body.len() > max_body_bytes {
             break;
         }
     }
@@ -675,12 +924,15 @@ async fn handle_connection(rt: Arc<ComputeRuntime>, mut stream: TcpStream) -> Re
 async fn write_response(stream: &mut TcpStream, resp: &LocalHttpResponse) -> Result<(), String> {
     let reason = match resp.status {
         200 => "OK",
+        202 => "Accepted",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        409 => "Conflict",
         413 => "Payload Too Large",
         431 => "Request Header Fields Too Large",
+        502 => "Bad Gateway",
         _ => "Internal Server Error",
     };
     let mut head = format!(
@@ -918,6 +1170,128 @@ mod tests {
         assert_eq!(v.get("enrolled").and_then(|x| x.as_bool()), Some(false));
     }
 
+    #[tokio::test]
+    async fn update_endpoints_enforce_auth_origin_and_payload_validation() {
+        let rt = test_runtime();
+
+        // /api/update/status without token -> 401
+        let mut h = HashMap::new();
+        h.insert("host".into(), "127.0.0.1:19820".into());
+        let r1 = route_request(
+            rt.clone(),
+            LocalHttpRequest {
+                method: "GET".into(),
+                path: "/api/update/status".into(),
+                query: HashMap::new(),
+                headers: h.clone(),
+                body: Vec::new(),
+            },
+        )
+        .await;
+        assert_eq!(r1.status, 401);
+
+        // /api/update/status with token -> 200
+        let mut h_auth = h.clone();
+        h_auth.insert(TOKEN_HEADER.into(), "a".repeat(64));
+        let r2 = route_request(
+            rt.clone(),
+            LocalHttpRequest {
+                method: "GET".into(),
+                path: "/api/update/status".into(),
+                query: HashMap::new(),
+                headers: h_auth.clone(),
+                body: Vec::new(),
+            },
+        )
+        .await;
+        assert_eq!(r2.status, 200);
+        let v: serde_json::Value = serde_json::from_slice(&r2.body).unwrap();
+        assert_eq!(v.get("current_version").and_then(|x| x.as_str()), Some(AGENT_VERSION));
+        assert_eq!(v.get("state").and_then(|s| s.get("stage")).and_then(|x| x.as_str()), Some("idle"));
+
+        // /api/update/upload without token -> 401
+        let r3 = route_request(
+            rt.clone(),
+            LocalHttpRequest {
+                method: "POST".into(),
+                path: "/api/update/upload".into(),
+                query: HashMap::new(),
+                headers: h,
+                body: b"MZgarbage".to_vec(),
+            },
+        )
+        .await;
+        assert_eq!(r3.status, 401);
+
+        // /api/update/upload foreign origin -> 403
+        let mut h_evil = h_auth.clone();
+        h_evil.insert("origin".into(), "https://evil.example".into());
+        let r4 = route_request(
+            rt.clone(),
+            LocalHttpRequest {
+                method: "POST".into(),
+                path: "/api/update/upload".into(),
+                query: HashMap::new(),
+                headers: h_evil,
+                body: b"MZgarbage".to_vec(),
+            },
+        )
+        .await;
+        assert_eq!(r4.status, 403);
+
+        // /api/update/upload empty body -> 400
+        let r5 = route_request(
+            rt.clone(),
+            LocalHttpRequest {
+                method: "POST".into(),
+                path: "/api/update/upload".into(),
+                query: HashMap::new(),
+                headers: h_auth.clone(),
+                body: Vec::new(),
+            },
+        )
+        .await;
+        assert_eq!(r5.status, 400);
+
+        // /api/update/upload invalid non-binary payload -> 400
+        let r6 = route_request(
+            rt.clone(),
+            LocalHttpRequest {
+                method: "POST".into(),
+                path: "/api/update/upload".into(),
+                query: HashMap::new(),
+                headers: h_auth.clone(),
+                body: b"not an executable".to_vec(),
+            },
+        )
+        .await;
+        assert_eq!(r6.status, 400);
+
+        // /api/update/apply returns 409 when an update is already checking/downloading
+        {
+            let mut g = rt.cfg.write().await;
+            g.master_url = "https://panel.example.com".into();
+            g.node_id = "node-1".into();
+            g.node_token = "tok-1".into();
+        }
+        for busy_stage in ["checking", "downloading"] {
+            rt.update_state.write().await.stage = busy_stage.into();
+            let r_busy = route_request(
+                rt.clone(),
+                LocalHttpRequest {
+                    method: "POST".into(),
+                    path: "/api/update/apply".into(),
+                    query: HashMap::new(),
+                    headers: h_auth.clone(),
+                    body: Vec::new(),
+                },
+            )
+            .await;
+            assert_eq!(r_busy.status, 409);
+            assert_eq!(rt.update_state.read().await.stage, busy_stage);
+        }
+    }
+
     #[test]
     fn embedded_assets_contain_zero_external_cdns() {
         for asset in [INDEX_HTML, STYLE_CSS, APP_JS] {
@@ -927,5 +1301,12 @@ mod tests {
             assert!(!asset.contains("unpkg.com"));
             assert!(!asset.contains("jsdelivr.net"));
         }
+    }
+
+    #[test]
+    fn embedded_assets_satisfy_strict_csp_and_dom_safety() {
+        assert!(!INDEX_HTML.contains("style="), "index.html must contain zero inline style= attributes");
+        assert!(!APP_JS.contains("innerHTML"), "app.js must contain zero innerHTML usage");
+        assert!(!APP_JS.contains(".style."), "app.js must not mutate inline .style.* properties");
     }
 }

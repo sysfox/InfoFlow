@@ -70,6 +70,16 @@ fn run_windows_tray(rt: Arc<ComputeRuntime>, gui_port: u16) {
     const CMD_TOGGLE_PAUSE: usize = 1002;
     const CMD_OPEN_DATA: usize = 1003;
     const CMD_QUIT: usize = 1004;
+    const CMD_CHECK_UPDATE: usize = 1005;
+
+    fn open_url_hidden(url: &str) {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
 
     static TRAY_CTX: std::sync::OnceLock<(Arc<ComputeRuntime>, u16)> = std::sync::OnceLock::new();
 
@@ -90,9 +100,7 @@ fn run_windows_tray(rt: Arc<ComputeRuntime>, gui_port: u16) {
                     if let Some((ref rt, port)) = TRAY_CTX.get() {
                         let tok = rt.cfg.blocking_read().gui_token.clone();
                         let url = format!("http://127.0.0.1:{}/?token={}", port, tok);
-                        let _ = std::process::Command::new("cmd")
-                            .args(["/C", "start", "", &url])
-                            .spawn();
+                        open_url_hidden(&url);
                     }
                     return 0;
                 }
@@ -109,11 +117,13 @@ fn run_windows_tray(rt: Arc<ComputeRuntime>, gui_port: u16) {
                         "Pause Accepting Jobs"
                     });
                     let data_lbl = to_wide("Open Data Directory");
+                    let update_lbl = to_wide("Check for Updates");
                     let quit_lbl = to_wide("Quit");
 
                     AppendMenuW(menu, MF_STRING, CMD_OPEN_GUI, open_lbl.as_ptr());
                     AppendMenuW(menu, MF_STRING, CMD_TOGGLE_PAUSE, pause_lbl.as_ptr());
                     AppendMenuW(menu, MF_STRING, CMD_OPEN_DATA, data_lbl.as_ptr());
+                    AppendMenuW(menu, MF_STRING, CMD_CHECK_UPDATE, update_lbl.as_ptr());
                     AppendMenuW(menu, MF_STRING, CMD_QUIT, quit_lbl.as_ptr());
 
                     let mut pt = POINT { x: 0, y: 0 };
@@ -135,9 +145,12 @@ fn run_windows_tray(rt: Arc<ComputeRuntime>, gui_port: u16) {
                             CMD_OPEN_GUI => {
                                 let tok = rt.cfg.blocking_read().gui_token.clone();
                                 let url = format!("http://127.0.0.1:{}/?token={}", port, tok);
-                                let _ = std::process::Command::new("cmd")
-                                    .args(["/C", "start", "", &url])
-                                    .spawn();
+                                open_url_hidden(&url);
+                            }
+                            CMD_CHECK_UPDATE => {
+                                let tok = rt.cfg.blocking_read().gui_token.clone();
+                                let url = format!("http://127.0.0.1:{}/?token={}#updates", port, tok);
+                                open_url_hidden(&url);
                             }
                             CMD_TOGGLE_PAUSE => {
                                 let rt_c = rt.clone();
@@ -216,7 +229,8 @@ fn run_windows_tray(rt: Arc<ComputeRuntime>, gui_port: u16) {
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY_ICON;
         nid.hIcon = LoadIconW(0, IDI_APPLICATION);
-        let tip = to_wide("InfoFlow Compute Node");
+        let tip_str = format!("InfoFlow Compute v{}", crate::config::AGENT_VERSION);
+        let tip = to_wide(&tip_str);
         let copy_len = tip.len().min(nid.szTip.len());
         nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
 

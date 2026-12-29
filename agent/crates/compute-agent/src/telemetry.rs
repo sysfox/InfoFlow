@@ -4,7 +4,117 @@ use crate::gpu;
 use agent_common::protocol::{ComputeCapabilities, DiskMount, HostInfo, TelemetrySnapshot};
 use chrono::Utc;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
+
+fn process_started_at() -> Instant {
+    static START: OnceLock<Instant> = OnceLock::new();
+    *START.get_or_init(Instant::now)
+}
+
+pub fn uptime_sec() -> u64 {
+    process_started_at().elapsed().as_secs()
+}
+
+struct CpuSample {
+    idle: u64,
+    total: u64,
+    last_pct: f64,
+}
+
+fn read_cpu_times() -> Option<(u64, u64)> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::GetSystemTimes;
+        let to_u64 = |ft: FILETIME| ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
+        unsafe {
+            let mut idle = std::mem::zeroed::<FILETIME>();
+            let mut kernel = std::mem::zeroed::<FILETIME>();
+            let mut user = std::mem::zeroed::<FILETIME>();
+            if GetSystemTimes(&mut idle, &mut kernel, &mut user) == 0 {
+                return None;
+            }
+            let idle_v = to_u64(idle);
+            let total_v = to_u64(kernel).saturating_add(to_u64(user));
+            Some((idle_v, total_v))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let text = std::fs::read_to_string("/proc/stat").ok()?;
+        let line = text.lines().next()?;
+        let vals: Vec<u64> = line
+            .strip_prefix("cpu ")?
+            .split_whitespace()
+            .filter_map(|s| s.parse::<u64>().ok())
+            .collect();
+        if vals.len() < 4 {
+            return None;
+        }
+        let idle = vals[3].saturating_add(vals.get(4).copied().unwrap_or(0));
+        let total: u64 = vals.iter().copied().sum();
+        Some((idle, total))
+    }
+}
+
+pub fn sample_cpu_percent() -> f64 {
+    static STATE: OnceLock<Mutex<Option<CpuSample>>> = OnceLock::new();
+    let lock = STATE.get_or_init(|| Mutex::new(None));
+    let Ok(mut guard) = lock.lock() else {
+        return 0.0;
+    };
+    let Some((idle, total)) = read_cpu_times() else {
+        return 0.0;
+    };
+    if let Some(ref mut prev) = *guard {
+        let dt = total.saturating_sub(prev.total);
+        let di = idle.saturating_sub(prev.idle);
+        if dt > 0 {
+            let busy = dt.saturating_sub(di);
+            let pct_val = ((busy as f64 / dt as f64) * 1000.0).round() / 10.0;
+            prev.idle = idle;
+            prev.total = total;
+            prev.last_pct = pct_val.clamp(0.0, 100.0);
+        }
+        return prev.last_pct;
+    }
+    *guard = Some(CpuSample {
+        idle,
+        total,
+        last_pct: 0.0,
+    });
+    0.0
+}
+
+fn read_cpu_model() -> String {
+    #[cfg(windows)]
+    {
+        if let Ok(s) = std::env::var("PROCESSOR_IDENTIFIER") {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        String::new()
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(s) = std::fs::read_to_string("/proc/cpuinfo") {
+            for line in s.lines() {
+                if let Some(rest) = line.strip_prefix("model name") {
+                    if let Some((_, val)) = rest.split_once(':') {
+                        let t = val.trim();
+                        if !t.is_empty() {
+                            return t.to_string();
+                        }
+                    }
+                }
+            }
+        }
+        String::new()
+    }
+}
 
 pub fn has_desktop_session() -> bool {
     #[cfg(windows)]
@@ -82,7 +192,7 @@ pub fn collect_host_info(data_root: &Path) -> HostInfo {
         arch: normalized_arch().to_string(),
         platform: normalized_os().to_string(),
         virtualization: String::new(),
-        cpu_model: String::new(),
+        cpu_model: read_cpu_model(),
         cpu_cores,
         mem_total_bytes: mem_total as i64,
         swap_total_bytes: 0,
@@ -93,16 +203,13 @@ pub fn collect_host_info(data_root: &Path) -> HostInfo {
 }
 
 pub struct ComputeTelemetryCollector {
-    started_at: Instant,
     data_root: std::path::PathBuf,
 }
 
 impl ComputeTelemetryCollector {
     pub fn new(data_root: std::path::PathBuf) -> Self {
-        Self {
-            started_at: Instant::now(),
-            data_root,
-        }
+        let _ = process_started_at();
+        Self { data_root }
     }
 
     pub fn set_data_root(&mut self, data_root: std::path::PathBuf) {
@@ -132,7 +239,7 @@ impl ComputeTelemetryCollector {
 
         TelemetrySnapshot {
             ts: Utc::now(),
-            cpu_percent: 0.0,
+            cpu_percent: sample_cpu_percent(),
             mem_used_bytes: mem_used as i64,
             mem_total_bytes: mem_total as i64,
             mem_percent,
@@ -155,7 +262,7 @@ impl ComputeTelemetryCollector {
             tcp_conns: 0,
             udp_conns: 0,
             process_count: 0,
-            uptime_sec: self.started_at.elapsed().as_secs() as i64,
+            uptime_sec: uptime_sec() as i64,
             temps: Vec::new(),
             gpus,
         }

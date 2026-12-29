@@ -62,6 +62,7 @@ pub struct ComputeRuntime {
     pub connected: Arc<RwLock<bool>>,
     pub out_tx: Arc<RwLock<Option<mpsc::Sender<Envelope>>>>,
     pub config_changed: Arc<Notify>,
+    pub update_state: Arc<RwLock<updater::LocalUpdateState>>,
 }
 
 impl ComputeRuntime {
@@ -77,6 +78,7 @@ impl ComputeRuntime {
             connected: Arc::new(RwLock::new(false)),
             out_tx: Arc::new(RwLock::new(None)),
             config_changed: Arc::new(Notify::new()),
+            update_state: Arc::new(RwLock::new(updater::LocalUpdateState::default())),
         }
     }
 
@@ -351,7 +353,13 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
                 ticker.tick().await;
                 let cur = rt_c.cfg.read().await.clone();
                 if cur.auto_update {
-                    if let Err(e) = updater::check_and_apply_latest(&cur, &rt_c.config_path, &tx).await
+                    if let Err(e) = updater::check_and_apply_latest(
+                        &cur,
+                        &rt_c.config_path,
+                        &tx,
+                        Some(&rt_c.update_state),
+                    )
+                    .await
                     {
                         warn!(error = %e, "compute auto-update check failed");
                     }
@@ -447,11 +455,47 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
                                 let cur = rt.cfg.read().await.clone();
                                 let cp = rt.config_path.clone();
                                 let tx = out_tx.clone();
+                                let state = rt.update_state.clone();
                                 tokio::spawn(async move {
-                                    if let Err(e) = updater::perform_update(&cur, &cp, cmd, &tx).await {
+                                    if let Err(e) = updater::perform_update_with_options(
+                                        &cur,
+                                        &cp,
+                                        cmd,
+                                        Some(&tx),
+                                        Some(&state),
+                                        false,
+                                        "remote",
+                                    )
+                                    .await
+                                    {
                                         warn!(error = %e, "compute update failed");
                                     }
                                 });
+                            }
+                        }
+                    }
+                    "config_sync" => {
+                        if let Some(p) = env.payload {
+                            let changed = {
+                                let mut g = rt.cfg.write().await;
+                                let mut dirty = false;
+                                // Local ceiling rule: remote config_sync may only disable auto_update, never enable it.
+                                if let Some(au) = p.get("auto_update").and_then(|v| v.as_bool()) {
+                                    if !au && g.auto_update {
+                                        g.auto_update = false;
+                                        dirty = true;
+                                    }
+                                }
+                                if dirty {
+                                    g.normalize();
+                                    if let Err(e) = g.save_atomic(&rt.config_path) {
+                                        warn!(error = %e, "failed to save config after config_sync");
+                                    }
+                                }
+                                dirty
+                            };
+                            if changed {
+                                rt.push_config_report().await;
                             }
                         }
                     }

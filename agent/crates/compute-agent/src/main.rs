@@ -63,6 +63,15 @@ enum Commands {
         #[arg(long)]
         config: Option<PathBuf>,
     },
+    /// Check for or apply updates
+    Update {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        check: bool,
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
     /// Internal OTA helper used on Windows to replace a running executable
     ApplyUpdate {
         #[arg(long)]
@@ -141,6 +150,7 @@ async fn main() {
             no_tray,
             no_gui,
         } => {
+            updater::cleanup_stale_update_files();
             let cfg_path = config.unwrap_or_else(default_config_path);
             let cfg = match ComputeAgentConfig::load_or_default(&cfg_path) {
                 Ok(c) => c,
@@ -223,6 +233,79 @@ async fn main() {
                 }
             }
             println!("Removed compute agent config at {}", cfg_path.display());
+        }
+        Commands::Update {
+            config,
+            check,
+            file,
+        } => {
+            let cfg_path = config.unwrap_or_else(default_config_path);
+            if let Some(file_path) = file {
+                match updater::apply_local_binary_file(&cfg_path, &file_path, None, None).await {
+                    Ok(ver) => {
+                        println!(
+                            "Validated infoflow-compute-agent {} from {}; restarting...",
+                            ver,
+                            file_path.display()
+                        );
+                        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                    }
+                    Err(e) => {
+                        eprintln!("Local update failed: {}", e);
+                        std::process::exit(1);
+                    }
+                }
+                return;
+            }
+            let cfg = match ComputeAgentConfig::load(&cfg_path) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("Configuration error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            let latest = match updater::check_latest_release(&cfg, None).await {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("Update check failed: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            let Some(info) = latest else {
+                println!("Up to date (v{})", AGENT_VERSION);
+                return;
+            };
+            println!("Current version: v{}", AGENT_VERSION);
+            println!("Latest version:  v{} ({}/{})", info.version, info.os, info.arch);
+            if !info.release_notes.trim().is_empty() {
+                println!("Release notes:\n{}", info.release_notes.trim());
+            }
+            if check {
+                return;
+            }
+            let cmd = agent_common::protocol::UpdateCommandPayload {
+                release_id: info.release_id,
+                version: info.version,
+                download_url: info.download_url,
+                sha256: info.sha256,
+                signature: info.signature,
+                size_bytes: info.size_bytes,
+            };
+            if let Err(e) = updater::perform_update_with_options(
+                &cfg,
+                &cfg_path,
+                cmd,
+                None,
+                None,
+                true,
+                "manual_master",
+            )
+            .await
+            {
+                eprintln!("Update failed: {}", e);
+                std::process::exit(1);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         }
         Commands::ApplyUpdate {
             target,
