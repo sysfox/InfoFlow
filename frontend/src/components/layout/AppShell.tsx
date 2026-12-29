@@ -23,6 +23,7 @@ import {
   PanelLeftOpen,
   Plus,
   Printer,
+  Scissors,
   Search,
   Server,
   Settings,
@@ -246,6 +247,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
   const pathname = location.pathname;
   const isNodesRoute = Boolean(wsId && pathname.startsWith(`/w/${wsId}/nodes`));
   const isPrintersRoute = Boolean(wsId && pathname.startsWith(`/w/${wsId}/printers`));
+  const isSlicerRoute = Boolean(wsId && pathname.startsWith(`/w/${wsId}/slicer`));
   const isWorkspacePagesRoute = Boolean(wsId && !projId && pathname.startsWith(`/w/${wsId}/pages`));
   const isWorkspaceSettingsRoute = Boolean(wsId && !projId && pathname.startsWith(`/w/${wsId}/settings`));
 
@@ -591,6 +593,12 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
               icon={<Printer className="h-4 w-4" />}
               label={t("nav.printers")}
             />
+            <SidebarLink
+              to={`/w/${wsId}/slicer`}
+              collapsed={collapsed}
+              icon={<Scissors className="h-4 w-4" />}
+              label={t("nav.slicer")}
+            />
           </div>
         )}
       </nav>
@@ -815,7 +823,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                   to={`/w/${wsId}`}
                   className={cn(
                     "truncate max-w-[140px] sm:max-w-[200px] rounded px-1 py-0.5 transition-colors hover:bg-layer-transparent-hover hover:text-primary",
-                    activeProject || isNodesRoute || isPrintersRoute || isWorkspacePagesRoute || isWorkspaceSettingsRoute
+                    activeProject || isNodesRoute || isPrintersRoute || isSlicerRoute || isWorkspacePagesRoute || isWorkspaceSettingsRoute
                       ? "font-medium text-secondary"
                       : "font-semibold text-primary"
                   )}
@@ -884,6 +892,13 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                   ) : (
                     <span className="font-semibold text-primary">{t("nav.printers")}</span>
                   )}
+                </>
+              )}
+
+              {wsId && isSlicerRoute && (
+                <>
+                  <span className="text-tertiary" aria-hidden="true">/</span>
+                  <span className="font-semibold text-primary">{t("nav.slicer")}</span>
                 </>
               )}
 

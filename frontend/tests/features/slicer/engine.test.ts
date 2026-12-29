@@ -1,0 +1,291 @@
+import { describe, expect, it } from "vitest";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { autoArrangePlate, computeLayOnFaceRotation } from "../../../src/features/slicer/engine/arrange";
+import { parse3mfToPreview, parseGcodeToPreview } from "../../../src/features/slicer/engine/gcodeParser";
+import { md5String } from "../../../src/features/slicer/engine/md5";
+import { parseMeshFile } from "../../../src/features/slicer/engine/meshLoader";
+import {
+  BUILTIN_FILAMENT_PROFILES,
+  BUILTIN_PRINTER_PROFILES,
+  BUILTIN_PROCESS_PROFILES,
+  matchPrinterProfile,
+} from "../../../src/features/slicer/engine/profiles";
+import { slicePlate } from "../../../src/features/slicer/engine/slicerCore";
+import { packageBambu3mf, packageFlashForgeOutput } from "../../../src/features/slicer/engine/threemfPackager";
+import { TOOLPATH_LINE_TYPES, type InfillPattern, type SerializedSceneObject } from "../../../src/features/slicer/engine/types";
+
+function makeBoxTriangles(w: number, d: number, h: number, zBase = 0, xOff = 0, yOff = 0): Float32Array {
+  const x0 = xOff - w / 2;
+  const x1 = xOff + w / 2;
+  const y0 = yOff - d / 2;
+  const y1 = yOff + d / 2;
+  const z0 = zBase;
+  const z1 = zBase + h;
+  // 12 triangles (outward CCW winding)
+  return new Float32Array([
+    // Bottom (-Z)
+    x0, y0, z0, x0, y1, z0, x1, y1, z0,
+    x0, y0, z0, x1, y1, z0, x1, y0, z0,
+    // Top (+Z)
+    x0, y0, z1, x1, y0, z1, x1, y1, z1,
+    x0, y0, z1, x1, y1, z1, x0, y1, z1,
+    // Front (-Y)
+    x0, y0, z0, x1, y0, z0, x1, y0, z1,
+    x0, y0, z0, x1, y0, z1, x0, y0, z1,
+    // Back (+Y)
+    x1, y1, z0, x0, y1, z0, x0, y1, z1,
+    x1, y1, z0, x0, y1, z1, x1, y1, z1,
+    // Left (-X)
+    x0, y1, z0, x0, y0, z0, x0, y0, z1,
+    x0, y1, z0, x0, y0, z1, x0, y1, z1,
+    // Right (+X)
+    x1, y0, z0, x1, y1, z0, x1, y1, z1,
+    x1, y0, z0, x1, y1, z1, x1, y0, z1,
+  ]);
+}
+
+function makeBinaryStl(tris: Float32Array, headerText = "solid fake_binary_header"): ArrayBuffer {
+  const count = tris.length / 9;
+  const buf = new ArrayBuffer(84 + count * 50);
+  const bytes = new Uint8Array(buf);
+  const hdr = new TextEncoder().encode(headerText);
+  bytes.set(hdr.slice(0, 80), 0);
+  const dv = new DataView(buf);
+  dv.setUint32(80, count, true);
+  let off = 84;
+  for (let i = 0; i < count; i++) {
+    off += 12; // zero normal
+    for (let v = 0; v < 9; v++) {
+      dv.setFloat32(off, tris[i * 9 + v], true);
+      off += 4;
+    }
+    off += 2;
+  }
+  return buf;
+}
+
+function makeSceneObj(id: string, numId: number, tris: Float32Array, slot = 0, x = 0, y = 0): SerializedSceneObject {
+  return {
+    id,
+    objectNumericId: numId,
+    name: `Cube_${numId}`,
+    plateIndex: 0,
+    filamentSlot: slot,
+    visible: true,
+    position: [x, y, 0],
+    rotation: [0, 0, 0],
+    scale: [1, 1, 1],
+    mirror: [false, false, false],
+    triangles: tris,
+    normals: new Float32Array(tris.length),
+  };
+}
+
+describe("meshLoader", () => {
+  it("parses binary STL even when header begins with 'solid'", () => {
+    const tris = makeBoxTriangles(20, 20, 10, 5);
+    const buf = makeBinaryStl(tris, "solid misleading header");
+    const parts = parseMeshFile("cube.stl", buf);
+    expect(parts).toHaveLength(1);
+    expect(parts[0].triangleCount).toBe(12);
+    expect(parts[0].bbox.size[0]).toBeCloseTo(20, 2);
+    expect(parts[0].bbox.size[2]).toBeCloseTo(10, 2);
+    expect(parts[0].bbox.min[2]).toBeCloseTo(0, 3);
+  });
+
+  it("parses ASCII STL", () => {
+    const ascii = `solid tri
+      facet normal 0 0 1
+        outer loop
+          vertex 0 0 0
+          vertex 10 0 0
+          vertex 0 10 0
+        endloop
+      endfacet
+    endsolid tri`;
+    const buf = strToU8(ascii).buffer;
+    const parts = parseMeshFile("tri.stl", buf);
+    expect(parts[0].triangleCount).toBe(1);
+    expect(parts[0].bbox.size[0]).toBeCloseTo(10, 2);
+  });
+
+  it("parses OBJ with quad faces", () => {
+    const obj = `
+      o Plate
+      v 0 0 0
+      v 10 0 0
+      v 10 10 0
+      v 0 10 0
+      f 1 2 3 4
+    `;
+    const buf = strToU8(obj).buffer;
+    const parts = parseMeshFile("quad.obj", buf);
+    expect(parts[0].name).toBe("Plate");
+    expect(parts[0].triangleCount).toBe(2);
+  });
+
+  it("parses 3MF archive without DOMParser", () => {
+    const modelXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+        <resources>
+          <object id="1" name="Bracket" type="model">
+            <mesh>
+              <vertices>
+                <vertex x="0" y="0" z="0"/>
+                <vertex x="20" y="0" z="0"/>
+                <vertex x="0" y="20" z="0"/>
+                <vertex x="0" y="0" z="10"/>
+              </vertices>
+              <triangles>
+                <triangle v1="0" v2="2" v3="1"/>
+                <triangle v1="0" v2="1" v3="3"/>
+                <triangle v1="1" v2="2" v3="3"/>
+                <triangle v1="2" v2="0" v3="3"/>
+              </triangles>
+            </mesh>
+          </object>
+        </resources>
+        <build><item objectid="1"/></build>
+      </model>`;
+    const zipped = zipSync({ "3D/3dmodel.model": strToU8(modelXml) });
+    const parts = parseMeshFile("bracket.3mf", zipped.buffer.slice(zipped.byteOffset, zipped.byteOffset + zipped.byteLength) as ArrayBuffer);
+    expect(parts).toHaveLength(1);
+    expect(parts[0].name).toBe("Bracket");
+    expect(parts[0].triangleCount).toBe(4);
+  });
+});
+
+describe("slicerCore & packager", () => {
+  const printer = matchPrinterProfile("bambulab", "P1S");
+  const processBase = JSON.parse(JSON.stringify(BUILTIN_PROCESS_PROFILES[3])); // 0.20mm Standard
+  const fil0 = { ...BUILTIN_FILAMENT_PROFILES[0], id: "s0" };
+  const fil1 = { ...BUILTIN_FILAMENT_PROFILES[1], id: "s1" };
+
+  it("slices a 20x20x10 calibration cube across all 5 infill patterns", () => {
+    const cube = makeSceneObj("c1", 1, makeBoxTriangles(20, 20, 10));
+    const patterns: InfillPattern[] = ["grid", "rectilinear", "gyroid", "honeycomb", "lightning"];
+    for (const pattern of patterns) {
+      const proc = JSON.parse(JSON.stringify(processBase));
+      proc.strength.infillPattern = pattern;
+      proc.strength.topShellLayers = 2;
+      proc.strength.bottomShellLayers = 2;
+      const out = slicePlate({
+        plateIndex: 0,
+        objects: [cube],
+        printer,
+        filaments: [fil0],
+        process: proc,
+      });
+      expect(out.stats.layerCount).toBeGreaterThanOrEqual(48);
+      expect(out.stats.filamentWeightG).toBeGreaterThan(0);
+      expect(out.stats.estimatedSeconds).toBeGreaterThan(45);
+
+      const seenTypes = new Set(Array.from(out.preview.lineTypes).map((i) => TOOLPATH_LINE_TYPES[i]));
+      expect(seenTypes.has("outer_wall")).toBe(true);
+      expect(seenTypes.has("inner_wall")).toBe(true);
+      expect(seenTypes.has("top_solid")).toBe(true);
+      expect(seenTypes.has("bottom_solid")).toBe(true);
+      expect(seenTypes.has("infill")).toBe(true);
+    }
+  });
+
+  it("generates normal and tree supports on overhang geometry", () => {
+    const pillar = makeBoxTriangles(8, 8, 12, 0, -10, 0);
+    const arm = makeBoxTriangles(24, 8, 4, 8, 0, 0);
+    const merged = new Float32Array(pillar.length + arm.length);
+    merged.set(pillar, 0);
+    merged.set(arm, pillar.length);
+    const obj = makeSceneObj("t1", 1, merged);
+
+    for (const sType of ["normal", "tree"] as const) {
+      const proc = JSON.parse(JSON.stringify(processBase));
+      proc.support.enabled = true;
+      proc.support.type = sType;
+      const out = slicePlate({
+        plateIndex: 0,
+        objects: [obj],
+        printer,
+        filaments: [fil0],
+        process: proc,
+      });
+      const seenTypes = new Set(Array.from(out.preview.lineTypes).map((i) => TOOLPATH_LINE_TYPES[i]));
+      expect(seenTypes.has("support")).toBe(true);
+    }
+  });
+
+  it("handles multi-color toolchanges with wipe tower and packages valid Bambu .gcode.3mf", () => {
+    const a = makeSceneObj("a", 7, makeBoxTriangles(12, 12, 4), 0, -15, 0);
+    const b = makeSceneObj("b", 8, makeBoxTriangles(12, 12, 4), 1, 15, 0);
+    const proc = JSON.parse(JSON.stringify(processBase));
+    proc.others.wipeTowerEnabled = true;
+    const out = slicePlate({
+      plateIndex: 0,
+      objects: [a, b],
+      printer,
+      filaments: [fil0, fil1],
+      process: proc,
+    });
+    expect(out.gcode).toContain("T1");
+    expect(out.stats.perFilament.length).toBe(2);
+
+    const archive = packageBambu3mf([out], printer, [fil0, fil1], proc);
+    const files = unzipSync(archive);
+    expect(files["Metadata/plate_1.gcode"]).toBeDefined();
+    expect(files["Metadata/plate_1.gcode.md5"]).toBeDefined();
+    expect(strFromU8(files["Metadata/plate_1.gcode.md5"])).toBe(md5String(out.gcode));
+    expect(files["Metadata/plate_1.png"][0]).toBe(0x89);
+    expect(files["Metadata/plate_1.png"][1]).toBe(0x50); // PNG magic
+
+    const meta = JSON.parse(strFromU8(files["Metadata/plate_1.json"]));
+    expect(meta.bbox_objects.map((o: { id: number }) => o.id)).toEqual([7, 8]);
+    expect(files["Metadata/slice_info.config"]).toBeDefined();
+
+    // Round-trip parse3mfToPreview
+    const roundTrip = parse3mfToPreview(archive, 0, [fil0, fil1]);
+    expect(roundTrip.stats.layerCount).toBe(out.stats.layerCount);
+    expect(roundTrip.stats.segmentCount).toBeGreaterThan(0);
+  });
+
+  it("packages FlashForge legacy .gcode with embedded thumbnail header", () => {
+    const ffPrinter = BUILTIN_PRINTER_PROFILES.find((p) => p.modelId === "Adventurer3")!;
+    const out = slicePlate({
+      plateIndex: 0,
+      objects: [makeSceneObj("c", 1, makeBoxTriangles(12, 12, 2))],
+      printer: ffPrinter,
+      filaments: [fil0],
+      process: processBase,
+      thumbnailPng: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+    });
+    const packed = packageFlashForgeOutput(out, ffPrinter, [fil0], processBase);
+    expect(packed.filenameExt).toBe(".gcode");
+    const txt = strFromU8(packed.data);
+    expect(txt).toContain("; thumbnail begin");
+    expect(txt).toContain("; thumbnail end");
+    const parsed = parseGcodeToPreview(txt, [fil0]);
+    expect(parsed.stats.layerCount).toBeGreaterThan(0);
+  });
+});
+
+describe("arrange & lay-on-face", () => {
+  it("packs multiple objects without overlap inside build plate", () => {
+    const res = autoArrangePlate(
+      [
+        { id: "a", width: 40, depth: 30 },
+        { id: "b", width: 40, depth: 30 },
+        { id: "c", width: 40, depth: 30 },
+      ],
+      180,
+      180,
+      6
+    );
+    expect(res.overflowIds).toEqual([]);
+    const dist = Math.hypot(res.positions.a[0] - res.positions.b[0], res.positions.a[1] - res.positions.b[1]);
+    expect(dist).toBeGreaterThanOrEqual(35);
+  });
+
+  it("computes lay-on-face rotation aligning face normal to -Z", () => {
+    expect(computeLayOnFaceRotation([0, 0, -1])).toEqual([0, 0, 0]);
+    const rot = computeLayOnFaceRotation([0, 0, 1]);
+    expect(Math.abs(rot[0])).toBeCloseTo(Math.PI, 4);
+  });
+});

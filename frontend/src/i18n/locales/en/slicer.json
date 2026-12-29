@@ -1,0 +1,221 @@
+{
+  "forbidden": "3D slicer workbench is unavailable for guest members.",
+  "modes": {
+    "prepare": "Prepare",
+    "preview": "Preview",
+    "device": "Device"
+  },
+  "toolbar": {
+    "import": "Import",
+    "move": "Move",
+    "rotate": "Rotate",
+    "scale": "Scale",
+    "layOnFace": "Lay on Face",
+    "mirrorX": "Mirror X",
+    "clone": "Clone",
+    "delete": "Delete",
+    "arrange": "Auto Arrange",
+    "overhangs": "Overhangs",
+    "undo": "Undo",
+    "redo": "Redo",
+    "slice": "Slice Plate",
+    "cancelSlice": "Cancel",
+    "export": "Export",
+    "send": "Send to Printer"
+  },
+  "engine": {
+    "label": "Slicing engine",
+    "browser": "Browser Engine",
+    "directShort": "Direct",
+    "remoteShort": "Remote",
+    "manage": "Manage Workers..."
+  },
+  "viewport": {
+    "dropHint": "Drop STL, OBJ, 3MF, or STEP files",
+    "emptyTitle": "Import a 3D model to start",
+    "emptyHint": "STL, OBJ, 3MF (STEP via external OrcaSlicer)",
+    "webglUnavailable": "3D preview unavailable in this environment"
+  },
+  "plates": {
+    "label": "Plate {{n}}",
+    "add": "Add plate",
+    "remove": "Remove plate {{n}}"
+  },
+  "panel": {
+    "printer": "Printer",
+    "workspacePrinter": "Workspace printer",
+    "choosePrinterProfile": "Profile only (no device)",
+    "printerModel": "Printer profile",
+    "bedPlate": "Build plate",
+    "nozzle": "Nozzle diameter",
+    "filaments": "Filaments",
+    "syncAms": "Sync AMS/IFS",
+    "amsSynced": "Synced {{count}} filament slot(s)",
+    "addFilament": "Add filament slot",
+    "removeFilament": "Remove slot",
+    "filamentColor": "Slot color",
+    "filamentMaterial": "Slot material",
+    "global": "Global",
+    "objects": "Objects",
+    "processPreset": "Process preset",
+    "builtinPresets": "Built-in",
+    "customPresets": "Workspace",
+    "savePreset": "Save preset",
+    "presetNamePlaceholder": "Preset name",
+    "save": "Save",
+    "presetSaved": "Saved preset \"{{name}}\"",
+    "deletePreset": "Delete custom preset"
+  },
+  "plateTypes": {
+    "textured_pei": "Textured PEI",
+    "smooth_pei": "Smooth PEI",
+    "cool_plate": "Cool Plate",
+    "engineering": "Engineering"
+  },
+  "tabs": {
+    "quality": "Quality",
+    "strength": "Strength",
+    "speed": "Speed",
+    "support": "Support",
+    "others": "Others"
+  },
+  "params": {
+    "layerHeight": "Layer height",
+    "firstLayerHeight": "First layer height",
+    "lineWidth": "Line width",
+    "outerWallLineWidth": "Outer wall width",
+    "seamPosition": "Seam position",
+    "wallLoops": "Wall loops",
+    "topShellLayers": "Top shell layers",
+    "bottomShellLayers": "Bottom shell layers",
+    "infillDensity": "Infill density",
+    "infillPattern": "Infill pattern",
+    "wallOrder": "Wall order",
+    "outerWallSpeed": "Outer wall",
+    "innerWallSpeed": "Inner wall",
+    "infillSpeed": "Sparse infill",
+    "topBottomSpeed": "Top / bottom",
+    "supportSpeed": "Support",
+    "firstLayerSpeed": "First layer",
+    "travelSpeed": "Travel",
+    "defaultAccel": "Acceleration",
+    "enableSupport": "Enable support",
+    "supportType": "Support type",
+    "overhangAngle": "Threshold angle",
+    "supportDensity": "Support density",
+    "zGap": "Top Z distance",
+    "xyGap": "XY gap",
+    "interfaceLayers": "Interface layers",
+    "adhesion": "Bed adhesion",
+    "brimWidth": "Brim width",
+    "skirtLoops": "Skirt loops",
+    "skirtDistance": "Skirt distance",
+    "raftLayers": "Raft layers",
+    "zHop": "Z hop",
+    "wipeTower": "Prime tower",
+    "wipeTowerWidth": "Tower width",
+    "flushVolume": "Flush volume"
+  },
+  "seam": {
+    "aligned": "Aligned",
+    "back": "Back",
+    "nearest": "Nearest",
+    "random": "Random"
+  },
+  "infill": {
+    "grid": "Grid",
+    "rectilinear": "Rectilinear",
+    "gyroid": "Gyroid",
+    "honeycomb": "Honeycomb",
+    "lightning": "Lightning"
+  },
+  "wallOrder": {
+    "inner_first": "Inner / Outer",
+    "outer_first": "Outer / Inner"
+  },
+  "support": {
+    "tree": "Tree",
+    "normal": "Normal"
+  },
+  "adhesion": {
+    "none": "None",
+    "skirt": "Skirt",
+    "brim": "Brim",
+    "raft": "Raft"
+  },
+  "objects": {
+    "count": "objects",
+    "empty": "No objects on this plate",
+    "filamentSlot": "Filament slot"
+  },
+  "preview": {
+    "time": "Est. Time",
+    "weight": "Filament",
+    "layers": "Layers",
+    "cost": "Cost",
+    "showTravel": "Show travel",
+    "layerSlider": "Layer slider",
+    "stepSlider": "Move slider",
+    "play": "Play",
+    "pause": "Pause",
+    "colorMode": {
+      "line_type": "Line Type",
+      "filament": "Filament",
+      "speed": "Speed"
+    },
+    "lineTypes": {
+      "outer_wall": "Outer wall",
+      "inner_wall": "Inner wall",
+      "infill": "Infill",
+      "top_solid": "Top surface",
+      "bottom_solid": "Bottom surface",
+      "support": "Support",
+      "support_interface": "Interface",
+      "brim": "Brim",
+      "skirt": "Skirt",
+      "raft": "Raft",
+      "wipe_tower": "Prime tower",
+      "travel": "Travel"
+    }
+  },
+  "progress": {
+    "prepare": "Preparing",
+    "layers": "Slicing layer",
+    "support": "Supports",
+    "gcode": "Generating G-code",
+    "pack": "Packaging"
+  },
+  "send": {
+    "title": "Send to Printer",
+    "targetPrinter": "Target printer",
+    "filename": "Filename",
+    "noOnlinePrinters": "No online printers in this workspace.",
+    "sending": "Uploading...",
+    "confirm": "Send & Print",
+    "success": "Sent \"{{name}}\" to {{printer}}",
+    "options": {
+      "bedLeveling": "Bed leveling",
+      "flowCalibration": "Flow calibration",
+      "vibrationCalibration": "Vibration test",
+      "firstLayerInspection": "First layer scan",
+      "timelapse": "Timelapse",
+      "useMaterialSystem": "Use AMS / IFS",
+      "startImmediately": "Start immediately"
+    }
+  },
+  "workers": {
+    "title": "External OrcaSlicer Workers",
+    "quickStart": "Companion start command",
+    "empty": "No external workers configured.",
+    "testHealth": "Check",
+    "addTitle": "Add Worker",
+    "name": "Name",
+    "mode": "Connection mode",
+    "modeDirect": "Browser Direct (127.0.0.1)",
+    "modeRemote": "Remote Server (Proxy)",
+    "endpoint": "Endpoint URL",
+    "token": "Bearer Token",
+    "tokenPlaceholder": "Optional",
+    "addBtn": "Add Worker"
+  }
+}

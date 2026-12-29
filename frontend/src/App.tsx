@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -18,6 +18,10 @@ import { ProjectSettingsPage, WorkspaceSettingsPage } from "./features/settings"
 import { NodeDetailPage, NodesPage } from "./features/nodes";
 import { PrinterDetailPage, PrintersPage } from "./features/printers";
 import { WorkspaceOverviewPage } from "./features/workspace";
+
+const SlicerPage = lazy(() =>
+  import("./features/slicer/SlicerPage").then((m) => ({ default: m.SlicerPage }))
+);
 
 function FullPageLoader() {
   const { t } = useTranslation("common");
@@ -118,6 +122,14 @@ export function App() {
         <Route path="nodes/:nodeId" element={<NodeDetailPage />} />
         <Route path="printers" element={<PrintersPage />} />
         <Route path="printers/:printerId" element={<PrinterDetailPage />} />
+        <Route
+          path="slicer"
+          element={
+            <Suspense fallback={<FullPageLoader />}>
+              <SlicerPage />
+            </Suspense>
+          }
+        />
         <Route path="pages" element={<PagesPage />} />
         <Route path="settings" element={<WorkspaceSettingsPage />} />
         <Route path="projects/:projId">

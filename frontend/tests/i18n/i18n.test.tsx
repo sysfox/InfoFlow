@@ -81,6 +81,7 @@ describe("i18n dictionary parity", () => {
       "pages",
       "nodes",
       "printers",
+      "slicer",
       "settings",
     ]);
 

@@ -205,6 +205,7 @@ describe("AppShell, WorkspaceOverviewPage, CommandPalette & URL-synced tabs", ()
     expect(within(sidebar).getByText("Infrastructure")).toBeInTheDocument();
     expect(within(sidebar).getByRole("link", { name: "Nodes" })).toBeInTheDocument();
     expect(within(sidebar).getByRole("link", { name: "3D Printers" })).toBeInTheDocument();
+    expect(within(sidebar).getByRole("link", { name: "3D Slicer" })).toBeInTheDocument();
     expect(within(sidebar).getByRole("link", { name: "Settings" })).toBeInTheDocument();
 
     // Toggle chevron independently without navigating away from /w/ws-1

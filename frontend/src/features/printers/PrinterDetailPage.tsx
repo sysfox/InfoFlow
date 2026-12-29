@@ -11,6 +11,7 @@ import {
   Move,
   Plug,
   RefreshCw,
+  Scissors,
   Settings,
   Trash2,
   Unplug,
@@ -184,6 +185,13 @@ export function PrinterDetailPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to={`/w/${wsId}/slicer?printerId=${encodeURIComponent(printerId)}`}
+            className="inline-flex items-center gap-1.5 h-8 rounded-md border border-subtle bg-surface-1 px-2.5 text-12 font-medium text-primary hover:bg-layer-transparent-hover transition-colors"
+          >
+            <Scissors className="h-3.5 w-3.5" />
+            {t("detail.openSlicer")}
+          </Link>
           <Button size="sm" variant="secondary" disabled={!printer.node_connected} onClick={() => void statusQuery.refetch()}>
             <RefreshCw className={cn("h-3.5 w-3.5", statusQuery.isFetching && "animate-spin")} />
             {t("detail.refresh")}

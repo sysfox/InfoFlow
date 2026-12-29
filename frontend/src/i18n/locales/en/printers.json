@@ -3,6 +3,7 @@
     "title": "3D Printers",
     "discoverBtn": "LAN Scan",
     "addPrinterBtn": "Add Printer",
+    "openSlicer": "Slicer",
     "tabs": {
       "fleet": "Fleet",
       "cloud": "Cloud Accounts"
@@ -82,6 +83,7 @@
     "notFound": "Printer not found.",
     "nodeOfflineBanner": "Sub-node is currently offline. Live controls and camera are unavailable.",
     "refresh": "Refresh",
+    "openSlicer": "Open Slicer",
     "forcePushall": "Full Sync",
     "connect": "Connect",
     "disconnect": "Disconnect",

@@ -1,0 +1,221 @@
+{
+  "forbidden": "访客角色无法访问 3D 切片工作台。",
+  "modes": {
+    "prepare": "准备",
+    "preview": "预览",
+    "device": "设备"
+  },
+  "toolbar": {
+    "import": "导入",
+    "move": "移动",
+    "rotate": "旋转",
+    "scale": "缩放",
+    "layOnFace": "贴面",
+    "mirrorX": "X 镜像",
+    "clone": "克隆",
+    "delete": "删除",
+    "arrange": "自动排盘",
+    "overhangs": "悬垂",
+    "undo": "撤销",
+    "redo": "重做",
+    "slice": "切片",
+    "cancelSlice": "取消",
+    "export": "导出",
+    "send": "发送到打印机"
+  },
+  "engine": {
+    "label": "切片引擎",
+    "browser": "浏览器引擎",
+    "directShort": "直连",
+    "remoteShort": "远程",
+    "manage": "管理引擎..."
+  },
+  "viewport": {
+    "dropHint": "拖入 STL、OBJ、3MF 或 STEP 文件",
+    "emptyTitle": "导入 3D 模型开始切片",
+    "emptyHint": "支持 STL、OBJ、3MF（STEP 需连接外部 OrcaSlicer）",
+    "webglUnavailable": "当前环境不支持 WebGL 3D 预览"
+  },
+  "plates": {
+    "label": "盘 {{n}}",
+    "add": "新增打印盘",
+    "remove": "移除盘 {{n}}"
+  },
+  "panel": {
+    "printer": "打印机",
+    "workspacePrinter": "工作区设备",
+    "choosePrinterProfile": "仅预设（不绑定设备）",
+    "printerModel": "机型预设",
+    "bedPlate": "打印板",
+    "nozzle": "喷嘴直径",
+    "filaments": "耗材",
+    "syncAms": "同步 AMS/IFS",
+    "amsSynced": "已同步 {{count}} 个耗材槽位",
+    "addFilament": "添加槽位",
+    "removeFilament": "移除槽位",
+    "filamentColor": "槽位颜色",
+    "filamentMaterial": "槽位材质",
+    "global": "全局",
+    "objects": "对象",
+    "processPreset": "工艺预设",
+    "builtinPresets": "内置",
+    "customPresets": "工作区",
+    "savePreset": "保存预设",
+    "presetNamePlaceholder": "预设名称",
+    "save": "保存",
+    "presetSaved": "已保存预设“{{name}}”",
+    "deletePreset": "删除自定义预设"
+  },
+  "plateTypes": {
+    "textured_pei": "纹理 PEI",
+    "smooth_pei": "光面 PEI",
+    "cool_plate": "低温板",
+    "engineering": "工程板"
+  },
+  "tabs": {
+    "quality": "质量",
+    "strength": "强度",
+    "speed": "速度",
+    "support": "支撑",
+    "others": "其他"
+  },
+  "params": {
+    "layerHeight": "层高",
+    "firstLayerHeight": "首层层高",
+    "lineWidth": "线宽",
+    "outerWallLineWidth": "外墙线宽",
+    "seamPosition": "接缝位置",
+    "wallLoops": "墙层数",
+    "topShellLayers": "顶层壳层",
+    "bottomShellLayers": "底层壳层",
+    "infillDensity": "填充密度",
+    "infillPattern": "填充图案",
+    "wallOrder": "墙顺序",
+    "outerWallSpeed": "外墙速度",
+    "innerWallSpeed": "内墙速度",
+    "infillSpeed": "填充速度",
+    "topBottomSpeed": "顶底速度",
+    "supportSpeed": "支撑速度",
+    "firstLayerSpeed": "首层速度",
+    "travelSpeed": "空驶速度",
+    "defaultAccel": "加速度",
+    "enableSupport": "启用支撑",
+    "supportType": "支撑类型",
+    "overhangAngle": "悬垂阈值",
+    "supportDensity": "支撑密度",
+    "zGap": "顶部 Z 间距",
+    "xyGap": "XY 间距",
+    "interfaceLayers": "接触层数",
+    "adhesion": "底面附着",
+    "brimWidth": "Brim 宽度",
+    "skirtLoops": "Skirt 圈数",
+    "skirtDistance": "Skirt 距离",
+    "raftLayers": "Raft 层数",
+    "zHop": "Z 抬升",
+    "wipeTower": "擦料塔",
+    "wipeTowerWidth": "擦料塔宽度",
+    "flushVolume": "冲刷体积"
+  },
+  "seam": {
+    "aligned": "对齐",
+    "back": "背面",
+    "nearest": "最近",
+    "random": "随机"
+  },
+  "infill": {
+    "grid": "网格",
+    "rectilinear": "直线",
+    "gyroid": "陀螺仪",
+    "honeycomb": "蜂窝",
+    "lightning": "闪电"
+  },
+  "wallOrder": {
+    "inner_first": "先内后外",
+    "outer_first": "先外后内"
+  },
+  "support": {
+    "tree": "树状",
+    "normal": "普通"
+  },
+  "adhesion": {
+    "none": "无",
+    "skirt": "裙边",
+    "brim": "外沿 Brim",
+    "raft": "基底 Raft"
+  },
+  "objects": {
+    "count": "个对象",
+    "empty": "当前盘暂无对象",
+    "filamentSlot": "耗材槽位"
+  },
+  "preview": {
+    "time": "预估耗时",
+    "weight": "耗材重量",
+    "layers": "总层数",
+    "cost": "成本",
+    "showTravel": "显示空驶",
+    "layerSlider": "层滑块",
+    "stepSlider": "步进滑块",
+    "play": "播放",
+    "pause": "暂停",
+    "colorMode": {
+      "line_type": "线型",
+      "filament": "耗材",
+      "speed": "速度"
+    },
+    "lineTypes": {
+      "outer_wall": "外墙",
+      "inner_wall": "内墙",
+      "infill": "填充",
+      "top_solid": "顶面",
+      "bottom_solid": "底面",
+      "support": "支撑",
+      "support_interface": "支撑面",
+      "brim": "Brim",
+      "skirt": "Skirt",
+      "raft": "Raft",
+      "wipe_tower": "擦料塔",
+      "travel": "空驶"
+    }
+  },
+  "progress": {
+    "prepare": "准备中",
+    "layers": "切片层",
+    "support": "生成支撑",
+    "gcode": "生成 G-code",
+    "pack": "打包中"
+  },
+  "send": {
+    "title": "发送到打印机",
+    "targetPrinter": "目标打印机",
+    "filename": "文件名",
+    "noOnlinePrinters": "当前工作区无在线打印机。",
+    "sending": "上传中...",
+    "confirm": "发送并打印",
+    "success": "已发送“{{name}}”到 {{printer}}",
+    "options": {
+      "bedLeveling": "自动调平",
+      "flowCalibration": "流量校准",
+      "vibrationCalibration": "振动补偿",
+      "firstLayerInspection": "首层检测",
+      "timelapse": "延时摄影",
+      "useMaterialSystem": "启用 AMS / IFS",
+      "startImmediately": "立即开始打印"
+    }
+  },
+  "workers": {
+    "title": "外部 OrcaSlicer 引擎",
+    "quickStart": "伴侣启动命令",
+    "empty": "暂未配置外部引擎。",
+    "testHealth": "检测",
+    "addTitle": "添加引擎",
+    "name": "名称",
+    "mode": "连接模式",
+    "modeDirect": "浏览器直连 (127.0.0.1)",
+    "modeRemote": "远程服务器（代理）",
+    "endpoint": "地址 URL",
+    "token": "Bearer 令牌",
+    "tokenPlaceholder": "可选",
+    "addBtn": "添加引擎"
+  }
+}

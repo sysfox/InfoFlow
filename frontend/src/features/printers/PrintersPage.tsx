@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { Cloud, Plus, Printer, Radar, RefreshCw, Search } from "lucide-react";
+import { Cloud, Plus, Printer, Radar, RefreshCw, Scissors, Search } from "lucide-react";
 import { api } from "../../api/client";
 import { nodesApi } from "../nodes/api";
 import { printersApi } from "./api";
@@ -192,6 +192,13 @@ export function PrintersPage() {
         <h1 className="text-20 font-semibold text-primary">{t("printers:hub.title")}</h1>
         {canManage && (
           <div className="flex items-center gap-2">
+            <Link
+              to={`/w/${wsId}/slicer`}
+              className="inline-flex items-center gap-1.5 h-8 rounded-md border border-subtle bg-surface-1 px-2.5 text-12 font-medium text-primary hover:bg-layer-transparent-hover transition-colors"
+            >
+              <Scissors className="h-3.5 w-3.5" />
+              {t("printers:hub.openSlicer")}
+            </Link>
             <Button
               size="sm"
               variant="secondary"

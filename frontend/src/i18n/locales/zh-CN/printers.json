@@ -3,6 +3,7 @@
     "title": "3D 打印机",
     "discoverBtn": "局域网扫描",
     "addPrinterBtn": "添加打印机",
+    "openSlicer": "切片工作台",
     "tabs": {
       "fleet": "设备列表",
       "cloud": "云端账号"
@@ -82,6 +83,7 @@
     "notFound": "未找到该打印机。",
     "nodeOfflineBanner": "所属子节点当前离线，实时控制与摄像头暂不可用。",
     "refresh": "刷新",
+    "openSlicer": "打开切片工作台",
     "forcePushall": "全量同步",
     "connect": "连接",
     "disconnect": "断开",

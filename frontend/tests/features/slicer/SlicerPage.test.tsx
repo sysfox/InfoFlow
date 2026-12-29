@@ -1,0 +1,133 @@
+import { describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import "../../../src/i18n";
+import { SlicerPage } from "../../../src/features/slicer/SlicerPage";
+
+function okJson(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify({ data }), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function renderSlicer(role: "owner" | "admin" | "member" | "guest" = "owner") {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const calls: Array<{ url: string; method: string; body?: string }> = [];
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      calls.push({ url, method, body: typeof init?.body === "string" ? init.body : undefined });
+
+      if (url.endsWith("/api/v1/workspaces/ws1")) {
+        return okJson({ id: "ws1", name: "Lab", slug: "lab", role });
+      }
+      if (url.includes("/printers")) {
+        return okJson([
+          {
+            id: "pr1",
+            workspace_id: "ws1",
+            node_id: "n1",
+            brand: "bambulab",
+            model: "P1S",
+            name: "Lab P1S",
+            node_connected: true,
+            last_state: "idle",
+          },
+        ]);
+      }
+      if (url.endsWith("/slicer/presets") && method === "GET") {
+        return okJson([]);
+      }
+      if (url.endsWith("/slicer/presets") && method === "POST") {
+        return okJson(
+          {
+            id: "ps1",
+            workspace_id: "ws1",
+            kind: "process",
+            brand: "bambulab",
+            name: "Fast PLA",
+            base_id: "020_standard",
+            settings: {},
+            is_default: false,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+          201
+        );
+      }
+      if (url.endsWith("/slicer/workers") && method === "GET") {
+        return okJson([
+          {
+            id: "w1",
+            workspace_id: "ws1",
+            name: "Local PC",
+            mode: "browser_direct",
+            endpoint_url: "http://127.0.0.1:7123",
+            has_auth_token: false,
+            auth_token_hint: "",
+            is_default: false,
+            enabled: true,
+            last_status: "unknown",
+            last_version: "",
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ]);
+      }
+      return okJson({});
+    })
+  );
+
+  render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={["/w/ws1/slicer"]}>
+        <Routes>
+          <Route path="/w/:wsId/slicer" element={<SlicerPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+
+  return { calls };
+}
+
+describe("SlicerPage", () => {
+  it("renders graceful WebGL fallback, toggles Global/Objects, saves preset, and opens worker modal", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderSlicer("owner");
+
+    await waitFor(() => {
+      expect(screen.getByTestId("slicer-viewport-fallback")).toBeInTheDocument();
+    });
+
+    // Switch to Objects and back to Global
+    await user.click(screen.getByRole("button", { name: /Objects/i }));
+    expect(screen.getByText(/No objects on this plate/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^Global$/i }));
+
+    // Save custom preset
+    await user.click(screen.getByRole("button", { name: /Save preset/i }));
+    await user.type(screen.getByPlaceholderText(/Preset name/i), "Fast PLA");
+    await user.click(screen.getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/slicer/presets"))).toBe(true);
+    });
+
+    // Open Worker modal and verify local worker appears
+    await user.click(screen.getByRole("button", { name: /Manage Workers/i }));
+    expect(await screen.findByText("Local PC")).toBeInTheDocument();
+    expect(screen.getByText(/server\.mjs/)).toBeInTheDocument();
+  });
+
+  it("denies access to workspace guests", async () => {
+    renderSlicer("guest");
+    expect(await screen.findByText(/unavailable for guest/i)).toBeInTheDocument();
+  });
+});
