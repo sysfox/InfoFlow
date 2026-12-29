@@ -29,7 +29,7 @@ const ComputePage = lazy(() =>
 function FullPageLoader() {
   const { t } = useTranslation("common");
   return (
-    <div className="min-h-screen flex items-center justify-center bg-canvas text-primary">
+    <div className="min-h-[100dvh] flex items-center justify-center bg-canvas text-primary">
       <Spinner size="lg" label={t("loadingApp")} />
     </div>
   );

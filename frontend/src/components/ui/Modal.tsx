@@ -96,12 +96,12 @@ export function Modal({
     >
       <div
         className={cn(
-          "flex flex-col rounded-xl bg-surface-1 border border-subtle shadow-overlay-200 overflow-hidden max-h-[85vh]",
+          "flex flex-col rounded-t-2xl sm:rounded-xl bg-surface-1 border border-subtle border-b-0 sm:border-b shadow-overlay-200 overflow-hidden max-h-[90dvh] sm:max-h-[85dvh]",
           className
         )}
       >
         {(title || description) && (
-          <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-subtle">
+          <div className="flex items-start justify-between gap-3 sm:gap-4 px-4 py-3.5 sm:px-5 sm:py-4 border-b border-subtle shrink-0">
             <div className="min-w-0">
               {title && (
                 <h1 id={titleId} className="text-16 font-semibold text-primary leading-tight">
@@ -118,15 +118,22 @@ export function Modal({
               type="button"
               onClick={onClose}
               aria-label={t("actions.closeDialog")}
-              className="rounded-md p-1 text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors shrink-0"
+              className="inline-flex h-8 w-8 sm:h-7 sm:w-7 -mr-1 -mt-1 sm:m-0 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors shrink-0"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         )}
-        <div className="px-5 py-4 overflow-y-auto scrollbar-sm flex-1">{children}</div>
+        <div
+          className={cn(
+            "px-4 py-3.5 sm:px-5 sm:py-4 overflow-y-auto overscroll-contain scrollbar-sm flex-1",
+            !footer && "pb-[max(1rem,env(safe-area-inset-bottom))] sm:pb-4"
+          )}
+        >
+          {children}
+        </div>
         {footer && (
-          <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-subtle bg-layer-1">
+          <div className="flex flex-wrap items-center justify-end gap-2 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-3 border-t border-subtle bg-layer-1 shrink-0">
             {footer}
           </div>
         )}
