@@ -754,27 +754,6 @@ func TestAuditLogsHideComputeDetailsFromOtherMembers(t *testing.T) {
 	}
 }
 
-func TestServeComputeInstallStubsReturn404(t *testing.T) {
-	h := NewHandler(nil, nil, nil, Options{})
-	for _, tc := range []struct {
-		name string
-		fn   http.HandlerFunc
-		path string
-	}{
-		{"sh", h.ServeComputeInstallSh, "/api/v1/agent/install-compute.sh"},
-		{"ps1", h.ServeComputeInstallPs1, "/api/v1/agent/install-compute.ps1"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
-			rec := httptest.NewRecorder()
-			tc.fn(rec, req)
-			if rec.Code != http.StatusNotFound {
-				t.Fatalf("expected 404 for %s stub, got %d", tc.path, rec.Code)
-			}
-		})
-	}
-}
-
 func TestComputeNodeHostOpsDisabledForSystemAdminWhenFlagsOff(t *testing.T) {
 	origRole := requireWorkspaceRoleFn
 	origOwner := isInstanceOwnerFn

@@ -30,6 +30,12 @@ import (
 //go:embed install_agent.sh
 var installScriptTemplate string
 
+//go:embed install_compute.sh
+var computeInstallShTemplate string
+
+//go:embed install_compute.ps1
+var computeInstallPs1Template string
+
 var (
 	requireWorkspaceRoleFn = auth.RequireWorkspaceRole
 	isInstanceOwnerFn      = auth.IsInstanceOwner
@@ -191,14 +197,25 @@ func (h *Handler) ServeInstallScript(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(script))
 }
 
-// ServeComputeInstallSh serves the Linux compute agent installer script (stubbed until Task 9 embeds it).
-func (h *Handler) ServeComputeInstallSh(w http.ResponseWriter, _ *http.Request) {
-	httpx.WriteError(w, httpx.NotFound("compute installer script not available"))
+// ServeComputeInstallSh serves the Linux compute agent installer script with master URL injected.
+func (h *Handler) ServeComputeInstallSh(w http.ResponseWriter, r *http.Request) {
+	masterURL := h.resolvePublicURL(r)
+	script := strings.ReplaceAll(computeInstallShTemplate, "__DEFAULT_MASTER_URL__", masterURL)
+	script = strings.ReplaceAll(script, "\r\n", "\n")
+	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(script))
 }
 
-// ServeComputeInstallPs1 serves the Windows compute agent installer script (stubbed until Task 9 embeds it).
-func (h *Handler) ServeComputeInstallPs1(w http.ResponseWriter, _ *http.Request) {
-	httpx.WriteError(w, httpx.NotFound("compute installer script not available"))
+// ServeComputeInstallPs1 serves the Windows compute agent installer script with master URL injected.
+func (h *Handler) ServeComputeInstallPs1(w http.ResponseWriter, r *http.Request) {
+	masterURL := h.resolvePublicURL(r)
+	script := strings.ReplaceAll(computeInstallPs1Template, "__DEFAULT_MASTER_URL__", masterURL)
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(script))
 }
 
 // ListReleases returns all uploaded agent binaries.

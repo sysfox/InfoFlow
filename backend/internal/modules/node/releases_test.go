@@ -1,11 +1,14 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -280,5 +283,122 @@ func TestDispatchLatestUpdateForNodeFailsClosedOnLookupError(t *testing.T) {
 	case msg := <-received:
 		t.Fatalf("expected zero update envelopes on lookup error, got %s", string(msg))
 	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestServeComputeInstallScripts(t *testing.T) {
+	const masterURL = "https://compute-master.example.com"
+	h := NewHandler(nil, nil, nil, Options{PublicURL: masterURL})
+
+	t.Run("linux sh", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/agent/install-compute.sh", nil)
+		rec := httptest.NewRecorder()
+		h.ServeComputeInstallSh(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for install-compute.sh, got %d", rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/x-shellscript") {
+			t.Fatalf("unexpected Content-Type for install-compute.sh: %q", ct)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("expected Cache-Control: no-store, got %q", cc)
+		}
+		raw := rec.Body.Bytes()
+		if bytes.Contains(raw, []byte{'\r'}) {
+			t.Fatal("install-compute.sh response contains CR (\\r) bytes; must use Unix LF line endings")
+		}
+		body := string(raw)
+		if !strings.HasPrefix(body, "#!/usr/bin/env bash\n") {
+			t.Fatal("install-compute.sh must start with bash shebang")
+		}
+		if strings.Contains(body, "__DEFAULT_MASTER_URL__") {
+			t.Fatal("install-compute.sh did not replace __DEFAULT_MASTER_URL__ placeholder")
+		}
+		if !strings.Contains(body, `DEFAULT_MASTER_URL="`+masterURL+`"`) {
+			t.Fatalf("install-compute.sh missing injected master URL %q", masterURL)
+		}
+		if !strings.Contains(body, "INFOFLOW_AUTH_CODE") {
+			t.Fatal("install-compute.sh must read auth code from INFOFLOW_AUTH_CODE")
+		}
+		if !strings.Contains(body, "agent_kind=compute&os=linux&arch=") {
+			t.Fatal("install-compute.sh must query compute linux release endpoint")
+		}
+		if strings.Contains(body, `rm -rf "$CONFIG_DIR"`) {
+			t.Fatal("install-compute.sh must not destructively rm -rf CONFIG_DIR")
+		}
+	})
+
+	t.Run("windows ps1", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/agent/install-compute.ps1", nil)
+		rec := httptest.NewRecorder()
+		h.ServeComputeInstallPs1(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for install-compute.ps1, got %d", rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+			t.Fatalf("unexpected Content-Type for install-compute.ps1: %q", ct)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("expected Cache-Control: no-store, got %q", cc)
+		}
+		body := rec.Body.String()
+		if strings.Contains(body, "__DEFAULT_MASTER_URL__") {
+			t.Fatal("install-compute.ps1 did not replace __DEFAULT_MASTER_URL__ placeholder")
+		}
+		if !strings.Contains(body, `$DefaultMasterUrl = "`+masterURL+`"`) {
+			t.Fatalf("install-compute.ps1 missing injected master URL %q", masterURL)
+		}
+		if !strings.Contains(body, "INFOFLOW_AUTH_CODE") {
+			t.Fatal("install-compute.ps1 must read auth code from INFOFLOW_AUTH_CODE")
+		}
+		if !strings.Contains(body, "SmartScreen") {
+			t.Fatal("install-compute.ps1 must include SmartScreen notice for unsigned binary")
+		}
+		if !strings.Contains(body, `HKCU:\Software\Microsoft\Windows\CurrentVersion\Run`) {
+			t.Fatal("install-compute.ps1 must register HKCU Run autostart")
+		}
+		if !strings.Contains(body, "agent_kind=compute&os=windows&arch=amd64") {
+			t.Fatal("install-compute.ps1 must query compute windows/amd64 release endpoint")
+		}
+	})
+}
+
+func TestComputeInstallScriptParityAndLF(t *testing.T) {
+	pairs := []struct {
+		embedded string
+		repo     string
+		mustLF   bool
+	}{
+		{
+			embedded: "install_compute.sh",
+			repo:     filepath.Join("..", "..", "..", "..", "scripts", "install-compute.sh"),
+			mustLF:   true,
+		},
+		{
+			embedded: "install_compute.ps1",
+			repo:     filepath.Join("..", "..", "..", "..", "scripts", "install-compute.ps1"),
+			mustLF:   false,
+		},
+	}
+
+	for _, p := range pairs {
+		t.Run(p.embedded, func(t *testing.T) {
+			emb, err := os.ReadFile(p.embedded)
+			if err != nil {
+				t.Fatalf("failed to read embedded %s: %v", p.embedded, err)
+			}
+			repo, err := os.ReadFile(p.repo)
+			if err != nil {
+				t.Fatalf("failed to read repo %s: %v", p.repo, err)
+			}
+			if !bytes.Equal(emb, repo) {
+				t.Fatalf("%s (%d bytes) and %s (%d bytes) diverged; must be byte-identical", p.embedded, len(emb), p.repo, len(repo))
+			}
+			if p.mustLF && bytes.Contains(emb, []byte{'\r'}) {
+				t.Fatalf("%s contains CR (\\r) bytes; must use Unix LF line endings", p.embedded)
+			}
+		})
 	}
 }
