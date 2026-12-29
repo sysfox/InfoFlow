@@ -19,7 +19,8 @@ import { SlicerSendModal } from "./SlicerSendModal";
 import { SlicerWorkerModal } from "./SlicerWorkerModal";
 import { packagePlateInWorker } from "./engine/workerProvider";
 import { computeWorldBounds } from "./engine/transformMath";
-import type { ProcessProfile, SceneObject, SlicerPresetDTO } from "./engine/types";
+import { matchFilamentProfile } from "./engine/profiles";
+import type { FilamentProfile, ProcessProfile, SceneObject, SlicerPresetDTO } from "./engine/types";
 
 export function SlicerPage() {
   const { t } = useTranslation("slicer");
@@ -194,6 +195,27 @@ export function SlicerPage() {
     onError: (e: Error) => setFeedback(e.message),
   });
 
+  const saveFilamentPresetMutation = useMutation({
+    mutationFn: ({ fil, name }: { fil: FilamentProfile; name: string }) =>
+      slicerApi.createPreset(wsId, {
+        kind: "filament",
+        brand: wb.printerProfile.brand,
+        name,
+        base_id: fil.profileId || fil.material,
+        settings: fil as unknown as Record<string, unknown>,
+      }),
+    onSuccess: (created, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ["slicer-presets", wsId] });
+      wb.setFilaments(
+        wb.filaments.map((f) =>
+          f.id === vars.fil.id ? { ...f, profileId: `preset:${created.id}`, name: created.name } : f
+        )
+      );
+      setFeedback(t("filamentParams.presetSaved", { name: created.name }));
+    },
+    onError: (e: Error) => setFeedback(e.message),
+  });
+
   const handleLoadPreset = (preset: SlicerPresetDTO) => {
     const s = preset.settings as Partial<ProcessProfile>;
     if (s.quality && s.strength && s.speed && s.support && s.others) {
@@ -219,28 +241,28 @@ export function SlicerPage() {
       const slots = (res.status?.material_system?.slots ?? []).filter((s) => s.has_filament);
       if (slots.length > 0) {
         wb.setFilaments(
-          slots.map((slot, idx) => {
+          slots.map((slot) => {
             const rawColor = (slot.color_rgba ?? "").replace(/^#/, "");
             const color = rawColor.length >= 6 ? `#${rawColor.slice(0, 6)}` : "#3b82f6";
-            const nozzleTemp = slot.nozzle_temp_max ?? slot.nozzle_temp_min ?? 220;
+            const matched = matchFilamentProfile(slot.material);
+            const rawNozzle = slot.nozzle_temp_max ?? slot.nozzle_temp_min;
+            const nozzleTemp =
+              typeof rawNozzle === "number" && Number.isFinite(rawNozzle) && rawNozzle > 0
+                ? rawNozzle
+                : matched.nozzleTemp;
+            const nozzleTempFirstLayer =
+              typeof rawNozzle === "number" && Number.isFinite(rawNozzle) && rawNozzle > 0
+                ? rawNozzle
+                : matched.nozzleTempFirstLayer;
             return {
+              ...matched,
               id: `ams_${slot.unit_id}_${slot.slot_id}`,
-              name: slot.material || `Slot ${idx + 1}`,
-              material: slot.material || "PLA",
+              profileId: matched.id,
+              name: slot.material || matched.name,
+              material: slot.material || matched.material,
               color,
               nozzleTemp,
-              nozzleTempFirstLayer: nozzleTemp,
-              bedTemp: 55,
-              bedTempFirstLayer: 60,
-              chamberTemp: 0,
-              densityGcm3: 1.24,
-              diameterMm: 1.75,
-              flowRatio: 0.98,
-              costPerKg: 20,
-              fanMinPct: 80,
-              fanMaxPct: 100,
-              retractionMm: 0.8,
-              retractionSpeedMmS: 35,
+              nozzleTempFirstLayer,
             };
           })
         );
@@ -381,6 +403,7 @@ export function SlicerPage() {
           }}
           customPresets={customPresets}
           onSavePreset={(name) => savePresetMutation.mutate(name)}
+          onSaveFilamentPreset={(fil, name) => saveFilamentPresetMutation.mutate({ fil, name })}
           onDeletePreset={(id) => deletePresetMutation.mutate(id)}
           onLoadPreset={handleLoadPreset}
           plateObjects={wb.plateObjects}

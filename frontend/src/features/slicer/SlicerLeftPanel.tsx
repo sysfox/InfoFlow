@@ -8,6 +8,8 @@ import {
   BUILTIN_PRINTER_PROFILES,
   BUILTIN_PROCESS_PROFILES,
   DEFAULT_SLOT_COLORS,
+  FILAMENT_CATEGORY_ORDER,
+  matchFilamentProfile,
   matchPrinterProfile,
 } from "./engine/profiles";
 import type {
@@ -44,6 +46,7 @@ interface SlicerLeftPanelProps {
   onChangeProcessProfile: (next: ProcessProfile) => void;
   customPresets: SlicerPresetDTO[];
   onSavePreset: (name: string) => void;
+  onSaveFilamentPreset?: (fil: FilamentProfile, name: string) => void;
   onDeletePreset: (id: string) => void;
   onLoadPreset: (preset: SlicerPresetDTO) => void;
   plateObjects: SceneObject[];
@@ -93,12 +96,30 @@ function NumRow({
   );
 }
 
+function resolveSlotSelectValue(fil: FilamentProfile, filamentPresets: SlicerPresetDTO[]): string {
+  if (fil.profileId) {
+    if (fil.profileId.startsWith("preset:")) {
+      const pid = fil.profileId.slice(7);
+      if (filamentPresets.some((cp) => cp.id === pid)) return fil.profileId;
+    } else if (BUILTIN_FILAMENT_PROFILES.some((b) => b.id === fil.profileId)) {
+      return fil.profileId;
+    }
+  }
+  const exact = BUILTIN_FILAMENT_PROFILES.find(
+    (b) => b.material === fil.material && b.name === fil.name
+  );
+  if (exact) return exact.id;
+  return matchFilamentProfile(fil.name || fil.material).id;
+}
+
 export function SlicerLeftPanel(props: SlicerLeftPanelProps) {
   const { t } = useTranslation("slicer");
   const [scope, setScope] = useState<"global" | "objects">("global");
   const [paramTab, setParamTab] = useState<ParamTab>("quality");
   const [presetName, setPresetName] = useState("");
   const [showSaveRow, setShowSaveRow] = useState(false);
+  const [expandedSlotId, setExpandedSlotId] = useState<string | null>(null);
+  const [filPresetName, setFilPresetName] = useState("");
 
   const p = props.processProfile;
 
@@ -114,16 +135,19 @@ export function SlicerLeftPanel(props: SlicerLeftPanelProps) {
     props.onChangeProcessProfile({ ...p, others: { ...p.others, ...patch } });
 
   const processPresets = props.customPresets.filter((cp) => cp.kind === "process");
+  const filamentPresets = props.customPresets.filter((cp) => cp.kind === "filament");
 
   const handleAddSlot = () => {
     if (props.filaments.length >= 16) return;
     const idx = props.filaments.length;
+    const base = BUILTIN_FILAMENT_PROFILES[0];
     props.onChangeFilaments([
       ...props.filaments,
       {
-        ...BUILTIN_FILAMENT_PROFILES[0],
+        ...base,
         id: `slot_${Date.now()}`,
-        name: `Slot ${idx + 1}`,
+        profileId: base.id,
+        name: base.name,
         color: DEFAULT_SLOT_COLORS[idx % DEFAULT_SLOT_COLORS.length],
       },
     ]);
@@ -131,15 +155,45 @@ export function SlicerLeftPanel(props: SlicerLeftPanelProps) {
 
   const handleRemoveSlot = (idx: number) => {
     if (props.filaments.length <= 1) return;
+    const removed = props.filaments[idx];
+    if (removed && expandedSlotId === removed.id) setExpandedSlotId(null);
     props.onChangeFilaments(props.filaments.filter((_, i) => i !== idx));
   };
 
-  const handleSelectSlotMaterial = (idx: number, matId: string) => {
-    const base = BUILTIN_FILAMENT_PROFILES.find((f) => f.id === matId);
+  const updateSlot = (idx: number, patch: Partial<FilamentProfile>) => {
+    props.onChangeFilaments(
+      props.filaments.map((cur, i) => (i === idx ? { ...cur, ...patch } : cur))
+    );
+  };
+
+  const handleSelectSlotMaterial = (idx: number, val: string) => {
+    if (val.startsWith("preset:")) {
+      const presetId = val.slice(7);
+      const preset = filamentPresets.find((cp) => cp.id === presetId);
+      if (!preset) return;
+      const s = preset.settings as Partial<FilamentProfile>;
+      const fallback = matchFilamentProfile(s.material || preset.name);
+      props.onChangeFilaments(
+        props.filaments.map((cur, i) =>
+          i === idx
+            ? {
+                ...fallback,
+                ...s,
+                id: cur.id,
+                profileId: val,
+                name: preset.name,
+                color: cur.color,
+              }
+            : cur
+        )
+      );
+      return;
+    }
+    const base = BUILTIN_FILAMENT_PROFILES.find((f) => f.id === val);
     if (!base) return;
     props.onChangeFilaments(
       props.filaments.map((cur, i) =>
-        i === idx ? { ...base, id: cur.id, color: cur.color } : cur
+        i === idx ? { ...base, id: cur.id, profileId: base.id, color: cur.color } : cur
       )
     );
   };
@@ -264,45 +318,158 @@ export function SlicerLeftPanel(props: SlicerLeftPanelProps) {
           </div>
 
           <div className="space-y-1.5">
-            {props.filaments.map((fil, idx) => (
-              <div key={fil.id} className="flex items-center gap-1.5 rounded-md border border-subtle bg-layer-1 px-1.5 py-1">
-                <span className="text-10 font-code text-tertiary w-3">{idx + 1}</span>
-                <input
-                  type="color"
-                  aria-label={`${t("panel.filamentColor")} ${idx + 1}`}
-                  value={fil.color}
-                  onChange={(e) =>
-                    props.onChangeFilaments(
-                      props.filaments.map((c, i) => (i === idx ? { ...c, color: e.target.value } : c))
-                    )
-                  }
-                  className="h-5 w-5 cursor-pointer rounded border-0 bg-transparent p-0"
-                />
-                <select
-                  aria-label={`${t("panel.filamentMaterial")} ${idx + 1}`}
-                  value={BUILTIN_FILAMENT_PROFILES.find((b) => b.material === fil.material && b.name === fil.name)?.id ?? BUILTIN_FILAMENT_PROFILES.find((b) => b.material === fil.material)?.id ?? "pla_basic"}
-                  onChange={(e) => handleSelectSlotMaterial(idx, e.target.value)}
-                  className="h-6 flex-1 min-w-0 rounded border border-transparent bg-transparent text-11 text-primary focus:border-accent-primary focus:outline-none"
+            {props.filaments.map((fil, idx) => {
+              const isExpanded = expandedSlotId === fil.id;
+              const selectValue = resolveSlotSelectValue(fil, filamentPresets);
+              const matchedPresetId =
+                fil.profileId && fil.profileId.startsWith("preset:")
+                  ? fil.profileId.slice(7)
+                  : null;
+              const canDeleteFilPreset =
+                Boolean(matchedPresetId) &&
+                filamentPresets.some((cp) => cp.id === matchedPresetId) &&
+                props.canManage;
+
+              return (
+                <div
+                  key={fil.id}
+                  className="rounded-md border border-subtle bg-layer-1 px-1.5 py-1"
                 >
-                  {BUILTIN_FILAMENT_PROFILES.map((bp) => (
-                    <option key={bp.id} value={bp.id}>
-                      {bp.name}
-                    </option>
-                  ))}
-                </select>
-                <span className="text-10 font-code text-tertiary shrink-0">{fil.nozzleTemp}°</span>
-                {props.filaments.length > 1 && (
-                  <button
-                    type="button"
-                    aria-label={t("panel.removeFilament")}
-                    onClick={() => handleRemoveSlot(idx)}
-                    className="text-tertiary hover:text-danger-primary"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                )}
-              </div>
-            ))}
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-10 font-code text-tertiary w-3">{idx + 1}</span>
+                    <input
+                      type="color"
+                      aria-label={`${t("panel.filamentColor")} ${idx + 1}`}
+                      value={fil.color}
+                      onChange={(e) => updateSlot(idx, { color: e.target.value })}
+                      className="h-5 w-5 cursor-pointer rounded border-0 bg-transparent p-0"
+                    />
+                    <select
+                      aria-label={`${t("panel.filamentMaterial")} ${idx + 1}`}
+                      value={selectValue}
+                      onChange={(e) => handleSelectSlotMaterial(idx, e.target.value)}
+                      className="h-6 flex-1 min-w-0 rounded border border-transparent bg-transparent text-11 text-primary focus:border-accent-primary focus:outline-none"
+                    >
+                      {FILAMENT_CATEGORY_ORDER.map((cat) => (
+                        <optgroup key={cat} label={t(`filamentCategories.${cat}`)}>
+                          {BUILTIN_FILAMENT_PROFILES.filter((bp) => bp.category === cat).map(
+                            (bp) => (
+                              <option key={bp.id} value={bp.id}>
+                                {bp.name}
+                              </option>
+                            )
+                          )}
+                        </optgroup>
+                      ))}
+                      {filamentPresets.length > 0 && (
+                        <optgroup label={t("panel.customPresets")}>
+                          {filamentPresets.map((cp) => (
+                            <option key={cp.id} value={`preset:${cp.id}`}>
+                              {cp.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                    <button
+                      type="button"
+                      title={t("filamentParams.editSlot")}
+                      aria-label={`${t("filamentParams.editSlot")} ${idx + 1}`}
+                      aria-expanded={isExpanded}
+                      onClick={() => {
+                        setExpandedSlotId(isExpanded ? null : fil.id);
+                        setFilPresetName(fil.name);
+                      }}
+                      className={cn(
+                        "rounded px-1 py-0.5 text-10 font-code shrink-0 transition-colors",
+                        isExpanded
+                          ? "bg-accent-primary/15 text-accent-primary"
+                          : "text-tertiary hover:bg-layer-transparent-hover hover:text-primary"
+                      )}
+                    >
+                      {fil.nozzleTemp}°
+                    </button>
+                    {props.filaments.length > 1 && (
+                      <button
+                        type="button"
+                        aria-label={t("panel.removeFilament")}
+                        onClick={() => handleRemoveSlot(idx)}
+                        className="text-tertiary hover:text-danger-primary"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  {isExpanded && (
+                    <div className="mt-1.5 space-y-1.5 border-t border-subtle pt-2">
+                      <label className="flex items-center justify-between gap-2 text-12">
+                        <span className="text-secondary truncate">{t("filamentParams.name")}</span>
+                        <input
+                          type="text"
+                          value={fil.name}
+                          onChange={(e) => updateSlot(idx, { name: e.target.value })}
+                          className="h-6 w-28 rounded border border-subtle bg-surface-1 px-1.5 text-11 text-primary focus:outline-none focus:border-accent-primary"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2 text-12">
+                        <span className="text-secondary truncate">{t("filamentParams.material")}</span>
+                        <input
+                          type="text"
+                          value={fil.material}
+                          onChange={(e) => updateSlot(idx, { material: e.target.value })}
+                          className="h-6 w-28 rounded border border-subtle bg-surface-1 px-1.5 text-11 font-code text-primary focus:outline-none focus:border-accent-primary"
+                        />
+                      </label>
+                      <NumRow label={t("filamentParams.nozzleTemp")} value={fil.nozzleTemp} step={5} min={150} max={400} unit="°C" onChange={(v) => updateSlot(idx, { nozzleTemp: v })} />
+                      <NumRow label={t("filamentParams.nozzleFirst")} value={fil.nozzleTempFirstLayer} step={5} min={150} max={400} unit="°C" onChange={(v) => updateSlot(idx, { nozzleTempFirstLayer: v })} />
+                      <NumRow label={t("filamentParams.bedTemp")} value={fil.bedTemp} step={5} min={0} max={150} unit="°C" onChange={(v) => updateSlot(idx, { bedTemp: v })} />
+                      <NumRow label={t("filamentParams.bedFirst")} value={fil.bedTempFirstLayer} step={5} min={0} max={150} unit="°C" onChange={(v) => updateSlot(idx, { bedTempFirstLayer: v })} />
+                      <NumRow label={t("filamentParams.chamberTemp")} value={fil.chamberTemp} step={5} min={0} max={100} unit="°C" onChange={(v) => updateSlot(idx, { chamberTemp: v })} />
+                      <NumRow label={t("filamentParams.flowRatio")} value={fil.flowRatio} step={0.01} min={0.5} max={1.5} onChange={(v) => updateSlot(idx, { flowRatio: v })} />
+                      <NumRow label={t("filamentParams.fanMin")} value={fil.fanMinPct} step={5} min={0} max={100} unit="%" onChange={(v) => updateSlot(idx, { fanMinPct: v })} />
+                      <NumRow label={t("filamentParams.fanMax")} value={fil.fanMaxPct} step={5} min={0} max={100} unit="%" onChange={(v) => updateSlot(idx, { fanMaxPct: v })} />
+                      <NumRow label={t("filamentParams.retraction")} value={fil.retractionMm} step={0.1} min={0} max={10} unit="mm" onChange={(v) => updateSlot(idx, { retractionMm: v })} />
+                      <NumRow label={t("filamentParams.retractionSpeed")} value={fil.retractionSpeedMmS} step={5} min={5} max={100} unit="mm/s" onChange={(v) => updateSlot(idx, { retractionSpeedMmS: v })} />
+                      <NumRow label={t("filamentParams.density")} value={fil.densityGcm3} step={0.01} min={0.5} max={3.0} unit="g/cm³" onChange={(v) => updateSlot(idx, { densityGcm3: v })} />
+                      <NumRow label={t("filamentParams.costPerKg")} value={fil.costPerKg} step={1} min={0} max={500} unit="$/kg" onChange={(v) => updateSlot(idx, { costPerKg: v })} />
+
+                      {props.canManage && props.onSaveFilamentPreset && (
+                        <div className="space-y-1 border-t border-subtle pt-1.5">
+                          <div className="flex items-center gap-1">
+                            <Input
+                              placeholder={t("filamentParams.savePreset")}
+                              value={filPresetName}
+                              onChange={(e) => setFilPresetName(e.target.value)}
+                            />
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              disabled={!filPresetName.trim()}
+                              onClick={() => {
+                                props.onSaveFilamentPreset?.(fil, filPresetName.trim());
+                                setFilPresetName("");
+                              }}
+                            >
+                              {t("panel.save")}
+                            </Button>
+                          </div>
+                          {canDeleteFilPreset && matchedPresetId && (
+                            <button
+                              type="button"
+                              onClick={() => props.onDeletePreset(matchedPresetId)}
+                              className="text-11 text-danger-primary hover:underline"
+                            >
+                              {t("filamentParams.deletePreset")}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
 
@@ -638,7 +805,7 @@ export function SlicerLeftPanel(props: SlicerLeftPanelProps) {
                         >
                           {props.filaments.map((f, idx) => (
                             <option key={f.id} value={idx}>
-                              #{idx + 1} {f.material}
+                              #{idx + 1} {f.name || f.material}
                             </option>
                           ))}
                         </select>

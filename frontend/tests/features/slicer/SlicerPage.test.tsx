@@ -134,6 +134,44 @@ describe("SlicerPage", () => {
     expect(screen.getByText(/server\.mjs/)).toBeInTheDocument();
   });
 
+  it("renders categorized filaments, updates temp badge on switch, and saves custom filament preset", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderSlicer("owner");
+
+    const slotSelect = (await screen.findByLabelText(/Slot material 1/i)) as HTMLSelectElement;
+    const optionTexts = Array.from(slotSelect.options).map((o) => o.textContent);
+    expect(optionTexts).toContain("PLA Silk");
+    expect(optionTexts).toContain("PETG-CF");
+    expect(optionTexts).toContain("PC");
+    expect(optionTexts).toContain("TPU 85A");
+    expect(optionTexts).toContain("PVA");
+    expect(optionTexts).toContain("PPS-CF");
+
+    await user.selectOptions(slotSelect, "pc_basic");
+    const editBtn = await screen.findByRole("button", { name: /Edit filament parameters 1/i });
+    expect(editBtn).toHaveTextContent("275°");
+
+    await user.click(editBtn);
+    const nozzleInput = screen.getByRole("spinbutton", { name: /^Nozzle\s*°C$/i }) as HTMLInputElement;
+    await user.clear(nozzleInput);
+    await user.type(nozzleInput, "280");
+    expect(editBtn).toHaveTextContent("280°");
+
+    const presetInput = screen.getByPlaceholderText(/Save filament preset/i);
+    await user.clear(presetInput);
+    await user.type(presetInput, "My PC");
+    await user.click(screen.getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => {
+      const post = calls.find((c) => {
+        if (c.method !== "POST" || !c.url.endsWith("/slicer/presets") || !c.body) return false;
+        const parsed = JSON.parse(c.body) as { kind?: string; name?: string };
+        return parsed.kind === "filament" && parsed.name === "My PC";
+      });
+      expect(post).toBeDefined();
+    });
+  });
+
   it("denies access to workspace guests", async () => {
     renderSlicer("guest");
     expect(await screen.findByText(/unavailable for guest/i)).toBeInTheDocument();

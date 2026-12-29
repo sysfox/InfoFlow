@@ -99,6 +99,34 @@
     "presetSaved": "已保存预设“{{name}}”",
     "deletePreset": "删除自定义预设"
   },
+  "filamentCategories": {
+    "pla": "PLA",
+    "petg": "PETG",
+    "abs_asa": "ABS / ASA / HIPS",
+    "flexible": "柔性 (TPU)",
+    "engineering": "工程料 (PC / PA / CF)",
+    "support": "支撑耗材"
+  },
+  "filamentParams": {
+    "editSlot": "编辑耗材参数",
+    "name": "名称",
+    "material": "材质",
+    "nozzleTemp": "喷嘴温度",
+    "nozzleFirst": "首层喷嘴",
+    "bedTemp": "热床温度",
+    "bedFirst": "首层热床",
+    "chamberTemp": "腔室温度",
+    "flowRatio": "流量比例",
+    "fanMin": "最小风扇",
+    "fanMax": "最大风扇",
+    "retraction": "回抽距离",
+    "retractionSpeed": "回抽速度",
+    "density": "密度",
+    "costPerKg": "单价 / kg",
+    "savePreset": "保存耗材预设",
+    "deletePreset": "删除耗材预设",
+    "presetSaved": "已保存耗材“{{name}}”"
+  },
   "plateTypes": {
     "textured_pei": "纹理 PEI",
     "smooth_pei": "光面 PEI",

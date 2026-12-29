@@ -71,8 +71,19 @@ export function useSlicerWorkbench(opts: {
   const [bedPlateType, setBedPlateType] = useState<BedPlateType>("textured_pei");
 
   const [filaments, setFilaments] = useState<FilamentProfile[]>(() => [
-    { ...BUILTIN_FILAMENT_PROFILES[0], id: "slot_0", color: DEFAULT_SLOT_COLORS[0] },
-    { ...BUILTIN_FILAMENT_PROFILES[0], id: "slot_1", name: "PLA White", color: DEFAULT_SLOT_COLORS[1] },
+    {
+      ...BUILTIN_FILAMENT_PROFILES[0],
+      id: "slot_0",
+      profileId: BUILTIN_FILAMENT_PROFILES[0].id,
+      color: DEFAULT_SLOT_COLORS[0],
+    },
+    {
+      ...BUILTIN_FILAMENT_PROFILES[0],
+      id: "slot_1",
+      profileId: BUILTIN_FILAMENT_PROFILES[0].id,
+      name: "PLA White",
+      color: DEFAULT_SLOT_COLORS[1],
+    },
   ]);
 
   const [processProfile, setProcessProfile] = useState<ProcessProfile>(() =>

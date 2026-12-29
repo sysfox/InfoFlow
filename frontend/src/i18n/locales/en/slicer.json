@@ -99,6 +99,34 @@
     "presetSaved": "Saved preset \"{{name}}\"",
     "deletePreset": "Delete custom preset"
   },
+  "filamentCategories": {
+    "pla": "PLA",
+    "petg": "PETG",
+    "abs_asa": "ABS / ASA / HIPS",
+    "flexible": "Flexible (TPU)",
+    "engineering": "Engineering (PC / PA / CF)",
+    "support": "Support"
+  },
+  "filamentParams": {
+    "editSlot": "Edit filament parameters",
+    "name": "Name",
+    "material": "Material",
+    "nozzleTemp": "Nozzle",
+    "nozzleFirst": "First layer nozzle",
+    "bedTemp": "Bed",
+    "bedFirst": "First layer bed",
+    "chamberTemp": "Chamber",
+    "flowRatio": "Flow ratio",
+    "fanMin": "Fan min",
+    "fanMax": "Fan max",
+    "retraction": "Retraction",
+    "retractionSpeed": "Retraction speed",
+    "density": "Density",
+    "costPerKg": "Cost / kg",
+    "savePreset": "Save filament preset",
+    "deletePreset": "Delete filament preset",
+    "presetSaved": "Saved filament \"{{name}}\""
+  },
   "plateTypes": {
     "textured_pei": "Textured PEI",
     "smooth_pei": "Smooth PEI",
