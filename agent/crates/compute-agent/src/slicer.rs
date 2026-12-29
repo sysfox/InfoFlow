@@ -1068,6 +1068,26 @@ pub fn write_orca_profile_files(
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite() && (0.0..=150.0).contains(v))
         .unwrap_or(0.0);
+    let fil_density = fil0
+        .and_then(|f| f.get("densityGcm3"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (0.1..=20.0).contains(v))
+        .unwrap_or(1.24);
+    let fil_diameter = fil0
+        .and_then(|f| f.get("diameterMm"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (0.5..=5.0).contains(v))
+        .unwrap_or(1.75);
+    let fil_cost = fil0
+        .and_then(|f| f.get("costPerKg"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (0.0..=10000.0).contains(v))
+        .unwrap_or(20.0);
+    let fil_flow_ratio = fil0
+        .and_then(|f| f.get("flowRatio"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (0.5..=2.0).contains(v))
+        .unwrap_or(0.98);
 
     let bw = format_num(bed_w);
     let bd = format_num(bed_d);
@@ -1204,6 +1224,10 @@ pub fn write_orca_profile_files(
         "name": "InfoFlow Filament",
         "from": "User",
         "filament_type": [fil_type],
+        "filament_density": [format_num(fil_density)],
+        "filament_diameter": [format_num(fil_diameter)],
+        "filament_cost": [format_num(fil_cost)],
+        "filament_flow_ratio": [format_num(fil_flow_ratio)],
         "nozzle_temperature": [nt],
         "nozzle_temperature_initial_layer": [ntf],
         "hot_plate_temp": [bt],
@@ -2120,7 +2144,11 @@ mod tests {
                 "nozzleTemp": 245,
                 "nozzleTempFirstLayer": 250,
                 "bedTemp": 80,
-                "bedTempFirstLayer": 85
+                "bedTempFirstLayer": 85,
+                "densityGcm3": 1.27,
+                "diameterMm": 1.75,
+                "costPerKg": 24,
+                "flowRatio": 0.95
             }]
         });
 
@@ -2138,6 +2166,10 @@ mod tests {
         assert_eq!(p["enable_support"], "1");
         assert_eq!(p["support_type"], "tree(auto)");
         assert_eq!(f["filament_type"], json!(["PETG"]));
+        assert_eq!(f["filament_density"], json!(["1.27"]));
+        assert_eq!(f["filament_diameter"], json!(["1.75"]));
+        assert_eq!(f["filament_cost"], json!(["24"]));
+        assert_eq!(f["filament_flow_ratio"], json!(["0.95"]));
         assert_eq!(f["nozzle_temperature"], json!(["245"]));
         assert_eq!(f["hot_plate_temp_initial_layer"], json!(["85"]));
 

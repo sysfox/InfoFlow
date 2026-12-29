@@ -189,6 +189,14 @@ async function writeOrcaProfiles(tmpDir, settings) {
   const btf = Number.isFinite(Number(fil0?.bedTempFirstLayer)) && Number(fil0.bedTempFirstLayer) >= 0 ? formatNum(Number(fil0.bedTempFirstLayer)) : bt;
   const ctNum = Number(fil0?.chamberTemp);
   const ct = Number.isFinite(ctNum) && ctNum >= 0 && ctNum <= 150 ? formatNum(ctNum) : "0";
+  const densNum = Number(fil0?.densityGcm3);
+  const filDensity = Number.isFinite(densNum) && densNum >= 0.1 && densNum <= 20 ? formatNum(densNum) : "1.24";
+  const diamNum = Number(fil0?.diameterMm);
+  const filDiameter = Number.isFinite(diamNum) && diamNum >= 0.5 && diamNum <= 5 ? formatNum(diamNum) : "1.75";
+  const costNum = Number(fil0?.costPerKg);
+  const filCost = Number.isFinite(costNum) && costNum >= 0 && costNum <= 10000 ? formatNum(costNum) : "20";
+  const flowNum = Number(fil0?.flowRatio);
+  const filFlowRatio = Number.isFinite(flowNum) && flowNum >= 0.5 && flowNum <= 2 ? formatNum(flowNum) : "0.98";
 
   const gcodeVars = {
     first_layer_bed_temp: btf,
@@ -267,6 +275,10 @@ async function writeOrcaProfiles(tmpDir, settings) {
       name: "InfoFlow Filament",
       from: "User",
       filament_type: [mat],
+      filament_density: [filDensity],
+      filament_diameter: [filDiameter],
+      filament_cost: [filCost],
+      filament_flow_ratio: [filFlowRatio],
       nozzle_temperature: [nt],
       nozzle_temperature_initial_layer: [ntf],
       hot_plate_temp: [bt],
