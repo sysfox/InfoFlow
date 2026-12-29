@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
 	"path"
 	"regexp"
@@ -23,7 +24,7 @@ import (
 const maxFileTransferBytes = 10 << 20 // 10 MiB
 
 var (
-	validUnitRe   = regexp.MustCompile(`^[a-zA-Z0-9@_.\-]+$`)
+	validUnitRe   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9@_.\-]{0,255}$`)
 	validSignalRe = map[string]bool{
 		"SIGTERM": true,
 		"SIGKILL": true,
@@ -42,6 +43,36 @@ var (
 		"disable": true,
 	}
 )
+
+func isValidSystemdUnit(unit string) bool {
+	return validUnitRe.MatchString(unit) && !strings.Contains(unit, "..")
+}
+
+func sanitizeAttachmentFilename(rawName, fallback string) string {
+	cleaned := strings.ReplaceAll(rawName, "\\", "/")
+	cleaned = path.Base(strings.TrimSpace(cleaned))
+	var b strings.Builder
+	for _, r := range cleaned {
+		if r < 0x20 || r == 0x7f || r == '"' || r == '\\' || r == ';' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	out := strings.TrimSpace(b.String())
+	if out == "" || out == "." || out == ".." || out == "/" {
+		out = fallback
+	}
+	return out
+}
+
+func formatAttachmentDisposition(rawName, fallback string) string {
+	clean := sanitizeAttachmentFilename(rawName, fallback)
+	cd := mime.FormatMediaType("attachment", map[string]string{"filename": clean})
+	if cd == "" {
+		return mime.FormatMediaType("attachment", map[string]string{"filename": fallback})
+	}
+	return cd
+}
 
 type execCommandRequest struct {
 	Command    string `json:"command"`
@@ -291,14 +322,19 @@ func (h *Handler) executeAndRecordRun(ctx context.Context, wsID uuid.UUID, taskI
 		}
 	}
 
-	_, _ = h.db.Exec(ctx, `
+	// Always persist final run status and audit record with a detached context so
+	// caller disconnect after dispatch cannot leave runs stuck 'running' or drop audit trails.
+	persistCtx, persistCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer persistCancel()
+
+	_, _ = h.db.Exec(persistCtx, `
 		UPDATE node_task_runs SET
 			status = $2, exit_code = $3, stdout = $4, stderr = $5,
 			duration_ms = $6, finished_at = $7
 		WHERE id = $1
 	`, run.ID, run.Status, run.ExitCode, run.Stdout, run.Stderr, run.DurationMS, run.FinishedAt)
 
-	h.recordAudit(ctx, wsID, &nodeDTO.ID, actorID, "node.exec", truncate(command, 200), map[string]any{
+	h.recordAudit(persistCtx, wsID, &nodeDTO.ID, actorID, "node.exec", truncate(command, 200), map[string]any{
 		"run_id":      run.ID.String(),
 		"status":      run.Status,
 		"exit_code":   run.ExitCode,
@@ -309,7 +345,9 @@ func (h *Handler) executeAndRecordRun(ctx context.Context, wsID uuid.UUID, taskI
 }
 
 func (h *Handler) persistTaskRun(ctx context.Context, run NodeTaskRunDTO) {
-	_, _ = h.db.Exec(ctx, `
+	persistCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = h.db.Exec(persistCtx, `
 		INSERT INTO node_task_runs (id, workspace_id, task_id, node_id, command, working_dir, status, exit_code, stdout, stderr, duration_ms, triggered_by, started_at, finished_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 	`, run.ID, run.WorkspaceID, run.TaskID, run.NodeID, run.Command, run.WorkingDir, run.Status, run.ExitCode, run.Stdout, run.Stderr, run.DurationMS, run.TriggeredBy, run.StartedAt, run.FinishedAt)
@@ -427,6 +465,11 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 	_ = rc.SetReadDeadline(time.Now().Add(2 * time.Minute))
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxFileTransferBytes+1024*1024)
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 	if err := r.ParseMultipartForm(4 << 20); err != nil {
 		httpx.WriteError(w, httpx.BadRequest("INVALID_UPLOAD", "failed to parse upload form"))
 		return
@@ -502,13 +545,13 @@ func (h *Handler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	}
 	h.recordAudit(r.Context(), wsID, &dto.ID, &p.UserID, "file.download", cleanPath, map[string]any{"size_bytes": len(raw)}, httpx.ClientIP(r))
 
+	fallbackName := sanitizeAttachmentFilename(path.Base(cleanPath), "download")
 	name := payload.Name
-	if name == "" {
-		name = path.Base(cleanPath)
+	if strings.TrimSpace(name) == "" {
+		name = fallbackName
 	}
-	name = strings.ReplaceAll(name, `"`, "_")
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	w.Header().Set("Content-Disposition", formatAttachmentDisposition(name, fallbackName))
 	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
@@ -652,7 +695,7 @@ func (h *Handler) ControlService(w http.ResponseWriter, r *http.Request) {
 	}
 	unit := strings.TrimSpace(chi.URLParam(r, "name"))
 	action := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "action")))
-	if !validUnitRe.MatchString(unit) {
+	if !isValidSystemdUnit(unit) {
 		httpx.WriteError(w, httpx.BadRequest("INVALID_UNIT", "invalid systemd unit name"))
 		return
 	}
@@ -667,7 +710,7 @@ func (h *Handler) ControlService(w http.ResponseWriter, r *http.Request) {
 // --- Power / Agent Lifecycle ---
 
 func (h *Handler) PowerAction(w http.ResponseWriter, r *http.Request) {
-	wsID, dto, p, err := h.requireNodeControl(r, "")
+	wsID, dto, p, err := h.requireNodeControl(r, "exec")
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

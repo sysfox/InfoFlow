@@ -319,3 +319,67 @@ func TestReleaseMutationsRequireSystemAdmin(t *testing.T) {
 		})
 	}
 }
+
+func TestSystemdUnitValidation(t *testing.T) {
+	valid := []string{
+		"nginx.service",
+		"infoflow-agent.service",
+		"postgresql@16-main.service",
+		"docker",
+		"ssh_daemon.socket",
+	}
+	for _, u := range valid {
+		if !isValidSystemdUnit(u) {
+			t.Errorf("expected unit %q to be valid", u)
+		}
+	}
+	invalid := []string{
+		"",
+		"--now",
+		"--root=/tmp",
+		"-H",
+		"-",
+		".hidden",
+		"../etc/passwd",
+		"foo..bar",
+		"nginx;rm -rf /",
+		"nginx service",
+		strings.Repeat("a", 257),
+	}
+	for _, u := range invalid {
+		if isValidSystemdUnit(u) {
+			t.Errorf("expected unit %q to be rejected", u)
+		}
+	}
+}
+
+func TestFormatAttachmentDisposition(t *testing.T) {
+	cases := []struct {
+		raw      string
+		fallback string
+	}{
+		{`normal.bin`, "download"},
+		{`../../etc/passwd`, "download"},
+		{`evil\`, "download"},
+		{`bad"; filename*=UTF-8''pwn.exe`, "download"},
+		{"hdr\r\nX-Evil: 1", "download"},
+		{"", "fallback.bin"},
+		{"..", "fallback.bin"},
+	}
+	for _, tc := range cases {
+		cd := formatAttachmentDisposition(tc.raw, tc.fallback)
+		if !strings.HasPrefix(cd, "attachment;") {
+			t.Errorf("formatAttachmentDisposition(%q) = %q, want attachment header", tc.raw, cd)
+		}
+		if strings.ContainsAny(cd, "\r\n") {
+			t.Errorf("formatAttachmentDisposition(%q) leaked CR/LF: %q", tc.raw, cd)
+		}
+		if strings.Contains(cd, "..") || strings.Contains(cd, "etc/") || strings.Contains(cd, "X-Evil") && strings.Contains(cd, "\n") {
+			t.Errorf("formatAttachmentDisposition(%q) leaked path/header injection: %q", tc.raw, cd)
+		}
+		// Must not contain unquoted injected filename* parameter
+		if strings.Contains(cd, `; filename*=`) {
+			t.Errorf("formatAttachmentDisposition(%q) allowed parameter injection: %q", tc.raw, cd)
+		}
+	}
+}
