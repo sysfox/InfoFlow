@@ -71,57 +71,45 @@
   "roles": {
     "workspace": {
       "owner": {
-        "label": "Owner",
-        "description": "Full control over the workspace, including deleting it and managing all members."
+        "label": "Owner"
       },
       "admin": {
-        "label": "Admin",
-        "description": "Can edit workspace settings, manage members and invites, and administer all projects."
+        "label": "Admin"
       },
       "member": {
-        "label": "Member",
-        "description": "Can access public projects, create new projects, and collaborate."
+        "label": "Member"
       },
       "guest": {
-        "label": "Guest",
-        "description": "Read-only access restricted to explicitly invited projects."
+        "label": "Guest"
       }
     },
     "project": {
       "admin": {
-        "label": "Admin",
-        "description": "Can manage project settings, workflow states, labels, and members."
+        "label": "Admin"
       },
       "member": {
-        "label": "Member",
-        "description": "Can create and edit issues, cycles, modules, and pages."
+        "label": "Member"
       },
       "viewer": {
-        "label": "Viewer",
-        "description": "Read-only access to project content."
+        "label": "Viewer"
       }
     }
   },
   "stateGroups": {
     "backlog": {
-      "label": "Backlog",
-      "description": "Unscheduled ideas and intake items."
+      "label": "Backlog"
     },
     "unstarted": {
-      "label": "Unstarted",
-      "description": "Confirmed work ready to start."
+      "label": "Unstarted"
     },
     "started": {
-      "label": "Started",
-      "description": "Work currently in progress."
+      "label": "Started"
     },
     "completed": {
-      "label": "Completed",
-      "description": "Finished and accepted work."
+      "label": "Completed"
     },
     "cancelled": {
-      "label": "Cancelled",
-      "description": "Duplicate or discontinued work."
+      "label": "Cancelled"
     }
   },
   "priorities": {

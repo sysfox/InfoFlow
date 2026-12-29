@@ -122,7 +122,6 @@ export function ProjectSettingsPage() {
   return (
     <SettingsLayout
       title={t("settings:project.title", { name: project.name })}
-      subtitle={t("settings:project.subtitle", { identifier: project.identifier })}
       headerBadge={
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge variant={roleMeta.variant} size="md">

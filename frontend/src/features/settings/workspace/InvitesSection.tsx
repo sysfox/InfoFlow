@@ -186,7 +186,6 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
             ? t("settings:wsInvites.cardTitleWithCount", { count: invites.length })
             : t("settings:wsInvites.cardTitle")
         }
-        description={t("settings:wsInvites.cardDescription")}
         actions={
           <Button
             variant="primary"
@@ -215,7 +214,6 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
           <EmptyState
             icon={<Link2 className="h-5 w-5" />}
             title={t("settings:wsInvites.emptyTitle")}
-            description={t("settings:wsInvites.emptyDescription")}
             action={
               <Button
                 variant="primary"
@@ -346,12 +344,10 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
         )}
       </SettingsCard>
 
-      {/* Create Invite Modal */}
       <Modal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title={t("settings:wsInvites.modalTitle")}
-        description={t("settings:wsInvites.modalDescription")}
         size="md"
         footer={
           <>
@@ -377,7 +373,6 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
             placeholder={t("settings:wsInvites.emailPlaceholder")}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            hint={email.trim() ? t("settings:wsInvites.emailHintRestricted") : t("settings:wsInvites.emailHintPublic")}
           />
 
           <div className="space-y-1.5">
@@ -394,7 +389,6 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
               <option value="admin">{t("settings:wsInvites.roleOptions.admin")}</option>
               <option value="guest">{t("settings:wsInvites.roleOptions.guest")}</option>
             </select>
-            <p className="text-11 text-tertiary">{t(WORKSPACE_ROLE_META[role].descriptionKey)}</p>
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

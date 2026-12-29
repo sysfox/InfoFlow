@@ -171,21 +171,12 @@ export function ProjectMembersSection({
       {feedbackError && <SettingsNotice variant="danger">{feedbackError}</SettingsNotice>}
       {feedbackSuccess && <SettingsNotice variant="success">{feedbackSuccess}</SettingsNotice>}
 
-      <SettingsNotice variant="info">
-        {t("settings:projMembers.infoNoticeBefore")}
-        <strong>{t("common:roles.workspace.guest.label")}</strong>
-        {t("settings:projMembers.infoNoticeMid")}
-        <strong>{t("common:roles.project.viewer.label")}</strong>
-        {t("settings:projMembers.infoNoticeAfter")}
-      </SettingsNotice>
-
       <SettingsCard
         title={
           projMembers.length > 0
             ? t("settings:projMembers.cardTitleWithCount", { count: projMembers.length })
             : t("settings:projMembers.cardTitle")
         }
-        description={t("settings:projMembers.cardDescription")}
         actions={
           canAdmin && (
             <Button
@@ -215,7 +206,6 @@ export function ProjectMembersSection({
           <EmptyState
             icon={<Users className="h-5 w-5" />}
             title={t("settings:projMembers.emptyTitle")}
-            description={t("settings:projMembers.emptyDescription")}
             action={
               canAdmin && candidates.length > 0 ? (
                 <Button variant="primary" size="sm" onClick={openAdd}>
@@ -334,12 +324,10 @@ export function ProjectMembersSection({
         )}
       </SettingsCard>
 
-      {/* Add Member Modal */}
       <Modal
         open={addOpen}
         onClose={() => setAddOpen(false)}
         title={t("settings:projMembers.addModalTitle")}
-        description={t("settings:projMembers.addModalDescription")}
         size="sm"
         footer={
           <>
@@ -399,11 +387,6 @@ export function ProjectMembersSection({
               <option value="member">{t("settings:projMembers.roleOptions.member")}</option>
               <option value="viewer">{t("settings:projMembers.roleOptions.viewer")}</option>
             </select>
-            <p className="text-11 text-tertiary">
-              {selectedIsGuest
-                ? t("settings:projMembers.guestRoleLockedHint")
-                : t(PROJECT_ROLE_META[selectedRole].descriptionKey)}
-            </p>
           </div>
 
           {addError && <SettingsNotice variant="danger">{addError}</SettingsNotice>}

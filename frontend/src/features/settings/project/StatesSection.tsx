@@ -245,7 +245,6 @@ export function StatesSection({
             ? t("settings:states.cardTitleWithCount", { count: states.length })
             : t("settings:states.cardTitle")
         }
-        description={t("settings:states.cardDescription")}
         actions={
           canAdmin && (
             <Button variant="primary" size="sm" onClick={() => openCreate("unstarted")}>
@@ -277,9 +276,6 @@ export function StatesSection({
                       <Badge variant="neutral" size="sm">
                         {groupStates.length}
                       </Badge>
-                      <span className="hidden text-12 text-tertiary sm:inline truncate">
-                        {t(meta.descriptionKey)}
-                      </span>
                     </div>
                     {canAdmin && (
                       <Button
@@ -396,7 +392,6 @@ export function StatesSection({
             ? t("settings:states.editModalTitle", { name: editingState.name })
             : t("settings:states.createModalTitle")
         }
-        description={t("settings:states.modalDescription")}
         size="md"
         footer={
           <>
@@ -458,7 +453,6 @@ export function StatesSection({
               checked={stateIsDefault}
               onChange={setStateIsDefault}
               label={t("settings:states.defaultToggleLabel")}
-              description={t("settings:states.defaultToggleDescription")}
             />
           </div>
 

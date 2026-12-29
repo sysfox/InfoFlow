@@ -142,7 +142,6 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
             ? t("settings:wsMembers.cardTitleWithCount", { count: members.length })
             : t("settings:wsMembers.cardTitle")
         }
-        description={t("settings:wsMembers.cardDescription")}
       >
         {membersQuery.isLoading ? (
           <div className="flex justify-center py-10">
@@ -267,25 +266,6 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
             </table>
           </div>
         )}
-      </SettingsCard>
-
-      <SettingsCard title={t("settings:wsMembers.roleLegendTitle")}>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          {ALL_ROLES.map((r) => {
-            const info = WORKSPACE_ROLE_META[r];
-            return (
-              <div
-                key={r}
-                className="rounded-lg border border-subtle bg-layer-1/50 p-3"
-              >
-                <Badge variant={info.variant} size="sm">
-                  {t(info.labelKey)}
-                </Badge>
-                <p className="mt-1.5 text-12 text-secondary leading-relaxed">{t(info.descriptionKey)}</p>
-              </div>
-            );
-          })}
-        </div>
       </SettingsCard>
 
       <ConfirmDeleteModal

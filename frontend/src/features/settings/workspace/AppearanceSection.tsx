@@ -9,25 +9,21 @@ import { SettingsCard } from "../SettingsComponents";
 const THEME_OPTION_META: {
   id: ThemePreference;
   labelKey: `settings:appearance.themes.${ThemePreference}.label`;
-  descriptionKey: `settings:appearance.themes.${ThemePreference}.description`;
   icon: typeof Sun;
 }[] = [
   {
     id: "light",
     labelKey: "settings:appearance.themes.light.label",
-    descriptionKey: "settings:appearance.themes.light.description",
     icon: Sun,
   },
   {
     id: "dark",
     labelKey: "settings:appearance.themes.dark.label",
-    descriptionKey: "settings:appearance.themes.dark.description",
     icon: Moon,
   },
   {
     id: "system",
     labelKey: "settings:appearance.themes.system.label",
-    descriptionKey: "settings:appearance.themes.system.description",
     icon: Monitor,
   },
 ];
@@ -35,25 +31,21 @@ const THEME_OPTION_META: {
 const LANGUAGE_OPTION_META: {
   id: LanguagePreference;
   labelKey: "settings:appearance.languages.zhCN.label" | "settings:appearance.languages.en.label" | "settings:appearance.languages.system.label";
-  descriptionKey: "settings:appearance.languages.zhCN.description" | "settings:appearance.languages.en.description" | "settings:appearance.languages.system.description";
   icon: typeof Globe;
 }[] = [
   {
     id: "zh-CN",
     labelKey: "settings:appearance.languages.zhCN.label",
-    descriptionKey: "settings:appearance.languages.zhCN.description",
     icon: Languages,
   },
   {
     id: "en",
     labelKey: "settings:appearance.languages.en.label",
-    descriptionKey: "settings:appearance.languages.en.description",
     icon: Globe,
   },
   {
     id: "system",
     labelKey: "settings:appearance.languages.system.label",
-    descriptionKey: "settings:appearance.languages.system.description",
     icon: Monitor,
   },
 ];
@@ -133,7 +125,6 @@ export function AppearanceSection() {
     <div className="space-y-6">
       <SettingsCard
         title={t("settings:appearance.themeTitle")}
-        description={t("settings:appearance.themeDescription")}
         footer={
           <span className="text-12 text-tertiary">
             {t("settings:appearance.activeApplied")}
@@ -196,10 +187,6 @@ export function AppearanceSection() {
                     {selected && <Check className="h-2.5 w-2.5" />}
                   </span>
                 </div>
-
-                <p className="mt-1.5 text-12 text-secondary leading-relaxed">
-                  {t(option.descriptionKey)}
-                </p>
               </button>
             );
           })}
@@ -208,7 +195,6 @@ export function AppearanceSection() {
 
       <SettingsCard
         title={t("settings:appearance.languageTitle")}
-        description={t("settings:appearance.languageDescription")}
         footer={
           <span className="text-12 text-tertiary">
             {t("settings:appearance.activeLanguage")}
@@ -267,9 +253,6 @@ export function AppearanceSection() {
                     {selected && <Check className="h-2.5 w-2.5" />}
                   </span>
                 </div>
-                <p className="mt-1.5 text-12 text-secondary leading-relaxed">
-                  {t(option.descriptionKey)}
-                </p>
               </button>
             );
           })}

@@ -62,78 +62,66 @@ export const STATE_GROUP_ORDER: StateGroup[] = [
 
 export const STATE_GROUP_META: Record<
   StateGroup,
-  { labelKey: `common:stateGroups.${StateGroup}.label`; descriptionKey: `common:stateGroups.${StateGroup}.description`; defaultColor: string }
+  { labelKey: `common:stateGroups.${StateGroup}.label`; defaultColor: string }
 > = {
   backlog: {
     labelKey: "common:stateGroups.backlog.label",
-    descriptionKey: "common:stateGroups.backlog.description",
     defaultColor: "#94a3b8",
   },
   unstarted: {
     labelKey: "common:stateGroups.unstarted.label",
-    descriptionKey: "common:stateGroups.unstarted.description",
     defaultColor: "#64748b",
   },
   started: {
     labelKey: "common:stateGroups.started.label",
-    descriptionKey: "common:stateGroups.started.description",
     defaultColor: "#f59e0b",
   },
   completed: {
     labelKey: "common:stateGroups.completed.label",
-    descriptionKey: "common:stateGroups.completed.description",
     defaultColor: "#10b981",
   },
   cancelled: {
     labelKey: "common:stateGroups.cancelled.label",
-    descriptionKey: "common:stateGroups.cancelled.description",
     defaultColor: "#ef4444",
   },
 };
 
 export const WORKSPACE_ROLE_META: Record<
   WorkspaceRole,
-  { labelKey: `common:roles.workspace.${WorkspaceRole}.label`; descriptionKey: `common:roles.workspace.${WorkspaceRole}.description`; variant: BadgeVariant }
+  { labelKey: `common:roles.workspace.${WorkspaceRole}.label`; variant: BadgeVariant }
 > = {
   owner: {
     labelKey: "common:roles.workspace.owner.label",
-    descriptionKey: "common:roles.workspace.owner.description",
     variant: "accent",
   },
   admin: {
     labelKey: "common:roles.workspace.admin.label",
-    descriptionKey: "common:roles.workspace.admin.description",
     variant: "info",
   },
   member: {
     labelKey: "common:roles.workspace.member.label",
-    descriptionKey: "common:roles.workspace.member.description",
     variant: "neutral",
   },
   guest: {
     labelKey: "common:roles.workspace.guest.label",
-    descriptionKey: "common:roles.workspace.guest.description",
     variant: "warning",
   },
 };
 
 export const PROJECT_ROLE_META: Record<
   ProjectRole,
-  { labelKey: `common:roles.project.${ProjectRole}.label`; descriptionKey: `common:roles.project.${ProjectRole}.description`; variant: BadgeVariant }
+  { labelKey: `common:roles.project.${ProjectRole}.label`; variant: BadgeVariant }
 > = {
   admin: {
     labelKey: "common:roles.project.admin.label",
-    descriptionKey: "common:roles.project.admin.description",
     variant: "accent",
   },
   member: {
     labelKey: "common:roles.project.member.label",
-    descriptionKey: "common:roles.project.member.description",
     variant: "neutral",
   },
   viewer: {
     labelKey: "common:roles.project.viewer.label",
-    descriptionKey: "common:roles.project.viewer.description",
     variant: "warning",
   },
 };

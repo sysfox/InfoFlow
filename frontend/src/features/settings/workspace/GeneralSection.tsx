@@ -119,7 +119,6 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
       <form onSubmit={handleSubmit}>
         <SettingsCard
           title={t("wsGeneral.cardTitle")}
-          description={t("wsGeneral.cardDescription")}
           footer={
             <>
               <span className="text-12 text-tertiary">
@@ -198,7 +197,6 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
                   setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""));
                   setSuccess("");
                 }}
-                hint={t("wsGeneral.slugHint")}
                 placeholder={t("wsGeneral.slugPlaceholder")}
                 className="font-code"
                 required
@@ -235,7 +233,6 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
         <SettingsCard
           danger
           title={t("common.dangerZone")}
-          description={t("wsGeneral.dangerDescription")}
           actions={
             <Button
               variant="danger"

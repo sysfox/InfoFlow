@@ -126,7 +126,6 @@ export function ProfileSection() {
       <form onSubmit={handleProfileSubmit}>
         <SettingsCard
           title={t("profile.title")}
-          description={t("profile.description")}
           footer={
             <>
               <span className="text-12 text-tertiary">{user?.email}</span>
@@ -193,7 +192,6 @@ export function ProfileSection() {
                 label={t("profile.emailLabel")}
                 value={user?.email ?? ""}
                 disabled
-                hint={t("profile.emailHint")}
               />
             </div>
 
@@ -216,10 +214,8 @@ export function ProfileSection() {
       <form onSubmit={handlePasswordSubmit}>
         <SettingsCard
           title={t("profile.passwordTitle")}
-          description={t("profile.passwordDescription")}
           footer={
-            <>
-              <span className="text-12 text-tertiary">{t("profile.passwordFooter")}</span>
+            <div className="ml-auto">
               <Button
                 type="submit"
                 variant="primary"
@@ -229,7 +225,7 @@ export function ProfileSection() {
                 <KeyRound className="h-3.5 w-3.5" />
                 <span>{t("profile.updatePasswordButton")}</span>
               </Button>
-            </>
+            </div>
           }
         >
           <div className="max-w-md space-y-4">

@@ -131,7 +131,6 @@ export function ProjectGeneralSection({
       <form onSubmit={handleSubmit}>
         <SettingsCard
           title={t("projGeneral.cardTitle")}
-          description={t("projGeneral.cardDescription")}
           footer={
             <>
               <div className="flex flex-wrap items-center gap-3 text-12 text-tertiary">
@@ -203,9 +202,6 @@ export function ProjectGeneralSection({
                     </Badge>
                   )}
                 </div>
-                <p className="mt-0.5 text-12 text-tertiary">
-                  {t("projGeneral.identifierHint", { identifier: project.identifier })}
-                </p>
               </div>
             </div>
 
@@ -301,7 +297,6 @@ export function ProjectGeneralSection({
                     setSuccess("");
                   }}
                   label={t("projGeneral.privateLabel")}
-                  description={t("projGeneral.privateDescription")}
                 />
               </div>
               <div className="py-3.5">
@@ -314,7 +309,6 @@ export function ProjectGeneralSection({
                     setSuccess("");
                   }}
                   label={t("projGeneral.archivedLabel")}
-                  description={t("projGeneral.archivedDescription")}
                 />
               </div>
             </div>
@@ -329,7 +323,6 @@ export function ProjectGeneralSection({
         <SettingsCard
           danger
           title={t("common.dangerZone")}
-          description={t("projGeneral.dangerDescription")}
           actions={
             <Button
               variant="danger"

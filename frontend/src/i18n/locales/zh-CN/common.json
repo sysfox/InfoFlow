@@ -71,57 +71,45 @@
   "roles": {
     "workspace": {
       "owner": {
-        "label": "Owner",
-        "description": "拥有工作区完全控制权，包括删除工作区与管理所有成员"
+        "label": "Owner"
       },
       "admin": {
-        "label": "Admin",
-        "description": "可编辑工作区设置、管理成员/邀请与所有项目"
+        "label": "Admin"
       },
       "member": {
-        "label": "Member",
-        "description": "可访问公开项目、创建新项目并参与协作"
+        "label": "Member"
       },
       "guest": {
-        "label": "Guest",
-        "description": "仅可只读访问被显式邀请加入的项目"
+        "label": "Guest"
       }
     },
     "project": {
       "admin": {
-        "label": "Admin",
-        "description": "可管理项目设置、状态流、标签与项目成员"
+        "label": "Admin"
       },
       "member": {
-        "label": "Member",
-        "description": "可创建与编辑工作项、迭代、模块和文档"
+        "label": "Member"
       },
       "viewer": {
-        "label": "Viewer",
-        "description": "仅可查看项目内容，无法修改"
+        "label": "Viewer"
       }
     }
   },
   "stateGroups": {
     "backlog": {
-      "label": "待规划 (Backlog)",
-      "description": "尚未排期的想法与需求池"
+      "label": "待规划 (Backlog)"
     },
     "unstarted": {
-      "label": "未开始 (Unstarted)",
-      "description": "已确认待启动的任务"
+      "label": "未开始 (Unstarted)"
     },
     "started": {
-      "label": "进行中 (Started)",
-      "description": "正在开发或处理中的任务"
+      "label": "进行中 (Started)"
     },
     "completed": {
-      "label": "已完成 (Completed)",
-      "description": "已交付并验收的任务"
+      "label": "已完成 (Completed)"
     },
     "cancelled": {
-      "label": "已取消 (Cancelled)",
-      "description": "不再继续或重复的任务"
+      "label": "已取消 (Cancelled)"
     }
   },
   "priorities": {

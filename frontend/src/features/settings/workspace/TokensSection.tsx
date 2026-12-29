@@ -110,21 +110,12 @@ export function TokensSection() {
         />
       )}
 
-      <SettingsNotice variant="info" title={t("tokens.securityTitle")}>
-        {t("tokens.securityTextBefore")}
-        <code className="font-code font-semibold">if_pat_</code>
-        {t("tokens.securityTextMid")}
-        <code className="font-code">Authorization: Bearer &lt;token&gt;</code>
-        {t("tokens.securityTextAfter")}
-      </SettingsNotice>
-
       <SettingsCard
         title={
           tokens.length > 0
             ? t("tokens.cardTitleWithCount", { count: tokens.length })
             : t("tokens.cardTitle")
         }
-        description={t("tokens.cardDescription")}
         actions={
           <Button
             variant="primary"
@@ -155,7 +146,6 @@ export function TokensSection() {
           <EmptyState
             icon={<Key className="h-5 w-5" />}
             title={t("tokens.emptyTitle")}
-            description={t("tokens.emptyDescription")}
             action={
               <Button
                 variant="primary"
@@ -237,12 +227,10 @@ export function TokensSection() {
         )}
       </SettingsCard>
 
-      {/* Create Token Modal */}
       <Modal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title={t("tokens.modalTitle")}
-        description={t("tokens.modalDescription")}
         size="sm"
         footer={
           <>

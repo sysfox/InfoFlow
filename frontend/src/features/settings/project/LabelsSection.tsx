@@ -156,7 +156,6 @@ export function LabelsSection({
             ? t("labels.cardTitleWithCount", { count: labels.length })
             : t("labels.cardTitle")
         }
-        description={t("labels.cardDescription")}
         actions={
           canAdmin && (
             <Button variant="primary" size="sm" onClick={openCreate}>
@@ -174,7 +173,6 @@ export function LabelsSection({
           <EmptyState
             icon={<Tag className="h-5 w-5" />}
             title={t("labels.emptyTitle")}
-            description={t("labels.emptyDescription")}
             action={
               canAdmin ? (
                 <Button variant="primary" size="sm" onClick={openCreate}>

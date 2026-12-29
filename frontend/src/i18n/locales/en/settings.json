@@ -56,7 +56,6 @@
   },
   "workspace": {
     "title": "Workspace settings",
-    "subtitle": "{{name}} (/{{slug}})",
     "loading": "Loading workspace settings",
     "loadErrorTitle": "Unable to load workspace settings",
     "loadErrorFallback": "This workspace was not found, or you do not have access.",
@@ -75,7 +74,6 @@
   },
   "project": {
     "title": "{{name}} settings",
-    "subtitle": "Project identifier: {{identifier}}",
     "loading": "Loading project settings",
     "loadErrorTitle": "Unable to load project settings",
     "loadErrorFallback": "This project was not found, or you do not have access.",
@@ -91,11 +89,9 @@
   "wsGeneral": {
     "readOnlyDescription": "Only workspace Owners or Admins can edit basic workspace information.",
     "cardTitle": "General information",
-    "cardDescription": "Configure the workspace name, URL slug, and description.",
     "nameLabel": "Workspace name",
     "namePlaceholder": "e.g. Core Engineering",
     "slugLabel": "URL Slug",
-    "slugHint": "2–64 lowercase letters, digits, or hyphens",
     "slugPlaceholder": "acme-engineering",
     "descLabel": "Description",
     "descPlaceholder": "Briefly describe the purpose, team scope, or collaboration guidelines...",
@@ -105,7 +101,6 @@
     "nameValidation": "Workspace name must be between 1 and 120 characters.",
     "slugValidation": "Slug must be 2–64 lowercase letters, digits, or internal hyphens (cannot start or end with a hyphen).",
     "descValidation": "Description cannot exceed 1000 characters.",
-    "dangerDescription": "Deleting this workspace permanently removes all projects, issues, cycles, modules, pages, and memberships. This cannot be undone.",
     "deleteButton": "Delete workspace",
     "deleteModalTitle": "Permanently delete workspace",
     "deleteModalDescBefore": "You are deleting workspace ",
@@ -118,7 +113,6 @@
     "guestNotice": "You have the Guest role, so only your own membership record is shown.",
     "cardTitle": "Workspace members",
     "cardTitleWithCount": "Workspace members ({{count}})",
-    "cardDescription": "Manage member permissions in this workspace. To add new members, create an invite in Invites.",
     "loading": "Loading members",
     "loadFailed": "Failed to load members.",
     "emptyTitle": "No members yet",
@@ -132,7 +126,6 @@
     "lastOwnerTooltip": "Cannot demote the last Owner",
     "leave": "Leave",
     "soleOwner": "Sole Owner",
-    "roleLegendTitle": "Role permissions",
     "leaveModalTitle": "Leave workspace",
     "removeModalTitle": "Remove workspace member",
     "leaveModalDescBefore": "Are you sure you want to leave ",
@@ -148,7 +141,6 @@
     "bannerDescription": "For security, the full link cannot be viewed again after closing. Invited users will receive the {{role}} role.",
     "cardTitle": "Invite links",
     "cardTitleWithCount": "Invite links ({{count}})",
-    "cardDescription": "Create email-restricted invites or reusable public links, optionally pre-assigning projects.",
     "createButton": "Create invite",
     "createFirstButton": "Create first invite",
     "loading": "Loading invites",
@@ -158,7 +150,6 @@
     "hoursValidation": "Expiry must be an integer between 1 and 8760 hours.",
     "maxUsesValidation": "Max uses must be a positive integer.",
     "emptyTitle": "No active invites",
-    "emptyDescription": "Click \"Create invite\" above to generate a link for new members or external guests.",
     "columns": {
       "target": "Target / Type",
       "role": "Role",
@@ -170,12 +161,9 @@
     "publicLink": "Public link",
     "revokeButton": "Revoke",
     "modalTitle": "Create invite link",
-    "modalDescription": "The full invite URL is shown once after creation. Copy and share it promptly.",
     "modalSubmit": "Generate invite link",
     "emailLabel": "Invited email (optional)",
     "emailPlaceholder": "Leave blank for a shareable public link",
-    "emailHintRestricted": "Email-bound invites are automatically limited to 1 use.",
-    "emailHintPublic": "Leave blank to customize max uses.",
     "roleLabel": "Workspace role",
     "roleOptions": {
       "member": "Member (standard member)",
@@ -205,19 +193,15 @@
   },
   "profile": {
     "title": "Profile",
-    "description": "Configure the name and avatar color displayed across workspaces and projects.",
     "saveButton": "Save profile",
     "nameLabel": "Display name",
     "namePlaceholder": "Your name",
     "emailLabel": "Email address",
-    "emailHint": "Your email is used to sign in and cannot be changed here.",
     "avatarColorLabel": "Avatar color",
     "updated": "Profile updated.",
     "updateFailed": "Failed to update profile.",
     "nameValidation": "Display name must be between 1 and 120 characters.",
     "passwordTitle": "Change password",
-    "passwordDescription": "For account security, changing your password revokes all sessions on other devices.",
-    "passwordFooter": "Password must be 8–128 characters",
     "updatePasswordButton": "Update password",
     "currentPasswordLabel": "Current password",
     "newPasswordLabel": "New password",
@@ -235,13 +219,8 @@
   "tokens": {
     "bannerTitle": "Token \"{{name}}\" created (shown once)",
     "bannerDescription": "Copy and store this Personal API Token securely now. You will not be able to view the full token again after dismissing this banner.",
-    "securityTitle": "Security notice",
-    "securityTextBefore": "Personal API Tokens (prefixed with ",
-    "securityTextMid": ") authenticate via ",
-    "securityTextAfter": ". They grant standard account access, but cannot change passwords, manage tokens, or delete workspaces.",
     "cardTitle": "Personal API tokens",
     "cardTitleWithCount": "Personal API tokens ({{count}})",
-    "cardDescription": "Used for CLI, scripts, CI/CD, and third-party integrations.",
     "newTokenButton": "New token",
     "loading": "Loading API tokens",
     "loadFailed": "Failed to load API tokens.",
@@ -250,7 +229,6 @@
     "nameValidation": "Token name must be between 1 and 100 characters.",
     "daysValidation": "Expiry days must be an integer between 1 and 3650.",
     "emptyTitle": "No API tokens yet",
-    "emptyDescription": "Create a Personal API Token to call the InfoFlow API from scripts or automation tools.",
     "columns": {
       "name": "Name",
       "prefix": "Prefix",
@@ -259,7 +237,6 @@
       "actions": "Actions"
     },
     "modalTitle": "Create Personal API token",
-    "modalDescription": "The plaintext token is only displayed once upon creation. Keep it safe.",
     "modalSubmit": "Create token",
     "nameLabel": "Token name",
     "namePlaceholder": "e.g. GitHub Actions CI",
@@ -278,50 +255,40 @@
   },
   "appearance": {
     "themeTitle": "Interface theme",
-    "themeDescription": "Choose your preferred display theme for InfoFlow. Saved in this browser and applied immediately.",
     "themeGroupAria": "Select interface theme",
     "activeApplied": "Currently applied:",
     "detectedSystem": "(system detected {{mode}})",
     "themes": {
       "light": {
-        "label": "Light mode",
-        "description": "Bright and crisp interface for daylight or well-lit environments."
+        "label": "Light mode"
       },
       "dark": {
-        "label": "Dark mode",
-        "description": "Soft dark interface comfortable for extended use in low light."
+        "label": "Dark mode"
       },
       "system": {
-        "label": "Follow system",
-        "description": "Automatically switches between light and dark based on your OS appearance."
+        "label": "Follow system"
       }
     },
     "languageTitle": "Interface language",
-    "languageDescription": "Choose your preferred display language for InfoFlow. Saved in this browser and applied immediately.",
     "languageGroupAria": "Select interface language",
     "activeLanguage": "Currently applied:",
     "detectedBrowserLanguage": "(browser detected {{language}})",
     "languages": {
       "zhCN": {
-        "label": "简体中文",
-        "description": "Simplified Chinese interface for Chinese-speaking teams."
+        "label": "简体中文"
       },
       "en": {
-        "label": "English",
-        "description": "English interface across all pages and workflows."
+        "label": "English"
       },
       "system": {
-        "label": "Follow system",
-        "description": "Automatically matches your browser's preferred language."
+        "label": "Follow system"
       }
     }
   },
   "projGeneral": {
     "cardTitle": "General information",
-    "cardDescription": "Manage project name, description, icon, visibility, and archive status.",
     "identifierLabel": "Identifier:",
     "issueCount": "{{count}} issues total",
-    "identifierHint": "Identifier is used for issue keys (e.g. {{identifier}}-1) and cannot be changed after creation.",
     "nameLabel": "Project name",
     "projIdentifierLabel": "Project identifier",
     "descLabel": "Project description",
@@ -329,14 +296,11 @@
     "iconLabel": "Project icon",
     "iconGroupAria": "Select project icon",
     "privateLabel": "Private project",
-    "privateDescription": "When enabled, only workspace Owners/Admins and explicitly added project members can see this project.",
     "archivedLabel": "Archive project",
-    "archivedDescription": "Archived projects sort to the bottom to mark completed or paused projects.",
     "saved": "Project settings saved.",
     "saveFailed": "Failed to save project settings.",
     "nameValidation": "Project name must be between 1 and 120 characters.",
     "descValidation": "Project description cannot exceed 2000 characters.",
-    "dangerDescription": "Deleting this project permanently removes all issues, comments, activity history, states, labels, cycles, and modules. This cannot be undone.",
     "deleteButton": "Delete project",
     "deleteModalTitle": "Permanently delete project",
     "deleteModalDescBefore": "You are deleting project ",
@@ -346,18 +310,13 @@
     "deleteFailed": "Failed to delete project."
   },
   "projMembers": {
-    "infoNoticeBefore": "Workspace Owners/Admins have admin access to all projects by default; public projects are writable for Members by default; workspace ",
-    "infoNoticeMid": " users must be added explicitly here and can only be assigned the ",
-    "infoNoticeAfter": " read-only role.",
     "cardTitle": "Project members",
     "cardTitleWithCount": "Project members ({{count}})",
-    "cardDescription": "Manage members explicitly assigned to this project and their roles.",
     "allAddedTooltip": "All workspace members are already in this project",
     "addButton": "Add member",
     "loading": "Loading project members",
     "loadFailed": "Failed to load project members.",
     "emptyTitle": "No explicit project members",
-    "emptyDescription": "Add workspace members to fine-tune access (required for private projects and Guests).",
     "columns": {
       "member": "Member",
       "workspaceRole": "Workspace role",
@@ -376,7 +335,6 @@
     "removeFailed": "Failed to remove project member.",
     "selectMemberValidation": "Please select a workspace member to add.",
     "addModalTitle": "Add project member",
-    "addModalDescription": "Choose a workspace member to join this project and assign a role.",
     "selectMemberLabel": "Select member",
     "projectRoleLabel": "Project role",
     "roleOptions": {
@@ -384,7 +342,6 @@
       "member": "Member (read & write)",
       "viewer": "Viewer (read-only)"
     },
-    "guestRoleLockedHint": "This member is a workspace Guest; their project role is automatically locked to Viewer.",
     "removeModalTitle": "Remove project member",
     "removeModalDescBefore": "Are you sure you want to remove ",
     "removeModalDescMid": " from project ",
@@ -396,7 +353,6 @@
   "states": {
     "cardTitle": "Workflow states",
     "cardTitleWithCount": "Workflow states ({{count}})",
-    "cardDescription": "Manage project lifecycle states by group. Click the star icon to set the default state for new issues.",
     "newButton": "New state",
     "loading": "Loading workflow states",
     "emptyGroup": "No states in this group.",
@@ -425,7 +381,6 @@
     "migrationRequired": "Please select a target state to migrate existing issues.",
     "editModalTitle": "Edit state: {{name}}",
     "createModalTitle": "New state",
-    "modalDescription": "Configure the state name, lifecycle group, and indicator color.",
     "saveChanges": "Save changes",
     "createState": "Create state",
     "nameLabel": "State name",
@@ -433,7 +388,6 @@
     "groupLabel": "Lifecycle group",
     "colorLabel": "State color",
     "defaultToggleLabel": "Set as default state",
-    "defaultToggleDescription": "New issues without an explicit state will use this state automatically.",
     "deleteModalTitle": "Delete state: {{name}}",
     "migrateAndDelete": "Migrate & delete",
     "deleteConfirmText": "Confirm delete",
@@ -447,12 +401,10 @@
   "labels": {
     "cardTitle": "Project labels",
     "cardTitleWithCount": "Project labels ({{count}})",
-    "cardDescription": "Categorize and filter issues using colored labels like Bug, Feature, Docs, or P0.",
     "newButton": "New label",
     "createFirstButton": "Create first label",
     "loading": "Loading labels",
     "emptyTitle": "No project labels yet",
-    "emptyDescription": "Create labels to use them in issue details and board filters.",
     "searchPlaceholder": "Search labels...",
     "noMatches": "No labels matching \"{{query}}\".",
     "editTooltip": "Edit label",

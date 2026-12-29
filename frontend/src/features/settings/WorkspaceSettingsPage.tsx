@@ -136,7 +136,6 @@ export function WorkspaceSettingsPage() {
   return (
     <SettingsLayout
       title={t("settings:workspace.title")}
-      subtitle={t("settings:workspace.subtitle", { name: workspace.name, slug: workspace.slug })}
       headerBadge={
         roleMeta ? (
           <Badge variant={roleMeta.variant} size="md">
