@@ -1,5 +1,6 @@
 pub mod error;
 pub mod model;
+pub mod net;
 pub mod pairing;
 pub mod traits;
 

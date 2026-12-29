@@ -51,7 +51,7 @@ export function PrintersPage() {
   // Discover state
   const [discNodeId, setDiscNodeId] = useState("");
   const [discBrand, setDiscBrand] = useState("all");
-  const [discTimeout, setDiscTimeout] = useState("4");
+  const [discTimeout, setDiscTimeout] = useState("6");
   const [discResults, setDiscResults] = useState<DiscoveredPrinter[]>([]);
   const [discError, setDiscError] = useState("");
 
@@ -91,7 +91,7 @@ export function PrintersPage() {
       printersApi.discover(wsId, {
         node_id: discNodeId || onlineNodes[0]?.id || "",
         brand: discBrand,
-        timeout_sec: Math.min(15, Math.max(1, Number(discTimeout) || 4)),
+        timeout_sec: Math.min(15, Math.max(1, Number(discTimeout) || 6)),
       }),
     onSuccess: (res) => {
       setDiscError("");

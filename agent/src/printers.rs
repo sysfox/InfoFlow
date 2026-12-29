@@ -261,7 +261,7 @@ impl PrinterHub {
         let timeout_sec = p
             .get("timeout_sec")
             .and_then(Value::as_u64)
-            .unwrap_or(4)
+            .unwrap_or(6)
             .clamp(1, 15);
         let timeout = Duration::from_secs(timeout_sec);
         let brand = p

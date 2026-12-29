@@ -17,5 +17,6 @@ printer-core = { path = "../printer-core" }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+socket2.workspace = true
 tokio.workspace = true
 tracing.workspace = true

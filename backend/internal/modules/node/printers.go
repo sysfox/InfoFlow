@@ -372,7 +372,7 @@ func (h *Handler) DiscoverPrinters(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.TimeoutSec <= 0 {
-		req.TimeoutSec = 4
+		req.TimeoutSec = 6
 	} else if req.TimeoutSec > 15 {
 		req.TimeoutSec = 15
 	}

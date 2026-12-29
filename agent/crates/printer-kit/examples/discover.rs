@@ -2,8 +2,8 @@ use std::time::Duration;
 
 #[tokio::main]
 async fn main() {
-    println!("Scanning LAN for FlashForge (UDP 19000) and Bambu Lab (SSDP 2021) printers...");
-    let printers = printer_kit::discover_all(Duration::from_secs(4)).await;
+    println!("Scanning LAN for FlashForge (UDP 19000) and Bambu Lab (SSDP 2021/1990) printers...");
+    let printers = printer_kit::discover_all(Duration::from_secs(6)).await;
     if printers.is_empty() {
         println!("No printers discovered.");
         return;
