@@ -278,11 +278,11 @@ input:focus, textarea:focus {
 }
 .icon-btn-inline:hover { color: var(--text); background: var(--layer-2); }
 
-.field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
-.field > span { font-size: 12px; font-weight: 500; color: var(--text-2); }
+.field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; min-width: 0; }
+.field > span { font-size: 12px; font-weight: 500; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.form-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.form-grid.cols-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.form-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: end; }
+.form-grid.cols-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); align-items: end; }
 .form-footer { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
 .form-footer.end { justify-content: flex-end; }
 .form-footer.between { justify-content: space-between; }
@@ -371,9 +371,9 @@ input:focus, textarea:focus {
 .wizard-pane .kpi-tile { background: var(--layer-1); box-shadow: none; }
 .kpi-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 20px; }
 .kpi-label { font-size: 12px; font-weight: 500; color: var(--text-2); }
-.kpi-value { font-size: 16px; font-weight: 600; color: var(--text); line-height: 1.2; }
-.kpi-lg { font-size: 20px; letter-spacing: -0.02em; }
-.kpi-foot { font-size: 11px; color: var(--text-3); }
+.kpi-value { font-size: 16px; font-weight: 600; color: var(--text); line-height: 1.25; white-space: nowrap; }
+.kpi-lg { font-size: clamp(15px, 1.35vw, 20px); letter-spacing: -0.02em; white-space: nowrap; }
+.kpi-foot { font-size: 11px; color: var(--text-3); white-space: nowrap; flex-shrink: 0; }
 .kpi-bottom-row {
   margin-top: auto;
   display: flex;
@@ -381,9 +381,15 @@ input:focus, textarea:focus {
   justify-content: space-between;
   gap: 8px;
   min-height: 28px;
+  min-width: 0;
 }
 .path-pill {
-  max-width: 62%;
+  display: inline-flex;
+  align-items: center;
+  max-width: 58%;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
   border: 1px solid var(--border);
   background: var(--layer-1);
   color: var(--text-3);
@@ -787,7 +793,7 @@ progress.meter-accent::-moz-progress-bar { background: var(--accent); }
   flex-direction: column;
   gap: 16px;
 }
-.panel { display: none; flex-direction: column; gap: 16px; }
+.panel { display: none; flex-direction: column; gap: 16px; width: 100%; min-width: 0; }
 .panel.active { display: flex; }
 
 .page-head {

@@ -586,7 +586,10 @@
       const c1 = document.createElement('div');
       c1.className = 'chart-slot';
       c1.appendChild(buildAreaSvg(history.gpuUtil[key], 'spark-gpu', 280, 62, true, gpuColor));
-      m1.append(m1h, p1, c1);
+      const m1sub = document.createElement('div');
+      m1sub.className = 'gpu-metric-sub mono tabular';
+      m1sub.textContent = tempVal + '°C' + (g.power_w > 0 ? (' · ' + Math.round(g.power_w) + 'W') : '');
+      m1.append(m1h, p1, c1, m1sub);
 
       // VRAM block
       const m2 = document.createElement('div');
@@ -775,7 +778,7 @@
 
       const memPct = s.mem_total_bytes > 0 ? Math.min(100, Math.round((s.mem_used_bytes / s.mem_total_bytes) * 100)) : 0;
       pushSample(history.mem, memPct);
-      qs('#st-mem').textContent = fmtBytes(s.mem_used_bytes) + ' / ' + fmtBytes(s.mem_total_bytes);
+      qs('#st-mem').textContent = (s.mem_used_bytes / (1024 * 1024 * 1024)).toFixed(1) + ' / ' + (s.mem_total_bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
       qs('#st-mem-pct').textContent = memPct + '%';
       const memBar = qs('#st-mem-bar');
       memBar.className = meterClass(memPct);
