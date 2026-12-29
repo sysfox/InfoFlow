@@ -231,6 +231,7 @@ func (h *Handler) RevokeAuthCode(w http.ResponseWriter, r *http.Request) {
 type enrollRequest struct {
 	AuthCode        string   `json:"auth_code"`
 	Name            string   `json:"name"`
+	NodeKind        string   `json:"node_kind,omitempty"` // Informational only; server always uses node_auth_codes.node_kind.
 	MachineID       string   `json:"machine_id"`
 	Hostname        string   `json:"hostname"`
 	OSName          string   `json:"os_name"`
