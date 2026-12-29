@@ -40,8 +40,13 @@ async function fetchBinaryWithAuth(url: string): Promise<Blob> {
 }
 
 export const printersApi = {
-  list: (wsId: string, query?: { node_id?: string; brand?: PrinterBrand | ""; q?: string }) =>
-    api.get<PrintersListResponse>(`/api/v1/workspaces/${enc(wsId)}/printers`, query),
+  list: (wsId: string, query?: { node_id?: string; brand?: PrinterBrand | ""; q?: string; refresh?: boolean }) =>
+    api.get<PrintersListResponse>(`/api/v1/workspaces/${enc(wsId)}/printers`, {
+      node_id: query?.node_id,
+      brand: query?.brand,
+      q: query?.q,
+      refresh: query?.refresh ? "1" : undefined,
+    }),
 
   discover: (wsId: string, payload: { node_id: string; timeout_sec?: number; brand?: string }) =>
     api.postData<{ printers: DiscoveredPrinter[] }>(`/api/v1/workspaces/${enc(wsId)}/printers/discover`, payload),

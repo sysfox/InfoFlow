@@ -97,9 +97,11 @@ export function PrintersPage() {
         node_id: nodeFilter || undefined,
         brand: brandFilter || undefined,
         q: search.trim() || undefined,
+        refresh: true,
       }),
     enabled: Boolean(wsId) && !workspaceQuery.isLoading && !isGuest,
-    refetchInterval: 8000,
+    refetchInterval: 4000,
+    refetchOnWindowFocus: true,
   });
 
   const discoverMutation = useMutation({
@@ -390,7 +392,7 @@ export function PrintersPage() {
                       </div>
                     </div>
 
-                    {st?.current_file && (
+                    {st?.current_file && !st.current_file.includes("__no_such_file__") && (
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-11 text-secondary">
                           <span className="truncate">{st.current_file}</span>

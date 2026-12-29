@@ -9,6 +9,7 @@ export type PrinterStateValue =
   | "printing"
   | "paused"
   | "finished"
+  | "cancelled"
   | "error"
   | "offline"
   | Record<string, string>;

@@ -24,6 +24,7 @@
     "printing": "Printing",
     "paused": "Paused",
     "finished": "Finished",
+    "cancelled": "Cancelled",
     "error": "Error",
     "offline": "Offline",
     "unknown": "Unknown"

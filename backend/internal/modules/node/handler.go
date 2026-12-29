@@ -39,6 +39,10 @@ type Handler struct {
 	alertStateMu sync.Mutex
 	alertState   map[string]*alertRuntimeState
 
+	// Bounded per-printer status refresh throttle for ListPrinters?refresh=1
+	printerPollMu   sync.Mutex
+	printerLastPoll map[uuid.UUID]time.Time
+
 	onTelemetry       func(ctx context.Context, wsID, nodeID uuid.UUID, nodeName string, snap TelemetrySnapshot)
 	onOffline         func(ctx context.Context, wsID, nodeID uuid.UUID, nodeName string)
 	onOnline          func(ctx context.Context, wsID, nodeID uuid.UUID, nodeName string)
@@ -86,9 +90,10 @@ func NewHandler(dbMgr *db.Manager, rdb *redisx.Client, broker *realtime.Broker, 
 		maxBinaryBytes: maxMB * 1024 * 1024,
 		signingSecret:  opts.SigningSecret,
 		publicURL:      strings.TrimRight(strings.TrimSpace(opts.PublicURL), "/"),
-		allowedOrigins: opts.AllowedOrigins,
-		requireHTTPS:   opts.RequireHTTPS,
-		alertState:     make(map[string]*alertRuntimeState),
+		allowedOrigins:  opts.AllowedOrigins,
+		requireHTTPS:    opts.RequireHTTPS,
+		alertState:      make(map[string]*alertRuntimeState),
+		printerLastPoll: make(map[uuid.UUID]time.Time),
 	}
 	h.onTelemetry = h.evaluateTelemetryAlerts
 	h.onOffline = h.evaluateOfflineAlert

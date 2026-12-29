@@ -112,11 +112,23 @@ export function useRealtime(
         if (type === "node.enrolled") {
           void queryClient.invalidateQueries({ queryKey: ["node-auth-codes", workspaceId] });
         }
+        if (type === "node.online" || type === "node.offline") {
+          void queryClient.invalidateQueries({ queryKey: ["printers", workspaceId] });
+          void queryClient.invalidateQueries({ queryKey: ["slicer-compute-nodes", workspaceId] });
+        }
+      }
+      if (type.startsWith("printer.")) {
+        void queryClient.invalidateQueries({ queryKey: ["printers", workspaceId] });
+        if (entityId) {
+          void queryClient.invalidateQueries({ queryKey: ["printer", workspaceId, entityId] });
+          void queryClient.invalidateQueries({ queryKey: ["printer-status", workspaceId, entityId] });
+        }
       }
       if (type.startsWith("compute.")) {
         void queryClient.invalidateQueries({ queryKey: ["compute-nodes", workspaceId] });
         void queryClient.invalidateQueries({ queryKey: ["compute-jobs", workspaceId] });
         void queryClient.invalidateQueries({ queryKey: ["compute-queue", workspaceId] });
+        void queryClient.invalidateQueries({ queryKey: ["slicer-compute-nodes", workspaceId] });
         if (type === "compute.job.finished") {
           if (entityId) {
             void queryClient.invalidateQueries({

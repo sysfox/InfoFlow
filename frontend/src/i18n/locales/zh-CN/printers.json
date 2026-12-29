@@ -24,6 +24,7 @@
     "printing": "打印中",
     "paused": "已暂停",
     "finished": "已完成",
+    "cancelled": "已取消",
     "error": "异常",
     "offline": "离线",
     "unknown": "未知"

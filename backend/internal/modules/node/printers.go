@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,9 +21,51 @@ import (
 )
 
 const (
-	maxPrinterUploadBytes = 100 << 20 // 100 MiB
-	printerChunkBytes     = 2 << 20   // 2 MiB raw chunk -> ~2.67 MiB base64
+	maxPrinterUploadBytes    = 100 << 20 // 100 MiB
+	printerChunkBytes        = 2 << 20   // 2 MiB raw chunk -> ~2.67 MiB base64
+	printerPollThrottle      = 2 * time.Second
+	printerPollMaxConcurrent = 8
+	printerPollMapCap        = 4096
 )
+
+func extractPrinterState(statusRaw json.RawMessage) string {
+	var st struct {
+		State any `json:"state"`
+	}
+	if json.Unmarshal(statusRaw, &st) == nil {
+		if s, ok := st.State.(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return "unknown"
+}
+
+func (h *Handler) claimPrinterPollSlot(printerID uuid.UUID, now time.Time) bool {
+	h.printerPollMu.Lock()
+	defer h.printerPollMu.Unlock()
+	if h.printerLastPoll == nil {
+		h.printerLastPoll = make(map[uuid.UUID]time.Time)
+	}
+	if len(h.printerLastPoll) >= printerPollMapCap {
+		cutoff := now.Add(-10 * time.Minute)
+		for k, ts := range h.printerLastPoll {
+			if ts.Before(cutoff) {
+				delete(h.printerLastPoll, k)
+			}
+		}
+		if len(h.printerLastPoll) >= printerPollMapCap {
+			for k := range h.printerLastPoll {
+				delete(h.printerLastPoll, k)
+				break
+			}
+		}
+	}
+	if last, ok := h.printerLastPoll[printerID]; ok && now.Sub(last) < printerPollThrottle {
+		return false
+	}
+	h.printerLastPoll[printerID] = now
+	return true
+}
 
 var (
 	allowedPrinterBrands = map[string]bool{
@@ -309,15 +352,83 @@ func (h *Handler) ListPrinters(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 
-	list := make([]NodePrinterDTO, 0)
-	var summary PrinterFleetSummaryDTO
-	onlineNodes := make(map[uuid.UUID]struct{})
+	refresh := r.URL.Query().Get("refresh") == "1" || strings.EqualFold(r.URL.Query().Get("refresh"), "true")
+
+	recs := make([]printerRecord, 0)
 	for rows.Next() {
 		rec, sErr := h.scanPrinterRecord(rows)
 		if sErr != nil {
 			httpx.WriteError(w, sErr)
 			return
 		}
+		recs = append(recs, rec)
+	}
+	if err := rows.Err(); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if refresh && len(recs) > 0 {
+		now := time.Now().UTC()
+		sem := make(chan struct{}, printerPollMaxConcurrent)
+		var wg sync.WaitGroup
+		for i := range recs {
+			if !recs[i].dto.NodeConnected || strings.TrimSpace(recs[i].dto.IP) == "" {
+				continue
+			}
+			if !h.claimPrinterPollSlot(recs[i].dto.ID, now) {
+				continue
+			}
+			target, tErr := h.buildPrinterTarget(recs[i])
+			if tErr != nil {
+				continue
+			}
+			wg.Add(1)
+			go func(idx int, nodeID, printerID uuid.UUID, tgt map[string]any) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+
+				rpcCtx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+				defer cancel()
+				raw, rpcErr := h.sendPrinterRPC(rpcCtx, nodeID, "printer_status", map[string]any{
+					"target":        tgt,
+					"include_raw":   false,
+					"force_pushall": false,
+				}, 4*time.Second)
+				if rpcErr != nil {
+					return
+				}
+				var parsed struct {
+					Status json.RawMessage `json:"status"`
+				}
+				if json.Unmarshal(raw, &parsed) != nil || len(parsed.Status) == 0 {
+					return
+				}
+				stateStr := extractPrinterState(parsed.Status)
+				prevState := recs[idx].dto.LastState
+				ts := time.Now().UTC()
+				recs[idx].dto.LastState = stateStr
+				recs[idx].dto.LastStatus = parsed.Status
+				recs[idx].dto.LastSeenAt = &ts
+
+				_, _ = h.db.Exec(context.Background(), `
+					UPDATE node_printers SET last_state = $3, last_status = $4::jsonb, last_seen_at = NOW(), updated_at = NOW()
+					WHERE id = $1 AND workspace_id = $2
+				`, printerID, wsID, stateStr, string(parsed.Status))
+				if stateStr != prevState {
+					h.publishEvent(context.Background(), wsID, "printer.updated", printerID)
+				}
+			}(i, recs[i].dto.NodeID, recs[i].dto.ID, target)
+		}
+		wg.Wait()
+	}
+
+	list := make([]NodePrinterDTO, 0, len(recs))
+	var summary PrinterFleetSummaryDTO
+	onlineNodes := make(map[uuid.UUID]struct{})
+	for i := range recs {
+		rec := recs[i]
 		list = append(list, rec.dto)
 		summary.TotalPrinters++
 		if rec.dto.Brand == "flashforge" {
@@ -336,10 +447,6 @@ func (h *Handler) ListPrinters(w http.ResponseWriter, r *http.Request) {
 		case "error":
 			summary.ErrorCount++
 		}
-	}
-	if err := rows.Err(); err != nil {
-		httpx.WriteError(w, err)
-		return
 	}
 	summary.OnlineNodeCount = len(onlineNodes)
 
@@ -887,19 +994,14 @@ func (h *Handler) GetPrinterStatus(w http.ResponseWriter, r *http.Request) {
 		Status json.RawMessage `json:"status"`
 	}
 	if json.Unmarshal(raw, &parsed) == nil && len(parsed.Status) > 0 {
-		var st struct {
-			State any `json:"state"`
-		}
-		stateStr := "unknown"
-		if json.Unmarshal(parsed.Status, &st) == nil {
-			if s, ok := st.State.(string); ok && s != "" {
-				stateStr = s
-			}
-		}
+		stateStr := extractPrinterState(parsed.Status)
 		_, _ = h.db.Exec(context.Background(), `
 			UPDATE node_printers SET last_state = $3, last_status = $4::jsonb, last_seen_at = NOW(), updated_at = NOW()
 			WHERE id = $1 AND workspace_id = $2
 		`, printerID, wsID, stateStr, string(parsed.Status))
+		if stateStr != rec.dto.LastState {
+			h.publishEvent(context.Background(), wsID, "printer.updated", printerID)
+		}
 	}
 
 	httpx.WriteJSON(w, http.StatusOK, json.RawMessage(raw))
@@ -1016,6 +1118,7 @@ func (h *Handler) ExecutePrinterCommand(w http.ResponseWriter, r *http.Request) 
 		"printer_id": printerID.String(),
 		"action":     req.Action,
 	}, httpx.ClientIP(r))
+	h.publishEvent(r.Context(), wsID, "printer.updated", printerID)
 	httpx.WriteJSON(w, http.StatusOK, json.RawMessage(raw))
 }
 

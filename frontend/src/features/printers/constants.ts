@@ -133,6 +133,8 @@ export function stateBadgeVariant(state: string): "success" | "warning" | "dange
       return "warning";
     case "finished":
       return "success";
+    case "cancelled":
+      return "neutral";
     case "error":
       return "danger";
     default:

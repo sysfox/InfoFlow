@@ -167,3 +167,31 @@ func TestHubCameraBridgeAndTickets(t *testing.T) {
 		t.Fatalf("expected exit with eof, got exited=%v reason=%q", mb.exited, mb.reason)
 	}
 }
+
+func TestExtractPrinterStateAndPollThrottle(t *testing.T) {
+	if got := extractPrinterState([]byte(`{"state":"cancelled"}`)); got != "cancelled" {
+		t.Fatalf("got %q, want cancelled", got)
+	}
+	if got := extractPrinterState([]byte(`{"state":"printing"}`)); got != "printing" {
+		t.Fatalf("got %q, want printing", got)
+	}
+	if got := extractPrinterState([]byte(`{"state":{"unknown":"foo"}}`)); got != "unknown" {
+		t.Fatalf("got %q, want unknown", got)
+	}
+	if got := extractPrinterState([]byte(`{}`)); got != "unknown" {
+		t.Fatalf("got %q, want unknown", got)
+	}
+
+	h := NewHandler(nil, nil, nil, Options{})
+	pid := uuid.New()
+	now := time.Now().UTC()
+	if !h.claimPrinterPollSlot(pid, now) {
+		t.Fatal("first claim should succeed")
+	}
+	if h.claimPrinterPollSlot(pid, now.Add(500*time.Millisecond)) {
+		t.Fatal("second claim within throttle window must be skipped")
+	}
+	if !h.claimPrinterPollSlot(pid, now.Add(printerPollThrottle)) {
+		t.Fatal("claim after throttle window should succeed")
+	}
+}
