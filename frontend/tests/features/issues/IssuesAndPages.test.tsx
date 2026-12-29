@@ -613,7 +613,9 @@ describe("PagesPage canonical Wiki image URLs & realtime draft conflict protecti
     );
 
     const editor = (await screen.findByLabelText("Markdown 正文编辑器")) as HTMLTextAreaElement;
-    expect(editor.value).toBe("External ![ext](https://external.example.com/logo.png)");
+    await waitFor(() =>
+      expect(editor.value).toBe("External ![ext](https://external.example.com/logo.png)")
+    );
 
     // External image renders directly without calling /sign
     const extImg = await screen.findByAltText("ext");
@@ -672,8 +674,10 @@ describe("PagesPage canonical Wiki image URLs & realtime draft conflict protecti
 
     const titleInput = (await screen.findByPlaceholderText("无标题文档")) as HTMLInputElement;
     const editor = (await screen.findByLabelText("Markdown 正文编辑器")) as HTMLTextAreaElement;
-    await waitFor(() => expect(titleInput.value).toBe("Architecture Spec"));
-    expect(editor.value).toBe("Server v1");
+    await waitFor(() => {
+      expect(titleInput.value).toBe("Architecture Spec");
+      expect(editor.value).toBe("Server v1");
+    });
 
     // 1. Clean draft receives realtime update -> auto-syncs cleanly
     serverPage = makePage({
@@ -685,8 +689,10 @@ describe("PagesPage canonical Wiki image URLs & realtime draft conflict protecti
       await qc.invalidateQueries({ queryKey: ["pages", "ws-1"] });
     });
 
-    await waitFor(() => expect(titleInput.value).toBe("Architecture Spec v2"));
-    expect(editor.value).toBe("Server v2 clean sync");
+    await waitFor(() => {
+      expect(titleInput.value).toBe("Architecture Spec v2");
+      expect(editor.value).toBe("Server v2 clean sync");
+    });
     expect(screen.getByText("已保存")).toBeInTheDocument();
 
     // 2. User starts editing locally (dirty draft)
