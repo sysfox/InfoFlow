@@ -475,7 +475,7 @@ describe("NodesPage & NodeDetailPage RBAC UI gating", () => {
       )
     ).toBeInTheDocument();
     // Workspace owner CAN trigger workspace fleet update
-    expect(screen.getByRole("button", { name: "Update All Online Nodes" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Check & Update" })).toBeInTheDocument();
     // Releases list is visible
     expect(await screen.findByText(/v0\.1\.9/)).toBeInTheDocument();
     // Global release mutations MUST be hidden for non-system-admins
@@ -520,7 +520,7 @@ describe("NodesPage & NodeDetailPage RBAC UI gating", () => {
         "Only instance system admins can upload, promote, or delete global agent releases."
       )
     ).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Update All Online Nodes" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Check & Update" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Set Latest" })).not.toBeInTheDocument();
   });
 
@@ -545,7 +545,7 @@ describe("NodesPage & NodeDetailPage RBAC UI gating", () => {
     expect(screen.queryByRole("button", { name: "Remote Exec" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Files" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Processes & Services" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Update Agent" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Check & Update" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Restart Agent" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Reboot" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Revoke" })).not.toBeInTheDocument();
@@ -560,7 +560,7 @@ describe("NodesPage & NodeDetailPage RBAC UI gating", () => {
     expect(screen.getByRole("button", { name: "Remote Exec" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Files" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Processes & Services" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Update Agent" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Check & Update" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Restart Agent" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Reboot" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Revoke" })).toBeInTheDocument();
