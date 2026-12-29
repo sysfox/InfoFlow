@@ -13,6 +13,9 @@ RUN if [ "$BUILD_EMBED_UI" = "1" ]; then pnpm build; else mkdir -p dist; fi
 
 FROM golang:1.26-alpine AS backend-builder
 ARG BUILD_EMBED_UI
+ARG APP_VERSION=0.1.0
+ARG GIT_COMMIT=dev
+ARG BUILD_DATE=unknown
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 WORKDIR /src/backend
@@ -20,13 +23,22 @@ COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./
 COPY --from=frontend-builder /src/frontend/dist ./internal/webui/dist
-RUN if [ "$BUILD_EMBED_UI" = "1" ]; then \
-      CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags embed_ui -trimpath -ldflags="-s -w" -o /out/infoflow ./cmd/infoflow; \
+RUN LDFLAGS="-s -w -X github.com/infoflow/infoflow/backend/internal/buildinfo.Version=${APP_VERSION} -X github.com/infoflow/infoflow/backend/internal/buildinfo.Commit=${GIT_COMMIT} -X github.com/infoflow/infoflow/backend/internal/buildinfo.BuildDate=${BUILD_DATE}" \
+    && if [ "$BUILD_EMBED_UI" = "1" ]; then \
+      CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags embed_ui -trimpath -ldflags="$LDFLAGS" -o /out/infoflow ./cmd/infoflow; \
     else \
-      CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/infoflow ./cmd/infoflow; \
+      CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="$LDFLAGS" -o /out/infoflow ./cmd/infoflow; \
     fi
 
 FROM alpine:3.21
+ARG APP_VERSION=0.1.0
+ARG GIT_COMMIT=dev
+ARG BUILD_DATE=unknown
+LABEL org.opencontainers.image.title="InfoFlow Backend" \
+      org.opencontainers.image.source="https://github.com/sysfox/InfoFlow" \
+      org.opencontainers.image.version="${APP_VERSION}" \
+      org.opencontainers.image.revision="${GIT_COMMIT}" \
+      org.opencontainers.image.created="${BUILD_DATE}"
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -H -u 10001 infoflow
 WORKDIR /app
 COPY --from=backend-builder /out/infoflow /app/infoflow

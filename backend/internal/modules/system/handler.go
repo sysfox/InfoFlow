@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/infoflow/infoflow/backend/internal/buildinfo"
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
@@ -88,6 +89,7 @@ func (h *Handler) Status(w http.ResponseWriter, r *http.Request) {
 	dbStatus := h.db.Status()
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"name":              "InfoFlow",
+		"version":           buildinfo.Version,
 		"initialized":       initialized,
 		"registration_open": h.registrationOpen && initialized,
 		"ui_embedded":       webui.Embedded && h.serveUI,
