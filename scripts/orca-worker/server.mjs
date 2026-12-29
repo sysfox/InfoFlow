@@ -165,16 +165,55 @@ function formatNum(v) {
   return Math.abs(v - Math.round(v)) < 1e-9 ? String(Math.round(v)) : String(Number(v.toFixed(4)));
 }
 
+function translateGcodeForOrca(template, vars) {
+  let out = template;
+  for (const [key, val] of Object.entries(vars)) {
+    out = out.replaceAll(`{${key}}`, String(val));
+  }
+  return out;
+}
+
 async function writeOrcaProfiles(tmpDir, settings) {
   const printer = settings?.printer ?? {};
   const bedW = formatNum(Number(printer.bedWidth) >= 50 && Number(printer.bedWidth) <= 1000 ? Number(printer.bedWidth) : 256);
   const bedD = formatNum(Number(printer.bedDepth) >= 50 && Number(printer.bedDepth) <= 1000 ? Number(printer.bedDepth) : 256);
   const bedH = formatNum(Number(printer.bedHeight) >= 50 && Number(printer.bedHeight) <= 1000 ? Number(printer.bedHeight) : 256);
   const nozzleD = formatNum(Number(printer.nozzleDiameter) >= 0.1 && Number(printer.nozzleDiameter) <= 2 ? Number(printer.nozzleDiameter) : 0.4);
-  const layerChangeGcode =
+
+  const fil0 = Array.isArray(settings?.filaments) ? settings.filaments[0] : undefined;
+  const rawMat = typeof fil0?.material === "string" ? fil0.material.trim() : "";
+  const mat = rawMat && rawMat.length <= 32 && !/[\r\n{}\[\]]/.test(rawMat) ? rawMat : "PLA";
+  const nt = Number.isFinite(Number(fil0?.nozzleTemp)) && Number(fil0.nozzleTemp) >= 150 ? formatNum(Number(fil0.nozzleTemp)) : "220";
+  const ntf = Number.isFinite(Number(fil0?.nozzleTempFirstLayer)) && Number(fil0.nozzleTempFirstLayer) >= 150 ? formatNum(Number(fil0.nozzleTempFirstLayer)) : nt;
+  const bt = Number.isFinite(Number(fil0?.bedTemp)) && Number(fil0.bedTemp) >= 0 ? formatNum(Number(fil0.bedTemp)) : "60";
+  const btf = Number.isFinite(Number(fil0?.bedTempFirstLayer)) && Number(fil0.bedTempFirstLayer) >= 0 ? formatNum(Number(fil0.bedTempFirstLayer)) : bt;
+  const ctNum = Number(fil0?.chamberTemp);
+  const ct = Number.isFinite(ctNum) && ctNum >= 0 && ctNum <= 150 ? formatNum(ctNum) : "0";
+
+  const gcodeVars = {
+    first_layer_bed_temp: btf,
+    bed_temp: bt,
+    first_layer_nozzle_temp: ntf,
+    nozzle_temp: nt,
+    chamber_temp: ct,
+    bed_width: bedW,
+    bed_depth: bedD,
+    bed_height: bedH,
+    filament_type: mat,
+    layer_count: "[total_layer_count]",
+    layer_num: "[layer_num]",
+    previous_extruder: "[previous_extruder]",
+    next_extruder: "[next_extruder]",
+  };
+
+  const layerChangeGcodeRaw =
     typeof printer.layerChangeGcode === "string" && /G92\s+E0/i.test(printer.layerChangeGcode)
       ? printer.layerChangeGcode.trim()
       : "G92 E0";
+  const machineStartGcodeRaw =
+    typeof printer.startGcode === "string" && printer.startGcode.trim() ? printer.startGcode.trim() : "G28\nG92 E0";
+  const machineEndGcodeRaw =
+    typeof printer.endGcode === "string" && printer.endGcode.trim() ? printer.endGcode.trim() : "M104 S0\nM140 S0";
 
   const machineJson = path.join(tmpDir, "machine.json");
   const processJson = path.join(tmpDir, "process.json");
@@ -191,9 +230,9 @@ async function writeOrcaProfiles(tmpDir, settings) {
       nozzle_diameter: [nozzleD],
       gcode_flavor: "marlin2",
       use_relative_e_distances: "1",
-      layer_change_gcode: layerChangeGcode,
-      machine_start_gcode: typeof printer.startGcode === "string" && printer.startGcode.trim() ? printer.startGcode.trim() : "G28\nG92 E0",
-      machine_end_gcode: typeof printer.endGcode === "string" && printer.endGcode.trim() ? printer.endGcode.trim() : "M104 S0\nM140 S0",
+      layer_change_gcode: translateGcodeForOrca(layerChangeGcodeRaw, gcodeVars),
+      machine_start_gcode: translateGcodeForOrca(machineStartGcodeRaw, gcodeVars),
+      machine_end_gcode: translateGcodeForOrca(machineEndGcodeRaw, gcodeVars),
     })
   );
 
@@ -221,12 +260,6 @@ async function writeOrcaProfiles(tmpDir, settings) {
     })
   );
 
-  const fil0 = Array.isArray(settings?.filaments) ? settings.filaments[0] : undefined;
-  const mat = typeof fil0?.material === "string" && fil0.material.trim() ? fil0.material.trim() : "PLA";
-  const nt = Number.isFinite(Number(fil0?.nozzleTemp)) && Number(fil0.nozzleTemp) >= 150 ? formatNum(Number(fil0.nozzleTemp)) : "220";
-  const ntf = Number.isFinite(Number(fil0?.nozzleTempFirstLayer)) && Number(fil0.nozzleTempFirstLayer) >= 150 ? formatNum(Number(fil0.nozzleTempFirstLayer)) : nt;
-  const bt = Number.isFinite(Number(fil0?.bedTemp)) && Number(fil0.bedTemp) >= 0 ? formatNum(Number(fil0.bedTemp)) : "60";
-  const btf = Number.isFinite(Number(fil0?.bedTempFirstLayer)) && Number(fil0.bedTempFirstLayer) >= 0 ? formatNum(Number(fil0.bedTempFirstLayer)) : bt;
   await fs.writeFile(
     filamentJson,
     JSON.stringify({

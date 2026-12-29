@@ -962,6 +962,44 @@ fn format_num(v: f64) -> String {
     }
 }
 
+/// Translates InfoFlow `{var}` G-code template placeholders into literal values
+/// or OrcaSlicer `[var]` placeholders while preserving native OrcaSlicer `[...]`
+/// and `{if ...}` syntax untouched.
+fn translate_gcode_for_orca(
+    template: &str,
+    nt: &str,
+    ntf: &str,
+    bt: &str,
+    btf: &str,
+    ct: &str,
+    bw: &str,
+    bd: &str,
+    bh: &str,
+    fil_type: &str,
+) -> String {
+    let mut out = template.to_string();
+    for (needle, replacement) in [
+        ("{first_layer_bed_temp}", btf),
+        ("{bed_temp}", bt),
+        ("{first_layer_nozzle_temp}", ntf),
+        ("{nozzle_temp}", nt),
+        ("{chamber_temp}", ct),
+        ("{bed_width}", bw),
+        ("{bed_depth}", bd),
+        ("{bed_height}", bh),
+        ("{filament_type}", fil_type),
+        ("{layer_count}", "[total_layer_count]"),
+        ("{layer_num}", "[layer_num]"),
+        ("{previous_extruder}", "[previous_extruder]"),
+        ("{next_extruder}", "[next_extruder]"),
+    ] {
+        if out.contains(needle) {
+            out = out.replace(needle, replacement);
+        }
+    }
+    out
+}
+
 /// Generates minimal valid OrcaSlicer `machine.json`, `process.json`, and `filament.json`
 /// profile files so headless CLI slicing always has `G92 E0` in `layer_change_gcode` and
 /// honors workbench parameters.
@@ -991,33 +1029,87 @@ pub fn write_orca_profile_files(
         .filter(|v| v.is_finite() && (0.1..=2.0).contains(v))
         .unwrap_or(0.4);
 
-    let layer_change_gcode = printer
+    let fil0 = settings
+        .get("filaments")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first());
+    let fil_type = fil0
+        .and_then(|f| f.get("material"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 32
+                && !s.contains(['\r', '\n', '{', '}', '[', ']'])
+        })
+        .unwrap_or("PLA");
+    let nozzle_temp = fil0
+        .and_then(|f| f.get("nozzleTemp"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (150.0..=400.0).contains(v))
+        .unwrap_or(220.0);
+    let nozzle_temp_first = fil0
+        .and_then(|f| f.get("nozzleTempFirstLayer"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (150.0..=400.0).contains(v))
+        .unwrap_or(nozzle_temp);
+    let bed_temp = fil0
+        .and_then(|f| f.get("bedTemp"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (0.0..=150.0).contains(v))
+        .unwrap_or(60.0);
+    let bed_temp_first = fil0
+        .and_then(|f| f.get("bedTempFirstLayer"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (0.0..=150.0).contains(v))
+        .unwrap_or(bed_temp);
+    let chamber_temp = fil0
+        .and_then(|f| f.get("chamberTemp"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (0.0..=150.0).contains(v))
+        .unwrap_or(0.0);
+
+    let bw = format_num(bed_w);
+    let bd = format_num(bed_d);
+    let bh = format_num(bed_h);
+    let nt = format_num(nozzle_temp);
+    let ntf = format_num(nozzle_temp_first);
+    let bt = format_num(bed_temp);
+    let btf = format_num(bed_temp_first);
+    let ct = format_num(chamber_temp);
+
+    let layer_change_gcode_raw = printer
         .and_then(|p| p.get("layerChangeGcode"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.len() <= 4096 && s.to_ascii_uppercase().contains("G92 E0"))
         .unwrap_or("G92 E0");
-    let machine_start_gcode = printer
+    let machine_start_gcode_raw = printer
         .and_then(|p| p.get("startGcode"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.len() <= 16384)
         .unwrap_or("G28\nG92 E0");
-    let machine_end_gcode = printer
+    let machine_end_gcode_raw = printer
         .and_then(|p| p.get("endGcode"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.len() <= 16384)
         .unwrap_or("M104 S0\nM140 S0");
 
-    let bw = format_num(bed_w);
-    let bd = format_num(bed_d);
+    let layer_change_gcode =
+        translate_gcode_for_orca(layer_change_gcode_raw, &nt, &ntf, &bt, &btf, &ct, &bw, &bd, &bh, fil_type);
+    let machine_start_gcode =
+        translate_gcode_for_orca(machine_start_gcode_raw, &nt, &ntf, &bt, &btf, &ct, &bw, &bd, &bh, fil_type);
+    let machine_end_gcode =
+        translate_gcode_for_orca(machine_end_gcode_raw, &nt, &ntf, &bt, &btf, &ct, &bw, &bd, &bh, fil_type);
+
     let machine_profile = json!({
         "type": "machine",
         "name": "InfoFlow Machine",
         "from": "User",
         "printable_area": ["0x0", format!("{}x0", bw), format!("{}x{}", bw, bd), format!("0x{}", bd)],
-        "printable_height": format_num(bed_h),
+        "printable_height": bh,
         "nozzle_diameter": [format_num(nozzle_d)],
         "gcode_flavor": "marlin2",
         "use_relative_e_distances": "1",
@@ -1107,41 +1199,6 @@ pub fn write_orca_profile_files(
     process_map.insert("support_type".into(), json!(support_type));
     let process_profile = Value::Object(process_map);
 
-    let fil0 = settings
-        .get("filaments")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first());
-    let fil_type = fil0
-        .and_then(|f| f.get("material"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 32)
-        .unwrap_or("PLA");
-    let nozzle_temp = fil0
-        .and_then(|f| f.get("nozzleTemp"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (150.0..=400.0).contains(v))
-        .unwrap_or(220.0);
-    let nozzle_temp_first = fil0
-        .and_then(|f| f.get("nozzleTempFirstLayer"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (150.0..=400.0).contains(v))
-        .unwrap_or(nozzle_temp);
-    let bed_temp = fil0
-        .and_then(|f| f.get("bedTemp"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (0.0..=150.0).contains(v))
-        .unwrap_or(60.0);
-    let bed_temp_first = fil0
-        .and_then(|f| f.get("bedTempFirstLayer"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (0.0..=150.0).contains(v))
-        .unwrap_or(bed_temp);
-
-    let nt = format_num(nozzle_temp);
-    let ntf = format_num(nozzle_temp_first);
-    let bt = format_num(bed_temp);
-    let btf = format_num(bed_temp_first);
     let filament_profile = json!({
         "type": "filament",
         "name": "InfoFlow Filament",
@@ -2084,6 +2141,77 @@ mod tests {
         assert_eq!(f["nozzle_temperature"], json!(["245"]));
         assert_eq!(f["hot_plate_temp_initial_layer"], json!(["85"]));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn translates_infoflow_gcode_placeholders_and_preserves_native_orca_syntax() {
+        let dir =
+            std::env::temp_dir().join(format!("infoflow-slicer-gcode-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let settings = json!({
+            "printer": {
+                "bedWidth": 220,
+                "bedDepth": 220,
+                "bedHeight": 250,
+                "startGcode": "; InfoFlow\nM140 S{first_layer_bed_temp}\nM104 S{first_layer_nozzle_temp}\nM190 S{first_layer_bed_temp}\nM109 S{first_layer_nozzle_temp}\nM140 S[bed_temperature_initial_layer_single]\n{if layer_num == 0}M106 S0{endif}",
+                "endGcode": "M104 S0\nM140 S0\nG1 X{bed_width} Y{bed_depth} F6000",
+                "layerChangeGcode": "G92 E0\n; layer {layer_num}/{layer_count} chamber={chamber_temp} mat={filament_type} prev={previous_extruder} next={next_extruder} h={bed_height} bt={bed_temp} nt={nozzle_temp}"
+            },
+            "filaments": [{
+                "material": "PETG",
+                "nozzleTemp": 245,
+                "nozzleTempFirstLayer": 250,
+                "bedTemp": 80,
+                "bedTempFirstLayer": 85,
+                "chamberTemp": 45
+            }]
+        });
+
+        let (m_path, _p_path, _f_path) = write_orca_profile_files(&dir, &settings).unwrap();
+        let m: Value = serde_json::from_slice(&fs::read(m_path).unwrap()).unwrap();
+        let start = m["machine_start_gcode"].as_str().unwrap();
+        let end = m["machine_end_gcode"].as_str().unwrap();
+        let layer = m["layer_change_gcode"].as_str().unwrap();
+
+        assert!(start.contains("M140 S85"));
+        assert!(start.contains("M104 S250"));
+        assert!(start.contains("M190 S85"));
+        assert!(start.contains("M109 S250"));
+        assert!(start.contains("M140 S[bed_temperature_initial_layer_single]"));
+        assert!(start.contains("{if layer_num == 0}M106 S0{endif}"));
+        assert!(!start.contains("{first_layer_bed_temp}"));
+        assert!(!start.contains("{first_layer_nozzle_temp}"));
+
+        assert_eq!(end, "M104 S0\nM140 S0\nG1 X220 Y220 F6000");
+        assert!(!end.contains('{'));
+
+        assert_eq!(
+            layer,
+            "G92 E0\n; layer [layer_num]/[total_layer_count] chamber=45 mat=PETG prev=[previous_extruder] next=[next_extruder] h=250 bt=80 nt=245"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn falls_back_to_pla_when_filament_material_contains_template_chars() {
+        let dir =
+            std::env::temp_dir().join(format!("infoflow-slicer-mat-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let settings = json!({
+            "printer": {
+                "layerChangeGcode": "G92 E0 ; {filament_type}"
+            },
+            "filaments": [{
+                "material": "PLA{bad}"
+            }]
+        });
+        let (m_path, _p_path, f_path) = write_orca_profile_files(&dir, &settings).unwrap();
+        let m: Value = serde_json::from_slice(&fs::read(m_path).unwrap()).unwrap();
+        let f: Value = serde_json::from_slice(&fs::read(f_path).unwrap()).unwrap();
+        assert_eq!(f["filament_type"], json!(["PLA"]));
+        assert_eq!(m["layer_change_gcode"], "G92 E0 ; PLA");
         let _ = fs::remove_dir_all(&dir);
     }
 
