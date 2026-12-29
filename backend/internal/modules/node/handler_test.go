@@ -774,3 +774,121 @@ func TestServeComputeInstallStubsReturn404(t *testing.T) {
 		})
 	}
 }
+
+func TestComputeNodeHostOpsDisabledForSystemAdminWhenFlagsOff(t *testing.T) {
+	origRole := requireWorkspaceRoleFn
+	origOwner := isInstanceOwnerFn
+	origGetNode := getNodeDTOFn
+	t.Cleanup(func() {
+		requireWorkspaceRoleFn = origRole
+		isInstanceOwnerFn = origOwner
+		getNodeDTOFn = origGetNode
+	})
+
+	wsID := uuid.New()
+	nodeID := uuid.New()
+	requireWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID, _ ...string) (string, error) {
+		return auth.RoleOwner, nil
+	}
+	isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) {
+		return true, nil
+	}
+	getNodeDTOFn = func(_ *Handler, _ context.Context, _, _ uuid.UUID) (NodeDTO, error) {
+		return NodeDTO{
+			ID:              nodeID,
+			WorkspaceID:     wsID,
+			NodeKind:        NodeKindCompute,
+			Name:            "gpu-node-locked",
+			Status:          StatusOnline,
+			AllowRemoteExec: false,
+			AllowTerminal:   false,
+			AllowFileManage: false,
+		}, nil
+	}
+
+	h := NewHandler(nil, nil, nil, Options{})
+	principal := auth.Principal{UserID: uuid.New(), AuthKind: auth.AuthCookie}
+
+	r := chi.NewRouter()
+	r.Get("/workspaces/{wsId}/nodes/{nodeId}/processes", h.ListProcesses)
+	r.Get("/workspaces/{wsId}/nodes/{nodeId}/services", h.ListServices)
+	r.Post("/workspaces/{wsId}/nodes/{nodeId}/exec", h.ExecCommand)
+	r.Get("/workspaces/{wsId}/nodes/{nodeId}/files/list", h.ListFiles)
+	r.Post("/workspaces/{wsId}/nodes/{nodeId}/terminal/ticket", h.CreateTerminalTicket)
+
+	base := "/workspaces/" + wsID.String() + "/nodes/" + nodeID.String()
+	cases := []struct {
+		name     string
+		method   string
+		path     string
+		wantCode string
+	}{
+		{"ListProcesses", http.MethodGet, base + "/processes", "HOST_OPS_DISABLED"},
+		{"ListServices", http.MethodGet, base + "/services", "HOST_OPS_DISABLED"},
+		{"ExecCommand", http.MethodPost, base + "/exec", "EXEC_DISABLED"},
+		{"ListFiles", http.MethodGet, base + "/files/list?path=/", "FILES_DISABLED"},
+		{"CreateTerminalTicket", http.MethodPost, base + "/terminal/ticket", "TERMINAL_DISABLED"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req = req.WithContext(auth.ContextWithPrincipal(req.Context(), principal))
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("expected 403 for %s, got %d: %s", tc.name, rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), tc.wantCode) {
+				t.Fatalf("expected error code %s for %s, got %s", tc.wantCode, tc.name, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestComputeNodeTriggerUpdateRejectsPATWhenOffline(t *testing.T) {
+	origRole := requireWorkspaceRoleFn
+	origOwner := isInstanceOwnerFn
+	origGetNode := getNodeDTOFn
+	t.Cleanup(func() {
+		requireWorkspaceRoleFn = origRole
+		isInstanceOwnerFn = origOwner
+		getNodeDTOFn = origGetNode
+	})
+
+	wsID := uuid.New()
+	nodeID := uuid.New()
+	requireWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID, _ ...string) (string, error) {
+		return auth.RoleOwner, nil
+	}
+	isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) {
+		return true, nil
+	}
+	getNodeDTOFn = func(_ *Handler, _ context.Context, _, _ uuid.UUID) (NodeDTO, error) {
+		return NodeDTO{
+			ID:          nodeID,
+			WorkspaceID: wsID,
+			NodeKind:    NodeKindCompute,
+			Name:        "gpu-offline",
+			Status:      StatusOffline,
+		}, nil
+	}
+
+	h := NewHandler(nil, nil, nil, Options{})
+	r := chi.NewRouter()
+	r.Post("/workspaces/{wsId}/nodes/{nodeId}/update", h.TriggerNodeUpdate)
+
+	req := httptest.NewRequest(http.MethodPost, "/workspaces/"+wsID.String()+"/nodes/"+nodeID.String()+"/update", nil)
+	req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{
+		UserID:   uuid.New(),
+		AuthKind: auth.AuthPAT,
+	}))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 SESSION_REQUIRED for PAT on offline compute node, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "SESSION_REQUIRED") {
+		t.Fatalf("expected error code SESSION_REQUIRED, got %s", rec.Body.String())
+	}
+}

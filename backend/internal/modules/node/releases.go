@@ -112,6 +112,7 @@ func normalizeNodeOS(nodeKind, platform, osName string) string {
 	if normalizeNodeKind(nodeKind) != NodeKindCompute {
 		return "linux"
 	}
+	fallback := ""
 	for _, candidate := range []string{platform, osName} {
 		c := strings.ToLower(strings.TrimSpace(candidate))
 		if c == "" {
@@ -120,13 +121,19 @@ func normalizeNodeOS(nodeKind, platform, osName string) string {
 		if c == "windows" || strings.Contains(c, "windows") || c == "win32" {
 			return "windows"
 		}
-		if c == "linux" || strings.Contains(c, "ubuntu") || strings.Contains(c, "debian") ||
+		if strings.Contains(c, "linux") || strings.Contains(c, "ubuntu") || strings.Contains(c, "debian") ||
 			strings.Contains(c, "centos") || strings.Contains(c, "fedora") || strings.Contains(c, "alpine") ||
 			strings.Contains(c, "arch") || strings.Contains(c, "rocky") || strings.Contains(c, "rhel") ||
-			strings.Contains(c, "red hat") || strings.Contains(c, "opensuse") || strings.Contains(c, "suse") {
+			strings.Contains(c, "red hat") || strings.Contains(c, "opensuse") || strings.Contains(c, "suse") ||
+			strings.Contains(c, "pop!_os") || strings.Contains(c, "pop_os") {
 			return "linux"
 		}
-		return c
+		if fallback == "" {
+			fallback = c
+		}
+	}
+	if fallback != "" {
+		return fallback
 	}
 	return "linux"
 }
@@ -683,13 +690,9 @@ func evaluateNodeUpdateDecision(nodeVersion, releaseVersion string, explicitRele
 
 // TriggerNodeUpdate instructs a connected node to download, verify, smoke-test, and apply an agent update.
 func (h *Handler) TriggerNodeUpdate(w http.ResponseWriter, r *http.Request) {
-	wsID, dto, p, err := h.requireNodeControl(r, "")
+	wsID, dto, p, err := h.requireNodeControl(r, "lifecycle")
 	if err != nil {
 		httpx.WriteError(w, err)
-		return
-	}
-	if dto.NodeKind == NodeKindCompute && p.AuthKind != auth.AuthCookie {
-		httpx.WriteError(w, httpx.Forbidden("SESSION_REQUIRED", "interactive session is required to trigger compute node updates"))
 		return
 	}
 	var req triggerUpdateRequest
@@ -1177,6 +1180,14 @@ func (h *Handler) DispatchLatestUpdateAll(ctx context.Context) ([]ota.AgentAutoD
 	return results, nil
 }
 
+var lookupNodePlatformFn = func(h *Handler, ctx context.Context, nodeID uuid.UUID) (nodeKind, osName, platform string, err error) {
+	if h.db == nil || h.db.ActivePool() == nil {
+		return "", "", "", errors.New("database is not configured")
+	}
+	err = h.db.QueryRow(ctx, `SELECT node_kind, os_name, platform FROM nodes WHERE id = $1`, nodeID).Scan(&nodeKind, &osName, &platform)
+	return nodeKind, osName, platform, err
+}
+
 // DispatchLatestUpdateForNode dispatches the latest release to a single reconnecting node
 // if and only if the release version is strictly newer than currentVersion.
 func (h *Handler) DispatchLatestUpdateForNode(ctx context.Context, wsID, nodeID uuid.UUID, arch, currentVersion string) (bool, error) {
@@ -1190,15 +1201,12 @@ func (h *Handler) DispatchLatestUpdateForNode(ctx context.Context, wsID, nodeID 
 	if !h.hub.IsOnline(nodeID) {
 		return false, nil
 	}
-	kind := NodeKindGateway
-	osName := "linux"
-	if h.db != nil && h.db.ActivePool() != nil {
-		var dbKind, dbOS, dbPlatform string
-		if qErr := h.db.QueryRow(ctx, `SELECT node_kind, os_name, platform FROM nodes WHERE id = $1`, nodeID).Scan(&dbKind, &dbOS, &dbPlatform); qErr == nil {
-			kind = normalizeNodeKind(dbKind)
-			osName = normalizeNodeOS(kind, dbPlatform, dbOS)
-		}
+	dbKind, dbOS, dbPlatform, qErr := lookupNodePlatformFn(h, ctx, nodeID)
+	if qErr != nil {
+		return false, qErr
 	}
+	kind := normalizeNodeKind(dbKind)
+	osName := normalizeNodeOS(kind, dbPlatform, dbOS)
 	rel, err := h.latestReleaseForTarget(ctx, kind, osName, arch)
 	if err != nil {
 		return false, err

@@ -269,47 +269,47 @@ type NodeAuthCodeDTO struct {
 }
 
 type NodeDTO struct {
-	ID              uuid.UUID          `json:"id"`
-	WorkspaceID     uuid.UUID          `json:"workspace_id"`
-	AuthCodeID      *uuid.UUID         `json:"auth_code_id,omitempty"`
+	ID                  uuid.UUID            `json:"id"`
+	WorkspaceID         uuid.UUID            `json:"workspace_id"`
+	AuthCodeID          *uuid.UUID           `json:"auth_code_id,omitempty"`
 	Name                string               `json:"name"`
 	NodeGroup           string               `json:"node_group"`
 	NodeKind            string               `json:"node_kind"`
 	ComputeConfig       *ComputeConfig       `json:"compute_config,omitempty"`
 	ComputeCapabilities *ComputeCapabilities `json:"compute_capabilities,omitempty"`
 	Tags                []string             `json:"tags"`
-	Note            string             `json:"note"`
-	MachineID       string             `json:"machine_id"`
-	Status          string             `json:"status"`
-	Connected       bool               `json:"connected"`
-	AutoUpdate      bool               `json:"auto_update"`
-	AllowRemoteExec bool               `json:"allow_remote_exec"`
-	AllowTerminal   bool               `json:"allow_terminal"`
-	AllowFileManage bool               `json:"allow_file_manage"`
-	Hostname        string             `json:"hostname"`
-	OSName          string             `json:"os_name"`
-	OSVersion       string             `json:"os_version"`
-	KernelVersion   string             `json:"kernel_version"`
-	Arch            string             `json:"arch"`
-	Platform        string             `json:"platform"`
-	Virtualization  string             `json:"virtualization"`
-	CPUModel        string             `json:"cpu_model"`
-	CPUCores        int                `json:"cpu_cores"`
-	MemTotalBytes   int64              `json:"mem_total_bytes"`
-	SwapTotalBytes  int64              `json:"swap_total_bytes"`
-	DiskTotalBytes  int64              `json:"disk_total_bytes"`
-	IPAddresses     []string           `json:"ip_addresses"`
-	PublicIP         string             `json:"public_ip"`
-	AgentVersion     string             `json:"agent_version"`
-	AvailableVersion string             `json:"available_version,omitempty"`
-	UpdateStatus     *NodeUpdateStatus  `json:"update_status,omitempty"`
-	LatestMetrics    *TelemetrySnapshot `json:"latest_metrics,omitempty"`
-	NetTotalIn      int64              `json:"net_total_in"`
-	NetTotalOut     int64              `json:"net_total_out"`
-	LastSeenAt      *time.Time         `json:"last_seen_at,omitempty"`
-	EnrolledAt      time.Time          `json:"enrolled_at"`
-	CreatedAt       time.Time          `json:"created_at"`
-	UpdatedAt       time.Time          `json:"updated_at"`
+	Note                string               `json:"note"`
+	MachineID           string               `json:"machine_id"`
+	Status              string               `json:"status"`
+	Connected           bool                 `json:"connected"`
+	AutoUpdate          bool                 `json:"auto_update"`
+	AllowRemoteExec     bool                 `json:"allow_remote_exec"`
+	AllowTerminal       bool                 `json:"allow_terminal"`
+	AllowFileManage     bool                 `json:"allow_file_manage"`
+	Hostname            string               `json:"hostname"`
+	OSName              string               `json:"os_name"`
+	OSVersion           string               `json:"os_version"`
+	KernelVersion       string               `json:"kernel_version"`
+	Arch                string               `json:"arch"`
+	Platform            string               `json:"platform"`
+	Virtualization      string               `json:"virtualization"`
+	CPUModel            string               `json:"cpu_model"`
+	CPUCores            int                  `json:"cpu_cores"`
+	MemTotalBytes       int64                `json:"mem_total_bytes"`
+	SwapTotalBytes      int64                `json:"swap_total_bytes"`
+	DiskTotalBytes      int64                `json:"disk_total_bytes"`
+	IPAddresses         []string             `json:"ip_addresses"`
+	PublicIP            string               `json:"public_ip"`
+	AgentVersion        string               `json:"agent_version"`
+	AvailableVersion    string               `json:"available_version,omitempty"`
+	UpdateStatus        *NodeUpdateStatus    `json:"update_status,omitempty"`
+	LatestMetrics       *TelemetrySnapshot   `json:"latest_metrics,omitempty"`
+	NetTotalIn          int64                `json:"net_total_in"`
+	NetTotalOut         int64                `json:"net_total_out"`
+	LastSeenAt          *time.Time           `json:"last_seen_at,omitempty"`
+	EnrolledAt          time.Time            `json:"enrolled_at"`
+	CreatedAt           time.Time            `json:"created_at"`
+	UpdatedAt           time.Time            `json:"updated_at"`
 }
 
 type NodeMetricPointDTO struct {
@@ -467,17 +467,17 @@ type NodeAuditLogDTO struct {
 }
 
 type FleetSummaryDTO struct {
-	TotalNodes      int   `json:"total_nodes"`
-	OnlineNodes     int   `json:"online_nodes"`
-	OfflineNodes    int   `json:"offline_nodes"`
-	RevokedNodes    int   `json:"revoked_nodes"`
-	TotalCPUCores   int   `json:"total_cpu_cores"`
-	AvgCPUPercent   float64 `json:"avg_cpu_percent"`
-	AvgMemPercent   float64 `json:"avg_mem_percent"`
-	TotalNetInSpeed int64 `json:"total_net_in_speed"`
-	TotalNetOutSpeed int64 `json:"total_net_out_speed"`
-	TotalNetIn         int64   `json:"total_net_in"`
-	TotalNetOut        int64   `json:"total_net_out"`
+	TotalNodes         int        `json:"total_nodes"`
+	OnlineNodes        int        `json:"online_nodes"`
+	OfflineNodes       int        `json:"offline_nodes"`
+	RevokedNodes       int        `json:"revoked_nodes"`
+	TotalCPUCores      int        `json:"total_cpu_cores"`
+	AvgCPUPercent      float64    `json:"avg_cpu_percent"`
+	AvgMemPercent      float64    `json:"avg_mem_percent"`
+	TotalNetInSpeed    int64      `json:"total_net_in_speed"`
+	TotalNetOutSpeed   int64      `json:"total_net_out_speed"`
+	TotalNetIn         int64      `json:"total_net_in"`
+	TotalNetOut        int64      `json:"total_net_out"`
 	FiringAlerts       int        `json:"firing_alerts"`
 	OutdatedNodes      int        `json:"outdated_nodes"`
 	LatestAgentVersion string     `json:"latest_agent_version,omitempty"`
@@ -541,11 +541,11 @@ type NodePrinterDTO struct {
 }
 
 type PrinterFleetSummaryDTO struct {
-	TotalPrinters    int `json:"total_printers"`
-	FlashForgeCount  int `json:"flashforge_count"`
-	BambuLabCount    int `json:"bambulab_count"`
-	PrintingCount    int `json:"printing_count"`
-	PausedCount      int `json:"paused_count"`
-	ErrorCount       int `json:"error_count"`
-	OnlineNodeCount  int `json:"online_node_count"`
+	TotalPrinters   int `json:"total_printers"`
+	FlashForgeCount int `json:"flashforge_count"`
+	BambuLabCount   int `json:"bambulab_count"`
+	PrintingCount   int `json:"printing_count"`
+	PausedCount     int `json:"paused_count"`
+	ErrorCount      int `json:"error_count"`
+	OnlineNodeCount int `json:"online_node_count"`
 }

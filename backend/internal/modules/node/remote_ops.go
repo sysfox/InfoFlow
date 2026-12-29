@@ -107,6 +107,16 @@ func (h *Handler) requireNodeControl(r *http.Request, capability string) (wsID u
 		}
 	}
 	switch capability {
+	case "lifecycle":
+		if dto.NodeKind == NodeKindCompute && p.AuthKind != auth.AuthCookie {
+			err = httpx.Forbidden("SESSION_REQUIRED", "interactive session is required to trigger compute node updates")
+			return
+		}
+	case "host":
+		if dto.NodeKind == NodeKindCompute && !dto.AllowRemoteExec && !dto.AllowTerminal {
+			err = httpx.Forbidden("HOST_OPS_DISABLED", "host inspection is disabled on this compute node")
+			return
+		}
 	case "exec":
 		if !dto.AllowRemoteExec {
 			err = httpx.Forbidden("EXEC_DISABLED", "remote command execution is disabled on this node")

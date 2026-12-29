@@ -6,9 +6,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 	"github.com/infoflow/infoflow/backend/internal/ota"
 )
 
@@ -179,5 +183,102 @@ func TestValidateReleaseForNodeTaxonomy(t *testing.T) {
 				t.Fatalf("validateReleaseForNode(%+v, %+v) err=%v, wantErr=%v", tc.rel, tc.node, err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestNormalizeNodeOS(t *testing.T) {
+	cases := []struct {
+		name     string
+		kind     string
+		platform string
+		osName   string
+		want     string
+	}{
+		{"gateway always linux", NodeKindGateway, "windows", "Windows 11", "linux"},
+		{"almalinux", NodeKindCompute, "", "AlmaLinux 9.4", "linux"},
+		{"oracle linux", NodeKindCompute, "", "Oracle Linux Server 9", "linux"},
+		{"linux mint", NodeKindCompute, "", "Linux Mint 21.3", "linux"},
+		{"pop os", NodeKindCompute, "", "Pop!_OS 22.04 LTS", "linux"},
+		{"linux-gnu", NodeKindCompute, "linux-gnu", "", "linux"},
+		{"fallback past unknown platform to windows", NodeKindCompute, "unknown", "Windows 11 Pro", "windows"},
+		{"fallback past unknown platform to linux", NodeKindCompute, "unix", "AlmaLinux 9", "linux"},
+		{"all unrecognized returns first lower", NodeKindCompute, "FreeBSD", "FreeBSD 14", "freebsd"},
+		{"all empty defaults linux", NodeKindCompute, "", "", "linux"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := normalizeNodeOS(tc.kind, tc.platform, tc.osName); got != tc.want {
+				t.Fatalf("normalizeNodeOS(%q, %q, %q) = %q, want %q", tc.kind, tc.platform, tc.osName, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDispatchLatestUpdateForNodeFailsClosedOnLookupError(t *testing.T) {
+	origLookup := lookupNodePlatformFn
+	t.Cleanup(func() { lookupNodePlatformFn = origLookup })
+
+	lookupErr := errors.New("transient db failure")
+	lookupNodePlatformFn = func(_ *Handler, _ context.Context, _ uuid.UUID) (string, string, string, error) {
+		return "", "", "", lookupErr
+	}
+
+	h := NewHandler(nil, nil, nil, Options{PublicURL: "https://master.example.com"})
+	nodeID := uuid.New()
+	wsID := uuid.New()
+	received := make(chan []byte, 1)
+
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		ac := newAgentConn(nodeID, wsID, conn)
+		h.hub.Register(ac)
+		defer func() {
+			ac.Close(websocket.CloseNormalClosure, "")
+			h.hub.Unregister(ac)
+		}()
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	clientConn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer clientConn.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !h.hub.IsOnline(nodeID) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !h.hub.IsOnline(nodeID) {
+		t.Fatal("expected fake agent online")
+	}
+
+	go func() {
+		_, data, rErr := clientConn.ReadMessage()
+		if rErr == nil {
+			received <- data
+		}
+	}()
+
+	dispatched, err := h.DispatchLatestUpdateForNode(context.Background(), wsID, nodeID, "amd64", "0.1.0")
+	if dispatched {
+		t.Fatal("expected dispatched=false when node platform lookup fails")
+	}
+	if !errors.Is(err, lookupErr) {
+		t.Fatalf("expected lookup error %v, got %v", lookupErr, err)
+	}
+	select {
+	case msg := <-received:
+		t.Fatalf("expected zero update envelopes on lookup error, got %s", string(msg))
+	case <-time.After(100 * time.Millisecond):
 	}
 }
