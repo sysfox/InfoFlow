@@ -495,7 +495,7 @@
     try {
       const data = await api('/api/envs');
       cachedEnvs = data.envs || [];
-      renderEnvChipList(qs('#overview-envs'), cachedEnvs, 6);
+      renderEnvChipList(qs('#overview-envs'), cachedEnvs, 10);
       const envsCountBadge = qs('#nav-envs-count');
       envsCountBadge.textContent = String(cachedEnvs.length);
       envsCountBadge.hidden = cachedEnvs.length === 0;
@@ -981,7 +981,7 @@
       const envsCountBadge = qs('#nav-envs-count');
       envsCountBadge.textContent = String(cachedEnvs.length);
       envsCountBadge.hidden = cachedEnvs.length === 0;
-      renderEnvChipList(qs('#overview-envs'), cachedEnvs, 6);
+      renderEnvChipList(qs('#overview-envs'), cachedEnvs, 10);
       renderEnvsTable();
     } catch (e) { toast(e.message, true); }
   }
@@ -1002,7 +1002,7 @@
     try {
       const data = await api('/api/envs/rescan', { method: 'POST', body: '{}' });
       cachedEnvs = data.envs || [];
-      renderEnvChipList(qs('#overview-envs'), cachedEnvs, 6);
+      renderEnvChipList(qs('#overview-envs'), cachedEnvs, 10);
       renderEnvsTable();
       toast(tr('rescanned'));
     } catch (e) { toast(e.message, true); }

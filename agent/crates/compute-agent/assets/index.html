@@ -303,30 +303,28 @@
               <div id="gpu-list" class="gpu-grid"></div>
             </div>
 
-            <div class="bento-side">
-              <div class="card">
-                <div class="section-head">
-                  <span class="section-title" data-i18n="overview.activeJobs">活动任务</span>
-                  <span class="badge neutral mono tabular" id="jobs-badge">0</span>
-                </div>
-                <div id="active-jobs"></div>
+            <div class="card bento-runtime">
+              <div class="section-head">
+                <span class="section-title" data-i18n="overview.runtimeSummary">环境与版本</span>
+                <button type="button" class="link-btn" id="btn-goto-envs" data-i18n="overview.viewAll">查看全部 →</button>
               </div>
-
-              <div class="card">
-                <div class="section-head">
-                  <span class="section-title" data-i18n="overview.runtimeSummary">环境与版本</span>
-                  <button type="button" class="link-btn" id="btn-goto-envs" data-i18n="overview.viewAll">查看全部 →</button>
+              <div class="env-chips mb-12" id="overview-envs"></div>
+              <div class="version-row">
+                <div class="version-row-left">
+                  <span class="mono tabular" id="overview-ver">v—</span>
+                  <span class="badge neutral" id="overview-upd-badge">—</span>
                 </div>
-                <div class="env-chips mb-12" id="overview-envs"></div>
-                <div class="version-row">
-                  <div class="version-row-left">
-                    <span class="mono tabular" id="overview-ver">v—</span>
-                    <span class="badge neutral" id="overview-upd-badge">—</span>
-                  </div>
-                  <button type="button" class="btn btn-xs" id="btn-goto-updates" data-i18n="overview.manageUpdates">检查更新 →</button>
-                </div>
+                <button type="button" class="btn btn-xs" id="btn-goto-updates" data-i18n="overview.manageUpdates">检查更新 →</button>
               </div>
             </div>
+          </div>
+
+          <div class="card">
+            <div class="section-head">
+              <span class="section-title" data-i18n="overview.activeJobs">活动任务</span>
+              <span class="badge neutral mono tabular" id="jobs-badge">0</span>
+            </div>
+            <div id="active-jobs"></div>
           </div>
         </section>
 

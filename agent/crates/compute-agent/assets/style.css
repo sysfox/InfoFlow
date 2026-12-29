@@ -406,10 +406,10 @@ input:focus, textarea:focus {
   display: grid;
   grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr);
   gap: 14px;
-  align-items: start;
+  align-items: stretch;
 }
-.bento-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.bento-main { min-width: 0; }
+.bento-main { display: flex; flex-direction: column; min-width: 0; }
+.bento-runtime { display: flex; flex-direction: column; min-width: 0; }
 .split-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr);
@@ -480,9 +480,11 @@ progress.meter-accent::-moz-progress-bar { background: var(--accent); }
 .badge.info, .chip.info { background: var(--info-subtle); color: var(--info-text); }
 .badge.danger { background: var(--danger-subtle); color: var(--danger-text); }
 .env-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.bento-runtime .env-chips { align-content: flex-start; }
 
 /* Overview Shortcut Row */
 .version-row {
+  margin-top: auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -499,7 +501,7 @@ progress.meter-accent::-moz-progress-bar { background: var(--accent); }
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 24px 12px;
+  padding: 20px 16px;
   border-radius: 8px;
   background: var(--layer-1);
   border: 1px dashed var(--border-strong);
@@ -808,7 +810,7 @@ progress.meter-accent::-moz-progress-bar { background: var(--accent); }
 .head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 /* GPU Command Deck */
-.gpu-grid { display: grid; grid-template-columns: 1fr; gap: 14px; }
+.gpu-grid { display: grid; grid-template-columns: 1fr; gap: 14px; flex: 1; }
 .gpu-card {
   border: 1px solid var(--border);
   border-radius: 10px;
