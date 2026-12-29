@@ -45,10 +45,15 @@ func (h *Handler) AgentWS(w http.ResponseWriter, r *http.Request) {
 
 	clientIP := httpx.ClientIP(r)
 	bgCtx := context.Background()
-	_, _ = h.db.Exec(bgCtx, `
+	tag, err := h.db.Exec(bgCtx, `
 		UPDATE nodes SET status = 'online', public_ip = $2, last_seen_at = NOW(), updated_at = NOW()
 		WHERE id = $1 AND status != 'revoked'
 	`, agentAuth.ID, clientIP)
+	if err != nil || tag.RowsAffected() == 0 {
+		h.hub.Unregister(ac)
+		ac.Close(websocket.ClosePolicyViolation, "node revoked")
+		return
+	}
 	h.publishEvent(bgCtx, agentAuth.WorkspaceID, "node.online", agentAuth.ID)
 
 	if h.onOnline != nil {
@@ -132,12 +137,12 @@ func (h *Handler) AgentWS(w http.ResponseWriter, r *http.Request) {
 		case "pty_output":
 			var out PTYOutputPayload
 			if err := json.Unmarshal(env.Payload, &out); err == nil {
-				h.hub.DispatchPTYOutput(out)
+				h.hub.DispatchPTYOutput(ac.NodeID, out)
 			}
 		case "pty_exit":
 			var ex PTYExitPayload
 			if err := json.Unmarshal(env.Payload, &ex); err == nil {
-				h.hub.DispatchPTYExit(ex)
+				h.hub.DispatchPTYExit(ac.NodeID, ex)
 			}
 		case "monitor_result":
 			var mr MonitorResultPayload
@@ -206,31 +211,49 @@ func (h *Handler) handleAgentHello(ctx context.Context, a nodeRowAuth, raw json.
 	}
 }
 
+const maxAgentPastSkew = 5 * time.Minute
+
+// clampAgentTimestamp prevents future or excessively backdated client timestamps
+// from poisoning time-series retention or latest-status ordering.
+func clampAgentTimestamp(ts, now time.Time) time.Time {
+	now = now.UTC()
+	if ts.IsZero() {
+		return now
+	}
+	ts = ts.UTC()
+	if ts.After(now) || now.Sub(ts) > maxAgentPastSkew {
+		return now
+	}
+	return ts
+}
+
 func (h *Handler) handleAgentTelemetry(ctx context.Context, ac *AgentConn, a nodeRowAuth, raw json.RawMessage) {
 	var snap TelemetrySnapshot
 	if err := json.Unmarshal(raw, &snap); err != nil {
 		return
 	}
-	if snap.Timestamp.IsZero() {
-		snap.Timestamp = time.Now().UTC()
-	}
+	now := time.Now().UTC()
+	snap.Timestamp = clampAgentTimestamp(snap.Timestamp, now)
 	h.hub.SetLatestMetrics(a.ID, snap)
 
-	now := time.Now().UTC()
 	// Update live row in nodes every >= 2 seconds (normal tick interval).
 	if now.Sub(ac.lastSeenUpdateAt) >= 1500*time.Millisecond {
 		ac.lastSeenUpdateAt = now
 		snapBytes, _ := json.Marshal(snap)
-		_, _ = h.db.Exec(ctx, `
+		tag, err := h.db.Exec(ctx, `
 			UPDATE nodes SET
-				status = CASE WHEN status = 'revoked' THEN status ELSE 'online' END,
+				status = 'online',
 				latest_metrics = $2,
 				net_total_in = GREATEST(net_total_in, $3::bigint),
 				net_total_out = GREATEST(net_total_out, $4::bigint),
 				last_seen_at = NOW(),
 				updated_at = NOW()
-			WHERE id = $1
+			WHERE id = $1 AND status != 'revoked'
 		`, a.ID, snapBytes, snap.NetTotalIn, snap.NetTotalOut)
+		if err == nil && tag.RowsAffected() == 0 {
+			ac.Close(websocket.ClosePolicyViolation, "node revoked")
+			return
+		}
 	}
 
 	// Persist historical sample every MetricsPersistInterval (15s).

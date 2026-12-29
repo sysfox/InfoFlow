@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/infoflow/infoflow/backend/internal/auth"
@@ -193,5 +194,176 @@ func TestInstallScriptParityAndHardening(t *testing.T) {
 	}
 	if strings.Contains(content, "skipping checksum verification") {
 		t.Fatal("download_binary must fail closed when SHA-256 verification tools are absent")
+	}
+}
+
+type spyPTYBridge struct {
+	outputs []string
+	exited  bool
+	code    int
+	reason  string
+}
+
+func (s *spyPTYBridge) OnOutput(dataB64 string) {
+	s.outputs = append(s.outputs, dataB64)
+}
+
+func (s *spyPTYBridge) OnExit(exitCode int, reason string) {
+	s.exited = true
+	s.code = exitCode
+	s.reason = reason
+}
+
+func TestHubPTYOwnershipIsolation(t *testing.T) {
+	hub := NewHub()
+	ownerNode := uuid.New()
+	attackerNode := uuid.New()
+	sessID := "sess-1"
+	spy := &spyPTYBridge{}
+
+	hub.RegisterPTY(sessID, ownerNode, spy)
+
+	// Another node must not inject output or terminate owner's PTY session.
+	hub.DispatchPTYOutput(attackerNode, PTYOutputPayload{SessionID: sessID, DataB64: "c3Bvb2Y="})
+	hub.DispatchPTYExit(attackerNode, PTYExitPayload{SessionID: sessID, ExitCode: 137, Reason: "spoofed"})
+	if len(spy.outputs) != 0 || spy.exited {
+		t.Fatalf("attacker node affected owner PTY: outputs=%v exited=%v", spy.outputs, spy.exited)
+	}
+
+	// Session must still be registered and functional for the true owning node.
+	hub.DispatchPTYOutput(ownerNode, PTYOutputPayload{SessionID: sessID, DataB64: "b2s="})
+	if len(spy.outputs) != 1 || spy.outputs[0] != "b2s=" {
+		t.Fatalf("owner output was not delivered: %v", spy.outputs)
+	}
+
+	hub.DispatchPTYExit(ownerNode, PTYExitPayload{SessionID: sessID, ExitCode: 0, Reason: "done"})
+	if !spy.exited || spy.code != 0 || spy.reason != "done" {
+		t.Fatalf("owner exit was not delivered: exited=%v code=%d reason=%q", spy.exited, spy.code, spy.reason)
+	}
+}
+
+func TestWSPTYBridgeNonBlockingOnSlowClient(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	bridgeCh := make(chan *wsPTYBridge, 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		bridgeCh <- newWSPTYBridge(conn)
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	// Dial and intentionally never read so TCP buffers/queue fill up.
+	clientConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer clientConn.Close()
+
+	var bridge *wsPTYBridge
+	select {
+	case bridge = <-bridgeCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for bridge")
+	}
+	defer bridge.Close()
+
+	chunk := strings.Repeat("A", 16*1024)
+	start := time.Now()
+	for i := 0; i < ptyOutboundQueueSize*4; i++ {
+		bridge.OnOutput(chunk)
+	}
+	elapsed := time.Since(start)
+	if elapsed > 2*time.Second {
+		t.Fatalf("OnOutput blocked for %v on slow client", elapsed)
+	}
+
+	// OnExit must also never block.
+	exitStart := time.Now()
+	bridge.OnExit(0, "eof")
+	if time.Since(exitStart) > 200*time.Millisecond {
+		t.Fatalf("OnExit blocked for %v", time.Since(exitStart))
+	}
+}
+
+func TestCreateTerminalTicketRejectsPAT(t *testing.T) {
+	h := NewHandler(nil, nil, nil, Options{})
+	r := chi.NewRouter()
+	r.Post("/workspaces/{wsId}/nodes/{nodeId}/terminal/ticket", h.CreateTerminalTicket)
+
+	wsID := uuid.New()
+	nodeID := uuid.New()
+	req := httptest.NewRequest(http.MethodPost, "/workspaces/"+wsID.String()+"/nodes/"+nodeID.String()+"/terminal/ticket", nil)
+	req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{
+		UserID:   uuid.New(),
+		AuthKind: auth.AuthPAT,
+	}))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for PAT, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "SESSION_REQUIRED") {
+		t.Fatalf("expected SESSION_REQUIRED error, got %s", rec.Body.String())
+	}
+}
+
+func TestTerminalWSOriginEnforcement(t *testing.T) {
+	h := NewHandler(nil, nil, nil, Options{AllowedOrigins: []string{"https://panel.example.com"}})
+	r := chi.NewRouter()
+	r.Get("/workspaces/{wsId}/nodes/{nodeId}/terminal/ws", h.TerminalWS)
+
+	wsID := uuid.New()
+	nodeID := uuid.New()
+	userID := uuid.New()
+	basePath := "/workspaces/" + wsID.String() + "/nodes/" + nodeID.String() + "/terminal/ws"
+
+	// 1. Cookie auth with empty Origin must be rejected.
+	req := httptest.NewRequest(http.MethodGet, basePath, nil)
+	req.Host = "panel.example.com"
+	req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{
+		UserID:   userID,
+		AuthKind: auth.AuthCookie,
+	}))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "CSRF_REJECTED") {
+		t.Fatalf("expected 403 CSRF_REJECTED for empty Origin cookie WS, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Cross-site Origin must be rejected BEFORE consuming a valid ticket.
+	ticket := h.hub.CreateTicket(userID, wsID, nodeID, 30*time.Second)
+	req2 := httptest.NewRequest(http.MethodGet, basePath+"?ticket="+ticket, nil)
+	req2.Host = "panel.example.com"
+	req2.Header.Set("Origin", "https://evil.example.com")
+	rec2 := httptest.NewRecorder()
+	r.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusForbidden || !strings.Contains(rec2.Body.String(), "CSRF_REJECTED") {
+		t.Fatalf("expected 403 CSRF_REJECTED for cross-site Origin, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+	if _, ok := h.hub.ConsumeTicket(ticket, wsID, nodeID); !ok {
+		t.Fatal("cross-site origin rejection must happen before ticket consumption")
+	}
+}
+
+func TestClampAgentTimestamp(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+
+	if got := clampAgentTimestamp(time.Time{}, now); !got.Equal(now) {
+		t.Fatalf("zero timestamp should clamp to now, got %v", got)
+	}
+	if got := clampAgentTimestamp(now.Add(24*time.Hour), now); !got.Equal(now) {
+		t.Fatalf("future timestamp should clamp to now, got %v", got)
+	}
+	if got := clampAgentTimestamp(now.Add(-10*time.Minute), now); !got.Equal(now) {
+		t.Fatalf("stale timestamp >5m should clamp to now, got %v", got)
+	}
+	recent := now.Add(-30 * time.Second)
+	if got := clampAgentTimestamp(recent, now); !got.Equal(recent) {
+		t.Fatalf("recent timestamp within 5m should be preserved, got %v", got)
 	}
 }

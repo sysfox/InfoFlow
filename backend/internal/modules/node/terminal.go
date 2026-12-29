@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -16,32 +17,115 @@ import (
 )
 
 const (
-	terminalTicketTTL  = 30 * time.Second
-	terminalIdleLimit  = 30 * time.Minute
-	maxTerminalFrameSz = 1 << 20
+	terminalTicketTTL    = 30 * time.Second
+	terminalIdleLimit    = 30 * time.Minute
+	maxTerminalFrameSz   = 1 << 20
+	ptyOutboundQueueSize = 256
+	ptyWriteTimeout      = 10 * time.Second
 )
 
 type terminalClientMsg struct {
-	Type string `json:"type"` // input, resize, ping
+	Type string `json:"type"`           // input, resize, ping
 	Data string `json:"data,omitempty"` // base64 for input
 	Cols int    `json:"cols,omitempty"`
 	Rows int    `json:"rows,omitempty"`
 }
 
+type wsExitNotice struct {
+	exitCode int
+	reason   string
+}
+
+// wsPTYBridge decouples agent WS reads from browser WS writes via a bounded
+// outbound channel and dedicated writer goroutine so slow browser terminals
+// can never stall an agent's read loop.
 type wsPTYBridge struct {
-	conn    *websocket.Conn
-	writeMu sync.Mutex
-	closed  bool
+	conn     *websocket.Conn
+	outCh    chan []byte
+	exitCh   chan wsExitNotice
+	done     chan struct{}
+	closed   chan struct{}
+	stopOnce sync.Once
+}
+
+func newWSPTYBridge(conn *websocket.Conn) *wsPTYBridge {
+	b := &wsPTYBridge{
+		conn:   conn,
+		outCh:  make(chan []byte, ptyOutboundQueueSize),
+		exitCh: make(chan wsExitNotice, 1),
+		done:   make(chan struct{}),
+		closed: make(chan struct{}),
+	}
+	go b.writeLoop()
+	return b
+}
+
+func (b *wsPTYBridge) writeLoop() {
+	defer close(b.closed)
+	for {
+		select {
+		case <-b.done:
+			return
+		case ex := <-b.exitCh:
+			b.drainQueuedOutput()
+			raw, _ := json.Marshal(map[string]any{
+				"type":      "exit",
+				"exit_code": ex.exitCode,
+				"reason":    ex.reason,
+			})
+			_ = b.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			_ = b.conn.WriteMessage(websocket.TextMessage, raw)
+			_ = b.conn.WriteControl(
+				websocket.CloseMessage,
+				websocket.FormatCloseMessage(websocket.CloseNormalClosure, "pty exited"),
+				time.Now().Add(2*time.Second),
+			)
+			b.Close()
+			return
+		case raw := <-b.outCh:
+			_ = b.conn.SetWriteDeadline(time.Now().Add(ptyWriteTimeout))
+			if err := b.conn.WriteMessage(websocket.TextMessage, raw); err != nil {
+				b.Close()
+				return
+			}
+		}
+	}
+}
+
+func (b *wsPTYBridge) drainQueuedOutput() {
+	for {
+		select {
+		case <-b.done:
+			return
+		case raw := <-b.outCh:
+			_ = b.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			if err := b.conn.WriteMessage(websocket.TextMessage, raw); err != nil {
+				return
+			}
+		default:
+			return
+		}
+	}
 }
 
 func (b *wsPTYBridge) writeJSON(v any) {
-	b.writeMu.Lock()
-	defer b.writeMu.Unlock()
-	if b.closed {
+	raw, err := json.Marshal(v)
+	if err != nil {
 		return
 	}
-	_ = b.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	_ = b.conn.WriteJSON(v)
+	select {
+	case <-b.done:
+		return
+	default:
+	}
+	select {
+	case <-b.done:
+		return
+	case b.outCh <- raw:
+	default:
+		// Outbound buffer full (slow browser client): disconnect without blocking caller.
+		b.Close()
+	}
 }
 
 func (b *wsPTYBridge) OnOutput(dataB64 string) {
@@ -52,32 +136,22 @@ func (b *wsPTYBridge) OnOutput(dataB64 string) {
 }
 
 func (b *wsPTYBridge) OnExit(exitCode int, reason string) {
-	b.writeMu.Lock()
-	if b.closed {
-		b.writeMu.Unlock()
+	select {
+	case <-b.done:
 		return
+	default:
 	}
-	b.closed = true
-	_ = b.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	_ = b.conn.WriteJSON(map[string]any{
-		"type":      "exit",
-		"exit_code": exitCode,
-		"reason":    reason,
-	})
-	_ = b.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "pty exited"), time.Now().Add(2*time.Second))
-	_ = b.conn.Close()
-	b.writeMu.Unlock()
+	select {
+	case b.exitCh <- wsExitNotice{exitCode: exitCode, reason: reason}:
+	default:
+	}
 }
 
 func (b *wsPTYBridge) Close() {
-	b.writeMu.Lock()
-	if b.closed {
-		b.writeMu.Unlock()
-		return
-	}
-	b.closed = true
-	_ = b.conn.Close()
-	b.writeMu.Unlock()
+	b.stopOnce.Do(func() {
+		close(b.done)
+		_ = b.conn.Close()
+	})
 }
 
 // CreateTerminalTicket issues a single-use short-lived WebSocket ticket for opening a WebSSH PTY.
@@ -94,6 +168,10 @@ func (h *Handler) CreateTerminalTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
+	if p.AuthKind != auth.AuthCookie {
+		httpx.WriteError(w, httpx.Forbidden("SESSION_REQUIRED", "interactive session is required to open a terminal"))
+		return
+	}
 	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -154,6 +232,10 @@ func (h *Handler) TerminalWS(w http.ResponseWriter, r *http.Request) {
 		}
 		actorUserID = t.UserID
 	} else {
+		if origin == "" {
+			httpx.WriteError(w, httpx.Forbidden("CSRF_REJECTED", "Origin header is required for cookie-authenticated WebSocket connections"))
+			return
+		}
 		p, ok := auth.PrincipalFromContext(r.Context())
 		if !ok || p.AuthKind != auth.AuthCookie {
 			httpx.WriteError(w, httpx.Unauthorized("terminal ticket or interactive session required"))
@@ -186,7 +268,10 @@ func (h *Handler) TerminalWS(w http.ResponseWriter, r *http.Request) {
 		WriteBufferSize: 8192,
 		CheckOrigin: func(req *http.Request) bool {
 			orig := strings.TrimSpace(req.Header.Get("Origin"))
-			return orig == "" || httpx.IsSameOriginOrAllowed(orig, req.Host, h.allowedOrigins)
+			if orig == "" {
+				return ticketStr != ""
+			}
+			return httpx.IsSameOriginOrAllowed(orig, req.Host, h.allowedOrigins)
 		},
 	}
 
@@ -203,7 +288,7 @@ func (h *Handler) TerminalWS(w http.ResponseWriter, r *http.Request) {
 	})
 
 	sessID := id.New().String()
-	bridge := &wsPTYBridge{conn: conn}
+	bridge := newWSPTYBridge(conn)
 	h.hub.RegisterPTY(sessID, nodeID, bridge)
 
 	cols := 120
@@ -219,15 +304,19 @@ func (h *Handler) TerminalWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sourceIP := httpx.ClientIP(r)
-	h.recordAudit(r.Context(), wsID, &nodeID, &actorUserID, "terminal.open", dto.Name, map[string]any{
+	openAuditCtx, openAuditCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	h.recordAudit(openAuditCtx, wsID, &nodeID, &actorUserID, "terminal.open", dto.Name, map[string]any{
 		"session_id": sessID,
 	}, sourceIP)
+	openAuditCancel()
 
 	defer func() {
 		h.hub.UnregisterPTY(sessID)
 		_ = h.hub.SendEnvelope(nodeID, "pty_close", PTYClosePayload{SessionID: sessID})
 		bridge.Close()
-		h.recordAudit(r.Context(), wsID, &nodeID, &actorUserID, "terminal.close", dto.Name, map[string]any{
+		closeAuditCtx, closeAuditCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer closeAuditCancel()
+		h.recordAudit(closeAuditCtx, wsID, &nodeID, &actorUserID, "terminal.close", dto.Name, map[string]any{
 			"session_id": sessID,
 		}, sourceIP)
 	}()

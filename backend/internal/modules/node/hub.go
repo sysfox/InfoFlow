@@ -322,23 +322,26 @@ func (h *Hub) UnregisterPTY(sessionID string) {
 	h.ptyMu.Unlock()
 }
 
-func (h *Hub) DispatchPTYOutput(p PTYOutputPayload) {
+func (h *Hub) DispatchPTYOutput(nodeID uuid.UUID, p PTYOutputPayload) {
 	h.ptyMu.RLock()
 	ent, ok := h.ptys[p.SessionID]
 	h.ptyMu.RUnlock()
-	if ok && ent.bridge != nil {
-		ent.bridge.OnOutput(p.DataB64)
+	if !ok || ent.nodeID != nodeID || ent.bridge == nil {
+		return
 	}
+	ent.bridge.OnOutput(p.DataB64)
 }
 
-func (h *Hub) DispatchPTYExit(p PTYExitPayload) {
+func (h *Hub) DispatchPTYExit(nodeID uuid.UUID, p PTYExitPayload) {
 	h.ptyMu.Lock()
 	ent, ok := h.ptys[p.SessionID]
-	if ok {
-		delete(h.ptys, p.SessionID)
+	if !ok || ent.nodeID != nodeID {
+		h.ptyMu.Unlock()
+		return
 	}
+	delete(h.ptys, p.SessionID)
 	h.ptyMu.Unlock()
-	if ok && ent.bridge != nil {
+	if ent.bridge != nil {
 		ent.bridge.OnExit(p.ExitCode, p.Reason)
 	}
 }
@@ -420,10 +423,22 @@ func (h *Handler) StartSweeper(ctx context.Context) {
 					list = append(list, s)
 				}
 			}
+			if rErr := rows.Err(); rErr != nil {
+				slog.Warn("node sweeper row iteration failed", "err", rErr)
+			}
 			rows.Close()
 
 			for _, s := range list {
-				if _, uErr := h.db.Exec(ctx, `UPDATE nodes SET status = 'offline', updated_at = NOW() WHERE id = $1 AND status = 'online'`, s.id); uErr == nil {
+				if h.hub.IsOnline(s.id) {
+					continue
+				}
+				tag, uErr := h.db.Exec(ctx, `
+					UPDATE nodes SET status = 'offline', updated_at = NOW()
+					WHERE id = $1
+					  AND status = 'online'
+					  AND (last_seen_at IS NULL OR last_seen_at < NOW() - INTERVAL '90 seconds')
+				`, s.id)
+				if uErr == nil && tag.RowsAffected() > 0 {
 					h.publishEvent(ctx, s.wsID, "node.offline", s.id)
 					if h.onOffline != nil {
 						h.onOffline(ctx, s.wsID, s.id, s.name)
