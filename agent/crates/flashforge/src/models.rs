@@ -1,5 +1,64 @@
 use printer_core::{FilamentSlot, MaterialSystemStatus, PrinterAlert, PrinterState};
-use serde::{Deserialize, Serialize};
+use serde::de::{Error as DeError, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
+
+/// Deserialize an optional `u32` tolerating integer-valued or fractional floats
+/// (e.g. FlashForge firmware 5.2.1 emits `"printSpeedAdjust": 0.0`).
+fn deserialize_opt_u32<'de, D>(deserializer: D) -> std::result::Result<Option<u32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct OptU32Visitor;
+
+    impl<'de> Visitor<'de> for OptU32Visitor {
+        type Value = Option<u32>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a non-negative integer, float, or null")
+        }
+
+        fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_u64<E: DeError>(self, v: u64) -> std::result::Result<Self::Value, E> {
+            u32::try_from(v)
+                .map(Some)
+                .map_err(|_| E::custom(format!("u32 out of range: {v}")))
+        }
+
+        fn visit_i64<E: DeError>(self, v: i64) -> std::result::Result<Self::Value, E> {
+            u32::try_from(v)
+                .map(Some)
+                .map_err(|_| E::custom(format!("invalid negative or out-of-range u32: {v}")))
+        }
+
+        fn visit_f64<E: DeError>(self, v: f64) -> std::result::Result<Self::Value, E> {
+            if !v.is_finite() || v < 0.0 {
+                return Err(E::custom(format!("invalid u32 float: {v}")));
+            }
+            let rounded = v.round();
+            if rounded > u32::MAX as f64 {
+                return Err(E::custom(format!("u32 float out of range: {v}")));
+            }
+            Ok(Some(rounded as u32))
+        }
+    }
+
+    deserializer.deserialize_any(OptU32Visitor)
+}
 
 /// Known FlashForge 3D printer models mapped to protocol capabilities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -229,7 +288,7 @@ pub struct PrinterDetail {
     pub print_duration: Option<u64>,
     #[serde(default, alias = "estimatedTime")]
     pub estimated_time: Option<f32>,
-    #[serde(default, alias = "printSpeedAdjust")]
+    #[serde(default, alias = "printSpeedAdjust", deserialize_with = "deserialize_opt_u32")]
     pub print_speed_adjust: Option<u32>,
     #[serde(default, alias = "currentPrintSpeed")]
     pub current_print_speed: Option<f32>,
@@ -365,5 +424,67 @@ mod tests {
         assert_eq!(ms.active_slot_id, Some(2));
         assert_eq!(ms.slots.len(), 2);
         assert!(ms.slots[1].active);
+    }
+
+    #[test]
+    fn detail_tolerates_float_print_speed_adjust_from_fw_521() {
+        let json = r#"{
+            "autoShutdown": "open",
+            "autoShutdownTime": 30,
+            "cameraStreamUrl": "http://192.168.31.73:8080/?action=stream",
+            "chamberFanSpeed": 0,
+            "chamberTargetTemp": 0,
+            "chamberTemp": 0,
+            "coolingFanSpeed": 0,
+            "currentPrintSpeed": 0,
+            "doorStatus": "close",
+            "errorCode": "",
+            "estimatedTime": 0.0,
+            "externalFanStatus": "close",
+            "fillAmount": 0,
+            "firmwareVersion": "5.2.1",
+            "internalFanStatus": "close",
+            "ipAddr": "192.168.31.73",
+            "leftTargetTemp": 0,
+            "leftTemp": 0,
+            "lightStatus": "open",
+            "macAddr": "24:A1:0D:B8:9E:4F",
+            "name": "SNMOMF9903737",
+            "nozzleCnt": 1,
+            "nozzleModel": "0.8mm",
+            "nozzleStyle": 0,
+            "platTargetTemp": 0.0,
+            "platTemp": 15.81,
+            "printDuration": 0,
+            "printFileName": "",
+            "printFileThumbUrl": "",
+            "printLayer": 0,
+            "printProgress": 0.0,
+            "printSpeedAdjust": 0.0,
+            "remainingDiskSpace": 4.436,
+            "rightTargetTemp": 0.0,
+            "rightTemp": 16.28,
+            "status": "ready",
+            "targetPrintLayer": 0,
+            "tvoc": 22
+        }"#;
+        let detail: PrinterDetail = serde_json::from_str(json).unwrap();
+        assert_eq!(detail.parsed_state(), PrinterState::Idle);
+        assert_eq!(detail.name.as_deref(), Some("SNMOMF9903737"));
+        assert_eq!(detail.firmware_version.as_deref(), Some("5.2.1"));
+        assert_eq!(detail.print_speed_adjust, Some(0));
+        assert_eq!(detail.nozzle_cnt, Some(1));
+
+        // Also handles non-zero float and null / integer / missing.
+        let d_float: PrinterDetail =
+            serde_json::from_str(r#"{"printSpeedAdjust": 100.0}"#).unwrap();
+        assert_eq!(d_float.print_speed_adjust, Some(100));
+        let d_null: PrinterDetail = serde_json::from_str(r#"{"printSpeedAdjust": null}"#).unwrap();
+        assert_eq!(d_null.print_speed_adjust, None);
+        let d_int: PrinterDetail = serde_json::from_str(r#"{"printSpeedAdjust": 80}"#).unwrap();
+        assert_eq!(d_int.print_speed_adjust, Some(80));
+        let d_missing: PrinterDetail = serde_json::from_str(r#"{}"#).unwrap();
+        assert_eq!(d_missing.print_speed_adjust, None);
+        assert!(serde_json::from_str::<PrinterDetail>(r#"{"printSpeedAdjust": -1.0}"#).is_err());
     }
 }
