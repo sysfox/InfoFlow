@@ -362,6 +362,12 @@ func TestServeComputeInstallScripts(t *testing.T) {
 		if !strings.Contains(body, "agent_kind=compute&os=windows&arch=amd64") {
 			t.Fatal("install-compute.ps1 must query compute windows/amd64 release endpoint")
 		}
+		if strings.Contains(body, "$DestExe.tmp.$PID") {
+			t.Fatal("install-compute.ps1 must not execute a temp binary without .exe suffix")
+		}
+		if !strings.Contains(body, ".tmp.$PID.exe") {
+			t.Fatal("install-compute.ps1 must stage temporary binary with .exe suffix")
+		}
 	})
 }
 

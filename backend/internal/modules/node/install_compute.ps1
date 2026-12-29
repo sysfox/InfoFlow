@@ -116,14 +116,17 @@ function Install-LocalBinary([string]$SourcePath, [string]$DestExe) {
     if (-not (Test-Path -LiteralPath $SourcePath -PathType Leaf)) {
         throw "Local binary not found: $SourcePath"
     }
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $DestExe) | Out-Null
-    $tmp = "$DestExe.tmp.$PID"
+    $destDir = Split-Path -Parent $DestExe
+    $destBase = [System.IO.Path]::GetFileNameWithoutExtension($DestExe)
+    New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+    $tmp = Join-Path $destDir "$destBase.tmp.$PID.exe"
     try {
         Copy-Item -LiteralPath $SourcePath -Destination $tmp -Force
         & $tmp --version | Out-Null
         if ($LASTEXITCODE -ne 0) {
             throw "Local binary failed '--version' smoke check: $SourcePath"
         }
+        Stop-ComputeAgentProcess
         Move-Item -LiteralPath $tmp -Destination $DestExe -Force
     } catch {
         if (Test-Path -LiteralPath $tmp) {
@@ -164,11 +167,19 @@ function Get-ComputeBinaryFromMaster([string]$Master, [string]$DestExe) {
         throw "Master returned invalid SHA-256 checksum for release."
     }
 
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $DestExe) | Out-Null
-    $tmp = "$DestExe.tmp.$PID"
+    $destDir = Split-Path -Parent $DestExe
+    $destBase = [System.IO.Path]::GetFileNameWithoutExtension($DestExe)
+    New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+    $tmp = Join-Path $destDir "$destBase.tmp.$PID.exe"
     Write-Info "Downloading infoflow-compute-agent-v$version-windows-amd64.exe..."
+    $prevProgress = $ProgressPreference
     try {
-        Invoke-WebRequest -Uri $dlUrl -Method Get -MaximumRedirection 0 -UseBasicParsing -OutFile $tmp -ErrorAction Stop
+        try {
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -Uri $dlUrl -Method Get -MaximumRedirection 0 -UseBasicParsing -OutFile $tmp -ErrorAction Stop
+        } finally {
+            $ProgressPreference = $prevProgress
+        }
 
         $actualSha = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant()
         $expectedShaLc = $expectedSha.ToLowerInvariant()
@@ -181,6 +192,7 @@ function Get-ComputeBinaryFromMaster([string]$Master, [string]$DestExe) {
         if ($LASTEXITCODE -ne 0) {
             throw "Downloaded binary failed '--version' smoke check."
         }
+        Stop-ComputeAgentProcess
         Move-Item -LiteralPath $tmp -Destination $DestExe -Force
     } catch {
         if (Test-Path -LiteralPath $tmp) {
@@ -279,7 +291,6 @@ if (-not [System.Environment]::Is64BitOperatingSystem) {
 
 if ($Upgrade) {
     if (-not [string]::IsNullOrWhiteSpace($LocalBinary)) {
-        Stop-ComputeAgentProcess
         Install-LocalBinary $LocalBinary $InstallExe
     } else {
         if ([string]::IsNullOrWhiteSpace($MasterUrl)) {
@@ -298,7 +309,6 @@ if ($Upgrade) {
         if ([string]::IsNullOrWhiteSpace($MasterUrl)) {
             throw "Could not determine master URL. Set `$env:INFOFLOW_MASTER or pass -MasterUrl."
         }
-        Stop-ComputeAgentProcess
         Get-ComputeBinaryFromMaster $MasterUrl $InstallExe
     }
     Show-SmartScreenNotice
@@ -359,8 +369,6 @@ if ([string]::IsNullOrWhiteSpace($NodeName)) {
         $NodeName = if ([string]::IsNullOrWhiteSpace($enteredName)) { $defaultName } else { $enteredName }
     }
 }
-
-Stop-ComputeAgentProcess
 
 if (-not [string]::IsNullOrWhiteSpace($LocalBinary)) {
     Install-LocalBinary $LocalBinary $InstallExe
