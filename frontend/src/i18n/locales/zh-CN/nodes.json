@@ -209,7 +209,35 @@
       "actions": "操作"
     },
     "latestBadge": "最新",
-    "setLatest": "设为最新"
+    "setLatest": "设为最新",
+    "ota": {
+      "title": "云端 Agent OTA 与自动更新",
+      "subtitle": "从 GitHub Releases 或自定义扁平 HTTPS 镜像同步并校验 Linux Agent 二进制包，可选自动推送至在线及重连节点。",
+      "checkButton": "检查更新",
+      "syncButton": "同步版本包",
+      "syncAndUpdateButton": "同步并更新在线节点",
+      "remoteVersion": "远端最新版本",
+      "notChecked": "尚未检查",
+      "lastCheck": "上次检查",
+      "lastSync": "上次同步",
+      "never": "从未",
+      "policyTitle": "自动 OTA 策略与镜像源",
+      "mirrorUrlField": "发布源 / 扁平 HTTPS 镜像地址（留空使用 GitHub Releases）",
+      "intervalField": "检查间隔 (分钟)",
+      "autoCheck": "定时检查新版本",
+      "autoSync": "自动同步新 Agent 版本包",
+      "autoUpdateNodes": "自动推送更新至在线/重连节点",
+      "saveSettings": "保存策略",
+      "checkedLatest": "远端最新 Agent 版本为 v{{version}}。",
+      "checkedDone": "更新检查完成。",
+      "checkFailed": "检查失败：{{message}}",
+      "syncedMessage": "已从发布源同步 Agent v{{version}}。",
+      "syncedAndDispatched": "已同步 v{{version}}，并向 {{count}} 个在线节点下发更新指令。",
+      "syncFailed": "同步失败：{{message}}",
+      "settingsSaved": "Agent OTA 策略已保存。",
+      "settingsFailed": "保存 OTA 策略失败：{{message}}",
+      "unknownError": "未知错误"
+    }
   },
   "audit": {
     "filterPlaceholder": "按操作过滤（如 enroll、exec、terminal）...",

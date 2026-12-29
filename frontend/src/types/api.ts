@@ -21,6 +21,7 @@ export interface ListResponse<T> {
 
 export interface SystemStatus {
   name: string;
+  version?: string;
   initialized: boolean;
   registration_open: boolean;
   ui_embedded: boolean;
@@ -462,6 +463,72 @@ export interface NodeRelease {
   is_latest: boolean;
   uploaded_by?: string | null;
   created_at: string;
+}
+
+export interface AgentOTASettings {
+  update_base_url: string;
+  effective_base_url: string;
+  auto_check_enabled: boolean;
+  check_interval_minutes: number;
+  auto_sync_releases: boolean;
+  auto_update_nodes: boolean;
+  updated_at?: string | null;
+}
+
+export interface AgentManifestAsset {
+  os: string;
+  arch: string;
+  file: string;
+  url: string;
+  size_bytes: number;
+  sha256: string;
+}
+
+export interface AgentRemoteManifest {
+  version: string;
+  tag: string;
+  releaseDate: string;
+  minAgentVersion: string;
+  minServerVersion: string;
+  releaseNotes: string;
+  assets: Record<string, AgentManifestAsset>;
+}
+
+export interface AgentOTASyncItem {
+  key: string;
+  os: string;
+  arch: string;
+  file: string;
+  version: string;
+  sha256?: string;
+  status: "imported" | "skipped" | "failed";
+  error?: string;
+}
+
+export interface AgentAutoDispatchResult {
+  node_id: string;
+  name: string;
+  status: string;
+  version?: string;
+  error?: string;
+}
+
+export interface AgentOTASyncResult {
+  version: string;
+  synced_at: string;
+  items: AgentOTASyncItem[];
+  dispatched?: AgentAutoDispatchResult[];
+}
+
+export interface AgentOTAStatus {
+  server_version: string;
+  settings: AgentOTASettings;
+  remote_manifest?: AgentRemoteManifest | null;
+  last_checked_at?: string | null;
+  last_check_error?: string;
+  last_synced_at?: string | null;
+  last_sync_version?: string;
+  last_sync_result?: AgentOTASyncResult | null;
 }
 
 export interface NodeTask {

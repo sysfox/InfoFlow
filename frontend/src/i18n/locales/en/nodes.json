@@ -209,7 +209,35 @@
       "actions": "Actions"
     },
     "latestBadge": "latest",
-    "setLatest": "Set Latest"
+    "setLatest": "Set Latest",
+    "ota": {
+      "title": "Cloud Agent OTA & Auto-Update",
+      "subtitle": "Sync verified Linux Agent binaries from GitHub Releases or a flat HTTPS mirror, and optionally auto-update online/reconnecting nodes.",
+      "checkButton": "Check Updates",
+      "syncButton": "Sync Binaries",
+      "syncAndUpdateButton": "Sync & Update Online Nodes",
+      "remoteVersion": "Remote Version",
+      "notChecked": "Not checked",
+      "lastCheck": "Last Check",
+      "lastSync": "Last Sync",
+      "never": "Never",
+      "policyTitle": "Auto-OTA Policy & Mirror Source",
+      "mirrorUrlField": "Release Base URL / Flat HTTPS Mirror (leave empty for GitHub Releases)",
+      "intervalField": "Check Interval (min)",
+      "autoCheck": "Auto check for new releases",
+      "autoSync": "Auto sync new Agent binaries",
+      "autoUpdateNodes": "Auto push updates to online/reconnecting nodes",
+      "saveSettings": "Save Policy",
+      "checkedLatest": "Latest remote Agent release is v{{version}}.",
+      "checkedDone": "Update check completed.",
+      "checkFailed": "Check failed: {{message}}",
+      "syncedMessage": "Synced Agent release v{{version}} from release source.",
+      "syncedAndDispatched": "Synced v{{version}} and dispatched update to {{count}} online node(s).",
+      "syncFailed": "Sync failed: {{message}}",
+      "settingsSaved": "Agent OTA settings saved.",
+      "settingsFailed": "Failed to save OTA settings: {{message}}",
+      "unknownError": "Unknown error"
+    }
   },
   "audit": {
     "filterPlaceholder": "Filter by action (e.g. enroll, exec, terminal)...",

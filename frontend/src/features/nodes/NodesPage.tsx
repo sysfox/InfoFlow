@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -970,9 +970,78 @@ function ReleasesTab({
   const [notes, setNotes] = useState("");
   const [isLatest, setIsLatest] = useState(true);
   const [msg, setMsg] = useState("");
+  const [otaMsg, setOtaMsg] = useState("");
+  const [otaBaseUrl, setOtaBaseUrl] = useState("");
+  const [otaAutoCheck, setOtaAutoCheck] = useState(true);
+  const [otaIntervalMin, setOtaIntervalMin] = useState("360");
+  const [otaAutoSync, setOtaAutoSync] = useState(true);
+  const [otaAutoUpdateNodes, setOtaAutoUpdateNodes] = useState(false);
+  const [otaDirty, setOtaDirty] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const listQuery = useQuery({ queryKey: ["node-releases", wsId], queryFn: () => nodesApi.listReleases(wsId) });
+  const otaQuery = useQuery({
+    queryKey: ["node-releases-ota", wsId],
+    queryFn: () => nodesApi.getOTAStatus(wsId),
+    enabled: isSystemAdmin,
+    staleTime: 30_000,
+  });
+
+  useEffect(() => {
+    const s = otaQuery.data?.settings;
+    if (!s || otaDirty) return;
+    setOtaBaseUrl(s.update_base_url);
+    setOtaAutoCheck(s.auto_check_enabled);
+    setOtaIntervalMin(String(s.check_interval_minutes));
+    setOtaAutoSync(s.auto_sync_releases);
+    setOtaAutoUpdateNodes(s.auto_update_nodes);
+  }, [otaQuery.data?.settings, otaDirty]);
+
+  const checkOtaMut = useMutation({
+    mutationFn: () => nodesApi.checkOTA(wsId),
+    onSuccess: (snap) => {
+      setOtaMsg(
+        snap.remote_manifest
+          ? t("releases.ota.checkedLatest", { version: snap.remote_manifest.version })
+          : t("releases.ota.checkedDone")
+      );
+      void qc.invalidateQueries({ queryKey: ["node-releases-ota", wsId] });
+    },
+    onError: (e) => setOtaMsg(t("releases.ota.checkFailed", { message: errorMessage(e, t("releases.ota.unknownError")) })),
+  });
+  const syncMut = useMutation({
+    mutationFn: (dispatchOnline: boolean) => nodesApi.syncReleases(wsId, dispatchOnline),
+    onSuccess: (res, dispatchOnline) => {
+      const dispatchedCount = res.dispatched?.filter((d) => d.status === "dispatched").length ?? 0;
+      setOtaMsg(
+        dispatchOnline
+          ? t("releases.ota.syncedAndDispatched", { version: res.version, count: dispatchedCount })
+          : t("releases.ota.syncedMessage", { version: res.version })
+      );
+      void qc.invalidateQueries({ queryKey: ["node-releases", wsId] });
+      void qc.invalidateQueries({ queryKey: ["node-releases-ota", wsId] });
+    },
+    onError: (e) => setOtaMsg(t("releases.ota.syncFailed", { message: errorMessage(e, t("releases.ota.unknownError")) })),
+  });
+  const saveOtaMut = useMutation({
+    mutationFn: () => {
+      const parsedInterval = Number.parseInt(otaIntervalMin, 10);
+      return nodesApi.updateOTASettings(wsId, {
+        update_base_url: otaBaseUrl.trim(),
+        auto_check_enabled: otaAutoCheck,
+        check_interval_minutes: Number.isFinite(parsedInterval) ? parsedInterval : 360,
+        auto_sync_releases: otaAutoSync,
+        auto_update_nodes: otaAutoUpdateNodes,
+      });
+    },
+    onSuccess: () => {
+      setOtaDirty(false);
+      setOtaMsg(t("releases.ota.settingsSaved"));
+      void qc.invalidateQueries({ queryKey: ["node-releases-ota", wsId] });
+    },
+    onError: (e) => setOtaMsg(t("releases.ota.settingsFailed", { message: errorMessage(e, t("releases.ota.unknownError")) })),
+  });
+
   const delMut = useMutation({
     mutationFn: (id: string) => nodesApi.deleteRelease(wsId, id),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["node-releases", wsId] }),
@@ -1006,8 +1075,138 @@ function ReleasesTab({
     }
   };
 
+  const otaStatus = otaQuery.data;
+  const remoteManifest = otaStatus?.remote_manifest;
+  const remoteAssets = remoteManifest ? Object.keys(remoteManifest.assets ?? {}) : [];
+
   return (
     <div className="space-y-4">
+      {isSystemAdmin && (
+        <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-13 font-semibold text-primary">{t("releases.ota.title")}</div>
+              <p className="text-12 text-tertiary">{t("releases.ota.subtitle")}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="secondary" loading={checkOtaMut.isPending} onClick={() => checkOtaMut.mutate()}>
+                <RefreshCw className="h-3.5 w-3.5" />
+                {t("releases.ota.checkButton")}
+              </Button>
+              <Button size="sm" variant="secondary" loading={syncMut.isPending} onClick={() => syncMut.mutate(false)}>
+                <ArrowUpCircle className="h-3.5 w-3.5" />
+                {t("releases.ota.syncButton")}
+              </Button>
+              <Button size="sm" variant="primary" loading={syncMut.isPending} onClick={() => syncMut.mutate(true)}>
+                <ArrowUpCircle className="h-3.5 w-3.5" />
+                {t("releases.ota.syncAndUpdateButton")}
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-12">
+            <div className="rounded-lg border border-subtle bg-surface-2 px-3 py-2">
+              <div className="text-tertiary">{t("releases.ota.remoteVersion")}</div>
+              <div className="mt-0.5 font-code font-medium text-primary">
+                {remoteManifest ? `v${remoteManifest.version}` : t("releases.ota.notChecked")}
+                {remoteManifest?.releaseDate ? <span className="ml-2 text-11 text-tertiary">{remoteManifest.releaseDate}</span> : null}
+              </div>
+              {remoteAssets.length > 0 && (
+                <div className="mt-1 text-11 text-tertiary font-code">{remoteAssets.join(", ")}</div>
+              )}
+            </div>
+            <div className="rounded-lg border border-subtle bg-surface-2 px-3 py-2">
+              <div className="text-tertiary">{t("releases.ota.lastCheck")}</div>
+              <div className="mt-0.5 text-primary">
+                {otaStatus?.last_checked_at ? formatDateTime(otaStatus.last_checked_at) : t("releases.ota.never")}
+              </div>
+              {otaStatus?.last_check_error && (
+                <div className="mt-1 text-11 text-danger-primary truncate" title={otaStatus.last_check_error}>
+                  {otaStatus.last_check_error}
+                </div>
+              )}
+            </div>
+            <div className="rounded-lg border border-subtle bg-surface-2 px-3 py-2">
+              <div className="text-tertiary">{t("releases.ota.lastSync")}</div>
+              <div className="mt-0.5 text-primary">
+                {otaStatus?.last_synced_at
+                  ? `${otaStatus.last_sync_version ? `v${otaStatus.last_sync_version} · ` : ""}${formatDateTime(otaStatus.last_synced_at)}`
+                  : t("releases.ota.never")}
+              </div>
+            </div>
+          </div>
+
+          <div className="border-t border-subtle pt-3 space-y-3">
+            <div className="text-12 font-medium text-secondary">{t("releases.ota.policyTitle")}</div>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+              <div className="md:col-span-3">
+                <Input
+                  id="ota-base-url"
+                  label={t("releases.ota.mirrorUrlField")}
+                  value={otaBaseUrl}
+                  onChange={(e) => {
+                    setOtaBaseUrl(e.target.value);
+                    setOtaDirty(true);
+                  }}
+                  placeholder={otaStatus?.settings?.effective_base_url ?? "https://github.com/sysfox/InfoFlow/releases/latest/download"}
+                />
+              </div>
+              <Input
+                id="ota-interval"
+                type="number"
+                min={5}
+                max={43200}
+                label={t("releases.ota.intervalField")}
+                value={otaIntervalMin}
+                onChange={(e) => {
+                  setOtaIntervalMin(e.target.value);
+                  setOtaDirty(true);
+                }}
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-12 text-secondary">
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={otaAutoCheck}
+                  onChange={(e) => {
+                    setOtaAutoCheck(e.target.checked);
+                    setOtaDirty(true);
+                  }}
+                />
+                {t("releases.ota.autoCheck")}
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={otaAutoSync}
+                  onChange={(e) => {
+                    setOtaAutoSync(e.target.checked);
+                    setOtaDirty(true);
+                  }}
+                />
+                {t("releases.ota.autoSync")}
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={otaAutoUpdateNodes}
+                  onChange={(e) => {
+                    setOtaAutoUpdateNodes(e.target.checked);
+                    setOtaDirty(true);
+                  }}
+                />
+                {t("releases.ota.autoUpdateNodes")}
+              </label>
+              <Button size="sm" variant="secondary" loading={saveOtaMut.isPending} onClick={() => saveOtaMut.mutate()}>
+                {t("releases.ota.saveSettings")}
+              </Button>
+            </div>
+            {otaMsg && <p className="text-12 text-secondary">{otaMsg}</p>}
+          </div>
+        </div>
+      )}
+
       {isSystemAdmin ? (
         <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
           <div className="flex items-center justify-between">

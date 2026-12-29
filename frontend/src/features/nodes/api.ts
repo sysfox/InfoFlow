@@ -1,5 +1,8 @@
 import { api, buildApiUrl, buildAuthHeaders, getApiBaseUrl } from "../../api/client";
 import type {
+  AgentOTASettings,
+  AgentOTAStatus,
+  AgentOTASyncResult,
   FleetSummary,
   ListMeta,
   ManagedNode,
@@ -232,6 +235,22 @@ export const nodesApi = {
     api.delete(`/api/v1/workspaces/${enc(wsId)}/nodes/releases/${enc(releaseId)}`),
   setLatestRelease: (wsId: string, releaseId: string) =>
     api.post(`/api/v1/workspaces/${enc(wsId)}/nodes/releases/${enc(releaseId)}/latest`),
+  getOTAStatus: (wsId: string) =>
+    api.getData<AgentOTAStatus>(`/api/v1/workspaces/${enc(wsId)}/nodes/releases/ota`),
+  updateOTASettings: (
+    wsId: string,
+    payload: {
+      update_base_url?: string;
+      auto_check_enabled?: boolean;
+      check_interval_minutes?: number;
+      auto_sync_releases?: boolean;
+      auto_update_nodes?: boolean;
+    }
+  ) => api.patchData<AgentOTASettings>(`/api/v1/workspaces/${enc(wsId)}/nodes/releases/ota/settings`, payload),
+  checkOTA: (wsId: string) =>
+    api.postData<AgentOTAStatus>(`/api/v1/workspaces/${enc(wsId)}/nodes/releases/ota/check`),
+  syncReleases: (wsId: string, dispatchOnline = false) =>
+    api.postData<AgentOTASyncResult>(`/api/v1/workspaces/${enc(wsId)}/nodes/releases/sync`, { dispatch_online: dispatchOnline }),
   triggerUpdate: (wsId: string, nodeId: string, releaseId?: string) =>
     api.postData(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/update`, releaseId ? { release_id: releaseId } : {}),
   batchUpdate: (wsId: string, payload?: { node_ids?: string[]; node_group?: string; release_id?: string }) =>
