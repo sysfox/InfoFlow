@@ -6,6 +6,25 @@ InfoFlow 的所有重要变更均记录于此文件。
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-30
+
+### Added
+- **算力节点任务目录隔离、环境只读开关与交互式 Conda 管理（全栈）**：
+  - **Rust Compute Agent**：支持按任务目录（`task_dir`）组织工作空间与垃圾回收（`gc.rs`），支持环境只读覆盖配置，新增 `conda_ops.rs` 支持交互式 Conda 环境创建与流式日志上报，并在本地桌面 GUI 与遥测中同步暴露状态。
+  - **Go 后端**：新增数据库迁移 `0012_compute_env_and_task_dir`，提供 `task_dir` 存储字段、远程环境只读开关 API、流式 Conda 操作接口（`envs.go`）及 MCP 工具联动（并补充 `envs_test.go`）。
+  - **前端算力中心**：新增 `CondaEnvModal` 交互式 Conda 环境创建弹窗、节点设置抽屉中的远程环境只读开关，以及任务提交弹窗中的按任务 Conda 环境配置与中英文 `compute` 语言包。
+- **前端动效、骨架屏与全站响应式/移动端体验优化**：
+  - **UI 基础组件**：新增动效 tokens、骨架屏（`Skeleton`）、路线进度条（`RouteProgressBar`）与动画版 `Modal` / `Drawer` 原语。
+  - **布局与全模块适配**：优化 `AppShell` 移动端抽屉与顶部导航、`CommandPalette`、`AuthLayout`、`WorkspaceOverview`、工作项（看板/列表/表格/详情抽屉）、Wiki 文档、迭代、模块、节点与 WebSSH 终端、算力中心、3D 打印机与设置页的移动端视口、安全区域、触控交互及加载状态。
+  - **3D 切片工作台**：优化切片工具栏、侧边面板、底盘条、预览叠层与移动端触控变换 HUD。
+
+### Fixed
+- **OrcaSlicer 自定义 G-code 占位符与耗材物理属性兼容**：在 Compute Agent（`slicer.rs`）与伴生 Worker（`scripts/orca-worker/server.mjs`）中将 InfoFlow 自定义 G-code 占位符转换为 OrcaSlicer 兼容占位符，并在生成耗材 profile 时补充耗材物理属性字段。
+- **前端 G-code 解析器增强**：修复 `gcodeParser.ts` 以兼容 OrcaSlicer 无空格层标记、圆弧指令（`G2`/`G3`）及时间注释解析，并新增单元测试 `gcodeParser.test.ts`。
+
+### Changed
+- **依赖维护**：迁移更新 `renovate.json` 配置。
+
 ## [0.4.2] - 2026-12-29
 
 ### Added
@@ -159,7 +178,8 @@ InfoFlow 的所有重要变更均记录于此文件。
 - **前端**：搭建独立 Vitest + Testing Library 测试环境，覆盖 API 客户端、SSE、认证、实时同步、组件与安全回归测试，以及中英语言包一致性、语言切换与格式化测试。
 - **基础设施、E2E 与 CI**：新增隔离测试 Docker Compose 栈、黑盒 HTTP/SSE/安全 E2E 回归套件、静态部署与配置守卫（`tests/e2e/deploy_config_suite.py`）与跨平台统一测试入口 `tests/run-all.{sh,ps1}`；GitHub Actions CI 配置有界并发、保留标准输出、执行 `go vet`、`version-check` 门禁并在 `master` 触发。
 
-[Unreleased]: https://github.com/sysfox/InfoFlow/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/sysfox/InfoFlow/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/sysfox/InfoFlow/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/sysfox/InfoFlow/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/sysfox/InfoFlow/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/sysfox/InfoFlow/compare/v0.3.1...v0.4.0

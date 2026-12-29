@@ -5,7 +5,7 @@ import "fmt"
 // Build-time metadata overridden via:
 //   -ldflags "-X github.com/infoflow/infoflow/backend/internal/buildinfo.Version=X.Y.Z ..."
 var (
-	Version   = "0.4.2"
+	Version   = "0.4.3"
 	Commit    = "dev"
 	BuildDate = "unknown"
 )

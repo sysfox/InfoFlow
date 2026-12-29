@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 FROM alpine:3.21 AS builder
-ARG AGENT_VERSION=0.4.2
+ARG AGENT_VERSION=0.4.3
 ENV INFOFLOW_AGENT_VERSION=${AGENT_VERSION}
 ENV RUSTFLAGS="-C target-feature=+crt-static"
 RUN apk add --no-cache rust cargo gcc musl-dev bash
