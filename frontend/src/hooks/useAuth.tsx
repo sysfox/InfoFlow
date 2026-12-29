@@ -131,9 +131,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await queryClient.cancelQueries({
       predicate: (query) => query.queryKey[0] !== "system",
     });
-    queryClient.removeQueries({
-      predicate: (query) => query.queryKey[0] !== "system",
-    });
+    queryClient.removeQueries({ predicate: isUserScopedQuery });
     queryClient.setQueryData(authQueryKeys.me, null);
   }, [queryClient]);
 
