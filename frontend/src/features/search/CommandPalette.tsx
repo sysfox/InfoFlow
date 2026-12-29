@@ -10,20 +10,27 @@ import {
   FileText,
   FolderKanban,
   Globe,
+  Home,
+  Key,
   Languages,
   Layers,
   Lock,
   Monitor,
   Moon,
+  Palette,
+  Printer,
   Search,
+  Server,
   Settings,
   Sun,
+  UserCog,
+  Users,
 } from "lucide-react";
 import { api } from "../../api/client";
 import { useTheme, type ThemePreference } from "../../hooks/useTheme";
 import { useLanguage } from "../../i18n/useLanguage";
 import type { LanguagePreference } from "../../i18n/types";
-import type { Project } from "../../types/api";
+import type { Project, Workspace } from "../../types/api";
 import { Spinner, cn } from "../../components/ui";
 
 export interface CommandPaletteProps {
@@ -113,6 +120,16 @@ export function CommandPalette({
     return () => window.clearTimeout(timer);
   }, [query]);
 
+  const workspacesQuery = useQuery({
+    queryKey: ["workspaces"],
+    queryFn: async () => {
+      const res = await api.getList<Workspace>("/api/v1/workspaces");
+      return res.data ?? [];
+    },
+    enabled: Boolean(open),
+    staleTime: 60_000,
+  });
+
   const projectsQuery = useQuery({
     queryKey: ["projects", workspaceId],
     queryFn: async () => {
@@ -122,6 +139,9 @@ export function CommandPalette({
     enabled: Boolean(open && workspaceId),
     staleTime: 30_000,
   });
+
+  const activeWorkspace = (workspacesQuery.data ?? []).find((w) => w.id === workspaceId);
+  const canAccessWorkspaceTools = Boolean(activeWorkspace && activeWorkspace.role !== "guest");
 
   const effectiveProjectScope = scopeToProject && projectId ? projectId : undefined;
 
@@ -200,20 +220,75 @@ export function CommandPalette({
       });
     }
 
+    items.push({
+      id: "ws-overview",
+      label: t("commandPalette.items.workspaceOverview"),
+      keywords: t("commandPalette.keywords.workspaceOverview"),
+      icon: Home,
+      to: `/w/${workspaceId}`,
+    });
+
+    if (canAccessWorkspaceTools) {
+      items.push(
+        {
+          id: "ws-nodes",
+          label: t("commandPalette.items.nodes"),
+          keywords: t("commandPalette.keywords.nodes"),
+          icon: Server,
+          to: `/w/${workspaceId}/nodes`,
+        },
+        {
+          id: "ws-printers",
+          label: t("commandPalette.items.printers"),
+          keywords: t("commandPalette.keywords.printers"),
+          icon: Printer,
+          to: `/w/${workspaceId}/printers`,
+        },
+        {
+          id: "ws-pages",
+          label: t("commandPalette.items.workspacePages"),
+          keywords: t("commandPalette.keywords.workspacePages"),
+          icon: FileText,
+          to: `/w/${workspaceId}/pages`,
+        }
+      );
+    }
+
     items.push(
-      {
-        id: "ws-pages",
-        label: t("commandPalette.items.workspacePages"),
-        keywords: t("commandPalette.keywords.workspacePages"),
-        icon: FileText,
-        to: `/w/${workspaceId}/pages`,
-      },
       {
         id: "ws-settings",
         label: t("commandPalette.items.workspaceSettings"),
         keywords: t("commandPalette.keywords.workspaceSettings"),
         icon: Settings,
         to: `/w/${workspaceId}/settings`,
+      },
+      {
+        id: "ws-members",
+        label: t("commandPalette.items.workspaceMembers"),
+        keywords: t("commandPalette.keywords.workspaceMembers"),
+        icon: Users,
+        to: `/w/${workspaceId}/settings?tab=members`,
+      },
+      {
+        id: "acct-profile",
+        label: t("commandPalette.items.profileSettings"),
+        keywords: t("commandPalette.keywords.profileSettings"),
+        icon: UserCog,
+        to: `/w/${workspaceId}/settings?tab=profile`,
+      },
+      {
+        id: "acct-tokens",
+        label: t("commandPalette.items.apiTokens"),
+        keywords: t("commandPalette.keywords.apiTokens"),
+        icon: Key,
+        to: `/w/${workspaceId}/settings?tab=tokens`,
+      },
+      {
+        id: "acct-appearance",
+        label: t("commandPalette.items.appearanceSettings"),
+        keywords: t("commandPalette.keywords.appearanceSettings"),
+        icon: Palette,
+        to: `/w/${workspaceId}/settings?tab=appearance`,
       }
     );
 
@@ -224,7 +299,7 @@ export function CommandPalette({
         (item.sub && item.sub.toLowerCase().includes(qLower)) ||
         item.keywords.toLowerCase().includes(qLower)
     );
-  }, [projectsQuery.data, workspaceId, projectId, qLower, t]);
+  }, [projectsQuery.data, workspaceId, projectId, canAccessWorkspaceTools, qLower, t]);
 
   const themeOptions = useMemo<{ value: ThemePreference; label: string; keywords: string; icon: typeof Sun }[]>(
     () => [

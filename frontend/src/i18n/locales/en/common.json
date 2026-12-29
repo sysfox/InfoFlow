@@ -237,15 +237,25 @@
       "language": "Language"
     },
     "items": {
+      "workspaceOverview": "Workspace overview",
+      "nodes": "Nodes",
+      "printers": "3D Printers",
       "currentProjectIssues": "Current project · Issues",
       "currentProjectCycles": "Current project · Cycles",
       "currentProjectModules": "Current project · Modules",
       "currentProjectPages": "Current project · Pages",
       "currentProjectSettings": "Current project · Settings",
-      "workspacePages": "Workspace pages",
-      "workspaceSettings": "Workspace settings"
+      "workspacePages": "Workspace docs",
+      "workspaceSettings": "Workspace settings",
+      "workspaceMembers": "Workspace members",
+      "profileSettings": "Profile & security",
+      "apiTokens": "API tokens",
+      "appearanceSettings": "Appearance & language"
     },
     "keywords": {
+      "workspaceOverview": "overview home dashboard",
+      "nodes": "nodes servers hosts ssh terminal fleet",
+      "printers": "printers 3d bambu flashforge",
       "issues": "issues tasks board",
       "cycles": "cycles sprints iterations",
       "modules": "modules features",
@@ -253,7 +263,11 @@
       "projectSettings": "project settings",
       "project": "project",
       "workspacePages": "workspace pages docs wiki",
-      "workspaceSettings": "workspace settings members tokens",
+      "workspaceSettings": "workspace settings",
+      "workspaceMembers": "members users roles team",
+      "profileSettings": "profile password security account",
+      "apiTokens": "api tokens pat personal access",
+      "appearanceSettings": "appearance theme language dark light",
       "light": "light theme bright",
       "dark": "dark theme night",
       "system": "system theme auto"
