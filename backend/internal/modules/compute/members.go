@@ -1,6 +1,7 @@
 package compute
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -9,7 +10,45 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+const grantNodeMemberInsertSQL = `
+	INSERT INTO compute_node_members (id, workspace_id, node_id, user_id, granted_by)
+	VALUES ($1, $2, $3, $4, $5)
+	ON CONFLICT (workspace_id, node_id, user_id) DO NOTHING
+`
+
+const grantNodeMemberSelectSQL = `
+	SELECT m.id, m.workspace_id, m.node_id, m.user_id,
+	       u.name, u.email, u.avatar_color, m.granted_by, m.created_at
+	FROM compute_node_members m
+	JOIN users u ON u.id = m.user_id
+	WHERE m.workspace_id = $1 AND m.node_id = $2 AND m.user_id = $3
+`
+
+type txQuerier interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func grantNodeMemberInTx(ctx context.Context, tx txQuerier, wsID, nodeID, userID, actorID uuid.UUID) (ComputeNodeMemberDTO, bool, error) {
+	tag, err := tx.Exec(ctx, grantNodeMemberInsertSQL, id.New(), wsID, nodeID, userID, actorID)
+	if err != nil {
+		return ComputeNodeMemberDTO{}, false, err
+	}
+	created := tag.RowsAffected() > 0
+
+	var dto ComputeNodeMemberDTO
+	err = tx.QueryRow(ctx, grantNodeMemberSelectSQL, wsID, nodeID, userID).Scan(
+		&dto.ID, &dto.WorkspaceID, &dto.NodeID, &dto.UserID,
+		&dto.UserName, &dto.UserEmail, &dto.AvatarColor, &dto.GrantedBy, &dto.CreatedAt,
+	)
+	if err != nil {
+		return ComputeNodeMemberDTO{}, false, err
+	}
+	return dto, created, nil
+}
 
 type grantNodeMemberRequest struct {
 	UserID uuid.UUID `json:"user_id"`
@@ -129,29 +168,20 @@ func (h *Handler) GrantNodeMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tag, err := h.db.Exec(r.Context(), `
-		INSERT INTO compute_node_members (id, workspace_id, node_id, user_id, granted_by)
-		VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (workspace_id, node_id, user_id) DO NOTHING
-	`, id.New(), wsID, nodeID, req.UserID, p.UserID)
+	ctx := r.Context()
+	tx, err := h.db.Begin(ctx)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	created := tag.RowsAffected() > 0
+	defer func() { _ = tx.Rollback(ctx) }()
 
-	var dto ComputeNodeMemberDTO
-	err = h.db.QueryRow(r.Context(), `
-		SELECT m.id, m.workspace_id, m.node_id, m.user_id,
-		       u.name, u.email, u.avatar_color, m.granted_by, m.created_at
-		FROM compute_node_members m
-		JOIN users u ON u.id = m.user_id
-		WHERE m.workspace_id = $1 AND m.node_id = $2 AND m.user_id = $3
-	`, wsID, nodeID, req.UserID).Scan(
-		&dto.ID, &dto.WorkspaceID, &dto.NodeID, &dto.UserID,
-		&dto.UserName, &dto.UserEmail, &dto.AvatarColor, &dto.GrantedBy, &dto.CreatedAt,
-	)
+	dto, created, err := grantNodeMemberInTx(ctx, tx, wsID, nodeID, req.UserID, p.UserID)
 	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}

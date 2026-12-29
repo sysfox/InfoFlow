@@ -242,6 +242,60 @@ func (h *Handler) ListNodeBindings(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteList(w, http.StatusOK, items, int64(len(items)), len(items), 0)
 }
 
+const upsertNodeBindingSQL = `
+	WITH upserted AS (
+		INSERT INTO node_workspace_bindings (
+			id, node_id, workspace_id, display_name, enabled,
+			allow_mcp, allow_mcp_submit, max_concurrency, storage_quota_gb,
+			isolate_storage, isolate_python, created_by
+		) VALUES (
+			$1, $2, $3, $4, $5,
+			$6, $7, $8, $9,
+			$10, $11, $12
+		)
+		ON CONFLICT (node_id, workspace_id) DO UPDATE SET
+			display_name     = CASE WHEN $13::boolean THEN $4 ELSE node_workspace_bindings.display_name END,
+			enabled          = COALESCE($14::boolean, node_workspace_bindings.enabled),
+			allow_mcp        = COALESCE($15::boolean, node_workspace_bindings.allow_mcp),
+			allow_mcp_submit = COALESCE($16::boolean, node_workspace_bindings.allow_mcp_submit),
+			max_concurrency  = COALESCE($17::int, node_workspace_bindings.max_concurrency),
+			storage_quota_gb = COALESCE($18::int, node_workspace_bindings.storage_quota_gb),
+			isolate_storage  = COALESCE($19::boolean, node_workspace_bindings.isolate_storage),
+			isolate_python   = COALESCE($20::boolean, node_workspace_bindings.isolate_python),
+			updated_at       = NOW()
+		RETURNING *
+	)
+	SELECT ` + bindingSelectCols + `
+	FROM upserted b
+	JOIN nodes n ON n.id = b.node_id
+	JOIN workspaces w ON w.id = b.workspace_id
+`
+
+const updateWorkspaceBindingSQL = `
+	WITH updated AS (
+		UPDATE node_workspace_bindings b SET
+			display_name     = CASE WHEN $3::boolean THEN $4 ELSE b.display_name END,
+			enabled          = COALESCE($5::boolean, b.enabled),
+			allow_mcp        = COALESCE($6::boolean, b.allow_mcp),
+			allow_mcp_submit = COALESCE($7::boolean, b.allow_mcp_submit),
+			max_concurrency  = COALESCE($8::int, b.max_concurrency),
+			storage_quota_gb = COALESCE($9::int, b.storage_quota_gb),
+			isolate_storage  = COALESCE($10::boolean, b.isolate_storage),
+			isolate_python   = COALESCE($11::boolean, b.isolate_python),
+			updated_at       = NOW()
+		FROM nodes n
+		WHERE b.workspace_id = $1
+		  AND b.node_id = $2
+		  AND n.id = b.node_id
+		  AND n.node_kind = 'compute'
+		RETURNING b.*
+	)
+	SELECT ` + bindingSelectCols + `
+	FROM updated b
+	JOIN nodes n ON n.id = b.node_id
+	JOIN workspaces w ON w.id = b.workspace_id
+`
+
 // UpsertNodeBinding creates or updates a compute node binding for a target workspace (system admin + SessionOnly).
 // Rejects any attempt to modify shared_data_dirs from the Web API.
 func (h *Handler) UpsertNodeBinding(w http.ResponseWriter, r *http.Request) {
@@ -302,27 +356,7 @@ func (h *Handler) UpsertNodeBinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err = h.db.Exec(r.Context(), `
-		INSERT INTO node_workspace_bindings (
-			id, node_id, workspace_id, display_name, enabled,
-			allow_mcp, allow_mcp_submit, max_concurrency, storage_quota_gb,
-			isolate_storage, isolate_python, created_by
-		) VALUES (
-			$1, $2, $3, $4, $5,
-			$6, $7, $8, $9,
-			$10, $11, $12
-		)
-		ON CONFLICT (node_id, workspace_id) DO UPDATE SET
-			display_name     = CASE WHEN $13::boolean THEN $4 ELSE node_workspace_bindings.display_name END,
-			enabled          = COALESCE($14::boolean, node_workspace_bindings.enabled),
-			allow_mcp        = COALESCE($15::boolean, node_workspace_bindings.allow_mcp),
-			allow_mcp_submit = COALESCE($16::boolean, node_workspace_bindings.allow_mcp_submit),
-			max_concurrency  = COALESCE($17::int, node_workspace_bindings.max_concurrency),
-			storage_quota_gb = COALESCE($18::int, node_workspace_bindings.storage_quota_gb),
-			isolate_storage  = COALESCE($19::boolean, node_workspace_bindings.isolate_storage),
-			isolate_python   = COALESCE($20::boolean, node_workspace_bindings.isolate_python),
-			updated_at       = NOW()
-	`,
+	dto, err := scanBindingDTO(h.db.QueryRow(r.Context(), upsertNodeBindingSQL,
 		id.New(), nodeID, targetWsID,
 		strOrDefault(displayName, ""),
 		boolOrDefault(req.Enabled, true),
@@ -337,13 +371,7 @@ func (h *Handler) UpsertNodeBinding(w http.ResponseWriter, r *http.Request) {
 		req.Enabled, req.AllowMCP, req.AllowMCPSubmit,
 		req.MaxConcurrency, req.StorageQuotaGB,
 		req.IsolateStorage, req.IsolatePython,
-	)
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-
-	dto, err := queryBinding(r.Context(), h.db, targetWsID, nodeID)
+	))
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -483,42 +511,18 @@ func (h *Handler) UpdateWorkspaceBinding(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var updatedID uuid.UUID
-	err = h.db.QueryRow(r.Context(), `
-		UPDATE node_workspace_bindings b SET
-			display_name     = CASE WHEN $3::boolean THEN $4 ELSE b.display_name END,
-			enabled          = COALESCE($5::boolean, b.enabled),
-			allow_mcp        = COALESCE($6::boolean, b.allow_mcp),
-			allow_mcp_submit = COALESCE($7::boolean, b.allow_mcp_submit),
-			max_concurrency  = COALESCE($8::int, b.max_concurrency),
-			storage_quota_gb = COALESCE($9::int, b.storage_quota_gb),
-			isolate_storage  = COALESCE($10::boolean, b.isolate_storage),
-			isolate_python   = COALESCE($11::boolean, b.isolate_python),
-			updated_at       = NOW()
-		FROM nodes n
-		WHERE b.workspace_id = $1
-		  AND b.node_id = $2
-		  AND n.id = b.node_id
-		  AND n.node_kind = 'compute'
-		RETURNING b.id
-	`,
+	dto, err := scanBindingDTO(h.db.QueryRow(r.Context(), updateWorkspaceBindingSQL,
 		wsID, nodeID,
 		displayName != nil, strOrDefault(displayName, ""),
 		req.Enabled, req.AllowMCP, req.AllowMCPSubmit,
 		req.MaxConcurrency, req.StorageQuotaGB,
 		req.IsolateStorage, req.IsolatePython,
-	).Scan(&updatedID)
+	))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.WriteError(w, httpx.NotFound("compute node not found"))
 			return
 		}
-		httpx.WriteError(w, err)
-		return
-	}
-
-	dto, err := queryBinding(r.Context(), h.db, wsID, nodeID)
-	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}

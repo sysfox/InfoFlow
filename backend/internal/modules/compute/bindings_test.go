@@ -17,6 +17,8 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/modules/node"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestMaskedQueueHidesForeignWorkspaceFields(t *testing.T) {
@@ -788,5 +790,94 @@ func TestGetNodeQueueHandlerMaskingAndPositions(t *testing.T) {
 	r.ServeHTTP(recAdmDis, reqAdmDis)
 	if recAdmDis.Code != http.StatusOK {
 		t.Fatalf("expected 200 for admin inspecting disabled binding queue, got %d: %s", recAdmDis.Code, recAdmDis.Body.String())
+	}
+}
+
+type stubRow struct {
+	scanFn func(dest ...any) error
+}
+
+func (r stubRow) Scan(dest ...any) error {
+	return r.scanFn(dest...)
+}
+
+type stubTxQuerier struct {
+	execCalls     []string
+	queryRowCalls []string
+	rowsAffected  int64
+	memberDTO     ComputeNodeMemberDTO
+}
+
+func (s *stubTxQuerier) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+	s.execCalls = append(s.execCalls, sql)
+	return pgconn.NewCommandTag("INSERT 0 " + string(rune('0'+s.rowsAffected))), nil
+}
+
+func (s *stubTxQuerier) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
+	s.queryRowCalls = append(s.queryRowCalls, sql)
+	m := s.memberDTO
+	return stubRow{scanFn: func(dest ...any) error {
+		*(dest[0].(*uuid.UUID)) = m.ID
+		*(dest[1].(*uuid.UUID)) = m.WorkspaceID
+		*(dest[2].(*uuid.UUID)) = m.NodeID
+		*(dest[3].(*uuid.UUID)) = m.UserID
+		*(dest[4].(*string)) = m.UserName
+		*(dest[5].(*string)) = m.UserEmail
+		*(dest[6].(*string)) = m.AvatarColor
+		*(dest[7].(**uuid.UUID)) = m.GrantedBy
+		*(dest[8].(*time.Time)) = m.CreatedAt
+		return nil
+	}}
+}
+
+func TestWriteReadbackSQLRoutesToWritePool(t *testing.T) {
+	cases := []struct {
+		name string
+		sql  string
+	}{
+		{"upsertNodeBindingSQL", upsertNodeBindingSQL},
+		{"updateWorkspaceBindingSQL", updateWorkspaceBindingSQL},
+		{"grantNodeMemberInsertSQL", grantNodeMemberInsertSQL},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if db.IsReadOnlySQL(tc.sql) {
+				t.Fatalf("expected %s to route to write pool (IsReadOnlySQL=false), got true", tc.name)
+			}
+		})
+	}
+
+	// Verify GrantNodeMember write + readback both execute on the same transaction handle.
+	wsID, nodeID, userID, actorID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	now := time.Now().UTC()
+	tx := &stubTxQuerier{
+		rowsAffected: 1,
+		memberDTO: ComputeNodeMemberDTO{
+			ID: uuid.New(), WorkspaceID: wsID, NodeID: nodeID, UserID: userID,
+			UserName: "Alice", UserEmail: "alice@example.com", AvatarColor: "#123456",
+			GrantedBy: &actorID, CreatedAt: now,
+		},
+	}
+	dto, created, err := grantNodeMemberInTx(context.Background(), tx, wsID, nodeID, userID, actorID)
+	if err != nil {
+		t.Fatalf("grantNodeMemberInTx returned error: %v", err)
+	}
+	if !created {
+		t.Fatal("expected created=true when RowsAffected=1")
+	}
+	if dto.UserID != userID || dto.UserName != "Alice" {
+		t.Fatalf("unexpected DTO from tx readback: %+v", dto)
+	}
+	if len(tx.execCalls) != 1 || tx.execCalls[0] != grantNodeMemberInsertSQL {
+		t.Fatalf("expected insert SQL executed on tx, got %v", tx.execCalls)
+	}
+	if len(tx.queryRowCalls) != 1 || tx.queryRowCalls[0] != grantNodeMemberSelectSQL {
+		t.Fatalf("expected readback SELECT executed on tx (write pool), got %v", tx.queryRowCalls)
+	}
+
+	txDup := &stubTxQuerier{rowsAffected: 0, memberDTO: tx.memberDTO}
+	_, dupCreated, err := grantNodeMemberInTx(context.Background(), txDup, wsID, nodeID, userID, actorID)
+	if err != nil || dupCreated {
+		t.Fatalf("expected idempotent conflict created=false err=nil, got created=%v err=%v", dupCreated, err)
 	}
 }
