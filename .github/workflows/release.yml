@@ -219,17 +219,30 @@ jobs:
             fi
           }
 
+          # Parallelize cross-compiles with bounded concurrency (4 workers)
+          PIDS=()
+          run_pkg() {
+            build_pkg "$@" &
+            PIDS+=("$!")
+            if (( ${#PIDS[@]} >= 4 )); then
+              for pid in "${PIDS[@]}"; do wait "${pid}"; done
+              PIDS=()
+            fi
+          }
+
           # Embedded UI single binaries
-          build_pkg embedded embed_ui linux   amd64 infoflow     "infoflow-v${VER}-linux-amd64"
-          build_pkg embedded embed_ui linux   arm64 infoflow     "infoflow-v${VER}-linux-arm64"
-          build_pkg embedded embed_ui darwin  amd64 infoflow     "infoflow-v${VER}-darwin-amd64"
-          build_pkg embedded embed_ui darwin  arm64 infoflow     "infoflow-v${VER}-darwin-arm64"
-          build_pkg embedded embed_ui windows amd64 infoflow.exe "infoflow-v${VER}-windows-amd64"
+          run_pkg embedded embed_ui linux   amd64 infoflow     "infoflow-v${VER}-linux-amd64"
+          run_pkg embedded embed_ui linux   arm64 infoflow     "infoflow-v${VER}-linux-arm64"
+          run_pkg embedded embed_ui darwin  amd64 infoflow     "infoflow-v${VER}-darwin-amd64"
+          run_pkg embedded embed_ui darwin  arm64 infoflow     "infoflow-v${VER}-darwin-arm64"
+          run_pkg embedded embed_ui windows amd64 infoflow.exe "infoflow-v${VER}-windows-amd64"
 
           # API-only binaries
-          build_pkg api "" linux   amd64 infoflow-api     "infoflow-api-v${VER}-linux-amd64"
-          build_pkg api "" linux   arm64 infoflow-api     "infoflow-api-v${VER}-linux-arm64"
-          build_pkg api "" windows amd64 infoflow-api.exe "infoflow-api-v${VER}-windows-amd64"
+          run_pkg api "" linux   amd64 infoflow-api     "infoflow-api-v${VER}-linux-amd64"
+          run_pkg api "" linux   arm64 infoflow-api     "infoflow-api-v${VER}-linux-arm64"
+          run_pkg api "" windows amd64 infoflow-api.exe "infoflow-api-v${VER}-windows-amd64"
+
+          for pid in "${PIDS[@]}"; do wait "${pid}"; done
 
           ls -lh dist-backend/
 
@@ -241,20 +254,31 @@ jobs:
           retention-days: 7
 
   build-agent:
-    name: Build Rust Agent (linux amd64/arm64 static musl)
+    name: Build Rust Agent (linux/${{ matrix.arch }} static musl)
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            target: x86_64-unknown-linux-musl
+            run_tests: true
+          - arch: arm64
+            target: aarch64-unknown-linux-musl
+            run_tests: false
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+          targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: agent
+          key: agent-${{ matrix.arch }}
 
       - uses: goto-bus-stop/setup-zig@v2
         with:
@@ -262,10 +286,11 @@ jobs:
 
       - uses: taiki-e/install-action@cargo-zigbuild
 
-      - name: Run Rust agent unit & integration tests
-        run: cargo test --manifest-path agent/Cargo.toml
+      - name: Run Rust agent workspace tests
+        if: matrix.run_tests
+        run: cargo test --manifest-path agent/Cargo.toml --workspace
 
-      - name: Build static musl binaries & smoke test
+      - name: Build static musl binary & smoke test
         shell: bash
         env:
           INFOFLOW_AGENT_VERSION: ${{ needs.validate.outputs.version }}
@@ -273,47 +298,64 @@ jobs:
         run: |
           set -euo pipefail
           VER="${{ needs.validate.outputs.version }}"
+          ARCH="${{ matrix.arch }}"
+          TARGET="${{ matrix.target }}"
           mkdir -p dist-agent
 
-          cargo zigbuild --manifest-path agent/Cargo.toml --release --target x86_64-unknown-linux-musl
-          cargo zigbuild --manifest-path agent/Cargo.toml --release --target aarch64-unknown-linux-musl
+          cargo zigbuild --manifest-path agent/Cargo.toml --release --target "${TARGET}"
 
-          AMD64_BIN="dist-agent/infoflow-agent-v${VER}-linux-amd64"
-          ARM64_BIN="dist-agent/infoflow-agent-v${VER}-linux-arm64"
-          cp agent/target/x86_64-unknown-linux-musl/release/infoflow-agent "${AMD64_BIN}"
-          cp agent/target/aarch64-unknown-linux-musl/release/infoflow-agent "${ARM64_BIN}"
-          chmod +x "${AMD64_BIN}" "${ARM64_BIN}"
-          cp scripts/install-agent.sh dist-agent/install-agent.sh
+          OUT_BIN="dist-agent/infoflow-agent-v${VER}-linux-${ARCH}"
+          cp "agent/target/${TARGET}/release/infoflow-agent" "${OUT_BIN}"
+          chmod +x "${OUT_BIN}"
+          file "${OUT_BIN}"
 
-          file "${AMD64_BIN}" "${ARM64_BIN}"
-          OUT="$("${AMD64_BIN}" --version)"
-          echo "Smoke test: ${OUT}"
-          if [[ "${OUT}" != "infoflow-agent ${VER}" ]]; then
-            echo "::error::Expected exact smoke output 'infoflow-agent ${VER}', got '${OUT}'"
-            exit 1
+          if [[ "${ARCH}" == "amd64" ]]; then
+            cp scripts/install-agent.sh dist-agent/install-agent.sh
+            OUT="$("${OUT_BIN}" --version)"
+            echo "Smoke test: ${OUT}"
+            if [[ "${OUT}" != "infoflow-agent ${VER}" ]]; then
+              echo "::error::Expected exact smoke output 'infoflow-agent ${VER}', got '${OUT}'"
+              exit 1
+            fi
           fi
           ls -lh dist-agent/
 
       - name: Upload agent release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: release-agent
+          name: release-agent-${{ matrix.arch }}
           path: dist-agent/*
           retention-days: 7
 
   build-docker:
-    name: Build Docker Images (GHCR)
+    name: Build Docker Image (${{ matrix.name }})
     needs: validate
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: infoflow
+            file: Dockerfile
+            embed_ui: "1"
+            use_build_args: true
+          - name: infoflow-backend
+            file: deploy/Dockerfile.backend
+            embed_ui: "0"
+            use_build_args: true
+          - name: infoflow-frontend
+            file: deploy/Dockerfile.frontend
+            embed_ui: ""
+            use_build_args: false
     steps:
       - uses: actions/checkout@v4
 
       - uses: docker/setup-qemu-action@v3
-        if: needs.validate.outputs.should_push_docker == 'true'
+        if: needs.validate.outputs.should_push_docker == 'true' && matrix.use_build_args
 
       - uses: docker/setup-buildx-action@v3
 
@@ -341,57 +383,40 @@ jobs:
             echo "platforms=linux/amd64" >> "${GITHUB_OUTPUT}"
           fi
 
-      - name: Build & push all-in-one image (infoflow)
+      - name: Build & push ${{ matrix.name }} image (with build args)
+        if: matrix.use_build_args
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: Dockerfile
+          file: ${{ matrix.file }}
           platforms: ${{ steps.meta.outputs.platforms }}
           push: ${{ needs.validate.outputs.should_push_docker == 'true' }}
           build-args: |
-            BUILD_EMBED_UI=1
+            BUILD_EMBED_UI=${{ matrix.embed_ui }}
             APP_VERSION=${{ needs.validate.outputs.version }}
             GIT_COMMIT=${{ needs.validate.outputs.commit }}
             BUILD_DATE=${{ needs.validate.outputs.build_date }}
           tags: |
-            ${{ steps.meta.outputs.reg }}/infoflow:v${{ steps.meta.outputs.ver }}
-            ${{ steps.meta.outputs.reg }}/infoflow:${{ steps.meta.outputs.minor }}
-            ${{ steps.meta.outputs.reg }}/infoflow:latest
-          cache-from: type=gha,scope=infoflow
-          cache-to: type=gha,mode=max,scope=infoflow
+            ${{ steps.meta.outputs.reg }}/${{ matrix.name }}:v${{ steps.meta.outputs.ver }}
+            ${{ steps.meta.outputs.reg }}/${{ matrix.name }}:${{ steps.meta.outputs.minor }}
+            ${{ steps.meta.outputs.reg }}/${{ matrix.name }}:latest
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
 
-      - name: Build & push API backend image (infoflow-backend)
+      - name: Build & push ${{ matrix.name }} image
+        if: ${{ !matrix.use_build_args }}
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: deploy/Dockerfile.backend
-          platforms: ${{ steps.meta.outputs.platforms }}
-          push: ${{ needs.validate.outputs.should_push_docker == 'true' }}
-          build-args: |
-            BUILD_EMBED_UI=0
-            APP_VERSION=${{ needs.validate.outputs.version }}
-            GIT_COMMIT=${{ needs.validate.outputs.commit }}
-            BUILD_DATE=${{ needs.validate.outputs.build_date }}
-          tags: |
-            ${{ steps.meta.outputs.reg }}/infoflow-backend:v${{ steps.meta.outputs.ver }}
-            ${{ steps.meta.outputs.reg }}/infoflow-backend:${{ steps.meta.outputs.minor }}
-            ${{ steps.meta.outputs.reg }}/infoflow-backend:latest
-          cache-from: type=gha,scope=infoflow-backend
-          cache-to: type=gha,mode=max,scope=infoflow-backend
-
-      - name: Build & push frontend image (infoflow-frontend)
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/Dockerfile.frontend
+          file: ${{ matrix.file }}
           platforms: ${{ steps.meta.outputs.platforms }}
           push: ${{ needs.validate.outputs.should_push_docker == 'true' }}
           tags: |
-            ${{ steps.meta.outputs.reg }}/infoflow-frontend:v${{ steps.meta.outputs.ver }}
-            ${{ steps.meta.outputs.reg }}/infoflow-frontend:${{ steps.meta.outputs.minor }}
-            ${{ steps.meta.outputs.reg }}/infoflow-frontend:latest
-          cache-from: type=gha,scope=infoflow-frontend
-          cache-to: type=gha,mode=max,scope=infoflow-frontend
+            ${{ steps.meta.outputs.reg }}/${{ matrix.name }}:v${{ steps.meta.outputs.ver }}
+            ${{ steps.meta.outputs.reg }}/${{ matrix.name }}:${{ steps.meta.outputs.minor }}
+            ${{ steps.meta.outputs.reg }}/${{ matrix.name }}:latest
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
 
   publish:
     name: Assemble Manifests & Create Draft Release
@@ -421,7 +446,7 @@ jobs:
 
           cp downloaded-artifacts/release-frontend/* dist-all/
           cp downloaded-artifacts/release-backend/* dist-all/
-          cp downloaded-artifacts/release-agent/* dist-all/
+          cp downloaded-artifacts/release-agent-*/* dist-all/
 
           node scripts/gen-latest-release.mjs \
             --version "${{ needs.validate.outputs.version }}" \

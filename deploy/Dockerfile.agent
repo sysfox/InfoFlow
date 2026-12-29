@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM alpine:3.21 AS builder
 ARG AGENT_VERSION=0.1.0
 ENV INFOFLOW_AGENT_VERSION=${AGENT_VERSION}
@@ -8,7 +9,10 @@ WORKDIR /src/agent
 COPY agent/Cargo.toml agent/Cargo.lock* ./
 COPY agent/crates ./crates
 COPY agent/src ./src
-RUN if [ -f Cargo.lock ]; then cargo build --release --locked; else cargo build --release; fi \
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=agent-target,target=/src/agent/target \
+    if [ -f Cargo.lock ]; then cargo build --release --locked; else cargo build --release; fi \
     && cp target/release/infoflow-agent /tmp/infoflow-agent
 
 FROM scratch AS export

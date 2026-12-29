@@ -9,11 +9,11 @@ ARG BUILD_EMBED_UI
 WORKDIR /src/frontend
 RUN corepack enable && corepack prepare pnpm@11.10.0 --activate
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
-RUN if [ "$BUILD_EMBED_UI" = "1" ]; then pnpm install --frozen-lockfile; fi
+RUN --mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store if [ "$BUILD_EMBED_UI" = "1" ]; then pnpm install --frozen-lockfile; fi
 COPY frontend/ ./
 RUN if [ "$BUILD_EMBED_UI" = "1" ]; then pnpm build; else mkdir -p dist; fi
 
-FROM golang:1.26-alpine AS backend-builder
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS backend-builder
 ARG BUILD_EMBED_UI
 ARG APP_VERSION=0.1.0
 ARG GIT_COMMIT=dev
@@ -22,10 +22,11 @@ ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 WORKDIR /src/backend
 COPY backend/go.mod backend/go.sum ./
-RUN go mod download
+RUN --mount=type=cache,id=gomod,target=/go/pkg/mod go mod download
 COPY backend/ ./
 COPY --from=frontend-builder /src/frontend/dist ./internal/webui/dist
-RUN LDFLAGS="-s -w -X github.com/infoflow/infoflow/backend/internal/buildinfo.Version=${APP_VERSION} -X github.com/infoflow/infoflow/backend/internal/buildinfo.Commit=${GIT_COMMIT} -X github.com/infoflow/infoflow/backend/internal/buildinfo.BuildDate=${BUILD_DATE}" \
+RUN --mount=type=cache,id=gomod,target=/go/pkg/mod --mount=type=cache,id=gobuild,target=/root/.cache/go-build \
+    LDFLAGS="-s -w -X github.com/infoflow/infoflow/backend/internal/buildinfo.Version=${APP_VERSION} -X github.com/infoflow/infoflow/backend/internal/buildinfo.Commit=${GIT_COMMIT} -X github.com/infoflow/infoflow/backend/internal/buildinfo.BuildDate=${BUILD_DATE}" \
     && if [ "$BUILD_EMBED_UI" = "1" ]; then \
       CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags embed_ui -trimpath -ldflags="$LDFLAGS" -o /out/infoflow ./cmd/infoflow; \
     else \
