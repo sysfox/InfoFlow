@@ -13,7 +13,8 @@ function makeTempRepo(version = '0.1.0', overrides = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'infoflow-ver-test-'));
   fs.mkdirSync(path.join(dir, 'backend', 'internal', 'buildinfo'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'frontend'), { recursive: true });
-  fs.mkdirSync(path.join(dir, 'agent'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'agent', 'crates', 'agent-common'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'agent', 'crates', 'compute-agent'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'deploy'), { recursive: true });
 
   fs.writeFileSync(
@@ -29,6 +30,16 @@ function makeTempRepo(version = '0.1.0', overrides = {}) {
   fs.writeFileSync(
     path.join(dir, 'agent', 'Cargo.toml'),
     `[package]\nname = "infoflow-agent"\nversion = "${overrides.agentVersion ?? version}"\nedition = "2021"\n\n[dependencies]\nserde = { version = "1.0.0", features = ["derive"] }\n`,
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(dir, 'agent', 'crates', 'agent-common', 'Cargo.toml'),
+    `[package]\nname = "agent-common"\nversion = "${overrides.agentCommonVersion ?? version}"\nedition = "2021"\n`,
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(dir, 'agent', 'crates', 'compute-agent', 'Cargo.toml'),
+    `[package]\nname = "infoflow-compute-agent"\nversion = "${overrides.computeAgentVersion ?? version}"\nedition = "2021"\n`,
     'utf8'
   );
   fs.writeFileSync(
@@ -71,6 +82,8 @@ test('checkVersions catches mismatches, bad tags, and missing config', () => {
   const dir = makeTempRepo('0.2.0', {
     frontendVersion: '0.1.9',
     agentVersion: '0.2.1',
+    agentCommonVersion: '0.1.8',
+    computeAgentVersion: '0.2.2',
     dockerVersion: '0.1.0',
     releaseConfig: false,
   });
@@ -79,6 +92,8 @@ test('checkVersions catches mismatches, bad tags, and missing config', () => {
     assert.equal(res.ok, false);
     assert.ok(res.errors.some((e) => e.includes('frontend/package.json')));
     assert.ok(res.errors.some((e) => e.includes('agent/Cargo.toml')));
+    assert.ok(res.errors.some((e) => e.includes('agent/crates/agent-common/Cargo.toml')));
+    assert.ok(res.errors.some((e) => e.includes('agent/crates/compute-agent/Cargo.toml')));
     assert.ok(res.errors.some((e) => e.includes('deploy/Dockerfile.agent')));
     assert.ok(res.errors.some((e) => e.includes('release.config.json')));
     assert.ok(res.errors.some((e) => e.includes('strictly match')));
@@ -87,7 +102,7 @@ test('checkVersions catches mismatches, bad tags, and missing config', () => {
   }
 });
 
-test('bumpVersion updates all 4 targets without touching Cargo dependencies and respects dryRun', () => {
+test('bumpVersion updates all 6 targets without touching Cargo dependencies and respects dryRun', () => {
   const dir = makeTempRepo('0.1.0');
   try {
     bumpVersion('1.4.2', { rootDir: dir, dryRun: true });
@@ -96,7 +111,7 @@ test('bumpVersion updates all 4 targets without touching Cargo dependencies and 
     const res = bumpVersion('1.4.2', { rootDir: dir });
     assert.equal(res.previousVersion, '0.1.0');
     assert.equal(res.version, '1.4.2');
-    assert.equal(res.updatedFiles.length, 4);
+    assert.equal(res.updatedFiles.length, 6);
 
     const checked = checkVersions({ rootDir: dir, tag: 'v1.4.2' });
     assert.equal(checked.ok, true);
@@ -104,6 +119,8 @@ test('bumpVersion updates all 4 targets without touching Cargo dependencies and 
     const cargoText = fs.readFileSync(path.join(dir, 'agent', 'Cargo.toml'), 'utf8');
     assert.match(cargoText, /version = "1\.4\.2"/);
     assert.match(cargoText, /serde = \{ version = "1\.0\.0"/);
+    const computeCargoText = fs.readFileSync(path.join(dir, 'agent', 'crates', 'compute-agent', 'Cargo.toml'), 'utf8');
+    assert.match(computeCargoText, /version = "1\.4\.2"/);
 
     assert.throws(() => bumpVersion('v1.4.3', { rootDir: dir }), /Invalid version/);
   } finally {

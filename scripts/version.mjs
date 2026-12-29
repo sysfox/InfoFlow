@@ -6,6 +6,8 @@
  *   - backend/internal/buildinfo/buildinfo.go (Version = "X.Y.Z")
  *   - frontend/package.json                   ("version": "X.Y.Z")
  *   - agent/Cargo.toml                        ([package] version = "X.Y.Z")
+ *   - agent/crates/agent-common/Cargo.toml    ([package] version = "X.Y.Z")
+ *   - agent/crates/compute-agent/Cargo.toml   ([package] version = "X.Y.Z")
  *   - deploy/Dockerfile.agent                 (ARG AGENT_VERSION=X.Y.Z)
  * Validates:
  *   - release.config.json                     (minAgentVersion, minServerVersion)
@@ -43,6 +45,8 @@ function readRepoPaths(rootDir) {
     goBuildInfoPath: path.join(rootDir, 'backend', 'internal', 'buildinfo', 'buildinfo.go'),
     frontendPkgPath: path.join(rootDir, 'frontend', 'package.json'),
     agentCargoPath: path.join(rootDir, 'agent', 'Cargo.toml'),
+    agentCommonCargoPath: path.join(rootDir, 'agent', 'crates', 'agent-common', 'Cargo.toml'),
+    computeAgentCargoPath: path.join(rootDir, 'agent', 'crates', 'compute-agent', 'Cargo.toml'),
     agentDockerPath: path.join(rootDir, 'deploy', 'Dockerfile.agent'),
     releaseConfigPath: path.join(rootDir, 'release.config.json'),
   };
@@ -81,6 +85,8 @@ export function checkVersions({ rootDir = REPO_ROOT, tag = null } = {}) {
     goBuildInfoPath,
     frontendPkgPath,
     agentCargoPath,
+    agentCommonCargoPath,
+    computeAgentCargoPath,
     agentDockerPath,
     releaseConfigPath,
   } = readRepoPaths(rootDir);
@@ -129,6 +135,34 @@ export function checkVersions({ rootDir = REPO_ROOT, tag = null } = {}) {
     errors.push('Missing agent/Cargo.toml');
   }
 
+  let agentCommonVer = null;
+  if (fs.existsSync(agentCommonCargoPath)) {
+    const cargoText = fs.readFileSync(agentCommonCargoPath, 'utf8');
+    const cm = findCargoPackageVersionMatch(cargoText);
+    agentCommonVer = cm ? cm.version : null;
+    if (!agentCommonVer || !parseSemver(agentCommonVer)) {
+      errors.push(`agent/crates/agent-common/Cargo.toml [package] version "${agentCommonVer}" is not a valid X.Y.Z semver`);
+    } else if (canonicalVer && agentCommonVer !== canonicalVer) {
+      errors.push(`agent/crates/agent-common/Cargo.toml [package] version (${agentCommonVer}) != backend/internal/buildinfo/buildinfo.go (${canonicalVer})`);
+    }
+  } else {
+    errors.push('Missing agent/crates/agent-common/Cargo.toml');
+  }
+
+  let computeAgentVer = null;
+  if (fs.existsSync(computeAgentCargoPath)) {
+    const cargoText = fs.readFileSync(computeAgentCargoPath, 'utf8');
+    const cm = findCargoPackageVersionMatch(cargoText);
+    computeAgentVer = cm ? cm.version : null;
+    if (!computeAgentVer || !parseSemver(computeAgentVer)) {
+      errors.push(`agent/crates/compute-agent/Cargo.toml [package] version "${computeAgentVer}" is not a valid X.Y.Z semver`);
+    } else if (canonicalVer && computeAgentVer !== canonicalVer) {
+      errors.push(`agent/crates/compute-agent/Cargo.toml [package] version (${computeAgentVer}) != backend/internal/buildinfo/buildinfo.go (${canonicalVer})`);
+    }
+  } else {
+    errors.push('Missing agent/crates/compute-agent/Cargo.toml');
+  }
+
   let dockerAgentVer = null;
   if (fs.existsSync(agentDockerPath)) {
     const dockerText = fs.readFileSync(agentDockerPath, 'utf8');
@@ -175,6 +209,8 @@ export function checkVersions({ rootDir = REPO_ROOT, tag = null } = {}) {
     version: canonicalVer,
     frontendVersion: frontendVer,
     agentVersion: agentVer,
+    agentCommonVersion: agentCommonVer,
+    computeAgentVersion: computeAgentVer,
     dockerAgentVersion: dockerAgentVer,
     releaseConfig,
     errors,
@@ -190,6 +226,8 @@ export function bumpVersion(newVersion, { rootDir = REPO_ROOT, dryRun = false } 
     goBuildInfoPath,
     frontendPkgPath,
     agentCargoPath,
+    agentCommonCargoPath,
+    computeAgentCargoPath,
     agentDockerPath,
   } = readRepoPaths(rootDir);
 
@@ -209,6 +247,18 @@ export function bumpVersion(newVersion, { rootDir = REPO_ROOT, dryRun = false } 
   const nextCargoText =
     cargoText.slice(0, cm.start) + `${cm.prefix}${parsed.text}${cm.suffix}` + cargoText.slice(cm.end);
 
+  const commonCargoText = fs.readFileSync(agentCommonCargoPath, 'utf8');
+  const ccm = findCargoPackageVersionMatch(commonCargoText);
+  if (!ccm) throw new Error('Could not find [package] version in agent/crates/agent-common/Cargo.toml');
+  const nextCommonCargoText =
+    commonCargoText.slice(0, ccm.start) + `${ccm.prefix}${parsed.text}${ccm.suffix}` + commonCargoText.slice(ccm.end);
+
+  const computeCargoText = fs.readFileSync(computeAgentCargoPath, 'utf8');
+  const cpm = findCargoPackageVersionMatch(computeCargoText);
+  if (!cpm) throw new Error('Could not find [package] version in agent/crates/compute-agent/Cargo.toml');
+  const nextComputeCargoText =
+    computeCargoText.slice(0, cpm.start) + `${cpm.prefix}${parsed.text}${cpm.suffix}` + computeCargoText.slice(cpm.end);
+
   const dockerText = fs.readFileSync(agentDockerPath, 'utf8');
   if (!DOCKER_AGENT_VER_RE.test(dockerText)) {
     throw new Error('Could not find ARG AGENT_VERSION in deploy/Dockerfile.agent');
@@ -219,6 +269,8 @@ export function bumpVersion(newVersion, { rootDir = REPO_ROOT, dryRun = false } 
     fs.writeFileSync(goBuildInfoPath, nextGoText, 'utf8');
     fs.writeFileSync(frontendPkgPath, nextPkgText, 'utf8');
     fs.writeFileSync(agentCargoPath, nextCargoText, 'utf8');
+    fs.writeFileSync(agentCommonCargoPath, nextCommonCargoText, 'utf8');
+    fs.writeFileSync(computeAgentCargoPath, nextComputeCargoText, 'utf8');
     fs.writeFileSync(agentDockerPath, nextDockerText, 'utf8');
   }
 
@@ -230,6 +282,8 @@ export function bumpVersion(newVersion, { rootDir = REPO_ROOT, dryRun = false } 
       'backend/internal/buildinfo/buildinfo.go',
       'frontend/package.json',
       'agent/Cargo.toml',
+      'agent/crates/agent-common/Cargo.toml',
+      'agent/crates/compute-agent/Cargo.toml',
       'deploy/Dockerfile.agent',
     ],
   };

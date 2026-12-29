@@ -6,6 +6,7 @@ license = "MIT"
 description = "Lightweight Linux sub-node daemon for InfoFlow"
 
 [dependencies]
+agent-common = { path = "crates/agent-common" }
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -28,6 +29,8 @@ uuid = { version = "1", features = ["v4"] }
 resolver = "2"
 members = [
     ".",
+    "crates/agent-common",
+    "crates/compute-agent",
     "crates/printer-core",
     "crates/flashforge",
     "crates/bambulab",

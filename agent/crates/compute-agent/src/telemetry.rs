@@ -1,0 +1,316 @@
+use crate::config::AGENT_VERSION;
+use crate::env_probe;
+use crate::gpu;
+use agent_common::protocol::{ComputeCapabilities, DiskMount, HostInfo, TelemetrySnapshot};
+use chrono::Utc;
+use std::path::Path;
+use std::time::Instant;
+
+pub fn has_desktop_session() -> bool {
+    #[cfg(windows)]
+    {
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        let display = std::env::var("DISPLAY").unwrap_or_default();
+        let wayland = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
+        !display.trim().is_empty() || !wayland.trim().is_empty()
+    }
+}
+
+pub fn agent_platform() -> &'static str {
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    if cfg!(windows) {
+        if arch == "amd64" {
+            "windows-amd64"
+        } else {
+            "windows-arm64"
+        }
+    } else if arch == "arm64" {
+        "linux-arm64"
+    } else {
+        "linux-amd64"
+    }
+}
+
+pub fn normalized_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    }
+}
+
+pub fn normalized_os() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
+pub fn collect_capabilities(data_root: &Path) -> ComputeCapabilities {
+    let (disk_free, _) = disk_space(data_root);
+    ComputeCapabilities {
+        gpus: gpu::probe_nvidia_gpus(),
+        envs: env_probe::detect_environments(),
+        os_family: normalized_os().to_string(),
+        has_desktop: has_desktop_session(),
+        disk_free_bytes: disk_free as i64,
+        agent_platform: agent_platform().to_string(),
+    }
+}
+
+pub fn collect_host_info(data_root: &Path) -> HostInfo {
+    let hostname = read_hostname();
+    let (mem_total, _) = read_memory();
+    let (_, disk_total) = disk_space(data_root);
+    let cpu_cores = std::thread::available_parallelism()
+        .map(|n| n.get() as i32)
+        .unwrap_or(1);
+
+    HostInfo {
+        hostname,
+        os_name: std::env::consts::OS.to_string(),
+        os_version: read_os_version(),
+        kernel_version: String::new(),
+        arch: normalized_arch().to_string(),
+        platform: normalized_os().to_string(),
+        virtualization: String::new(),
+        cpu_model: String::new(),
+        cpu_cores,
+        mem_total_bytes: mem_total as i64,
+        swap_total_bytes: 0,
+        disk_total_bytes: disk_total as i64,
+        ip_addresses: Vec::new(),
+        agent_version: AGENT_VERSION.to_string(),
+    }
+}
+
+pub struct ComputeTelemetryCollector {
+    started_at: Instant,
+    data_root: std::path::PathBuf,
+}
+
+impl ComputeTelemetryCollector {
+    pub fn new(data_root: std::path::PathBuf) -> Self {
+        Self {
+            started_at: Instant::now(),
+            data_root,
+        }
+    }
+
+    pub fn set_data_root(&mut self, data_root: std::path::PathBuf) {
+        self.data_root = data_root;
+    }
+
+    pub fn collect(&self) -> TelemetrySnapshot {
+        let (mem_total, mem_used) = read_memory();
+        let mem_percent = pct(mem_used, mem_total);
+        let (disk_avail, disk_total) = disk_space(&self.data_root);
+        let disk_used = disk_total.saturating_sub(disk_avail);
+        let disk_percent = pct(disk_used, disk_total);
+        let gpus = gpu::probe_nvidia_gpus();
+        let disks = if disk_total > 0 {
+            vec![DiskMount {
+                mount_point: self.data_root.to_string_lossy().into_owned(),
+                device: String::new(),
+                fs_type: String::new(),
+                total_bytes: disk_total as i64,
+                used_bytes: disk_used as i64,
+                avail_bytes: disk_avail as i64,
+                used_percent: disk_percent,
+            }]
+        } else {
+            Vec::new()
+        };
+
+        TelemetrySnapshot {
+            ts: Utc::now(),
+            cpu_percent: 0.0,
+            mem_used_bytes: mem_used as i64,
+            mem_total_bytes: mem_total as i64,
+            mem_percent,
+            swap_used_bytes: 0,
+            swap_total_bytes: 0,
+            swap_percent: 0.0,
+            disk_used_bytes: disk_used as i64,
+            disk_total_bytes: disk_total as i64,
+            disk_percent,
+            disks,
+            load1: 0.0,
+            load5: 0.0,
+            load15: 0.0,
+            net_in_speed: 0,
+            net_out_speed: 0,
+            net_total_in: 0,
+            net_total_out: 0,
+            disk_read_speed: 0,
+            disk_write_speed: 0,
+            tcp_conns: 0,
+            udp_conns: 0,
+            process_count: 0,
+            uptime_sec: self.started_at.elapsed().as_secs() as i64,
+            temps: Vec::new(),
+            gpus,
+        }
+    }
+}
+
+pub fn disk_usage_percent(path: &Path) -> f64 {
+    let (avail, total) = disk_space(path);
+    if total == 0 {
+        return 0.0;
+    }
+    pct(total.saturating_sub(avail), total)
+}
+
+/// Returns `(available_bytes, total_bytes)` for the filesystem containing `path`.
+pub fn disk_space(path: &Path) -> (u64, u64) {
+    let probe = find_existing_ancestor(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let wide: Vec<u16> = probe
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut free_avail = 0u64;
+        let mut total = 0u64;
+        let mut total_free = 0u64;
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free_avail,
+                &mut total,
+                &mut total_free,
+            )
+        };
+        if ok != 0 {
+            return (free_avail, total);
+        }
+        (0, 0)
+    }
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(cpath) = CString::new(probe.as_os_str().as_bytes()) else {
+            return (0, 0);
+        };
+        unsafe {
+            let mut st: libc::statvfs = std::mem::zeroed();
+            if libc::statvfs(cpath.as_ptr(), &mut st) == 0 {
+                let frsize = st.f_frsize as u64;
+                let total = (st.f_blocks as u64).saturating_mul(frsize);
+                let avail = (st.f_bavail as u64).saturating_mul(frsize);
+                return (avail, total);
+            }
+        }
+        (0, 0)
+    }
+}
+
+fn find_existing_ancestor(path: &Path) -> &Path {
+    let mut cur = path;
+    while !cur.exists() {
+        if let Some(parent) = cur.parent() {
+            if parent.as_os_str().is_empty() {
+                return Path::new(".");
+            }
+            cur = parent;
+        } else {
+            return Path::new(".");
+        }
+    }
+    cur
+}
+
+fn read_memory() -> (u64, u64) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        unsafe {
+            let mut mem: MEMORYSTATUSEX = std::mem::zeroed();
+            mem.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+            if GlobalMemoryStatusEx(&mut mem) != 0 {
+                let total = mem.ullTotalPhys;
+                let used = total.saturating_sub(mem.ullAvailPhys);
+                return (total, used);
+            }
+        }
+        (0, 0)
+    }
+    #[cfg(not(windows))]
+    {
+        let Ok(text) = std::fs::read_to_string("/proc/meminfo") else {
+            return (0, 0);
+        };
+        let mut total_kb = 0u64;
+        let mut avail_kb = 0u64;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("MemTotal:") {
+                total_kb = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+            } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+                avail_kb = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+            }
+        }
+        let total = total_kb.saturating_mul(1024);
+        let used = total.saturating_sub(avail_kb.saturating_mul(1024));
+        (total, used)
+    }
+}
+
+fn read_hostname() -> String {
+    if let Ok(h) = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")) {
+        if !h.trim().is_empty() {
+            return h.trim().to_string();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(s) = std::fs::read_to_string("/etc/hostname") {
+            let t = s.trim();
+            if !t.is_empty() {
+                return t.to_string();
+            }
+        }
+    }
+    "compute-node".to_string()
+}
+
+fn read_os_version() -> String {
+    #[cfg(not(windows))]
+    {
+        if let Ok(s) = std::fs::read_to_string("/etc/os-release") {
+            for line in s.lines() {
+                if let Some(rest) = line.strip_prefix("PRETTY_NAME=") {
+                    return rest.trim_matches('"').to_string();
+                }
+            }
+        }
+    }
+    std::env::consts::OS.to_string()
+}
+
+fn pct(used: u64, total: u64) -> f64 {
+    if total == 0 {
+        return 0.0;
+    }
+    ((used as f64 / total as f64) * 10000.0).round() / 100.0
+}
