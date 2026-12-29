@@ -9,7 +9,7 @@ description = "FlashForge 3D printer protocol client (UDP 19000, TCP 8899, HTTP 
 
 [dependencies]
 async-trait.workspace = true
-base64 = "0.22"
+base64 = "0.23"
 bytes.workspace = true
 crc32fast.workspace = true
 futures-util.workspace = true
