@@ -1,5 +1,12 @@
 import { parse3mfToPreview, parseGcodeToPreview } from "./gcodeParser";
-import { slicePlate } from "./slicerCore";
+import { writeGcodeFromBuffers } from "./gcodeWriter";
+import {
+  mergeLayerChunks,
+  preparePlateContext,
+  slicePlate,
+  type LayerChunkResult,
+} from "./slicerCore";
+import { packageBambu3mf, packageFlashForgeOutput } from "./threemfPackager";
 import type { SlicerWorkerRequest, SlicerWorkerResponse } from "./slice.worker";
 import type {
   FilamentProfile,
@@ -11,60 +18,313 @@ import type {
   SlicerWorkerDTO,
 } from "./types";
 
-let activeWorker: Worker | null = null;
+let activeWorkers: Worker[] = [];
 let reqCounter = 0;
 
-export function cancelBrowserSlice(): void {
-  if (activeWorker) {
-    activeWorker.terminate();
-    activeWorker = null;
-  }
+function spawnWorker(): Worker {
+  return new Worker(new URL("./slice.worker.ts", import.meta.url), {
+    type: "module",
+  });
 }
 
-export function sliceWithBrowserEngine(
+export function cancelBrowserSlice(): void {
+  for (const w of activeWorkers) {
+    w.terminate();
+  }
+  activeWorkers = [];
+}
+
+function getWorkerPoolSize(totalLayers: number): number {
+  if (totalLayers < 48) return 1;
+  const hw = typeof navigator !== "undefined" && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 2;
+  if (hw <= 2) return 1;
+  return Math.min(4, Math.max(2, hw - 1));
+}
+
+export async function sliceWithBrowserEngine(
   input: SlicePlateInput,
   onProgress?: (p: SliceProgress) => void
 ): Promise<PlateSliceOutput> {
-  // Fallback cleanly if Worker constructor is unavailable (e.g. unit test environments)
   if (typeof Worker === "undefined") {
-    return Promise.resolve(slicePlate(input, onProgress));
+    return slicePlate(input, onProgress);
   }
 
   cancelBrowserSlice();
-  const worker = new Worker(new URL("./slice.worker.ts", import.meta.url), {
-    type: "module",
-  });
-  activeWorker = worker;
-  const requestId = ++reqCounter;
 
-  return new Promise<PlateSliceOutput>((resolve, reject) => {
+  // Fast single-worker path for small plates
+  const probeLayersEstimate = input.objects.reduce(
+    (max, o) => (o.visible && o.plateIndex === input.plateIndex ? Math.max(max, 60) : max),
+    0
+  );
+  const poolTarget = getWorkerPoolSize(probeLayersEstimate);
+
+  if (poolTarget <= 1) {
+    const worker = spawnWorker();
+    activeWorkers = [worker];
+    const requestId = ++reqCounter;
+    return new Promise<PlateSliceOutput>((resolve, reject) => {
+      worker.onmessage = (ev: MessageEvent<SlicerWorkerResponse>) => {
+        const msg = ev.data;
+        if (msg.requestId !== requestId) return;
+        if (msg.type === "progress") {
+          onProgress?.(msg.progress);
+        } else if (msg.type === "done") {
+          activeWorkers = [];
+          worker.terminate();
+          resolve(msg.result);
+        } else if (msg.type === "error") {
+          activeWorkers = [];
+          worker.terminate();
+          reject(new Error(msg.error));
+        }
+      };
+      worker.onerror = (err) => {
+        activeWorkers = [];
+        worker.terminate();
+        reject(new Error(err.message || "Browser slicer worker crashed"));
+      };
+      const req: SlicerWorkerRequest = { type: "slice", requestId, payload: input };
+      worker.postMessage(req);
+    });
+  }
+
+  // Multi-core parallel slicing pool: prepare geometry once, split layer ranges evenly across workers.
+  const ctx = preparePlateContext(input, onProgress);
+  const totalLayers = ctx.modelZ.length;
+  const workerCount = Math.min(getWorkerPoolSize(totalLayers), totalLayers);
+
+  if (workerCount <= 1) {
+    const worker = spawnWorker();
+    activeWorkers = [worker];
+    const requestId = ++reqCounter;
+    return new Promise<PlateSliceOutput>((resolve, reject) => {
+      worker.onmessage = (ev: MessageEvent<SlicerWorkerResponse>) => {
+        const msg = ev.data;
+        if (msg.requestId !== requestId) return;
+        if (msg.type === "progress") {
+          onProgress?.(msg.progress);
+        } else if (msg.type === "done_range") {
+          activeWorkers = [];
+          worker.terminate();
+          resolve(mergeLayerChunks(ctx, [msg.chunk], input.skipGcode));
+        } else if (msg.type === "error") {
+          activeWorkers = [];
+          worker.terminate();
+          reject(new Error(msg.error));
+        }
+      };
+      worker.onerror = (err) => {
+        activeWorkers = [];
+        worker.terminate();
+        reject(new Error(err.message || "Browser slicer worker crashed"));
+      };
+      const req: SlicerWorkerRequest = {
+        type: "slice_range",
+        requestId,
+        payload: { ctx, startLayer: 0, endLayer: totalLayers },
+      };
+      worker.postMessage(req);
+    });
+  }
+
+  const chunkSize = Math.ceil(totalLayers / workerCount);
+  const perWorkerDone = new Uint32Array(workerCount);
+  const workers: Worker[] = [];
+  activeWorkers = workers;
+
+  try {
+    const promises = Array.from({ length: workerCount }, (_, wi) => {
+      const startLayer = wi * chunkSize;
+      const endLayer = Math.min(totalLayers, startLayer + chunkSize);
+      if (startLayer >= endLayer) return Promise.resolve<LayerChunkResult | null>(null);
+
+      const worker = spawnWorker();
+      workers.push(worker);
+      const requestId = ++reqCounter;
+
+      return new Promise<LayerChunkResult | null>((resolve, reject) => {
+        worker.onmessage = (ev: MessageEvent<SlicerWorkerResponse>) => {
+          const msg = ev.data;
+          if (msg.requestId !== requestId) return;
+          if (msg.type === "progress") {
+            perWorkerDone[wi] = msg.progress.current;
+            let sum = 0;
+            for (let k = 0; k < workerCount; k++) sum += perWorkerDone[k];
+            onProgress?.({
+              plateIndex: input.plateIndex,
+              stage: "layers",
+              current: Math.min(totalLayers, sum),
+              total: totalLayers,
+            });
+          } else if (msg.type === "done_range") {
+            perWorkerDone[wi] = endLayer - startLayer;
+            worker.terminate();
+            resolve(msg.chunk);
+          } else if (msg.type === "error") {
+            reject(new Error(msg.error));
+          }
+        };
+        worker.onerror = (err) => {
+          reject(new Error(err.message || "Browser slicer worker crashed"));
+        };
+        const req: SlicerWorkerRequest = {
+          type: "slice_range",
+          requestId,
+          payload: { ctx, startLayer, endLayer },
+        };
+        worker.postMessage(req);
+      });
+    });
+
+    const settled = await Promise.all(promises);
+    const chunks = settled.filter((c): c is LayerChunkResult => c !== null);
+    return mergeLayerChunks(ctx, chunks, input.skipGcode);
+  } finally {
+    cancelBrowserSlice();
+  }
+}
+
+export async function packagePlateInWorker(opts: {
+  plate: PlateSliceOutput;
+  printer: PrinterProfile;
+  filaments: FilamentProfile[];
+  process: ProcessProfile;
+  targetBrand?: string;
+  thumbnailPng?: Uint8Array;
+}): Promise<{ data: Uint8Array; ext: ".gcode" | ".gcode.3mf"; mime: string; gcode: string }> {
+  const { plate, printer, filaments, process, targetBrand, thumbnailPng } = opts;
+
+  if (plate.rawArchive) {
+    return {
+      data: plate.rawArchive,
+      ext: ".gcode.3mf",
+      mime: "application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
+      gcode: plate.gcode,
+    };
+  }
+
+  if (typeof Worker === "undefined") {
+    const gcode =
+      plate.gcode ||
+      writeGcodeFromBuffers({
+        preview: plate.preview,
+        objectsMeta: plate.objectsMeta,
+        printer,
+        filaments,
+        process,
+        estimatedSeconds: plate.stats.estimatedSeconds,
+        totalFilamentLengthMm: plate.stats.filamentLengthMm,
+        totalFilamentWeightG: plate.stats.filamentWeightG,
+        thumbnailPng,
+      });
+    const hydrated: PlateSliceOutput = { ...plate, gcode };
+    const thumbs = new Map<number, Uint8Array>();
+    if (thumbnailPng) thumbs.set(plate.plateIndex, thumbnailPng);
+    if ((targetBrand ?? printer.brand) === "flashforge") {
+      const out = packageFlashForgeOutput(hydrated, printer, filaments, process, thumbs);
+      return { data: out.data, ext: out.filenameExt, mime: out.mime, gcode };
+    }
+    return {
+      data: packageBambu3mf([hydrated], printer, filaments, process, thumbs),
+      ext: ".gcode.3mf",
+      mime: "application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
+      gcode,
+    };
+  }
+
+  const worker = spawnWorker();
+  const requestId = ++reqCounter;
+  return new Promise((resolve, reject) => {
     worker.onmessage = (ev: MessageEvent<SlicerWorkerResponse>) => {
       const msg = ev.data;
       if (msg.requestId !== requestId) return;
-      if (msg.type === "progress") {
-        onProgress?.(msg.progress);
-      } else if (msg.type === "done") {
-        if (activeWorker === worker) activeWorker = null;
-        worker.terminate();
-        resolve(msg.result);
+      worker.terminate();
+      if (msg.type === "done_package") {
+        resolve({ data: msg.data, ext: msg.ext, mime: msg.mime, gcode: msg.gcode });
       } else if (msg.type === "error") {
-        if (activeWorker === worker) activeWorker = null;
-        worker.terminate();
         reject(new Error(msg.error));
       }
     };
     worker.onerror = (err) => {
-      if (activeWorker === worker) activeWorker = null;
       worker.terminate();
-      reject(new Error(err.message || "Browser slicer worker crashed"));
+      reject(new Error(err.message || "Packaging worker failed"));
     };
-
+    // Clone typed arrays so we don't detach buffers still rendered in the 3D preview!
+    const safePlate: PlateSliceOutput = {
+      ...plate,
+      preview: {
+        positions: plate.preview.positions.slice(),
+        lineTypes: plate.preview.lineTypes.slice(),
+        filamentSlots: plate.preview.filamentSlots.slice(),
+        speeds: plate.preview.speeds.slice(),
+        layerOffsets: plate.preview.layerOffsets.slice(),
+        layerZ: plate.preview.layerZ.slice(),
+        layerHeights: plate.preview.layerHeights?.slice(),
+        objectIndices: plate.preview.objectIndices?.slice(),
+      },
+    };
     const req: SlicerWorkerRequest = {
-      type: "slice",
+      type: "package",
       requestId,
-      payload: input,
+      payload: { plate: safePlate, printer, filaments, process, targetBrand, thumbnailPng },
     };
     worker.postMessage(req);
+  });
+}
+
+async function parse3mfOrGcodeInWorker(
+  is3mf: boolean,
+  bytes: Uint8Array,
+  filaments: FilamentProfile[],
+  bedWidth: number,
+  bedDepth: number,
+  plateIndex: number
+): Promise<PlateSliceOutput> {
+  if (typeof Worker === "undefined") {
+    return is3mf
+      ? parse3mfToPreview(bytes, plateIndex, filaments, bedWidth, bedDepth)
+      : parseGcodeToPreview(new TextDecoder("utf-8").decode(bytes), filaments, bedWidth, bedDepth, plateIndex);
+  }
+  const worker = spawnWorker();
+  const requestId = ++reqCounter;
+  return new Promise<PlateSliceOutput>((resolve, reject) => {
+    worker.onmessage = (ev: MessageEvent<SlicerWorkerResponse>) => {
+      const msg = ev.data;
+      if (msg.requestId !== requestId) return;
+      worker.terminate();
+      if (msg.type === "done") {
+        if (is3mf) msg.result.rawArchive = bytes;
+        resolve(msg.result);
+      } else if (msg.type === "error") {
+        reject(new Error(msg.error));
+      }
+    };
+    worker.onerror = (err) => {
+      worker.terminate();
+      reject(new Error(err.message || "Parser worker failed"));
+    };
+    if (is3mf) {
+      const copy = bytes.slice();
+      const req: SlicerWorkerRequest = {
+        type: "parse_3mf",
+        requestId,
+        payload: { bytes: copy, filaments, bedWidth, bedDepth, plateIndex },
+      };
+      worker.postMessage(req, [copy.buffer]);
+    } else {
+      const req: SlicerWorkerRequest = {
+        type: "parse_gcode",
+        requestId,
+        payload: {
+          gcodeText: new TextDecoder("utf-8").decode(bytes),
+          filaments,
+          bedWidth,
+          bedDepth,
+          plateIndex,
+        },
+      };
+      worker.postMessage(req);
+    }
   });
 }
 
@@ -85,15 +345,7 @@ export async function sliceWithExternalWorker(opts: {
   fd.append("file", file, file.name);
   fd.append("brand", printer.brand);
   fd.append("model", printer.modelId);
-  fd.append(
-    "settings",
-    JSON.stringify({
-      printer,
-      filaments,
-      process,
-      plateIndex,
-    })
-  );
+  fd.append("settings", JSON.stringify({ printer, filaments, process, plateIndex }));
 
   let resp: Response;
   if (worker.mode === "browser_direct") {
@@ -125,11 +377,10 @@ export async function sliceWithExternalWorker(opts: {
   const ct = (resp.headers.get("Content-Type") || "").toLowerCase();
   const cd = (resp.headers.get("Content-Disposition") || "").toLowerCase();
   const buf = new Uint8Array(await resp.arrayBuffer());
+  const is3mf =
+    cd.includes(".3mf") ||
+    ct.includes("3dmanufacturing") ||
+    (buf.length >= 2 && buf[0] === 0x50 && buf[1] === 0x4b);
 
-  if (cd.includes(".3mf") || ct.includes("3dmanufacturing") || (buf.length >= 2 && buf[0] === 0x50 && buf[1] === 0x4b)) {
-    return parse3mfToPreview(buf, plateIndex, filaments, printer.bedWidth, printer.bedDepth);
-  }
-
-  const text = new TextDecoder("utf-8").decode(buf);
-  return parseGcodeToPreview(text, filaments, printer.bedWidth, printer.bedDepth, plateIndex);
+  return parse3mfOrGcodeInWorker(is3mf, buf, filaments, printer.bedWidth, printer.bedDepth, plateIndex);
 }

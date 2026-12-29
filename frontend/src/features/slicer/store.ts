@@ -431,6 +431,7 @@ export function useSlicerWorkbench(opts: {
               filaments,
               process: processProfile,
               thumbnailPng,
+              skipGcode: true,
             },
             (progress) => setSliceProgress(progress)
           );

@@ -4,7 +4,7 @@ import { Button, Input, Modal } from "../../components/ui";
 import { DEFAULT_PRINT_OPTIONS } from "../printers/constants";
 import { printersApi } from "../printers/api";
 import type { ManagedPrinter, PrintOptions } from "../printers/types";
-import { packageBambu3mf, packageFlashForgeOutput } from "./engine/threemfPackager";
+import { packagePlateInWorker } from "./engine/workerProvider";
 import type { FilamentProfile, PlateSliceOutput, PrinterProfile, ProcessProfile } from "./engine/types";
 
 interface SlicerSendModalProps {
@@ -47,25 +47,18 @@ export function SlicerSendModal(props: SlicerSendModalProps) {
     setError("");
     try {
       const thumb = await props.captureThumbnail();
-      const thumbs = new Map<number, Uint8Array>();
-      if (thumb) thumbs.set(props.plate.plateIndex, thumb);
+      const packed = await packagePlateInWorker({
+        plate: props.plate,
+        printer: props.printerProfile,
+        filaments: props.filaments,
+        process: props.processProfile,
+        targetBrand: targetPrinter?.brand,
+        thumbnailPng: thumb,
+      });
 
-      let bytes: Uint8Array;
-      let mime = "application/octet-stream";
-      if (props.plate.rawArchive) {
-        bytes = props.plate.rawArchive;
-      } else if (targetPrinter?.brand === "flashforge") {
-        const out = packageFlashForgeOutput(props.plate, props.printerProfile, props.filaments, props.processProfile, thumbs);
-        bytes = out.data;
-        mime = out.mime;
-      } else {
-        bytes = packageBambu3mf([props.plate], props.printerProfile, props.filaments, props.processProfile, thumbs);
-        mime = "application/vnd.ms-package.3dmanufacturing-3dmodel+xml";
-      }
-
-      const finalName = filename.trim() || `plate_${props.plate.plateIndex + 1}${defaultExt}`;
-      const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-      const file = new File([ab], finalName, { type: mime });
+      const finalName = filename.trim() || `plate_${props.plate.plateIndex + 1}${packed.ext}`;
+      const ab = packed.data.buffer.slice(packed.data.byteOffset, packed.data.byteOffset + packed.data.byteLength) as ArrayBuffer;
+      const file = new File([ab], finalName, { type: packed.mime });
       const materialMapping = props.plate.stats.perFilament.map((f) => f.slot);
 
       await printersApi.uploadFile(props.wsId, targetId, file, {

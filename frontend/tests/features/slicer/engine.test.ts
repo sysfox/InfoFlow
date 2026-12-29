@@ -10,7 +10,8 @@ import {
   BUILTIN_PROCESS_PROFILES,
   matchPrinterProfile,
 } from "../../../src/features/slicer/engine/profiles";
-import { slicePlate } from "../../../src/features/slicer/engine/slicerCore";
+import { slicePlate, preparePlateContext, sliceLayerRange, mergeLayerChunks } from "../../../src/features/slicer/engine/slicerCore";
+import { writeGcodeFromBuffers } from "../../../src/features/slicer/engine/gcodeWriter";
 import { packageBambu3mf, packageFlashForgeOutput } from "../../../src/features/slicer/engine/threemfPackager";
 import { TOOLPATH_LINE_TYPES, type InfillPattern, type SerializedSceneObject } from "../../../src/features/slicer/engine/types";
 
@@ -263,6 +264,44 @@ describe("slicerCore & packager", () => {
     expect(txt).toContain("; thumbnail end");
     const parsed = parseGcodeToPreview(txt, [fil0]);
     expect(parsed.stats.layerCount).toBeGreaterThan(0);
+  });
+
+  it("matches single-pass slicePlate when split into parallel layer chunks with deferred G-code", () => {
+    const cube = makeSceneObj("c1", 1, makeBoxTriangles(20, 20, 10));
+    const input = {
+      plateIndex: 0,
+      objects: [cube],
+      printer,
+      filaments: [fil0],
+      process: processBase,
+    };
+    const single = slicePlate(input);
+
+    const ctx = preparePlateContext(input);
+    const mid = Math.floor(ctx.modelZ.length / 2);
+    const c1 = sliceLayerRange(ctx, 0, mid);
+    const c2 = sliceLayerRange(ctx, mid, ctx.modelZ.length);
+    const merged = mergeLayerChunks(ctx, [c2, c1], true); // intentionally out of order
+
+    expect(merged.gcode).toBe("");
+    expect(merged.stats.layerCount).toBe(single.stats.layerCount);
+    expect(merged.stats.segmentCount).toBe(single.stats.segmentCount);
+    expect(merged.stats.filamentWeightG).toBeCloseTo(single.stats.filamentWeightG, 2);
+
+    const deferredGcode = writeGcodeFromBuffers({
+      preview: merged.preview,
+      objectsMeta: merged.objectsMeta,
+      printer,
+      filaments: [fil0],
+      process: processBase,
+      estimatedSeconds: merged.stats.estimatedSeconds,
+      totalFilamentLengthMm: merged.stats.filamentLengthMm,
+      totalFilamentWeightG: merged.stats.filamentWeightG,
+    });
+    expect(deferredGcode).toContain("; HEADER_BLOCK_START");
+    const archive = packageBambu3mf([{ ...merged, gcode: deferredGcode }], printer, [fil0], processBase);
+    const files = unzipSync(archive);
+    expect(strFromU8(files["Metadata/plate_1.gcode.md5"])).toBe(md5String(deferredGcode));
   });
 });
 

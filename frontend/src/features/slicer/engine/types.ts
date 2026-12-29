@@ -252,6 +252,10 @@ export interface PlatePreviewBuffers {
   layerOffsets: Uint32Array;
   /** Length = layerCount. Z height in mm for each layer. */
   layerZ: Float32Array;
+  /** Optional per-layer heights (mm) for deferred G-code generation without intermediate JS objects. */
+  layerHeights?: Float32Array;
+  /** Optional index into PlateSliceOutput.objectsMeta (-1 = no object) for deferred G-code generation. */
+  objectIndices?: Int16Array;
 }
 
 export interface PlateObjectMeta {
@@ -278,6 +282,8 @@ export interface SlicePlateInput {
   filaments: FilamentProfile[];
   process: ProcessProfile;
   thumbnailPng?: Uint8Array;
+  /** When true, skips G-code string formatting during slicing (generated on demand during export/send). */
+  skipGcode?: boolean;
 }
 
 export interface SliceProgress {

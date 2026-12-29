@@ -148,7 +148,7 @@ export function packageBambu3mf(
     )
   );
 
-  return zipSync(files, { level: 6 });
+  return zipSync(files, { level: 2 });
 }
 
 export function packageFlashForgeOutput(

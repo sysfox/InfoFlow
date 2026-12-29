@@ -15,7 +15,7 @@ import { SlicerPreviewOverlay } from "./SlicerPreviewOverlay";
 import { SlicerPlateStrip } from "./SlicerPlateStrip";
 import { SlicerSendModal } from "./SlicerSendModal";
 import { SlicerWorkerModal } from "./SlicerWorkerModal";
-import { packageBambu3mf, packageFlashForgeOutput } from "./engine/threemfPackager";
+import { packagePlateInWorker } from "./engine/workerProvider";
 import type { ProcessProfile, SlicerPresetDTO } from "./engine/types";
 
 export function SlicerPage() {
@@ -219,37 +219,31 @@ export function SlicerPage() {
 
   const handleExport = async () => {
     if (!wb.activeSlice) return;
-    const thumb = await viewportRef.current?.capturePlateThumbnail();
-    const thumbs = new Map<number, Uint8Array>();
-    if (thumb) thumbs.set(wb.activePlateIndex, thumb);
-
-    let data: Uint8Array;
-    let ext = ".gcode.3mf";
-    let mime = "application/vnd.ms-package.3dmanufacturing-3dmodel+xml";
-
-    if (wb.activeSlice.rawArchive) {
-      data = wb.activeSlice.rawArchive;
-    } else if (wb.printerProfile.brand === "flashforge") {
-      const out = packageFlashForgeOutput(wb.activeSlice, wb.printerProfile, wb.filaments, wb.processProfile, thumbs);
-      data = out.data;
-      ext = out.filenameExt;
-      mime = out.mime;
-    } else {
-      data = packageBambu3mf([wb.activeSlice], wb.printerProfile, wb.filaments, wb.processProfile, thumbs);
-    }
-
-    const base = wb.activeSlice.objectsMeta[0]?.name || `plate_${wb.activePlateIndex + 1}`;
-    const ab = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
-    const url = URL.createObjectURL(new Blob([ab], { type: mime }));
-    const a = document.createElement("a");
     try {
-      a.href = url;
-      a.download = `${base.replace(/[^\w.-]+/g, "_")}${ext}`;
-      document.body.appendChild(a);
-      a.click();
-    } finally {
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      const thumb = await viewportRef.current?.capturePlateThumbnail();
+      const packed = await packagePlateInWorker({
+        plate: wb.activeSlice,
+        printer: wb.printerProfile,
+        filaments: wb.filaments,
+        process: wb.processProfile,
+        thumbnailPng: thumb,
+      });
+
+      const base = wb.activeSlice.objectsMeta[0]?.name || `plate_${wb.activePlateIndex + 1}`;
+      const ab = packed.data.buffer.slice(packed.data.byteOffset, packed.data.byteOffset + packed.data.byteLength) as ArrayBuffer;
+      const url = URL.createObjectURL(new Blob([ab], { type: packed.mime }));
+      const a = document.createElement("a");
+      try {
+        a.href = url;
+        a.download = `${base.replace(/[^\w.-]+/g, "_")}${packed.ext}`;
+        document.body.appendChild(a);
+        a.click();
+      } finally {
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      }
+    } catch (e) {
+      setFeedback(e instanceof Error ? e.message : String(e));
     }
   };
 

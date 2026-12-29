@@ -1,26 +1,39 @@
 import {
-  generateInfillSegments,
-  generateSolidRectilinear,
+  emitInfillSegments,
+  emitSolidRectilinear,
   makeRectPolygon,
   offsetPolygons,
   polygonsBBox,
   sliceTrianglesAtZ,
   type Polygon2D,
-  type Segment2D,
 } from "./geometry2d";
-import { writeGcode, type GcodeLayer, type GcodeMove } from "./gcodeWriter";
-import { computeSupportColumns } from "./supports";
+import { writeGcodeFromBuffers } from "./gcodeWriter";
+import { computeSupportColumns, type SupportLayerData } from "./supports";
 import {
   LINE_TYPE_TO_ID,
   type FilamentProfile,
   type FilamentUsageStat,
   type PlateObjectMeta,
   type PlateSliceOutput,
+  type PrinterProfile,
+  type ProcessProfile,
   type SerializedSceneObject,
   type SlicePlateInput,
   type SliceProgress,
-  type ToolpathLineType,
 } from "./types";
+
+const ID_OUTER_WALL = LINE_TYPE_TO_ID.outer_wall;
+const ID_INNER_WALL = LINE_TYPE_TO_ID.inner_wall;
+const ID_INFILL = LINE_TYPE_TO_ID.infill;
+const ID_TOP_SOLID = LINE_TYPE_TO_ID.top_solid;
+const ID_BOTTOM_SOLID = LINE_TYPE_TO_ID.bottom_solid;
+const ID_SUPPORT = LINE_TYPE_TO_ID.support;
+const ID_SUPPORT_INTERFACE = LINE_TYPE_TO_ID.support_interface;
+const ID_BRIM = LINE_TYPE_TO_ID.brim;
+const ID_SKIRT = LINE_TYPE_TO_ID.skirt;
+const ID_RAFT = LINE_TYPE_TO_ID.raft;
+const ID_WIPE_TOWER = LINE_TYPE_TO_ID.wipe_tower;
+const ID_TRAVEL = LINE_TYPE_TO_ID.travel;
 
 function eulerXYZToMatrix(rx: number, ry: number, rz: number): number[] {
   const cx = Math.cos(rx);
@@ -30,7 +43,6 @@ function eulerXYZToMatrix(rx: number, ry: number, rz: number): number[] {
   const cz = Math.cos(rz);
   const sz = Math.sin(rz);
 
-  // Intrinsic XYZ (matches Three.js default Euler order 'XYZ')
   return [
     cy * cz, -cy * sz, sy,
     cx * sz + sx * sy * cz, cx * cz - sx * sy * sz, -sx * cy,
@@ -59,7 +71,6 @@ function transformObjectToBedWorld(
   let maxY = -Infinity;
   let maxZ = -Infinity;
 
-  // First pass: rotate & scale
   for (let i = 0; i < src.length; i += 3) {
     const x = src[i] * sx;
     const y = src[i + 1] * sy;
@@ -73,7 +84,6 @@ function transformObjectToBedWorld(
     if (wz < minZ) minZ = wz;
   }
 
-  // Seat object bottom cleanly on bed (Z=0 + user pz offset >= 0), shifted to [0..bedW] x [0..bedD]
   const zOffset = -minZ + Math.max(0, pz);
   const halfW = bedWidth * 0.5;
   const halfD = bedDepth * 0.5;
@@ -100,43 +110,167 @@ function transformObjectToBedWorld(
 function buildZBuckets(worldTris: Float32Array, layerZ: number[]): number[][] {
   const buckets: number[][] = Array.from({ length: layerZ.length }, () => []);
   const triCount = Math.floor(worldTris.length / 9);
+  const n = layerZ.length;
   for (let t = 0; t < triCount; t++) {
     const b = t * 9;
     const z1 = worldTris[b + 2];
     const z2 = worldTris[b + 5];
     const z3 = worldTris[b + 8];
-    const lo = Math.min(z1, z2, z3);
-    const hi = Math.max(z1, z2, z3);
-    // Binary search first layer >= lo
+    const lo = z1 < z2 ? (z1 < z3 ? z1 : z3) : (z2 < z3 ? z2 : z3);
+    const hi = z1 > z2 ? (z1 > z3 ? z1 : z3) : (z2 > z3 ? z2 : z3);
     let l = 0;
-    let r = layerZ.length;
+    let r = n;
     while (l < r) {
       const mid = (l + r) >>> 1;
       if (layerZ[mid] < lo - 1e-4) l = mid + 1;
       else r = mid;
     }
-    for (let li = l; li < layerZ.length && layerZ[li] <= hi + 1e-4; li++) {
+    for (let li = l; li < n && layerZ[li] <= hi + 1e-4; li++) {
       buckets[li].push(t);
     }
   }
   return buckets;
 }
 
-function emitPolygonMoves(
-  dst: GcodeMove[],
+/**
+ * Growable Structure-of-Arrays move buffer. Eliminates hundreds of thousands of GcodeMove JS objects.
+ */
+class MoveBuffer {
+  positions: Float32Array;
+  lineTypes: Uint8Array;
+  filamentSlots: Uint8Array;
+  speeds: Float32Array;
+  objectIndices: Int16Array;
+  count = 0;
+  private cap: number;
+
+  // Per-layer travel tracking
+  private layerHasMove = false;
+  private lastX = 0;
+  private lastY = 0;
+
+  constructor(initialCap = 4096) {
+    this.cap = initialCap;
+    this.positions = new Float32Array(initialCap * 6);
+    this.lineTypes = new Uint8Array(initialCap);
+    this.filamentSlots = new Uint8Array(initialCap);
+    this.speeds = new Float32Array(initialCap);
+    this.objectIndices = new Int16Array(initialCap);
+  }
+
+  beginLayer(): void {
+    this.layerHasMove = false;
+  }
+
+  private ensure(extra: number): void {
+    if (this.count + extra <= this.cap) return;
+    let nextCap = this.cap * 2;
+    while (nextCap < this.count + extra) nextCap *= 2;
+
+    const p = new Float32Array(nextCap * 6);
+    p.set(this.positions.subarray(0, this.count * 6));
+    this.positions = p;
+
+    const lt = new Uint8Array(nextCap);
+    lt.set(this.lineTypes.subarray(0, this.count));
+    this.lineTypes = lt;
+
+    const fs = new Uint8Array(nextCap);
+    fs.set(this.filamentSlots.subarray(0, this.count));
+    this.filamentSlots = fs;
+
+    const sp = new Float32Array(nextCap);
+    sp.set(this.speeds.subarray(0, this.count));
+    this.speeds = sp;
+
+    const oi = new Int16Array(nextCap);
+    oi.set(this.objectIndices.subarray(0, this.count));
+    this.objectIndices = oi;
+
+    this.cap = nextCap;
+  }
+
+  push(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    z: number,
+    typeId: number,
+    speedMmS: number,
+    slot: number,
+    objIdx: number,
+    travelSpeedMmS: number
+  ): void {
+    const gap = this.layerHasMove ? Math.hypot(x1 - this.lastX, y1 - this.lastY) : 0;
+    const needTravel = gap > 0.6;
+    this.ensure(needTravel ? 2 : 1);
+
+    if (needTravel) {
+      const i = this.count++;
+      const p6 = i * 6;
+      this.positions[p6] = this.lastX;
+      this.positions[p6 + 1] = this.lastY;
+      this.positions[p6 + 2] = z;
+      this.positions[p6 + 3] = x1;
+      this.positions[p6 + 4] = y1;
+      this.positions[p6 + 5] = z;
+      this.lineTypes[i] = ID_TRAVEL;
+      this.filamentSlots[i] = slot;
+      this.speeds[i] = travelSpeedMmS;
+      this.objectIndices[i] = -1;
+    }
+
+    const i = this.count++;
+    const p6 = i * 6;
+    this.positions[p6] = x1;
+    this.positions[p6 + 1] = y1;
+    this.positions[p6 + 2] = z;
+    this.positions[p6 + 3] = x2;
+    this.positions[p6 + 4] = y2;
+    this.positions[p6 + 5] = z;
+    this.lineTypes[i] = typeId;
+    this.filamentSlots[i] = slot;
+    this.speeds[i] = speedMmS;
+    this.objectIndices[i] = objIdx;
+
+    this.lastX = x2;
+    this.lastY = y2;
+    this.layerHasMove = true;
+  }
+
+  trim(): {
+    positions: Float32Array;
+    lineTypes: Uint8Array;
+    filamentSlots: Uint8Array;
+    speeds: Float32Array;
+    objectIndices: Int16Array;
+  } {
+    const n = this.count;
+    return {
+      positions: this.positions.slice(0, n * 6),
+      lineTypes: this.lineTypes.slice(0, n),
+      filamentSlots: this.filamentSlots.slice(0, n),
+      speeds: this.speeds.slice(0, n),
+      objectIndices: this.objectIndices.slice(0, n),
+    };
+  }
+}
+
+function emitPolygonToBuf(
+  buf: MoveBuffer,
   poly: Polygon2D,
-  lineType: ToolpathLineType,
+  typeId: number,
   z: number,
   speedMmS: number,
-  filamentSlot: number,
+  slot: number,
   seamPosition: string,
-  objectName?: string,
-  objectNumericId?: number
+  objIdx: number,
+  travelSpeedMmS: number
 ): void {
   const n = poly.length;
   if (n < 2) return;
 
-  // Choose seam start index
   let start = 0;
   if (seamPosition === "back") {
     let bestY = -Infinity;
@@ -154,52 +288,61 @@ function emitPolygonMoves(
     const a = poly[(start + i) % n];
     const b = poly[(start + i + 1) % n];
     if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.01) continue;
-    dst.push({
-      lineType,
-      x1: a[0],
-      y1: a[1],
-      x2: b[0],
-      y2: b[1],
-      z,
-      speedMmS,
-      filamentSlot,
-      objectName,
-      objectNumericId,
-    });
+    buf.push(a[0], a[1], b[0], b[1], z, typeId, speedMmS, slot, objIdx, travelSpeedMmS);
   }
 }
 
-function emitSegmentsMoves(
-  dst: GcodeMove[],
-  segs: Segment2D[],
-  lineType: ToolpathLineType,
-  z: number,
-  speedMmS: number,
-  filamentSlot: number,
-  objectName?: string,
-  objectNumericId?: number
-): void {
-  for (const [a, b] of segs) {
-    if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.02) continue;
-    dst.push({
-      lineType,
-      x1: a[0],
-      y1: a[1],
-      x2: b[0],
-      y2: b[1],
-      z,
-      speedMmS,
-      filamentSlot,
-      objectName,
-      objectNumericId,
-    });
-  }
+export interface PreparedObjectContext {
+  objectNumericId: number;
+  name: string;
+  filamentSlot: number;
+  worldTris: Float32Array;
+  buckets: number[][];
 }
 
-export function slicePlate(
+export interface PreparedPlateContext {
+  plateIndex: number;
+  printer: PrinterProfile;
+  filaments: FilamentProfile[];
+  process: ProcessProfile;
+  thumbnailPng?: Uint8Array;
+  warnings: string[];
+  modelZ: number[];
+  layerHeights: number[];
+  raftLayers: number;
+  lineWidth: number;
+  outerLineWidth: number;
+  objectsMeta: PlateObjectMeta[];
+  plateBBox: [number, number, number, number];
+  usedSlots: number[];
+  wipeTowerActive: boolean;
+  towerX: number;
+  towerY: number;
+  towerW: number;
+  towerD: number;
+  preparedObjects: PreparedObjectContext[];
+  supportLayers: SupportLayerData[][];
+}
+
+export interface LayerChunkResult {
+  startLayer: number;
+  endLayer: number;
+  positions: Float32Array;
+  lineTypes: Uint8Array;
+  filamentSlots: Uint8Array;
+  speeds: Float32Array;
+  objectIndices: Int16Array;
+  /** Relative offsets within this chunk, length = (endLayer - startLayer) + 1. */
+  localOffsets: Uint32Array;
+  estimatedSeconds: number;
+  /** Flat [slot0, len0, slot1, len1, ...] for structured clone safety. */
+  filamentLenPairs: number[];
+}
+
+export function preparePlateContext(
   input: SlicePlateInput,
   onProgress?: (p: SliceProgress) => void
-): PlateSliceOutput {
+): PreparedPlateContext {
   const { plateIndex, printer, filaments, process, thumbnailPng } = input;
   const visibleObjects = input.objects.filter((o) => o.visible && o.plateIndex === plateIndex);
   const warnings: string[] = [];
@@ -217,10 +360,9 @@ export function slicePlate(
   const raftLayers = process.others.adhesion === "raft" ? Math.max(1, process.others.raftLayers) : 0;
   const raftHeight = raftLayers * firstLayerH;
 
-  const prepared = visibleObjects.map((obj, idx) => {
+  const transformed = visibleObjects.map((obj, idx) => {
     onProgress?.({ plateIndex, stage: "prepare", current: idx + 1, total: visibleObjects.length });
     const world = transformObjectToBedWorld(obj, printer.bedWidth, printer.bedDepth);
-    // Shift up if raft enabled
     if (raftHeight > 0) {
       for (let i = 2; i < world.worldTris.length; i += 3) {
         world.worldTris[i] += raftHeight;
@@ -237,19 +379,16 @@ export function slicePlate(
     return { obj, world };
   });
 
-  const maxZ = prepared.reduce((acc, p) => Math.max(acc, p.world.maxZ), firstLayerH);
+  const maxZ = transformed.reduce((acc, p) => Math.max(acc, p.world.maxZ), firstLayerH);
   const modelZ: number[] = [];
   const layerHeights: number[] = [];
 
-  // Build raft layer heights first if requested
   let zCursor = 0;
   for (let r = 0; r < raftLayers; r++) {
     zCursor += firstLayerH;
     modelZ.push(zCursor);
     layerHeights.push(firstLayerH);
   }
-
-  // Model layers
   let firstModel = true;
   while (zCursor + 0.01 < maxZ) {
     const h = firstModel ? firstLayerH : layerH;
@@ -259,13 +398,12 @@ export function slicePlate(
     layerHeights.push(h);
     firstModel = false;
   }
-
   if (modelZ.length === 0) {
     modelZ.push(firstLayerH);
     layerHeights.push(firstLayerH);
   }
 
-  const objectsMeta: PlateObjectMeta[] = prepared.map(({ obj, world }) => ({
+  const objectsMeta: PlateObjectMeta[] = transformed.map(({ obj, world }) => ({
     id: obj.objectNumericId,
     name: obj.name,
     bbox: [
@@ -276,35 +414,38 @@ export function slicePlate(
     ],
   }));
 
-  // Distinct filament slots used on this plate
-  const usedSlots = Array.from(new Set(prepared.map((p) => Math.min(Math.max(0, p.obj.filamentSlot), Math.max(0, filaments.length - 1))))).sort((a, b) => a - b);
-  const multiColor = usedSlots.length > 1;
-  const wipeTowerActive = multiColor && process.others.wipeTowerEnabled;
+  const usedSlots = Array.from(
+    new Set(transformed.map((p) => Math.min(Math.max(0, p.obj.filamentSlot), Math.max(0, filaments.length - 1))))
+  ).sort((a, b) => a - b);
+  const wipeTowerActive = usedSlots.length > 1 && process.others.wipeTowerEnabled;
 
-  // Place wipe tower cleanly behind objects inside bed
   const plateBBox: [number, number, number, number] = [
-    Math.min(...prepared.map((p) => p.world.minX)),
-    Math.min(...prepared.map((p) => p.world.minY)),
-    Math.max(...prepared.map((p) => p.world.maxX)),
-    Math.max(...prepared.map((p) => p.world.maxY)),
+    Math.min(...transformed.map((p) => p.world.minX)),
+    Math.min(...transformed.map((p) => p.world.minY)),
+    Math.max(...transformed.map((p) => p.world.maxX)),
+    Math.max(...transformed.map((p) => p.world.maxY)),
   ];
   const towerW = Math.max(15, process.others.wipeTowerWidthMm);
   const towerD = 16;
   const towerX = Math.max(towerW * 0.5 + 4, Math.min(printer.bedWidth - towerW * 0.5 - 4, printer.bedWidth * 0.5));
-  const towerY = Math.min(printer.bedDepth - towerD * 0.5 - 4, Math.max(plateBBox[3] + towerD * 0.5 + 10, printer.bedDepth * 0.8));
+  const towerY = Math.min(
+    printer.bedDepth - towerD * 0.5 - 4,
+    Math.max(plateBBox[3] + towerD * 0.5 + 10, printer.bedDepth * 0.8)
+  );
 
-  // Build spatial Z buckets and slice all object contours across layers
-  const objSlices: Polygon2D[][][] = prepared.map(({ world }) => {
-    const buckets = buildZBuckets(world.worldTris, modelZ);
-    return modelZ.map((z, li) => (li < raftLayers ? [] : sliceTrianglesAtZ(world.worldTris, z - layerHeights[li] * 0.5, buckets[li])));
-  });
+  const preparedObjects: PreparedObjectContext[] = transformed.map(({ obj, world }) => ({
+    objectNumericId: obj.objectNumericId,
+    name: obj.name,
+    filamentSlot: Math.min(Math.max(0, obj.filamentSlot), Math.max(0, filaments.length - 1)),
+    worldTris: world.worldTris,
+    buckets: buildZBuckets(world.worldTris, modelZ),
+  }));
 
-  // Compute support columns across plate if enabled
   const supportLayers = process.support.enabled
-    ? prepared.map(({ world }, idx) => {
-        onProgress?.({ plateIndex, stage: "support", current: idx + 1, total: prepared.length });
+    ? preparedObjects.map((po, idx) => {
+        onProgress?.({ plateIndex, stage: "support", current: idx + 1, total: preparedObjects.length });
         return computeSupportColumns(
-          world.worldTris,
+          po.worldTris,
           process.support.overhangAngleDeg,
           process.support.xyGapMm,
           process.support.zGapMm,
@@ -316,16 +457,102 @@ export function slicePlate(
       })
     : [];
 
-  const gcodeLayers: GcodeLayer[] = [];
-  const totalLayers = modelZ.length;
-  const firstLayerSpeed = process.speed.firstLayerMmS;
+  return {
+    plateIndex,
+    printer,
+    filaments,
+    process,
+    thumbnailPng,
+    warnings,
+    modelZ,
+    layerHeights,
+    raftLayers,
+    lineWidth,
+    outerLineWidth,
+    objectsMeta,
+    plateBBox,
+    usedSlots,
+    wipeTowerActive,
+    towerX,
+    towerY,
+    towerW,
+    towerD,
+    preparedObjects,
+    supportLayers,
+  };
+}
 
-  for (let li = 0; li < totalLayers; li++) {
-    onProgress?.({ plateIndex, stage: "layers", current: li + 1, total: totalLayers });
+export function sliceLayerRange(
+  ctx: PreparedPlateContext,
+  startLayer: number,
+  endLayer: number,
+  onProgress?: (p: SliceProgress) => void
+): LayerChunkResult {
+  const {
+    plateIndex,
+    filaments,
+    process,
+    modelZ,
+    layerHeights,
+    raftLayers,
+    lineWidth,
+    outerLineWidth,
+    plateBBox,
+    usedSlots,
+    wipeTowerActive,
+    towerX,
+    towerY,
+    towerW,
+    towerD,
+    preparedObjects,
+    supportLayers,
+  } = ctx;
+
+  const totalLayers = modelZ.length;
+  const clampedStart = Math.max(0, startLayer);
+  const clampedEnd = Math.min(totalLayers, endLayer);
+  const rangeCount = Math.max(0, clampedEnd - clampedStart);
+
+  const buf = new MoveBuffer(Math.max(1024, rangeCount * 160));
+  const localOffsets = new Uint32Array(rangeCount + 1);
+  const firstLayerSpeed = process.speed.firstLayerMmS;
+  const travelSpeed = process.speed.travelMmS;
+  const primaryFil = filaments[0];
+  const filAreas = filaments.map((f) => Math.PI * Math.pow((f.diameterMm ?? 1.75) * 0.5, 2));
+  const filFlows = filaments.map((f) => f.flowRatio ?? 0.98);
+  const defaultArea = Math.PI * Math.pow((primaryFil?.diameterMm ?? 1.75) * 0.5, 2);
+
+  // Cache contour slices for lightning lookahead inside this range
+  const sliceCache = new Map<number, Polygon2D[][]>();
+  const getObjContours = (oi: number, li: number): Polygon2D[] => {
+    if (li < raftLayers || li >= totalLayers) return [];
+    let perLayer = sliceCache.get(li);
+    if (!perLayer) {
+      const z = modelZ[li] - layerHeights[li] * 0.5;
+      perLayer = preparedObjects.map((po) => sliceTrianglesAtZ(po.worldTris, z, po.buckets[li]));
+      sliceCache.set(li, perLayer);
+      // Evict old entries behind current window to keep memory flat
+      if (sliceCache.size > 10) {
+        for (const key of sliceCache.keys()) {
+          if (key < li - 1) sliceCache.delete(key);
+        }
+      }
+    }
+    return perLayer[oi] ?? [];
+  };
+
+  for (let li = clampedStart; li < clampedEnd; li++) {
+    const localIdx = li - clampedStart;
+    localOffsets[localIdx] = buf.count;
+    buf.beginLayer();
+
+    if (onProgress && (localIdx % 4 === 0 || li === clampedEnd - 1)) {
+      onProgress({ plateIndex, stage: "layers", current: localIdx + 1, total: rangeCount });
+    }
+
     const z = modelZ[li];
     const h = layerHeights[li];
     const isFirstPrintLayer = li === raftLayers;
-    const moves: GcodeMove[] = [];
 
     // 1. Raft base layers
     if (li < raftLayers) {
@@ -336,17 +563,17 @@ export function slicePlate(
         plateBBox[2] - plateBBox[0] + raftPad * 2,
         plateBBox[3] - plateBBox[1] + raftPad * 2
       );
-      const segs = generateSolidRectilinear([rect], lineWidth * 1.4, li);
-      emitSegmentsMoves(moves, segs, "raft", z, firstLayerSpeed, usedSlots[0]);
-      gcodeLayers.push({ z, height: h, moves });
+      emitSolidRectilinear([rect], lineWidth * 1.4, li, (x1, y1, x2, y2) => {
+        buf.push(x1, y1, x2, y2, z, ID_RAFT, firstLayerSpeed, usedSlots[0], -1, travelSpeed);
+      });
       continue;
     }
 
     // 2. Skirt or Brim on first model layer
     if (isFirstPrintLayer) {
       const allFirstPolys: Polygon2D[] = [];
-      for (let oi = 0; oi < prepared.length; oi++) {
-        allFirstPolys.push(...objSlices[oi][li]);
+      for (let oi = 0; oi < preparedObjects.length; oi++) {
+        allFirstPolys.push(...getObjContours(oi, li));
       }
       if (process.others.adhesion === "skirt" && process.others.skirtLoops > 0) {
         const bb = polygonsBBox(allFirstPolys);
@@ -359,7 +586,7 @@ export function slicePlate(
               bb[2] - bb[0] + dist * 2,
               bb[3] - bb[1] + dist * 2
             );
-            emitPolygonMoves(moves, skirtPoly, "skirt", z, firstLayerSpeed, usedSlots[0], "aligned");
+            emitPolygonToBuf(buf, skirtPoly, ID_SKIRT, z, firstLayerSpeed, usedSlots[0], "aligned", -1, travelSpeed);
           }
         }
       } else if (process.others.adhesion === "brim" && process.others.brimWidthMm > 0) {
@@ -367,7 +594,7 @@ export function slicePlate(
         for (let ri = rings; ri >= 1; ri--) {
           const brimPolys = offsetPolygons(allFirstPolys, ri * lineWidth);
           for (const bp of brimPolys) {
-            emitPolygonMoves(moves, bp, "brim", z, firstLayerSpeed, usedSlots[0], "aligned");
+            emitPolygonToBuf(buf, bp, ID_BRIM, z, firstLayerSpeed, usedSlots[0], "aligned", -1, travelSpeed);
           }
         }
       }
@@ -376,47 +603,51 @@ export function slicePlate(
     // 3. Supports (normal or tree)
     if (process.support.enabled) {
       const supportSpeed = isFirstPrintLayer ? firstLayerSpeed : process.speed.supportMmS;
+      const supDensity = Math.max(10, process.support.densityPct);
       for (let oi = 0; oi < supportLayers.length; oi++) {
-        const sLayer = supportLayers[oi][li];
+        const sLayer = supportLayers[oi]?.[li];
         if (!sLayer) continue;
         if (sLayer.regularPolys.length > 0) {
-          const fill = generateInfillSegments(
-            sLayer.regularPolys,
-            "rectilinear",
-            Math.max(10, process.support.densityPct),
-            lineWidth,
-            li,
-            z
-          );
-          emitSegmentsMoves(moves, fill, "support", z, supportSpeed, usedSlots[0]);
+          emitInfillSegments(sLayer.regularPolys, "rectilinear", supDensity, lineWidth, li, z, (x1, y1, x2, y2) => {
+            buf.push(x1, y1, x2, y2, z, ID_SUPPORT, supportSpeed, usedSlots[0], -1, travelSpeed);
+          });
           for (const sp of sLayer.regularPolys) {
-            emitPolygonMoves(moves, sp, "support", z, supportSpeed, usedSlots[0], "aligned");
+            emitPolygonToBuf(buf, sp, ID_SUPPORT, z, supportSpeed, usedSlots[0], "aligned", -1, travelSpeed);
           }
         }
         if (sLayer.interfacePolys.length > 0) {
-          const iface = generateSolidRectilinear(sLayer.interfacePolys, lineWidth * 1.15, li);
-          emitSegmentsMoves(moves, iface, "support_interface", z, supportSpeed, usedSlots[0]);
+          emitSolidRectilinear(sLayer.interfacePolys, lineWidth * 1.15, li, (x1, y1, x2, y2) => {
+            buf.push(x1, y1, x2, y2, z, ID_SUPPORT_INTERFACE, supportSpeed, usedSlots[0], -1, travelSpeed);
+          });
         }
       }
     }
 
     // 4. Per-object walls, solid skins, sparse infill
     let lastSlot = usedSlots[0];
-    for (let oi = 0; oi < prepared.length; oi++) {
-      const { obj } = prepared[oi];
-      const slot = Math.min(Math.max(0, obj.filamentSlot), Math.max(0, filaments.length - 1));
-      const contours = objSlices[oi][li];
+    const outerSpeed = isFirstPrintLayer ? firstLayerSpeed : process.speed.outerWallMmS;
+    const innerSpeed = isFirstPrintLayer ? firstLayerSpeed : process.speed.innerWallMmS;
+    const solidSpeed = isFirstPrintLayer ? firstLayerSpeed : process.speed.topBottomMmS;
+    const wallLoops = Math.max(1, Math.min(12, process.strength.wallLoops));
+    const modelLayerIdx = li - raftLayers;
+    const modelLayerCount = totalLayers - raftLayers;
+    const isBottom = modelLayerIdx < process.strength.bottomShellLayers;
+    const isTop = modelLayerIdx >= modelLayerCount - process.strength.topShellLayers;
+
+    for (let oi = 0; oi < preparedObjects.length; oi++) {
+      const po = preparedObjects[oi];
+      const slot = po.filamentSlot;
+      const contours = getObjContours(oi, li);
       if (contours.length === 0) continue;
 
-      // Multi-color wipe tower purge when switching filaments
       if (wipeTowerActive && slot !== lastSlot) {
         const towerRect = makeRectPolygon(towerX, towerY, towerW, towerD);
-        const towerSegs = generateSolidRectilinear([towerRect], lineWidth * 1.2, li);
-        emitSegmentsMoves(moves, towerSegs, "wipe_tower", z, process.speed.infillMmS, slot);
+        emitSolidRectilinear([towerRect], lineWidth * 1.2, li, (x1, y1, x2, y2) => {
+          buf.push(x1, y1, x2, y2, z, ID_WIPE_TOWER, process.speed.infillMmS, slot, -1, travelSpeed);
+        });
         lastSlot = slot;
       }
 
-      const wallLoops = Math.max(1, Math.min(12, process.strength.wallLoops));
       const outerPolys = offsetPolygons(contours, -outerLineWidth * 0.5);
       const effectiveOuter = outerPolys.length > 0 ? outerPolys : contours;
 
@@ -429,151 +660,162 @@ export function slicePlate(
         prevRing = nextRing;
       }
 
-      const outerSpeed = isFirstPrintLayer ? firstLayerSpeed : process.speed.outerWallMmS;
-      const innerSpeed = isFirstPrintLayer ? firstLayerSpeed : process.speed.innerWallMmS;
-
-      const emitWallsOuter = () => {
+      const emitOuter = () => {
         for (const p of effectiveOuter) {
-          emitPolygonMoves(moves, p, "outer_wall", z, outerSpeed, slot, process.quality.seamPosition, obj.name, obj.objectNumericId);
+          emitPolygonToBuf(buf, p, ID_OUTER_WALL, z, outerSpeed, slot, process.quality.seamPosition, oi, travelSpeed);
         }
       };
-      const emitWallsInner = () => {
+      const emitInner = () => {
         for (let r = innerRings.length - 1; r >= 0; r--) {
           for (const p of innerRings[r]) {
-            emitPolygonMoves(moves, p, "inner_wall", z, innerSpeed, slot, process.quality.seamPosition, obj.name, obj.objectNumericId);
+            emitPolygonToBuf(buf, p, ID_INNER_WALL, z, innerSpeed, slot, process.quality.seamPosition, oi, travelSpeed);
           }
         }
       };
 
       if (process.strength.wallOrder === "outer_first") {
-        emitWallsOuter();
-        emitWallsInner();
+        emitOuter();
+        emitInner();
       } else {
-        emitWallsInner();
-        emitWallsOuter();
+        emitInner();
+        emitOuter();
       }
 
-      // Compute interior region for solid skin or sparse infill
       const interior = offsetPolygons(prevRing, -lineWidth * 0.75);
       if (interior.length > 0) {
-        const modelLayerIdx = li - raftLayers;
-        const modelLayerCount = totalLayers - raftLayers;
-        const isBottom = modelLayerIdx < process.strength.bottomShellLayers;
-        const isTop = modelLayerIdx >= modelLayerCount - process.strength.topShellLayers;
-        const solidSpeed = isFirstPrintLayer ? firstLayerSpeed : process.speed.topBottomMmS;
-
         if (isBottom || isTop) {
-          const segs = generateSolidRectilinear(interior, lineWidth, li);
-          emitSegmentsMoves(moves, segs, isTop ? "top_solid" : "bottom_solid", z, solidSpeed, slot, obj.name, obj.objectNumericId);
+          const idType = isTop ? ID_TOP_SOLID : ID_BOTTOM_SOLID;
+          emitSolidRectilinear(interior, lineWidth, li, (x1, y1, x2, y2) => {
+            buf.push(x1, y1, x2, y2, z, idType, solidSpeed, slot, oi, travelSpeed);
+          });
         } else if (process.strength.infillDensityPct > 0) {
           const topAbove =
             process.strength.infillPattern === "lightning" && li + 3 < totalLayers
-              ? objSlices[oi][Math.min(totalLayers - 1, li + 5)]
+              ? getObjContours(oi, Math.min(totalLayers - 1, li + 5))
               : undefined;
-          const segs = generateInfillSegments(
+          emitInfillSegments(
             interior,
             process.strength.infillPattern,
             process.strength.infillDensityPct,
             lineWidth,
             li,
             z,
+            (x1, y1, x2, y2) => {
+              buf.push(x1, y1, x2, y2, z, ID_INFILL, process.speed.infillMmS, slot, oi, travelSpeed);
+            },
             topAbove
           );
-          emitSegmentsMoves(moves, segs, "infill", z, process.speed.infillMmS, slot, obj.name, obj.objectNumericId);
         }
       }
     }
 
-    // Keep wipe tower solid on every layer when multi-color is active
     if (wipeTowerActive) {
       const towerRect = makeRectPolygon(towerX, towerY, towerW, towerD);
-      emitPolygonMoves(moves, towerRect, "wipe_tower", z, process.speed.innerWallMmS, usedSlots[0], "aligned");
+      emitPolygonToBuf(buf, towerRect, ID_WIPE_TOWER, z, process.speed.innerWallMmS, usedSlots[0], "aligned", -1, travelSpeed);
     }
 
-    // Inject lightweight travel segments between discontinuous moves for accurate preview & time
-    const withTravels: GcodeMove[] = [];
-    for (let i = 0; i < moves.length; i++) {
-      const m = moves[i];
-      if (i > 0) {
-        const prev = moves[i - 1];
-        const gap = Math.hypot(m.x1 - prev.x2, m.y1 - prev.y2);
-        if (gap > 0.6) {
-          withTravels.push({
-            lineType: "travel",
-            x1: prev.x2,
-            y1: prev.y2,
-            x2: m.x1,
-            y2: m.y1,
-            z,
-            speedMmS: process.speed.travelMmS,
-            filamentSlot: m.filamentSlot,
-          });
-        }
-      }
-      withTravels.push(m);
-    }
-
-    gcodeLayers.push({ z, height: h, moves: withTravels });
+    // Track partial stats inside loop? Better: single clean tight loop over flat arrays below.
+    void h;
   }
 
-  // Pack compact typed preview buffers & calculate stats
+  localOffsets[rangeCount] = buf.count;
+  const trimmed = buf.trim();
+
+  // Compute chunk time & filament stats over flat arrays (zero allocations)
+  let estimatedSeconds = 0;
+  const filLenBySlot = new Map<number, number>();
+  const pos = trimmed.positions;
+  const lt = trimmed.lineTypes;
+  const fs = trimmed.filamentSlots;
+  const sp = trimmed.speeds;
+
+  for (let l = 0; l < rangeCount; l++) {
+    const h = layerHeights[clampedStart + l];
+    const s = localOffsets[l];
+    const e = localOffsets[l + 1];
+    for (let i = s; i < e; i++) {
+      const p6 = i * 6;
+      const len = Math.hypot(pos[p6 + 3] - pos[p6], pos[p6 + 4] - pos[p6 + 1]);
+      estimatedSeconds += (len / Math.max(10, sp[i])) * 1.28;
+      if (lt[i] !== ID_TRAVEL) {
+        const slot = fs[i];
+        const w = lt[i] === ID_OUTER_WALL ? outerLineWidth : lineWidth;
+        const area = filAreas[slot] ?? defaultArea;
+        const flow = filFlows[slot] ?? 0.98;
+        const dE = ((len * h * w) / Math.max(0.1, area)) * flow;
+        filLenBySlot.set(slot, (filLenBySlot.get(slot) ?? 0) + dE);
+      }
+    }
+  }
+
+  const filamentLenPairs: number[] = [];
+  for (const [slot, len] of filLenBySlot) {
+    filamentLenPairs.push(slot, len);
+  }
+
+  return {
+    startLayer: clampedStart,
+    endLayer: clampedEnd,
+    ...trimmed,
+    localOffsets,
+    estimatedSeconds,
+    filamentLenPairs,
+  };
+}
+
+export function mergeLayerChunks(
+  ctx: PreparedPlateContext,
+  chunks: LayerChunkResult[],
+  skipGcode = false
+): PlateSliceOutput {
+  const sorted = [...chunks].sort((a, b) => a.startLayer - b.startLayer);
+  const totalLayers = ctx.modelZ.length;
   let totalSegments = 0;
-  for (const l of gcodeLayers) totalSegments += l.moves.length;
+  for (const c of sorted) totalSegments += c.lineTypes.length;
 
   const positions = new Float32Array(totalSegments * 6);
   const lineTypes = new Uint8Array(totalSegments);
   const filamentSlots = new Uint8Array(totalSegments);
   const speeds = new Float32Array(totalSegments);
-  const layerOffsets = new Uint32Array(gcodeLayers.length + 1);
-  const layerZ = new Float32Array(gcodeLayers.length);
+  const objectIndices = new Int16Array(totalSegments);
+  const layerOffsets = new Uint32Array(totalLayers + 1);
+  const layerZ = Float32Array.from(ctx.modelZ);
+  const layerHeights = Float32Array.from(ctx.layerHeights);
 
-  let estimatedSeconds = 45; // Homing + heat-up baseline
+  let estimatedSeconds = 45;
   const filLenBySlot = new Map<number, number>();
+  let segCursor = 0;
+
+  for (const c of sorted) {
+    positions.set(c.positions, segCursor * 6);
+    lineTypes.set(c.lineTypes, segCursor);
+    filamentSlots.set(c.filamentSlots, segCursor);
+    speeds.set(c.speeds, segCursor);
+    objectIndices.set(c.objectIndices, segCursor);
+
+    const layerCount = c.endLayer - c.startLayer;
+    for (let i = 0; i < layerCount; i++) {
+      layerOffsets[c.startLayer + i] = segCursor + c.localOffsets[i];
+    }
+    segCursor += c.lineTypes.length;
+    estimatedSeconds += c.estimatedSeconds;
+    for (let i = 0; i < c.filamentLenPairs.length; i += 2) {
+      const slot = c.filamentLenPairs[i];
+      const len = c.filamentLenPairs[i + 1];
+      filLenBySlot.set(slot, (filLenBySlot.get(slot) ?? 0) + len);
+    }
+  }
+  layerOffsets[totalLayers] = segCursor;
+
   let totalFilLenMm = 0;
   let totalFilWeightG = 0;
   let totalCost = 0;
-  let segCursor = 0;
-
-  for (let li = 0; li < gcodeLayers.length; li++) {
-    const layer = gcodeLayers[li];
-    layerOffsets[li] = segCursor;
-    layerZ[li] = layer.z;
-    for (const m of layer.moves) {
-      const p6 = segCursor * 6;
-      positions[p6] = m.x1;
-      positions[p6 + 1] = m.y1;
-      positions[p6 + 2] = m.z;
-      positions[p6 + 3] = m.x2;
-      positions[p6 + 4] = m.y2;
-      positions[p6 + 5] = m.z;
-      lineTypes[segCursor] = LINE_TYPE_TO_ID[m.lineType];
-      filamentSlots[segCursor] = m.filamentSlot;
-      speeds[segCursor] = m.speedMmS;
-      segCursor++;
-
-      const len = Math.hypot(m.x2 - m.x1, m.y2 - m.y1);
-      // Add acceleration/cornering factor (1.28x) for realistic time estimate
-      estimatedSeconds += (len / Math.max(10, m.speedMmS)) * 1.28;
-
-      if (m.lineType !== "travel") {
-        const fil: FilamentProfile | undefined = filaments[m.filamentSlot] ?? filaments[0];
-        const filArea = Math.PI * Math.pow((fil?.diameterMm ?? 1.75) * 0.5, 2);
-        const w = m.lineType === "outer_wall" ? outerLineWidth : lineWidth;
-        const flow = fil?.flowRatio ?? 0.98;
-        const dE = ((len * layer.height * w) / Math.max(0.1, filArea)) * flow;
-        filLenBySlot.set(m.filamentSlot, (filLenBySlot.get(m.filamentSlot) ?? 0) + dE);
-        totalFilLenMm += dE;
-      }
-    }
-  }
-  layerOffsets[gcodeLayers.length] = segCursor;
-
   const perFilament: FilamentUsageStat[] = [];
   for (const [slot, lengthMm] of filLenBySlot) {
-    const fil = filaments[slot] ?? filaments[0];
+    totalFilLenMm += lengthMm;
+    const fil: FilamentProfile | undefined = ctx.filaments[slot] ?? ctx.filaments[0];
     const filArea = Math.PI * Math.pow((fil?.diameterMm ?? 1.75) * 0.5, 2);
-    const volumeCm3 = (lengthMm * filArea) / 1000;
-    const weightG = volumeCm3 * (fil?.densityGcm3 ?? 1.24);
+    const weightG = ((lengthMm * filArea) / 1000) * (fil?.densityGcm3 ?? 1.24);
     totalFilWeightG += weightG;
     totalCost += (weightG / 1000) * (fil?.costPerKg ?? 20);
     perFilament.push({
@@ -587,41 +829,56 @@ export function slicePlate(
   }
   perFilament.sort((a, b) => a.slot - b.slot);
 
-  onProgress?.({ plateIndex, stage: "gcode", current: 1, total: 1 });
-  const gcode = writeGcode({
-    layers: gcodeLayers,
-    printer,
-    filaments,
-    process,
-    estimatedSeconds,
-    totalFilamentLengthMm: totalFilLenMm,
-    totalFilamentWeightG: totalFilWeightG,
-    thumbnailPng,
-  });
+  const preview = {
+    positions,
+    lineTypes,
+    filamentSlots,
+    speeds,
+    layerOffsets,
+    layerZ,
+    layerHeights,
+    objectIndices,
+  };
+
+  const gcode = skipGcode
+    ? ""
+    : writeGcodeFromBuffers({
+        preview,
+        objectsMeta: ctx.objectsMeta,
+        printer: ctx.printer,
+        filaments: ctx.filaments,
+        process: ctx.process,
+        estimatedSeconds,
+        totalFilamentLengthMm: totalFilLenMm,
+        totalFilamentWeightG: totalFilWeightG,
+        thumbnailPng: ctx.thumbnailPng,
+      });
 
   return {
-    plateIndex,
+    plateIndex: ctx.plateIndex,
     gcode,
     stats: {
-      layerCount: gcodeLayers.length,
+      layerCount: totalLayers,
       estimatedSeconds: Math.round(estimatedSeconds),
       filamentLengthMm: Number(totalFilLenMm.toFixed(1)),
       filamentWeightG: Number(totalFilWeightG.toFixed(2)),
       filamentCost: Number(totalCost.toFixed(2)),
       perFilament,
       segmentCount: totalSegments,
-      warnings,
+      warnings: ctx.warnings,
     },
-    preview: {
-      positions,
-      lineTypes,
-      filamentSlots,
-      speeds,
-      layerOffsets,
-      layerZ,
-    },
-    objectsMeta,
-    bedWidth: printer.bedWidth,
-    bedDepth: printer.bedDepth,
+    preview,
+    objectsMeta: ctx.objectsMeta,
+    bedWidth: ctx.printer.bedWidth,
+    bedDepth: ctx.printer.bedDepth,
   };
+}
+
+export function slicePlate(
+  input: SlicePlateInput,
+  onProgress?: (p: SliceProgress) => void
+): PlateSliceOutput {
+  const ctx = preparePlateContext(input, onProgress);
+  const chunk = sliceLayerRange(ctx, 0, ctx.modelZ.length, onProgress);
+  return mergeLayerChunks(ctx, [chunk], input.skipGcode);
 }
