@@ -52,7 +52,7 @@
           <div class="section-head">
             <span class="section-title" data-i18n="wizard.step1Title">硬件与环境检测</span>
             <button id="wiz-rescan" class="btn btn-sm" type="button">
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+              <svg class="icon-spin-target" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
               <span data-i18n="actions.rescan">重新扫描</span>
             </button>
           </div>
@@ -67,11 +67,11 @@
             </div>
             <div class="kpi-tile">
               <div class="kpi-label" data-i18n="labels.memory">内存</div>
-              <div class="kpi-value mono" id="wiz-mem">—</div>
+              <div class="kpi-value mono tabular" id="wiz-mem">—</div>
             </div>
             <div class="kpi-tile">
               <div class="kpi-label" data-i18n="labels.disk">可用磁盘</div>
-              <div class="kpi-value mono" id="wiz-disk">—</div>
+              <div class="kpi-value mono tabular" id="wiz-disk">—</div>
             </div>
           </div>
           <div class="sub-label" data-i18n="envs.title">已检测环境</div>
@@ -83,7 +83,7 @@
 
         <!-- Step 2: Master Connection -->
         <div class="wizard-pane" data-pane="2">
-          <div class="section-title" style="margin-bottom:14px" data-i18n="wizard.step2Title">接入主控配置</div>
+          <div class="section-title mb-14" data-i18n="wizard.step2Title">接入主控配置</div>
           <label class="field">
             <span data-i18n="wizard.masterUrl">主控地址</span>
             <input id="wiz-master" type="url" placeholder="http://127.0.0.1:8080" autocomplete="url" required>
@@ -116,7 +116,7 @@
 
         <!-- Step 3: Install Options -->
         <div class="wizard-pane" data-pane="3">
-          <div class="section-title" style="margin-bottom:14px" data-i18n="wizard.step3Title">安装选项</div>
+          <div class="section-title mb-14" data-i18n="wizard.step3Title">安装选项</div>
           <div class="toggle-list">
             <label class="toggle-card">
               <div>
@@ -183,10 +183,16 @@
         <button class="nav-item" data-tab="envs" role="tab" aria-selected="false" type="button">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.29 7 12 12 20.71 7"/><line x1="12" y1="22" x2="12" y2="12"/></svg>
           <span data-i18n="tabs.envs">环境</span>
+          <span class="nav-count mono" id="nav-envs-count" hidden>0</span>
         </button>
         <button class="nav-item" data-tab="policy" role="tab" aria-selected="false" type="button">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
           <span data-i18n="tabs.policy">存储与策略</span>
+        </button>
+        <button class="nav-item" data-tab="updates" role="tab" aria-selected="false" type="button">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span data-i18n="tabs.updates">软件更新</span>
+          <span class="nav-dot" id="nav-update-dot" hidden aria-label="Update available"></span>
         </button>
         <button class="nav-item" data-tab="logs" role="tab" aria-selected="false" type="button">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
@@ -203,14 +209,28 @@
     </aside>
 
     <main class="content">
-      <!-- Overview -->
+      <!-- 1. Overview -->
       <section id="tab-overview" class="panel active">
-        <div class="page-head">
-          <div>
-            <h1 data-i18n="tabs.overview">概览</h1>
-            <p class="page-sub mono" id="st-host">—</p>
+        <div class="hero-card">
+          <div class="hero-main">
+            <div class="hero-title-row">
+              <h1 id="st-host">—</h1>
+              <span class="badge neutral mono" id="st-platform">—</span>
+            </div>
+            <div class="hero-meta">
+              <span class="mono truncate" id="st-cpu-model">—</span>
+              <span class="meta-sep" aria-hidden="true">•</span>
+              <span class="mono tabular" id="st-uptime">—</span>
+            </div>
+            <div class="hero-master">
+              <span class="kpi-label" data-i18n="labels.master">主控</span>
+              <span class="mono truncate" id="st-master">—</span>
+              <button id="btn-copy-master" class="icon-btn-xs" type="button" aria-label="Copy Master URL" title="Copy">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              </button>
+            </div>
           </div>
-          <div class="head-actions">
+          <div class="hero-actions">
             <button id="btn-pause" class="btn" type="button">暂停</button>
             <button id="btn-kill" class="btn danger-outline" type="button" data-i18n="actions.kill">终止活动任务</button>
           </div>
@@ -218,38 +238,47 @@
 
         <div class="kpi-grid cols-4">
           <div class="kpi-tile">
-            <div class="kpi-label" data-i18n="labels.status">状态</div>
-            <div class="kpi-value" id="st-conn">—</div>
-            <div class="kpi-foot" id="st-paused">—</div>
+            <div class="kpi-head">
+              <span class="kpi-label" data-i18n="labels.cpu">CPU</span>
+              <span class="kpi-foot mono tabular" id="st-cpu-cores">—</span>
+            </div>
+            <div class="kpi-value mono tabular" id="st-cpu-pct">0.0%</div>
+            <progress id="st-cpu-bar" class="meter meter-accent" max="100" value="0"></progress>
+            <div class="spark-slot" id="spark-cpu"></div>
           </div>
           <div class="kpi-tile">
-            <div class="kpi-label" data-i18n="labels.memory">内存</div>
-            <div class="kpi-value mono" id="st-mem">—</div>
-            <div class="bar"><span id="st-mem-bar" style="width:0%"></span></div>
+            <div class="kpi-head">
+              <span class="kpi-label" data-i18n="labels.memory">内存</span>
+              <span class="kpi-foot mono tabular" id="st-mem-pct">0%</span>
+            </div>
+            <div class="kpi-value mono tabular" id="st-mem">—</div>
+            <progress id="st-mem-bar" class="meter meter-ok" max="100" value="0"></progress>
+            <div class="spark-slot" id="spark-mem"></div>
           </div>
           <div class="kpi-tile">
-            <div class="kpi-label" data-i18n="labels.disk">可用磁盘</div>
-            <div class="kpi-value mono" id="st-disk">—</div>
+            <div class="kpi-head">
+              <span class="kpi-label" data-i18n="labels.storage">存储</span>
+              <span class="kpi-foot mono tabular" id="st-disk-pct">—</span>
+            </div>
+            <div class="kpi-value mono tabular" id="st-disk">—</div>
+            <progress id="st-disk-bar" class="meter meter-ok" max="100" value="0"></progress>
             <div class="kpi-foot truncate mono" id="st-data-root">—</div>
           </div>
           <div class="kpi-tile">
-            <div class="kpi-label" data-i18n="labels.activeJobs">运行中任务</div>
-            <div class="kpi-value mono" id="st-active-count">0</div>
+            <div class="kpi-head">
+              <span class="kpi-label" data-i18n="labels.activeJobs">运行中任务</span>
+              <span class="badge neutral" id="st-paused">—</span>
+            </div>
+            <div class="kpi-value mono tabular kpi-big" id="st-active-count">0</div>
+            <div class="kpi-foot mono tabular" id="st-conc-info">—</div>
             <div class="kpi-foot truncate mono" id="st-node-id">—</div>
           </div>
         </div>
 
         <div class="card">
           <div class="section-head">
-            <span class="section-title" data-i18n="overview.master">主控连接</span>
-            <span class="badge neutral mono" id="st-master">—</span>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="section-head">
             <span class="section-title" data-i18n="overview.gpus">GPU 监控</span>
-            <span class="muted small" id="gpu-count"></span>
+            <span class="muted small tabular" id="gpu-count"></span>
           </div>
           <div id="gpu-list" class="gpu-grid"></div>
         </div>
@@ -262,14 +291,24 @@
         </div>
       </section>
 
-      <!-- Environments -->
+      <!-- 2. Environments -->
       <section id="tab-envs" class="panel">
         <div class="page-head">
           <h1 data-i18n="tabs.envs">环境</h1>
           <button id="btn-rescan" class="btn" type="button">
-            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+            <svg class="icon-spin-target" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
             <span data-i18n="actions.rescan">重新扫描</span>
           </button>
+        </div>
+
+        <div class="toolbar">
+          <div class="pill-group" id="env-kind-filters" role="group">
+            <button type="button" class="filter-pill active" data-kind="all" data-i18n="envs.filterAll">全部</button>
+            <button type="button" class="filter-pill" data-kind="python">Python</button>
+            <button type="button" class="filter-pill" data-kind="conda">Conda</button>
+            <button type="button" class="filter-pill" data-kind="matlab">MATLAB</button>
+          </div>
+          <input id="env-search" type="search" class="search-input" data-i18n-placeholder="envs.searchPlaceholder" placeholder="搜索环境...">
         </div>
 
         <div class="card table-card">
@@ -288,7 +327,7 @@
         </div>
 
         <div class="card">
-          <div class="section-title" style="margin-bottom:10px" data-i18n="envs.venvTitle">工作空间隔离 venv</div>
+          <div class="section-title mb-10" data-i18n="envs.venvTitle">工作空间隔离 venv</div>
           <div class="inline-form">
             <input id="venv-ws-id" type="text" class="mono" data-i18n-placeholder="envs.wsPlaceholder" placeholder="workspace-id">
             <button id="btn-venv-create" class="btn primary" type="button" data-i18n="envs.ensure">创建 / 检查</button>
@@ -297,25 +336,45 @@
         </div>
       </section>
 
-      <!-- Storage & Policy -->
+      <!-- 3. Storage & Policy -->
       <section id="tab-policy" class="panel">
         <div class="page-head">
           <h1 data-i18n="tabs.policy">存储与策略</h1>
           <button type="button" id="btn-gc" class="btn" data-i18n="policy.gcNow">立即清理</button>
         </div>
 
+        <div class="card">
+          <div class="section-head">
+            <span class="section-title" data-i18n="policy.diskUsage">磁盘使用情况</span>
+            <span class="mono tabular muted small" id="policy-disk-summary">—</span>
+          </div>
+          <progress id="policy-disk-bar" class="meter meter-lg meter-ok" max="100" value="0"></progress>
+        </div>
+
         <form id="cfg-form" class="card">
-          <div class="section-title" style="margin-bottom:12px" data-i18n="policy.title">存储与调度策略</div>
+          <div class="section-title mb-12" data-i18n="policy.title">存储与调度策略</div>
           <label class="field">
             <span data-i18n="wizard.dataRoot">数据目录</span>
             <input id="cfg-data-root" type="text" class="mono">
           </label>
-          <div class="form-grid cols-4">
-            <label class="field"><span data-i18n="policy.maxConc">最大并发</span><input id="cfg-max-conc" type="number" min="1" max="64" class="mono"></label>
-            <label class="field"><span data-i18n="policy.gcDays">GC 保留天数</span><input id="cfg-gc-days" type="number" min="1" max="3650" class="mono"></label>
-            <label class="field"><span data-i18n="policy.gcWm">磁盘水位 (%)</span><input id="cfg-gc-wm" type="number" min="10" max="99" class="mono"></label>
-            <label class="field"><span data-i18n="policy.maxBundle">最大压缩包 (MB)</span><input id="cfg-max-bundle" type="number" min="1" class="mono"></label>
+          <div class="form-grid cols-5">
+            <label class="field"><span data-i18n="policy.maxConc">最大并发</span><input id="cfg-max-conc" type="number" min="1" max="64" class="mono tabular"></label>
+            <label class="field"><span data-i18n="policy.defaultTimeout">默认超时 (s)</span><input id="cfg-default-timeout" type="number" min="60" max="604800" class="mono tabular"></label>
+            <label class="field"><span data-i18n="policy.gcDays">GC 保留天数</span><input id="cfg-gc-days" type="number" min="1" max="3650" class="mono tabular"></label>
+            <label class="field"><span data-i18n="policy.gcWm">磁盘水位 (%)</span><input id="cfg-gc-wm" type="number" min="10" max="99" class="mono tabular"></label>
+            <label class="field"><span data-i18n="policy.maxBundle">最大压缩包 (MB)</span><input id="cfg-max-bundle" type="number" min="1" class="mono tabular"></label>
           </div>
+
+          <label class="toggle-card mt-8">
+            <div>
+              <div class="toggle-title" data-i18n="updates.autoToggleTitle">允许远程与自动更新</div>
+              <div class="toggle-desc" data-i18n="updates.autoToggleDesc">关闭后主控无法远程推送升级，仍可在本机手动更新。</div>
+            </div>
+            <span class="switch">
+              <input id="cfg-auto-update" type="checkbox">
+              <span class="switch-track"></span>
+            </span>
+          </label>
 
           <div class="shared-dirs-section">
             <div class="section-head">
@@ -346,25 +405,156 @@
         </details>
       </section>
 
-      <!-- Logs -->
+      <!-- 4. Software Updates -->
+      <section id="tab-updates" class="panel">
+        <div class="page-head">
+          <h1 data-i18n="tabs.updates">软件更新</h1>
+          <button id="btn-check-update" class="btn primary" type="button">
+            <svg class="icon-spin-target" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+            <span data-i18n="updates.checkNow">检查更新</span>
+          </button>
+        </div>
+
+        <!-- Version & Platform Hero Card -->
+        <div class="card update-hero">
+          <div class="update-hero-left">
+            <div class="hero-title-row">
+              <span class="update-version mono tabular" id="upd-current-version">v—</span>
+              <span class="badge neutral mono" id="upd-platform">—</span>
+              <span class="badge neutral" id="upd-stage-badge">—</span>
+            </div>
+            <div class="hero-meta">
+              <span class="mono truncate" id="upd-master-url">—</span>
+              <span class="meta-sep" aria-hidden="true">•</span>
+              <span class="small muted" id="upd-checked-at">—</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Available Release Banner -->
+        <div id="upd-available-card" class="card release-card" hidden>
+          <div class="section-head">
+            <div>
+              <span class="section-title" data-i18n="updates.newVersion">发现新版本</span>
+              <span class="badge info mono tabular ml-6" id="upd-avail-ver">v—</span>
+            </div>
+            <button id="btn-apply-update" class="btn primary" type="button" data-i18n="updates.downloadAndUpdate">下载并更新</button>
+          </div>
+          <div class="release-meta">
+            <span class="mono small" id="upd-avail-size">—</span>
+            <span class="meta-sep" aria-hidden="true">•</span>
+            <span class="mono small truncate" id="upd-avail-sha">—</span>
+          </div>
+          <pre id="upd-avail-notes" class="release-notes" hidden></pre>
+        </div>
+
+        <!-- 6-Step OTA Progress Stepper -->
+        <div id="upd-progress-card" class="card" hidden>
+          <div class="section-head">
+            <span class="section-title" data-i18n="updates.progressTitle">更新进度</span>
+            <span class="mono small tabular" id="upd-progress-pct">0%</span>
+          </div>
+          <div class="ota-stepper" id="ota-stepper">
+            <div class="ota-step" data-ota-step="checking"><span class="ota-dot"></span><span data-i18n="updates.stepChecking">检查</span></div>
+            <div class="ota-step" data-ota-step="downloading"><span class="ota-dot"></span><span data-i18n="updates.stepDownloading">下载</span></div>
+            <div class="ota-step" data-ota-step="verifying"><span class="ota-dot"></span><span data-i18n="updates.stepVerifying">校验</span></div>
+            <div class="ota-step" data-ota-step="smoke_test"><span class="ota-dot"></span><span data-i18n="updates.stepSmoke">自检</span></div>
+            <div class="ota-step" data-ota-step="replacing"><span class="ota-dot"></span><span data-i18n="updates.stepReplacing">替换</span></div>
+            <div class="ota-step" data-ota-step="restarting"><span class="ota-dot"></span><span data-i18n="updates.stepRestarting">重启</span></div>
+          </div>
+          <progress id="upd-progress-bar" class="meter meter-accent meter-lg mt-10" max="100" value="0"></progress>
+          <div class="small muted mt-8" id="upd-progress-msg">—</div>
+          <div class="notice-box info mt-10" id="upd-restart-notice" hidden data-i18n="updates.restartingNotice">正在重启并替换可执行文件，页面将自动重新连接...</div>
+        </div>
+
+        <div id="upd-error-box" class="error-box" hidden></div>
+
+        <!-- Remote & Auto Update Switch -->
+        <div class="card">
+          <label class="toggle-card toggle-plain">
+            <div>
+              <div class="toggle-title" data-i18n="updates.autoToggleTitle">允许远程与自动更新</div>
+              <div class="toggle-desc" data-i18n="updates.autoToggleDesc">关闭后主控无法远程推送升级，仍可在本机手动更新。</div>
+            </div>
+            <span class="switch">
+              <input id="upd-auto-toggle" type="checkbox">
+              <span class="switch-track"></span>
+            </span>
+          </label>
+        </div>
+
+        <!-- Manual Local Binary Upload -->
+        <div class="card">
+          <div class="section-head">
+            <span class="section-title" data-i18n="updates.manualTitle">本地安装包手动更新</span>
+            <span class="badge neutral mono">≤ 128 MiB</span>
+          </div>
+          <div class="dropzone" id="upd-dropzone" tabindex="0" role="button" aria-label="Select update binary">
+            <input id="upd-file-input" type="file" hidden>
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <div class="dropzone-title" data-i18n="updates.dropHint">拖拽 infoflow-compute-agent 二进制到此，或点击选择文件</div>
+            <div class="small muted mono" id="upd-file-info" hidden></div>
+          </div>
+          <div id="upd-upload-error" class="error-box" hidden></div>
+          <div class="form-footer end">
+            <button id="btn-upload-update" class="btn primary" type="button" disabled>
+              <span class="btn-spinner" id="upd-upload-spinner" hidden></span>
+              <span data-i18n="updates.verifyAndInstall">验证并安装本地更新包</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Logs -->
       <section id="tab-logs" class="panel">
         <div class="page-head">
-          <h1 data-i18n="tabs.logs">日志</h1>
+          <div class="page-title-group">
+            <h1 data-i18n="tabs.logs">日志</h1>
+            <span class="badge neutral mono tabular" id="log-count">0</span>
+          </div>
           <div class="head-actions">
+            <button id="btn-copy-logs" class="btn btn-sm" type="button" data-i18n="actions.copy">复制</button>
+            <button id="btn-refresh-logs" class="btn btn-sm" type="button" data-i18n="actions.refresh">刷新</button>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="pill-group" id="log-level-filters" role="group">
+            <button type="button" class="filter-pill active" data-level="all" data-i18n="logs.all">全部</button>
+            <button type="button" class="filter-pill" data-level="info">INFO</button>
+            <button type="button" class="filter-pill" data-level="warn">WARN</button>
+            <button type="button" class="filter-pill" data-level="error">ERROR</button>
+          </div>
+          <div class="toolbar-right">
             <input id="log-filter" type="search" class="search-input" data-i18n-placeholder="logs.filterPlaceholder" placeholder="筛选日志...">
             <label class="inline-check">
               <input id="log-auto-refresh" type="checkbox" checked>
               <span data-i18n="logs.autoRefresh">自动刷新</span>
             </label>
-            <button id="btn-copy-logs" class="btn btn-sm" type="button" data-i18n="actions.copy">复制</button>
-            <button id="btn-refresh-logs" class="btn btn-sm" type="button" data-i18n="actions.refresh">刷新</button>
+            <label class="inline-check">
+              <input id="log-auto-scroll" type="checkbox" checked>
+              <span data-i18n="logs.autoScroll">自动滚动</span>
+            </label>
           </div>
         </div>
+
         <div class="card log-card">
-          <pre id="logs-pre" class="logbox mono"></pre>
+          <div id="logs-container" class="logbox mono" role="log" aria-live="polite"></div>
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- In-app Confirm Modal -->
+  <div id="confirm-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="modal-card">
+      <h2 id="confirm-title" class="modal-title">—</h2>
+      <p id="confirm-body" class="modal-body">—</p>
+      <div class="form-footer end">
+        <button id="confirm-cancel" class="btn" type="button" data-i18n="actions.cancel">取消</button>
+        <button id="confirm-ok" class="btn primary" type="button" data-i18n="actions.confirm">确认</button>
+      </div>
+    </div>
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
