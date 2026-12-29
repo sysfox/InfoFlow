@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>InfoFlow Compute Node</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="conn-dot"></span>
+      <strong>InfoFlow Compute Node</strong>
+      <span class="muted" id="agent-version"></span>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="overview">Overview</button>
+      <button class="tab" data-tab="envs">Environments</button>
+      <button class="tab" data-tab="policy">Storage &amp; Policy</button>
+      <button class="tab" data-tab="logs">Logs</button>
+    </nav>
+  </header>
+
+  <main class="container">
+    <section id="tab-overview" class="panel active">
+      <div class="grid">
+        <div class="card">
+          <div class="card-title">Connection</div>
+          <div class="kv"><span>Status</span><strong id="st-conn">—</strong></div>
+          <div class="kv"><span>Master</span><span id="st-master" class="mono">—</span></div>
+          <div class="kv"><span>Node ID</span><span id="st-node-id" class="mono">—</span></div>
+          <div class="kv"><span>Accepting Jobs</span><strong id="st-paused">—</strong></div>
+          <div class="actions">
+            <button id="btn-pause" class="btn">Pause</button>
+            <button id="btn-kill" class="btn danger">Kill Active</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-title">System</div>
+          <div class="kv"><span>Host</span><span id="st-host">—</span></div>
+          <div class="kv"><span>Memory</span><span id="st-mem">—</span></div>
+          <div class="kv"><span>Disk Free</span><span id="st-disk">—</span></div>
+          <div class="kv"><span>Active Jobs</span><strong id="st-active-count">0</strong></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">NVIDIA GPUs</div>
+        <div id="gpu-list" class="muted">None detected</div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Active Jobs</div>
+        <div id="active-jobs" class="muted">No active jobs</div>
+      </div>
+    </section>
+
+    <section id="tab-envs" class="panel">
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">Detected Environments</div>
+          <button id="btn-rescan" class="btn">Rescan</button>
+        </div>
+        <table class="table">
+          <thead>
+            <tr><th>ID</th><th>Kind</th><th>Name</th><th>Version</th><th>Access</th><th>Path</th></tr>
+          </thead>
+          <tbody id="env-tbody"></tbody>
+        </table>
+      </div>
+      <div class="card">
+        <div class="card-title">Workspace Isolated venv</div>
+        <div class="row">
+          <input id="venv-ws-id" type="text" placeholder="workspace-id">
+          <button id="btn-venv-create" class="btn">Create / Ensure</button>
+          <button id="btn-venv-reset" class="btn danger">Reset</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-policy" class="panel">
+      <form id="cfg-form" class="card">
+        <div class="card-title">Storage &amp; Scheduler Policy</div>
+        <label>Data Root<input id="cfg-data-root" type="text"></label>
+        <div class="grid">
+          <label>Max Concurrency<input id="cfg-max-conc" type="number" min="1" max="64"></label>
+          <label>GC Retention (days)<input id="cfg-gc-days" type="number" min="1" max="3650"></label>
+          <label>GC Disk Watermark (%)<input id="cfg-gc-wm" type="number" min="10" max="99"></label>
+          <label>Max Bundle (MB)<input id="cfg-max-bundle" type="number" min="1"></label>
+        </div>
+        <label>Shared Data Dirs (JSON map: workspace_id &rarr; [{alias, path}])
+          <textarea id="cfg-shared-dirs" rows="4" class="mono"></textarea>
+        </label>
+        <div class="actions">
+          <button type="submit" class="btn primary">Save Policy</button>
+          <button type="button" id="btn-gc" class="btn">Run GC Now</button>
+        </div>
+      </form>
+
+      <form id="enroll-form" class="card">
+        <div class="card-title">Enroll / Re-Enroll</div>
+        <label>Master URL<input id="enroll-master" type="url" placeholder="https://panel.example.com"></label>
+        <label>Auth Code<input id="enroll-code" type="password" placeholder="ifac_..."></label>
+        <label>Node Name (optional)<input id="enroll-name" type="text"></label>
+        <div class="actions">
+          <button type="submit" class="btn primary">Enroll</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="tab-logs" class="panel">
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">Agent Logs</div>
+          <button id="btn-refresh-logs" class="btn">Refresh</button>
+        </div>
+        <pre id="logs-pre" class="logbox"></pre>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>

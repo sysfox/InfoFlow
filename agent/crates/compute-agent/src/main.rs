@@ -1,0 +1,224 @@
+use clap::{Parser, Subcommand};
+use compute_agent::config::{default_config_path, ComputeAgentConfig, AGENT_VERSION};
+use compute_agent::enroll::{run_enroll, EnrollOptions};
+use compute_agent::local_gui;
+use compute_agent::tray;
+use compute_agent::updater;
+use compute_agent::ws_client::{self, ComputeRuntime};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Parser)]
+#[command(
+    name = "infoflow-compute-agent",
+    version = AGENT_VERSION,
+    about = "Cross-platform compute sub-node daemon for InfoFlow"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Print agent version
+    Version,
+    /// Enroll this compute node to an InfoFlow master
+    Enroll {
+        #[arg(long)]
+        master: String,
+        #[arg(long, env = "INFOFLOW_AUTH_CODE")]
+        auth_code: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        data_root: Option<PathBuf>,
+    },
+    /// Run the compute agent daemon with loopback local Web GUI and optional tray
+    Run {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        no_tray: bool,
+        #[arg(long)]
+        no_gui: bool,
+    },
+    /// Show configured compute node status
+    Status {
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Run only the loopback local Web GUI server
+    Gui {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Remove saved node credentials
+    Uninstall {
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Internal OTA helper used on Windows to replace a running executable
+    ApplyUpdate {
+        #[arg(long)]
+        target: PathBuf,
+        #[arg(long)]
+        staged: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        pid: u32,
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+}
+
+#[tokio::main]
+async fn main() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+
+    // Ensure `--version` prints exact banner format expected by OTA smoke tests.
+    let raw_args: Vec<String> = std::env::args().collect();
+    if raw_args.len() == 2 && (raw_args[1] == "--version" || raw_args[1] == "-V") {
+        println!("infoflow-compute-agent {}", AGENT_VERSION);
+        return;
+    }
+
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Version => {
+            println!("infoflow-compute-agent {}", AGENT_VERSION);
+        }
+        Commands::Enroll {
+            master,
+            auth_code,
+            name,
+            config,
+            data_root,
+        } => {
+            let cfg_path = config.unwrap_or_else(default_config_path);
+            match run_enroll(EnrollOptions {
+                master_url: master,
+                auth_code,
+                name,
+                config_path: cfg_path.clone(),
+                data_root,
+            })
+            .await
+            {
+                Ok(cfg) => {
+                    println!(
+                        "Enrolled compute node! node_id={} master={} config={}",
+                        cfg.node_id,
+                        cfg.master_url,
+                        cfg_path.display()
+                    );
+                }
+                Err(e) => {
+                    eprintln!("Enrollment failed: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        Commands::Run {
+            config,
+            no_tray,
+            no_gui,
+        } => {
+            let cfg_path = config.unwrap_or_else(default_config_path);
+            let cfg = match ComputeAgentConfig::load_or_default(&cfg_path) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("Configuration error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            let _ = cfg.save_atomic(&cfg_path);
+            let gui_port = cfg.gui_port;
+            let rt = Arc::new(ComputeRuntime::new(cfg, cfg_path));
+
+            let bound_port = if !no_gui {
+                match local_gui::serve_local_gui(rt.clone(), gui_port).await {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("Local GUI warning: {}", e);
+                        gui_port
+                    }
+                }
+            } else {
+                gui_port
+            };
+
+            if !no_tray {
+                let _ = tray::maybe_start_tray(rt.clone(), bound_port);
+            }
+
+            ws_client::run_agent_loop(rt).await;
+        }
+        Commands::Status { config } => {
+            let cfg_path = config.unwrap_or_else(default_config_path);
+            println!("version: {}", AGENT_VERSION);
+            match ComputeAgentConfig::load(&cfg_path) {
+                Ok(cfg) => {
+                    println!("config: {}", cfg_path.display());
+                    println!("master_url: {}", cfg.master_url);
+                    println!("node_id: {}", cfg.node_id);
+                    println!("data_root: {}", cfg.data_root);
+                    println!("gui_port: {}", cfg.gui_port);
+                    println!("paused: {}", cfg.paused);
+                    println!("global_max_concurrency: {}", cfg.global_max_concurrency);
+                }
+                Err(e) => {
+                    eprintln!("not enrolled: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        Commands::Gui { config, port } => {
+            let cfg_path = config.unwrap_or_else(default_config_path);
+            let cfg = match ComputeAgentConfig::load_or_default(&cfg_path) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("Configuration error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            let _ = cfg.save_atomic(&cfg_path);
+            let preferred = port.unwrap_or(cfg.gui_port);
+            let rt = Arc::new(ComputeRuntime::new(cfg, cfg_path));
+            if let Err(e) = local_gui::serve_local_gui(rt, preferred).await {
+                eprintln!("Failed to start local GUI: {}", e);
+                std::process::exit(1);
+            }
+            let _ = tokio::signal::ctrl_c().await;
+        }
+        Commands::Uninstall { config } => {
+            let cfg_path = config.unwrap_or_else(default_config_path);
+            if cfg_path.exists() {
+                if let Err(e) = std::fs::remove_file(&cfg_path) {
+                    eprintln!("Failed to remove {}: {}", cfg_path.display(), e);
+                    std::process::exit(1);
+                }
+            }
+            println!("Removed compute agent config at {}", cfg_path.display());
+        }
+        Commands::ApplyUpdate {
+            target,
+            staged,
+            pid,
+            config,
+        } => {
+            if let Err(e) =
+                updater::apply_update_helper(&target, &staged, pid, config.as_deref())
+            {
+                eprintln!("apply-update failed: {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+}

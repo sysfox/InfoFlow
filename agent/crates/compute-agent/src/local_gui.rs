@@ -1,0 +1,667 @@
+use crate::config::AGENT_VERSION;
+use crate::enroll::{run_enroll, EnrollOptions};
+use crate::env_probe;
+use crate::executor;
+use crate::telemetry;
+use crate::ws_client::ComputeRuntime;
+use agent_common::ota::constant_time_eq;
+use agent_common::protocol::SharedDataDir;
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::HashMap;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tracing::{info, warn};
+
+const INDEX_HTML: &str = include_str!("../assets/index.html");
+const STYLE_CSS: &str = include_str!("../assets/style.css");
+const APP_JS: &str = include_str!("../assets/app.js");
+
+const TOKEN_HEADER: &str = "x-infoflow-local-token";
+const TOKEN_COOKIE: &str = "infoflow_local_token";
+const MAX_HTTP_HEADER_BYTES: usize = 32 * 1024;
+const MAX_HTTP_BODY_BYTES: usize = 256 * 1024;
+const PORT_SCAN_LIMIT: u16 = 32;
+
+const CSP_HEADER: &str = "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'";
+
+pub struct LocalHttpRequest {
+    pub method: String,
+    pub path: String,
+    pub query: HashMap<String, String>,
+    pub headers: HashMap<String, String>,
+    pub body: Vec<u8>,
+}
+
+pub struct LocalHttpResponse {
+    pub status: u16,
+    pub content_type: &'static str,
+    pub set_cookie: Option<String>,
+    pub body: Vec<u8>,
+}
+
+impl LocalHttpResponse {
+    pub fn json(status: u16, val: serde_json::Value) -> Self {
+        Self {
+            status,
+            content_type: "application/json; charset=utf-8",
+            set_cookie: None,
+            body: serde_json::to_vec(&val).unwrap_or_else(|_| b"{}".to_vec()),
+        }
+    }
+
+    pub fn text(status: u16, content_type: &'static str, text: impl Into<String>) -> Self {
+        Self {
+            status,
+            content_type,
+            set_cookie: None,
+            body: text.into().into_bytes(),
+        }
+    }
+}
+
+pub fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    if h.is_empty() {
+        return false;
+    }
+    let bare = if let Some(rest) = h.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else if h.matches(':').count() == 1 {
+        h.split(':').next().unwrap_or("")
+    } else {
+        h.as_str()
+    };
+    bare == "127.0.0.1" || bare == "localhost" || bare == "::1"
+}
+
+pub fn is_allowed_origin(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+        return trimmed.is_empty();
+    }
+    let Ok(url) = reqwest::Url::parse(trimmed) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    match url.host_str() {
+        Some(host) => is_loopback_host(host),
+        None => false,
+    }
+}
+
+fn extract_cookie(headers: &HashMap<String, String>, name: &str) -> Option<String> {
+    let raw = headers.get("cookie")?;
+    for part in raw.split(';') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            if k.trim() == name {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn token_matches(provided: &str, expected: &str) -> bool {
+    !expected.is_empty()
+        && !provided.is_empty()
+        && constant_time_eq(provided.as_bytes(), expected.as_bytes())
+}
+
+pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> LocalHttpResponse {
+    // 1. Strict loopback Host & Origin validation (CSRF / DNS rebinding defense).
+    if let Some(host) = req.headers.get("host") {
+        if !is_loopback_host(host) {
+            return LocalHttpResponse::json(403, json!({ "error": "non-loopback Host rejected" }));
+        }
+    }
+    if let Some(origin) = req.headers.get("origin") {
+        if !is_allowed_origin(origin) {
+            return LocalHttpResponse::json(403, json!({ "error": "cross-origin request rejected" }));
+        }
+    }
+
+    let expected_token = rt.cfg.read().await.gui_token.clone();
+
+    // Public static CSS/JS assets (still guarded by Host/Origin above, no secret data).
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/style.css") => {
+            return LocalHttpResponse::text(200, "text/css; charset=utf-8", STYLE_CSS);
+        }
+        ("GET", "/app.js") => {
+            return LocalHttpResponse::text(200, "application/javascript; charset=utf-8", APP_JS);
+        }
+        _ => {}
+    }
+
+    let hdr_tok = req.headers.get(TOKEN_HEADER).map(String::as_str).unwrap_or("");
+    let cookie_tok = extract_cookie(&req.headers, TOKEN_COOKIE).unwrap_or_default();
+    let query_tok = req.query.get("token").map(String::as_str).unwrap_or("");
+
+    let authed_hdr = token_matches(hdr_tok, &expected_token);
+    let authed_cookie = token_matches(&cookie_tok, &expected_token);
+    let authed_query = token_matches(query_tok, &expected_token);
+
+    if req.method == "GET" && req.path == "/" {
+        if !authed_hdr && !authed_cookie && !authed_query {
+            return LocalHttpResponse::json(
+                401,
+                json!({ "error": "missing or invalid local GUI token" }),
+            );
+        }
+        let mut resp = LocalHttpResponse::text(200, "text/html; charset=utf-8", INDEX_HTML);
+        if authed_query {
+            resp.set_cookie = Some(format!(
+                "{}={}; Path=/; HttpOnly; SameSite=Strict",
+                TOKEN_COOKIE, expected_token
+            ));
+        }
+        return resp;
+    }
+
+    // All API endpoints strictly require header or cookie token (never query string on API writes).
+    if !authed_hdr && !authed_cookie {
+        return LocalHttpResponse::json(
+            401,
+            json!({ "error": "missing or invalid local GUI token" }),
+        );
+    }
+
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/status") => {
+            let cfg = rt.cfg.read().await.clone();
+            let connected = *rt.connected.read().await;
+            let data_root = cfg.data_root_path();
+            let snap = tokio::task::spawn_blocking(move || {
+                telemetry::ComputeTelemetryCollector::new(data_root).collect()
+            })
+            .await
+            .ok();
+            let active_jobs: Vec<_> = rt
+                .executor
+                .active_jobs_snapshot()
+                .await
+                .into_iter()
+                .map(|j| json!({ "job_id": j.job_id, "name": j.name, "status": j.status }))
+                .collect();
+            let host = telemetry::collect_host_info(&cfg.data_root_path());
+            let (disk_free, _) = telemetry::disk_space(&cfg.data_root_path());
+            LocalHttpResponse::json(
+                200,
+                json!({
+                    "version": AGENT_VERSION,
+                    "connected": connected,
+                    "master_url": cfg.master_url,
+                    "node_id": cfg.node_id,
+                    "paused": cfg.paused,
+                    "hostname": host.hostname,
+                    "mem_used_bytes": snap.as_ref().map(|s| s.mem_used_bytes).unwrap_or(0),
+                    "mem_total_bytes": snap.as_ref().map(|s| s.mem_total_bytes).unwrap_or(0),
+                    "disk_free_bytes": disk_free,
+                    "gpus": snap.as_ref().map(|s| &s.gpus).cloned().unwrap_or_default(),
+                    "active_jobs": active_jobs,
+                }),
+            )
+        }
+        ("POST", "/api/pause") => {
+            #[derive(Deserialize)]
+            struct Body {
+                paused: bool,
+            }
+            let Ok(b) = serde_json::from_slice::<Body>(&req.body) else {
+                return LocalHttpResponse::json(400, json!({ "error": "invalid JSON" }));
+            };
+            match rt.set_paused(b.paused).await {
+                Ok(()) => LocalHttpResponse::json(200, json!({ "paused": b.paused })),
+                Err(e) => LocalHttpResponse::json(500, json!({ "error": e })),
+            }
+        }
+        ("POST", "/api/kill") => {
+            rt.executor.kill_all_active().await;
+            LocalHttpResponse::json(200, json!({ "ok": true }))
+        }
+        ("GET", "/api/envs") => {
+            let envs = rt.envs.read().await.clone();
+            LocalHttpResponse::json(200, json!({ "envs": envs }))
+        }
+        ("POST", "/api/envs/rescan") => {
+            let envs = rt.rescan_envs().await;
+            LocalHttpResponse::json(200, json!({ "envs": envs }))
+        }
+        ("POST", "/api/envs/venv") => {
+            #[derive(Deserialize)]
+            struct Body {
+                workspace_id: String,
+                #[serde(default)]
+                reset: bool,
+            }
+            let Ok(b) = serde_json::from_slice::<Body>(&req.body) else {
+                return LocalHttpResponse::json(400, json!({ "error": "invalid JSON" }));
+            };
+            if !executor::is_safe_id(&b.workspace_id) {
+                return LocalHttpResponse::json(400, json!({ "error": "invalid workspace_id" }));
+            }
+            let ws_root = rt.cfg.read().await.workspace_root(&b.workspace_id);
+            let res = tokio::task::spawn_blocking(move || {
+                if b.reset {
+                    let vd = env_probe::workspace_default_venv_dir(&ws_root);
+                    if vd.exists() {
+                        let _ = std::fs::remove_dir_all(&vd);
+                    }
+                }
+                env_probe::ensure_workspace_venv(&ws_root)
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
+            match res {
+                Ok(path) => {
+                    LocalHttpResponse::json(200, json!({ "path": path.to_string_lossy() }))
+                }
+                Err(e) => LocalHttpResponse::json(500, json!({ "error": e })),
+            }
+        }
+        ("GET", "/api/config") => {
+            let cfg = rt.cfg.read().await.clone();
+            LocalHttpResponse::json(
+                200,
+                json!({
+                    "master_url": cfg.master_url,
+                    "data_root": cfg.data_root,
+                    "global_max_concurrency": cfg.global_max_concurrency,
+                    "gc_retention_days": cfg.gc_retention_days,
+                    "gc_disk_high_watermark_pct": cfg.gc_disk_high_watermark_pct,
+                    "max_bundle_mb": cfg.max_bundle_mb,
+                    "paused": cfg.paused,
+                    "shared_data_dirs": cfg.shared_data_dirs,
+                }),
+            )
+        }
+        ("POST", "/api/config") => {
+            #[derive(Deserialize)]
+            struct Body {
+                data_root: Option<String>,
+                global_max_concurrency: Option<i32>,
+                gc_retention_days: Option<i32>,
+                gc_disk_high_watermark_pct: Option<i32>,
+                max_bundle_mb: Option<i64>,
+                shared_data_dirs: Option<HashMap<String, Vec<SharedDataDir>>>,
+            }
+            let Ok(b) = serde_json::from_slice::<Body>(&req.body) else {
+                return LocalHttpResponse::json(400, json!({ "error": "invalid JSON" }));
+            };
+            let save_res = {
+                let mut g = rt.cfg.write().await;
+                if let Some(dr) = b.data_root {
+                    if !dr.trim().is_empty() {
+                        g.data_root = dr.trim().to_string();
+                    }
+                }
+                if let Some(c) = b.global_max_concurrency {
+                    g.global_max_concurrency = c;
+                }
+                if let Some(d) = b.gc_retention_days {
+                    g.gc_retention_days = d;
+                }
+                if let Some(w) = b.gc_disk_high_watermark_pct {
+                    g.gc_disk_high_watermark_pct = w;
+                }
+                if let Some(mb) = b.max_bundle_mb {
+                    g.max_bundle_mb = mb;
+                }
+                if let Some(sd) = b.shared_data_dirs {
+                    g.shared_data_dirs = sd;
+                }
+                g.normalize();
+                g.save_atomic(&rt.config_path)
+            };
+            match save_res {
+                Ok(()) => {
+                    rt.push_config_report().await;
+                    LocalHttpResponse::json(200, json!({ "ok": true }))
+                }
+                Err(e) => LocalHttpResponse::json(500, json!({ "error": e })),
+            }
+        }
+        ("POST", "/api/gc") => {
+            let report = rt.trigger_gc().await;
+            LocalHttpResponse::json(200, serde_json::to_value(report).unwrap_or(json!({})))
+        }
+        ("POST", "/api/enroll") => {
+            #[derive(Deserialize)]
+            struct Body {
+                master_url: String,
+                auth_code: String,
+                name: Option<String>,
+            }
+            let Ok(b) = serde_json::from_slice::<Body>(&req.body) else {
+                return LocalHttpResponse::json(400, json!({ "error": "invalid JSON" }));
+            };
+            match run_enroll(EnrollOptions {
+                master_url: b.master_url,
+                auth_code: b.auth_code,
+                name: b.name,
+                config_path: rt.config_path.clone(),
+                data_root: None,
+            })
+            .await
+            {
+                Ok(new_cfg) => {
+                    *rt.cfg.write().await = new_cfg.clone();
+                    LocalHttpResponse::json(
+                        200,
+                        json!({ "node_id": new_cfg.node_id, "master_url": new_cfg.master_url }),
+                    )
+                }
+                Err(e) => LocalHttpResponse::json(400, json!({ "error": e })),
+            }
+        }
+        ("GET", "/api/logs") => {
+            let lines = rt.executor.recent_agent_logs().await;
+            LocalHttpResponse::json(200, json!({ "lines": lines }))
+        }
+        _ => LocalHttpResponse::json(404, json!({ "error": "not found" })),
+    }
+}
+
+/// Binds strictly to `127.0.0.1`, starting at `preferred_port` and auto-incrementing on conflict.
+pub async fn bind_loopback_listener(preferred_port: u16) -> Result<(TcpListener, u16), String> {
+    let base = if preferred_port == 0 { 19820 } else { preferred_port };
+    for offset in 0..PORT_SCAN_LIMIT {
+        let port = base.saturating_add(offset);
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        if let Ok(listener) = TcpListener::bind(addr).await {
+            return Ok((listener, port));
+        }
+    }
+    Err(format!(
+        "failed to bind local GUI on 127.0.0.1:{}..{}",
+        base,
+        base.saturating_add(PORT_SCAN_LIMIT)
+    ))
+}
+
+pub async fn serve_local_gui(rt: Arc<ComputeRuntime>, preferred_port: u16) -> Result<u16, String> {
+    let (listener, port) = bind_loopback_listener(preferred_port).await?;
+    let token = rt.cfg.read().await.gui_token.clone();
+    info!(
+        url = %format!("http://127.0.0.1:{}/?token={}", port, if token.len() > 8 { &token[..8] } else { "***" }),
+        port,
+        "local compute Web GUI listening strictly on 127.0.0.1"
+    );
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _peer)) = listener.accept().await else {
+                break;
+            };
+            let rt_c = rt.clone();
+            tokio::spawn(async move {
+                if let Err(e) = handle_connection(rt_c, stream).await {
+                    warn!(error = %e, "local GUI connection error");
+                }
+            });
+        }
+    });
+
+    Ok(port)
+}
+
+async fn handle_connection(rt: Arc<ComputeRuntime>, mut stream: TcpStream) -> Result<(), String> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+    let header_end = loop {
+        let n = stream
+            .read(&mut tmp)
+            .await
+            .map_err(|e| format!("read error: {}", e))?;
+        if n == 0 {
+            return Ok(());
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = find_header_end(&buf) {
+            break pos;
+        }
+        if buf.len() > MAX_HTTP_HEADER_BYTES {
+            write_response(
+                &mut stream,
+                &LocalHttpResponse::json(431, json!({ "error": "headers too large" })),
+            )
+            .await?;
+            return Ok(());
+        }
+    };
+
+    let head = String::from_utf8_lossy(&buf[..header_end]);
+    let mut lines = head.split("\r\n");
+    let Some(req_line) = lines.next() else {
+        return Ok(());
+    };
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_ascii_uppercase();
+    let target = parts.next().unwrap_or("/");
+    let (path, query) = split_path_query(target);
+
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+
+    let content_length: usize = headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if content_length > MAX_HTTP_BODY_BYTES {
+        write_response(
+            &mut stream,
+            &LocalHttpResponse::json(413, json!({ "error": "request body too large" })),
+        )
+        .await?;
+        return Ok(());
+    }
+
+    let body_start = header_end + 4;
+    let mut body = buf[body_start..].to_vec();
+    while body.len() < content_length {
+        let n = stream
+            .read(&mut tmp)
+            .await
+            .map_err(|e| format!("body read error: {}", e))?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&tmp[..n]);
+        if body.len() > MAX_HTTP_BODY_BYTES {
+            break;
+        }
+    }
+    body.truncate(content_length);
+
+    let req = LocalHttpRequest {
+        method,
+        path,
+        query,
+        headers,
+        body,
+    };
+    let resp = route_request(rt, req).await;
+    write_response(&mut stream, &resp).await
+}
+
+async fn write_response(stream: &mut TcpStream, resp: &LocalHttpResponse) -> Result<(), String> {
+    let reason = match resp.status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        413 => "Payload Too Large",
+        431 => "Request Header Fields Too Large",
+        _ => "Internal Server Error",
+    };
+    let mut head = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {}\r\nCache-Control: no-store\r\nConnection: close\r\n",
+        resp.status,
+        reason,
+        resp.content_type,
+        resp.body.len(),
+        CSP_HEADER
+    );
+    if let Some(ref c) = resp.set_cookie {
+        head.push_str(&format!("Set-Cookie: {}\r\n", c));
+    }
+    head.push_str("\r\n");
+
+    stream
+        .write_all(head.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    stream
+        .write_all(&resp.body)
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = stream.flush().await;
+    Ok(())
+}
+
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn split_path_query(target: &str) -> (String, HashMap<String, String>) {
+    let (p, q) = match target.split_once('?') {
+        Some((p, q)) => (p, q),
+        None => (target, ""),
+    };
+    let mut map = HashMap::new();
+    for pair in q.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if !k.is_empty() {
+                map.insert(k.to_string(), v.to_string());
+            }
+        }
+    }
+    (p.to_string(), map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ComputeAgentConfig;
+    use std::path::PathBuf;
+
+    fn test_runtime() -> Arc<ComputeRuntime> {
+        let mut cfg = ComputeAgentConfig::default();
+        cfg.gui_token = "a".repeat(64);
+        Arc::new(ComputeRuntime::new(cfg, PathBuf::from("test-config.toml")))
+    }
+
+    #[tokio::test]
+    async fn rejects_missing_token_and_non_loopback_origin() {
+        let rt = test_runtime();
+
+        // 1. Missing token -> 401
+        let mut h = HashMap::new();
+        h.insert("host".into(), "127.0.0.1:19820".into());
+        let r1 = route_request(
+            rt.clone(),
+            LocalHttpRequest {
+                method: "GET".into(),
+                path: "/api/status".into(),
+                query: HashMap::new(),
+                headers: h,
+                body: Vec::new(),
+            },
+        )
+        .await;
+        assert_eq!(r1.status, 401);
+
+        // 2. Foreign Origin -> 403
+        let mut h2 = HashMap::new();
+        h2.insert("host".into(), "127.0.0.1:19820".into());
+        h2.insert("origin".into(), "https://evil.example".into());
+        h2.insert(TOKEN_HEADER.into(), "a".repeat(64));
+        let r2 = route_request(
+            rt.clone(),
+            LocalHttpRequest {
+                method: "POST".into(),
+                path: "/api/pause".into(),
+                query: HashMap::new(),
+                headers: h2,
+                body: br#"{"paused":true}"#.to_vec(),
+            },
+        )
+        .await;
+        assert_eq!(r2.status, 403);
+
+        // 3. Valid token + loopback Host -> 200
+        let mut h3 = HashMap::new();
+        h3.insert("host".into(), "127.0.0.1:19820".into());
+        h3.insert(TOKEN_HEADER.into(), "a".repeat(64));
+        let r3 = route_request(
+            rt.clone(),
+            LocalHttpRequest {
+                method: "GET".into(),
+                path: "/api/status".into(),
+                query: HashMap::new(),
+                headers: h3,
+                body: Vec::new(),
+            },
+        )
+        .await;
+        assert_eq!(r3.status, 200);
+
+        // 4. Non-loopback Host -> 403
+        let mut h4 = HashMap::new();
+        h4.insert("host".into(), "evil.example".into());
+        h4.insert(TOKEN_HEADER.into(), "a".repeat(64));
+        let r4 = route_request(
+            rt.clone(),
+            LocalHttpRequest {
+                method: "GET".into(),
+                path: "/api/status".into(),
+                query: HashMap::new(),
+                headers: h4,
+                body: Vec::new(),
+            },
+        )
+        .await;
+        assert_eq!(r4.status, 403);
+
+        // 5. Query token exchange on `/` sets HttpOnly SameSite=Strict cookie
+        let mut q = HashMap::new();
+        q.insert("token".into(), "a".repeat(64));
+        let mut h5 = HashMap::new();
+        h5.insert("host".into(), "127.0.0.1:19820".into());
+        let r5 = route_request(
+            rt,
+            LocalHttpRequest {
+                method: "GET".into(),
+                path: "/".into(),
+                query: q,
+                headers: h5,
+                body: Vec::new(),
+            },
+        )
+        .await;
+        assert_eq!(r5.status, 200);
+        assert!(r5.set_cookie.unwrap_or_default().contains("SameSite=Strict"));
+    }
+
+    #[test]
+    fn embedded_assets_contain_zero_external_cdns() {
+        for asset in [INDEX_HTML, STYLE_CSS, APP_JS] {
+            assert!(!asset.contains("https://cdn."));
+            assert!(!asset.contains("http://cdn."));
+            assert!(!asset.contains("fonts.googleapis.com"));
+            assert!(!asset.contains("unpkg.com"));
+            assert!(!asset.contains("jsdelivr.net"));
+        }
+    }
+}
