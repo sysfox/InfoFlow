@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { ArrowUpCircle, ChevronRight, RefreshCw, Trash2, Upload } from "lucide-react";
+import { ArrowUpCircle, ChevronRight, Download, RefreshCw, Trash2, Upload } from "lucide-react";
 import { formatDateTime } from "../../i18n/format";
 import { nodesApi } from "./api";
 import { UpdateResultStrip } from "./NodeUpdateFeedback";
 import { deriveFleetUpdateState, useFleetUpdate } from "./useNodeUpdates";
-import { formatBytes, formatVersion, isReleaseCompatibleWithNode } from "./utils";
+import { formatBytes, formatVersion, isReleaseCompatibleWithNode, triggerSignedDownload } from "./utils";
 import type { ManagedNode, NodeKind, NodeRelease } from "../../types/api";
 import { Badge, Button, cn, Input, Modal } from "../../components/ui";
 
@@ -57,6 +57,8 @@ export function NodeUpdateCenter({
   const [otaDirty, setOtaDirty] = useState(false);
   const [pushRelease, setPushRelease] = useState<NodeRelease | null>(null);
   const [pushFeedback, setPushFeedback] = useState<Record<string, { kind: "ok" | "err"; text: string }>>({});
+  const [downloadingId, setDownloadingId] = useState("");
+  const [downloadErr, setDownloadErr] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
 
   const listQuery = useQuery({
@@ -157,6 +159,23 @@ export function NodeUpdateCenter({
       }));
     },
   });
+
+  const handleDownload = async (rel: NodeRelease) => {
+    setDownloadErr("");
+    setDownloadingId(rel.id);
+    try {
+      const res = await nodesApi.getReleaseDownloadUrl(wsId, rel.id);
+      triggerSignedDownload(res.download_url);
+    } catch (err) {
+      setDownloadErr(
+        t("releases.downloadFailed", {
+          message: errorMessage(err, t("releases.ota.unknownError")),
+        })
+      );
+    } finally {
+      setDownloadingId("");
+    }
+  };
 
   const handleUpload = async () => {
     const f = fileRef.current?.files?.[0];
@@ -452,7 +471,7 @@ export function NodeUpdateCenter({
         )}
       </div>
 
-      {(listQuery.isError || delMut.isError || latestMut.isError) && (
+      {(listQuery.isError || delMut.isError || latestMut.isError || Boolean(downloadErr)) && (
         <div
           role="alert"
           className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary space-y-1"
@@ -460,6 +479,7 @@ export function NodeUpdateCenter({
           {listQuery.isError && <p>{errorMessage(listQuery.error, t("releases.loadFailed"))}</p>}
           {delMut.isError && <p>{errorMessage(delMut.error, t("releases.deleteFailed"))}</p>}
           {latestMut.isError && <p>{errorMessage(latestMut.error, t("releases.setLatestFailed"))}</p>}
+          {downloadErr && <p>{downloadErr}</p>}
         </div>
       )}
 
@@ -513,11 +533,9 @@ export function NodeUpdateCenter({
                 <th scope="col" className="text-left px-3 py-2 font-medium">
                   {t("releases.columns.sha256")}
                 </th>
-                {isSystemAdmin && (
-                  <th scope="col" className="text-right px-3 py-2 font-medium">
-                    {t("releases.columns.actions")}
-                  </th>
-                )}
+                <th scope="col" className="text-right px-3 py-2 font-medium">
+                  {t("releases.columns.actions")}
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-subtle/60">
@@ -539,34 +557,45 @@ export function NodeUpdateCenter({
                   </td>
                   <td className="px-3 py-2 font-code text-tertiary">{formatBytes(rel.size_bytes)}</td>
                   <td className="px-3 py-2 font-code text-tertiary">{rel.sha256.slice(0, 16)}...</td>
-                  {isSystemAdmin && (
-                    <td className="px-3 py-2 text-right space-x-1 whitespace-nowrap">
-                      <Button
-                        size="xs"
-                        variant="secondary"
-                        onClick={() => {
-                          setPushFeedback({});
-                          setPushRelease(rel);
-                        }}
-                      >
-                        <ArrowUpCircle className="h-3 w-3" aria-hidden="true" />
-                        {t("releases.pushButton")}
-                      </Button>
-                      {!rel.is_latest && (
-                        <Button size="xs" variant="ghost" onClick={() => latestMut.mutate(rel.id)}>
-                          {t("releases.setLatest")}
+                  <td className="px-3 py-2 text-right space-x-1 whitespace-nowrap">
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      loading={downloadingId === rel.id}
+                      onClick={() => void handleDownload(rel)}
+                    >
+                      <Download className="h-3 w-3" aria-hidden="true" />
+                      {t("releases.downloadButton")}
+                    </Button>
+                    {isSystemAdmin && (
+                      <>
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          onClick={() => {
+                            setPushFeedback({});
+                            setPushRelease(rel);
+                          }}
+                        >
+                          <ArrowUpCircle className="h-3 w-3" aria-hidden="true" />
+                          {t("releases.pushButton")}
                         </Button>
-                      )}
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        aria-label={t("releases.deleteReleaseAria", { version: formatVersion(rel.version), arch: rel.arch })}
-                        onClick={() => delMut.mutate(rel.id)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5 text-danger-primary" aria-hidden="true" />
-                      </Button>
-                    </td>
-                  )}
+                        {!rel.is_latest && (
+                          <Button size="xs" variant="ghost" onClick={() => latestMut.mutate(rel.id)}>
+                            {t("releases.setLatest")}
+                          </Button>
+                        )}
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          aria-label={t("releases.deleteReleaseAria", { version: formatVersion(rel.version), arch: rel.arch })}
+                          onClick={() => delMut.mutate(rel.id)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-danger-primary" aria-hidden="true" />
+                        </Button>
+                      </>
+                    )}
+                  </td>
                 </tr>
                 );
               })}

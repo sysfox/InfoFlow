@@ -8,6 +8,7 @@ import {
   Bell,
   Check,
   Copy,
+  Download,
   FileSearch,
   KeyRound,
   LayoutGrid,
@@ -26,8 +27,19 @@ import { NodeUpdateCenter } from "./NodeUpdateCenter";
 import { NodeUninstallGuide } from "./NodeUninstallGuide";
 import { FleetUpdateBar, NodeUpdateStatusBadge } from "./NodeUpdateFeedback";
 import { useFleetUpdate } from "./useNodeUpdates";
-import { copyText, formatBytes, formatSpeed, formatTimeAgo, formatUptime, formatVersion, usageBarColor } from "./utils";
-import type { ManagedNode, NodeAlertRule, NodeAuthCodeCreateResult, NodeKind, NodeTaskRun, Workspace } from "../../types/api";
+import {
+  copyText,
+  formatBytes,
+  formatSpeed,
+  formatTimeAgo,
+  formatUptime,
+  formatVersion,
+  getAgentMasterOrigin,
+  pickLatestComputeReleases,
+  triggerSignedDownload,
+  usageBarColor,
+} from "./utils";
+import type { ManagedNode, NodeAlertRule, NodeAuthCodeCreateResult, NodeKind, NodeRelease, NodeTaskRun, Workspace } from "../../types/api";
 import { Badge, Button, cn, EmptyState, Input, Modal, Spinner } from "../../components/ui";
 
 type HubTab = "fleet" | "auth-codes" | "tasks" | "monitors" | "alerts" | "releases" | "audit";
@@ -155,7 +167,14 @@ export function NodesPage() {
       {tab === "fleet" && (
         <FleetTab wsId={wsId} canManage={canManage} onAddNode={() => setTab("auth-codes")} />
       )}
-      {tab === "auth-codes" && <AuthCodesTab wsId={wsId} canManage={canManage} />}
+      {tab === "auth-codes" && (
+        <AuthCodesTab
+          wsId={wsId}
+          canManage={canManage}
+          isSystemAdmin={isSystemAdmin}
+          onOpenReleases={() => setTab("releases")}
+        />
+      )}
       {tab === "tasks" && <TasksTab wsId={wsId} canManage={canManage} />}
       {tab === "monitors" && <MonitorsTab wsId={wsId} canManage={canManage} />}
       {tab === "alerts" && <AlertsTab wsId={wsId} canManage={canManage} />}
@@ -464,7 +483,17 @@ function MiniBar({ label, pct, right }: { label: string; pct: number; right: str
 
 // --- 2. Auth Codes & Guided Installer ---
 
-function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
+function AuthCodesTab({
+  wsId,
+  canManage,
+  isSystemAdmin,
+  onOpenReleases,
+}: {
+  wsId: string;
+  canManage: boolean;
+  isSystemAdmin: boolean;
+  onOpenReleases: () => void;
+}) {
   const { t } = useTranslation("nodes");
   const qc = useQueryClient();
   const [label, setLabel] = useState("");
@@ -474,12 +503,46 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
   const [expiresHours, setExpiresHours] = useState(24);
   const [created, setCreated] = useState<NodeAuthCodeCreateResult | null>(null);
   const [copiedKey, setCopiedKey] = useState("");
+  const [downloadingId, setDownloadingId] = useState("");
+  const [downloadErr, setDownloadErr] = useState("");
 
   const codesQuery = useQuery({
     queryKey: ["node-auth-codes", wsId],
     queryFn: () => nodesApi.listAuthCodes(wsId),
     enabled: Boolean(wsId),
   });
+
+  const computeReleasesQuery = useQuery({
+    queryKey: ["node-releases", wsId, "compute"],
+    queryFn: () => nodesApi.listReleases(wsId, { agent_kind: "compute" }),
+    enabled: Boolean(wsId),
+  });
+
+  const latestCompute = pickLatestComputeReleases(computeReleasesQuery.data?.data ?? []);
+  const availableInstallers = [
+    latestCompute.windowsAmd64
+      ? { rel: latestCompute.windowsAmd64, label: t("authCodes.downloadWindows"), primary: true }
+      : null,
+    latestCompute.linuxAmd64
+      ? { rel: latestCompute.linuxAmd64, label: t("authCodes.downloadLinux", { arch: "amd64" }), primary: false }
+      : null,
+    latestCompute.linuxArm64
+      ? { rel: latestCompute.linuxArm64, label: t("authCodes.downloadLinux", { arch: "arm64" }), primary: false }
+      : null,
+  ].filter((x): x is { rel: NodeRelease; label: string; primary: boolean } => x !== null);
+
+  const handleDownloadInstaller = async (rel: NodeRelease) => {
+    setDownloadErr("");
+    setDownloadingId(rel.id);
+    try {
+      const res = await nodesApi.getReleaseDownloadUrl(wsId, rel.id);
+      triggerSignedDownload(res.download_url);
+    } catch (err) {
+      setDownloadErr(errorMessage(err, t("authCodes.downloadFailed")));
+    } finally {
+      setDownloadingId("");
+    }
+  };
 
   const createMut = useMutation({
     mutationFn: () =>
@@ -508,7 +571,7 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
     setTimeout(() => setCopiedKey(""), 1500);
   };
 
-  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const origin = getAgentMasterOrigin();
   const isComputeCreated = created?.auth_code.node_kind === "compute";
   const computeWinCmd = created
     ? created.install_cmd_windows ||
@@ -547,13 +610,46 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
             <Input id="ac-uses" type="number" label={t("authCodes.maxUsesField")} value={maxUses} onChange={(e) => setMaxUses(Number(e.target.value) || 1)} />
             <Input id="ac-exp" type="number" label={t("authCodes.expiresField")} value={expiresHours} onChange={(e) => setExpiresHours(Number(e.target.value) || 24)} />
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <Button variant="primary" size="sm" disabled={!label.trim()} loading={createMut.isPending} onClick={() => createMut.mutate()}>
               <Plus className="h-3.5 w-3.5" />
               {t("authCodes.generateButton")}
             </Button>
             {createMut.isError && <span className="text-12 text-danger-primary">{errorMessage(createMut.error, t("authCodes.createFailed"))}</span>}
           </div>
+          {nodeKind === "compute" && (
+            <div className="pt-2 border-t border-subtle flex flex-wrap items-center gap-2 text-12">
+              <span className="text-secondary font-medium">{t("authCodes.installerTitle")}:</span>
+              {availableInstallers.length > 0 ? (
+                availableInstallers.map(({ rel, label: btnLabel, primary }) => (
+                  <Button
+                    key={rel.id}
+                    size="xs"
+                    variant={primary ? "secondary" : "ghost"}
+                    loading={downloadingId === rel.id}
+                    onClick={() => void handleDownloadInstaller(rel)}
+                  >
+                    <Download className="h-3 w-3" aria-hidden="true" />
+                    {btnLabel} · {formatVersion(rel.version)}
+                  </Button>
+                ))
+              ) : (
+                <>
+                  <span className="text-tertiary">{t("authCodes.noInstallerSynced")}</span>
+                  {isSystemAdmin && (
+                    <button
+                      type="button"
+                      onClick={onOpenReleases}
+                      className="text-accent-primary hover:underline"
+                    >
+                      {t("authCodes.goToReleases")}
+                    </button>
+                  )}
+                </>
+              )}
+              {downloadErr && <span className="text-danger-primary">{downloadErr}</span>}
+            </div>
+          )}
         </div>
       ) : (
         <div className="rounded-lg border border-subtle bg-surface-2 px-3.5 py-2.5 text-12 text-secondary">
@@ -629,11 +725,58 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
       <Modal open={Boolean(created)} onClose={() => setCreated(null)} title={t("authCodes.modalTitle")}>
         {created && (
           <div className="space-y-4">
+            {isComputeCreated && (
+              <div className="rounded-lg border border-subtle bg-surface-2 p-3 space-y-2">
+                <div className="text-12 font-medium text-primary">{t("authCodes.installerTitle")}</div>
+                {availableInstallers.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {availableInstallers.map(({ rel, label: btnLabel, primary }) => (
+                      <Button
+                        key={rel.id}
+                        size="sm"
+                        variant={primary ? "primary" : "secondary"}
+                        loading={downloadingId === rel.id}
+                        onClick={() => void handleDownloadInstaller(rel)}
+                      >
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        {btnLabel} ({formatVersion(rel.version)} · {formatBytes(rel.size_bytes)})
+                      </Button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2 text-12">
+                    <span className="text-tertiary">{t("authCodes.noInstallerSynced")}</span>
+                    {isSystemAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCreated(null);
+                          onOpenReleases();
+                        }}
+                        className="text-accent-primary hover:underline"
+                      >
+                        {t("authCodes.goToReleases")}
+                      </button>
+                    )}
+                  </div>
+                )}
+                {downloadErr && <div className="text-11 text-danger-primary">{downloadErr}</div>}
+              </div>
+            )}
             <CopyBlock label={t("authCodes.copyCodeLabel")} value={created.code} copied={copiedKey === "code"} onCopy={() => void doCopy("code", created.code)} />
             {isComputeCreated ? (
               <>
-                <CopyBlock label={t("authCodes.copyComputeWindowsLabel")} value={computeWinCmd} copied={copiedKey === "win"} onCopy={() => void doCopy("win", computeWinCmd)} />
-                <CopyBlock label={t("authCodes.copyComputeLinuxLabel")} value={computeLinuxCmd} copied={copiedKey === "linux"} onCopy={() => void doCopy("linux", computeLinuxCmd)} />
+                <CopyBlock label={t("authCodes.masterUrlLabel")} value={origin} copied={copiedKey === "master"} onCopy={() => void doCopy("master", origin)} />
+                <details className="rounded-lg border border-subtle bg-layer-1 group">
+                  <summary className="px-3 py-2 text-12 font-medium text-secondary cursor-pointer select-none flex items-center gap-1.5 list-none">
+                    <Terminal className="h-3.5 w-3.5 text-icon-tertiary" aria-hidden="true" />
+                    <span>{t("authCodes.cliFallbackTitle")}</span>
+                  </summary>
+                  <div className="px-3 pb-3 pt-2 border-t border-subtle space-y-3">
+                    <CopyBlock label={t("authCodes.copyComputeWindowsLabel")} value={computeWinCmd} copied={copiedKey === "win"} onCopy={() => void doCopy("win", computeWinCmd)} />
+                    <CopyBlock label={t("authCodes.copyComputeLinuxLabel")} value={computeLinuxCmd} copied={copiedKey === "linux"} onCopy={() => void doCopy("linux", computeLinuxCmd)} />
+                  </div>
+                </details>
               </>
             ) : (
               <>

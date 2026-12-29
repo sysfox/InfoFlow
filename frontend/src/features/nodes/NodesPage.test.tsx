@@ -331,6 +331,9 @@ describe("Nodes taxonomy, dual-platform install, releases & bindings", () => {
       if (url === "/api/v1/workspaces/ws-1/nodes/auth-codes" && method === "GET") {
         return okJson({ data: existingCodes, meta: { total: existingCodes.length, limit: 50, offset: 0 } });
       }
+      if (url.startsWith("/api/v1/workspaces/ws-1/nodes/releases")) {
+        return okJson({ data: MIXED_RELEASES.filter((r) => r.agent_kind === "compute"), meta: { total: 2, limit: 50, offset: 0 } });
+      }
       if (url === "/api/v1/workspaces/ws-1/nodes/auth-codes" && method === "POST") {
         const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
         createPayloads.push(body);
@@ -583,6 +586,9 @@ describe("Nodes taxonomy, dual-platform install, releases & bindings", () => {
       if (url.startsWith("/api/v1/workspaces/ws-1/nodes/auth-codes")) {
         return okJson({ data: [], meta: { total: 0, limit: 50, offset: 0 } });
       }
+      if (url.startsWith("/api/v1/workspaces/ws-1/nodes/releases")) {
+        return okJson({ data: [], meta: { total: 0, limit: 50, offset: 0 } });
+      }
       return okJson({ error: { code: "NOT_FOUND", message: url } }, 404);
     });
 
@@ -604,6 +610,126 @@ describe("Nodes taxonomy, dual-platform install, releases & bindings", () => {
     // Switch to Gateway · Linux
     await user.click(screen.getByRole("tab", { name: "Gateway · Linux" }));
     expect(screen.getByText(/install\.sh \| sudo bash -s -- --uninstall/)).toBeInTheDocument();
+  });
+
+  it("shows direct Windows .exe download in Compute auth code modal and calls download-url", async () => {
+    const downloadUrlCalls: string[] = [];
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/v1/system/status")) return okJson({ data: SYSTEM_STATUS });
+      if (url.endsWith("/api/v1/auth/me")) return okJson({ data: makeUser(false) });
+      if (url === "/api/v1/workspaces/ws-1") return okJson({ data: WORKSPACE });
+      if (url === "/api/v1/workspaces/ws-1/nodes/auth-codes" && method === "GET") {
+        return okJson({ data: [], meta: { total: 0, limit: 50, offset: 0 } });
+      }
+      if (url.startsWith("/api/v1/workspaces/ws-1/nodes/releases/rel-cp-win/download-url")) {
+        downloadUrlCalls.push(url);
+        return okJson({
+          data: {
+            release: MIXED_RELEASES[1],
+            download_url: "https://master.example.com/api/v1/agent/releases/rel-cp-win/download?exp=9999999999&sig=abc",
+          },
+        });
+      }
+      if (url.startsWith("/api/v1/workspaces/ws-1/nodes/releases")) {
+        return okJson({
+          data: MIXED_RELEASES.filter((r) => r.agent_kind === "compute"),
+          meta: { total: 2, limit: 50, offset: 0 },
+        });
+      }
+      if (url === "/api/v1/workspaces/ws-1/nodes/auth-codes" && method === "POST") {
+        return okJson(
+          {
+            data: {
+              auth_code: {
+                id: "ac-cp-dl",
+                workspace_id: "ws-1",
+                label: "win-desktop",
+                code_prefix: "ifac_dl",
+                node_group: "default",
+                node_kind: "compute",
+                max_uses: 1,
+                used_count: 0,
+                expires_at: "2029-01-01T00:00:00Z",
+                created_at: "2026-06-01T00:00:00Z",
+              },
+              code: "ifac_compute_dl_secret",
+              install_cmd_guided: "curl -fsSL https://example.com/api/v1/agent/install-compute.sh | bash",
+              install_cmd_headless: "curl -fsSL https://example.com/api/v1/agent/install-compute.sh | bash",
+            },
+          },
+          201
+        );
+      }
+      return okJson({ error: { code: "NOT_FOUND", message: url } }, 404);
+    });
+
+    const user = userEvent.setup();
+    renderNodesRoute("/w/ws-1/nodes?tab=auth-codes");
+
+    await user.selectOptions(await screen.findByLabelText("Node Type"), "compute");
+    expect(await screen.findByRole("button", { name: /Windows \(\.exe\) · v0\.3\.1/ })).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Label"), "win-desktop");
+    await user.click(screen.getByRole("button", { name: "Generate Code" }));
+
+    const dialog = await screen.findByRole("dialog");
+    const dlBtn = await within(dialog).findByRole("button", { name: /Windows \(\.exe\) \(v0\.3\.1/ });
+    await user.click(dlBtn);
+
+    await waitFor(() => {
+      expect(downloadUrlCalls.length).toBe(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("renders Download action for non-admin users in Releases table", async () => {
+    const downloadUrlCalls: string[] = [];
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) return okJson({ data: SYSTEM_STATUS });
+      if (url.endsWith("/api/v1/auth/me")) return okJson({ data: makeUser(false) });
+      if (url === "/api/v1/workspaces/ws-1") return okJson({ data: WORKSPACE });
+      if (url.startsWith("/api/v1/workspaces/ws-1/nodes/releases/rel-cp-win/download-url")) {
+        downloadUrlCalls.push(url);
+        return okJson({
+          data: {
+            release: MIXED_RELEASES[1],
+            download_url: "https://master.example.com/api/v1/agent/releases/rel-cp-win/download?exp=9999999999&sig=xyz",
+          },
+        });
+      }
+      if (url.startsWith("/api/v1/workspaces/ws-1/nodes/releases")) {
+        return okJson({ data: MIXED_RELEASES, meta: { total: MIXED_RELEASES.length, limit: 50, offset: 0 } });
+      }
+      if (url.startsWith("/api/v1/workspaces/ws-1/nodes")) {
+        return okJson({
+          data: [GATEWAY_NODE, COMPUTE_NODE],
+          summary: MIXED_SUMMARY,
+          meta: { total: 2, limit: 50, offset: 0 },
+        });
+      }
+      return okJson({ error: { code: "NOT_FOUND", message: url } }, 404);
+    });
+
+    const user = userEvent.setup();
+    renderNodesRoute("/w/ws-1/nodes?tab=releases");
+
+    const table = await screen.findByRole("table");
+    const winRow = within(table).getByText("windows/amd64").closest("tr")!;
+    expect(within(winRow).queryByRole("button", { name: "Push" })).not.toBeInTheDocument();
+    const dlBtn = within(winRow).getByRole("button", { name: "Download" });
+    await user.click(dlBtn);
+
+    await waitFor(() => {
+      expect(downloadUrlCalls.length).toBe(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("maintains identical keys, non-empty values, and matching placeholders between en and zh-CN nodes.json", () => {

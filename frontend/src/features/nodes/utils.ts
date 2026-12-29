@@ -114,6 +114,44 @@ export function copyText(text: string): Promise<void> {
   return Promise.resolve();
 }
 
+export function triggerSignedDownload(url: string): void {
+  const link = document.createElement("a");
+  link.href = url;
+  link.rel = "noopener";
+  link.style.display = "none";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+export function pickLatestComputeReleases(releases: NodeRelease[]): {
+  windowsAmd64: NodeRelease | null;
+  linuxAmd64: NodeRelease | null;
+  linuxArm64: NodeRelease | null;
+} {
+  const pick = (os: "windows" | "linux", arch: "amd64" | "arm64"): NodeRelease | null => {
+    const matches = releases.filter((r) => {
+      const kind = r.agent_kind === "compute" ? "compute" : "gateway";
+      return (
+        kind === "compute" &&
+        r.os.trim().toLowerCase() === os &&
+        normalizeReleaseArch(r.arch) === arch
+      );
+    });
+    if (matches.length === 0) return null;
+    const latest = matches.find((r) => r.is_latest);
+    if (latest) return latest;
+    return [...matches].sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    )[0];
+  };
+  return {
+    windowsAmd64: pick("windows", "amd64"),
+    linuxAmd64: pick("linux", "amd64"),
+    linuxArm64: pick("linux", "arm64"),
+  };
+}
+
 export type UninstallPlatform = "compute-windows" | "compute-linux" | "gateway-linux";
 
 export interface NodeUninstallCommands {
@@ -134,7 +172,7 @@ export function buildNodeUninstallCommands(origin: string): NodeUninstallCommand
   const base = origin.trim().replace(/\/+$/, "") || "https://<master>";
   return {
     computeWindowsScript: `$s = irm ${base}/api/v1/agent/install-compute.ps1; & ([scriptblock]::Create($s)) -Uninstall`,
-    computeWindowsPurge: `Get-Process infoflow-compute-agent -EA 0 | Stop-Process -Force; Remove-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'InfoFlowComputeAgent' -EA 0; Remove-Item -Recurse -Force -EA 0 (Join-Path $env:LOCALAPPDATA 'InfoFlow\\ComputeAgent'), (Join-Path $env:LOCALAPPDATA 'InfoFlowCompute')`,
+    computeWindowsPurge: `Get-Process infoflow-compute-agent -EA 0 | Stop-Process -Force; Remove-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'InfoFlowComputeAgent' -EA 0; Remove-Item -Recurse -Force -EA 0 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\InfoFlowComputeAgent'; Remove-Item -Recurse -Force -EA 0 (Join-Path $env:LOCALAPPDATA 'InfoFlow\\ComputeAgent'), (Join-Path $env:LOCALAPPDATA 'InfoFlowCompute')`,
     computeLinuxUser: `curl -fsSL ${base}/api/v1/agent/install-compute.sh | bash -s -- --uninstall`,
     computeLinuxRoot: `curl -fsSL ${base}/api/v1/agent/install-compute.sh | sudo bash -s -- --uninstall`,
     gatewayLinux: `curl -fsSL ${base}/api/v1/agent/install.sh | sudo bash -s -- --uninstall`,

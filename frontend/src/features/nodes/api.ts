@@ -235,6 +235,10 @@ export const nodesApi = {
   // Releases & Auto-Update
   listReleases: (wsId: string, query?: { agent_kind?: NodeKind | string }) =>
     api.getList<NodeRelease>(`/api/v1/workspaces/${enc(wsId)}/nodes/releases`, query),
+  getReleaseDownloadUrl: (wsId: string, releaseId: string) =>
+    api.getData<{ release: NodeRelease; download_url: string }>(
+      `/api/v1/workspaces/${enc(wsId)}/nodes/releases/${enc(releaseId)}/download-url`
+    ),
   uploadRelease: (wsId: string, formData: FormData) =>
     api.upload<NodeRelease>(`/api/v1/workspaces/${enc(wsId)}/nodes/releases`, formData),
   deleteRelease: (wsId: string, releaseId: string) =>
