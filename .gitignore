@@ -10,6 +10,10 @@
 *.out
 coverage.out
 
+# Rust / Agent
+/agent/target/
+/agent/Cargo.lock
+
 # Node / Frontend
 node_modules/
 .railway/node_modules/
@@ -20,11 +24,25 @@ node_modules/
 /frontend/.vite/
 *.tsbuildinfo
 
+# Tests & coverage
+coverage/
+/frontend/coverage/
+/tests/reports/
+/tests/.artifacts/
+test-results/
+playwright-report/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
 # Local data & env
 /data/
 .env
 .env.local
 *.log
+.worktrees/
 
 # OS / Editor
 .DS_Store

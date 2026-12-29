@@ -1,8 +1,10 @@
 .git
 .gitignore
+.worktrees/
 dist/
 frontend/node_modules/
 frontend/dist/
+frontend/coverage/
 backend/internal/webui/dist/
 *.exe
 *.log
@@ -15,3 +17,8 @@ docs/
 data/
 backend/data/
 agent/target/
+agent/Cargo.lock
+tests/reports/
+tests/.artifacts/
+__pycache__/
+*.pyc
