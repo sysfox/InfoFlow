@@ -3,6 +3,7 @@ import type {
   AgentOTASettings,
   AgentOTAStatus,
   AgentOTASyncResult,
+  DataResponse,
   FleetSummary,
   ListMeta,
   ManagedNode,
@@ -12,6 +13,7 @@ import type {
   NodeAuthCode,
   NodeAuthCodeCreateResult,
   NodeBatchUpdateItem,
+  NodeKind,
   NodeMetricPoint,
   NodeMonitor,
   NodeMonitorResult,
@@ -19,6 +21,7 @@ import type {
   NodeTask,
   NodeTaskRun,
   NodeTriggerUpdateResult,
+  NodeWorkspaceBinding,
   RemoteFileEntry,
   RemoteFileReadResult,
   RemoteProcess,
@@ -46,7 +49,7 @@ export function buildWsUrl(path: string): string {
 const enc = encodeURIComponent;
 
 export const nodesApi = {
-  listNodes: (wsId: string, query?: { q?: string; group?: string; status?: string }) =>
+  listNodes: (wsId: string, query?: { q?: string; group?: string; status?: string; kind?: NodeKind | string }) =>
     api.get<NodesListResponse>(`/api/v1/workspaces/${enc(wsId)}/nodes`, query),
   getNode: (wsId: string, nodeId: string) =>
     api.getData<ManagedNode>(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}`),
@@ -72,7 +75,7 @@ export const nodesApi = {
     api.getList<NodeAuthCode>(`/api/v1/workspaces/${enc(wsId)}/nodes/auth-codes`),
   createAuthCode: (
     wsId: string,
-    payload: { label: string; node_group: string; max_uses: number; expires_in_hours: number }
+    payload: { label: string; node_group: string; node_kind?: NodeKind; max_uses: number; expires_in_hours: number }
   ) => api.postData<NodeAuthCodeCreateResult>(`/api/v1/workspaces/${enc(wsId)}/nodes/auth-codes`, payload),
   revokeAuthCode: (wsId: string, codeId: string) =>
     api.delete(`/api/v1/workspaces/${enc(wsId)}/nodes/auth-codes/${enc(codeId)}`),
@@ -230,7 +233,8 @@ export const nodesApi = {
     api.post(`/api/v1/workspaces/${enc(wsId)}/nodes/alerts/events/${enc(eventId)}/resolve`),
 
   // Releases & Auto-Update
-  listReleases: (wsId: string) => api.getList<NodeRelease>(`/api/v1/workspaces/${enc(wsId)}/nodes/releases`),
+  listReleases: (wsId: string, query?: { agent_kind?: NodeKind | string }) =>
+    api.getList<NodeRelease>(`/api/v1/workspaces/${enc(wsId)}/nodes/releases`, query),
   uploadRelease: (wsId: string, formData: FormData) =>
     api.upload<NodeRelease>(`/api/v1/workspaces/${enc(wsId)}/nodes/releases`, formData),
   deleteRelease: (wsId: string, releaseId: string) =>
@@ -268,6 +272,37 @@ export const nodesApi = {
     wsId: string,
     payload?: { node_ids?: string[]; node_group?: string; release_id?: string; sync_if_needed?: boolean }
   ) => api.postData<NodeBatchUpdateItem[]>(`/api/v1/workspaces/${enc(wsId)}/nodes/update/batch`, payload ?? {}),
+
+  // Cross-workspace compute node bindings (system admin + SessionOnly)
+  listBindings: (wsId: string, nodeId: string) =>
+    api.getList<NodeWorkspaceBinding>(
+      `/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/bindings`
+    ),
+  upsertBinding: (
+    wsId: string,
+    nodeId: string,
+    payload: {
+      workspace_id: string;
+      display_name?: string;
+      enabled?: boolean;
+      allow_mcp?: boolean;
+      allow_mcp_submit?: boolean;
+      max_concurrency?: number;
+      storage_quota_gb?: number;
+      isolate_storage?: boolean;
+      isolate_python?: boolean;
+    }
+  ) =>
+    api
+      .put<DataResponse<NodeWorkspaceBinding>>(
+        `/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/bindings/${enc(payload.workspace_id)}`,
+        payload
+      )
+      .then((r) => r.data),
+  deleteBinding: (wsId: string, nodeId: string, targetWsId: string) =>
+    api.delete(
+      `/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/bindings/${enc(targetWsId)}`
+    ),
 
   // Audit logs
   listAuditLogs: (wsId: string, query?: { node_id?: string; action?: string; limit?: number; offset?: number }) =>

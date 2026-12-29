@@ -309,6 +309,73 @@ export interface InfoFlowRuntimeConfig {
 // --- Sub-Node Management ---
 
 export type NodeStatus = "online" | "offline" | "revoked";
+export type NodeKind = "gateway" | "compute";
+
+export interface GPUMetric {
+  index: number;
+  name: string;
+  util_percent: number;
+  mem_used_mb: number;
+  mem_total_mb: number;
+  mem_percent: number;
+  temp_c: number;
+  power_w: number;
+}
+
+export interface ComputeEnvPreset {
+  id: string;
+  kind: string;
+  name: string;
+  version?: string;
+  path?: string;
+  read_only?: boolean;
+  is_default?: boolean;
+}
+
+export interface ComputeCapabilities {
+  gpus?: GPUMetric[];
+  envs?: ComputeEnvPreset[];
+  os_family?: string;
+  has_desktop?: boolean;
+  disk_free_bytes?: number;
+  agent_platform?: string;
+}
+
+export interface ComputeConfig {
+  global_max_concurrency?: number;
+  gc_retention_days?: number;
+  gc_disk_high_watermark_pct?: number;
+  data_root?: string;
+  paused?: boolean;
+  default_timeout_sec?: number;
+  max_bundle_mb?: number;
+}
+
+export interface SharedDataDir {
+  alias: string;
+  path: string;
+}
+
+export interface NodeWorkspaceBinding {
+  id: string;
+  node_id: string;
+  workspace_id: string;
+  workspace_name?: string;
+  workspace_slug?: string;
+  node_name?: string;
+  display_name: string;
+  enabled: boolean;
+  allow_mcp: boolean;
+  allow_mcp_submit: boolean;
+  max_concurrency: number;
+  storage_quota_gb: number;
+  isolate_storage: boolean;
+  isolate_python: boolean;
+  shared_data_dirs: SharedDataDir[];
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface DiskMount {
   mount_point: string;
@@ -352,6 +419,7 @@ export interface TelemetrySnapshot {
   process_count: number;
   uptime_sec: number;
   temps?: TempReading[];
+  gpus?: GPUMetric[];
 }
 
 export type NodeUpdateStage =
@@ -394,6 +462,9 @@ export interface ManagedNode {
   auth_code_id?: string | null;
   name: string;
   node_group: string;
+  node_kind?: NodeKind;
+  compute_config?: ComputeConfig | null;
+  compute_capabilities?: ComputeCapabilities | null;
   tags: string[];
   note: string;
   machine_id: string;
@@ -456,6 +527,7 @@ export interface NodeAuthCode {
   label: string;
   code_prefix: string;
   node_group: string;
+  node_kind?: NodeKind;
   max_uses: number;
   used_count: number;
   expires_at: string;
@@ -469,6 +541,8 @@ export interface NodeAuthCodeCreateResult {
   code: string;
   install_cmd_guided: string;
   install_cmd_headless: string;
+  install_cmd_linux?: string;
+  install_cmd_windows?: string;
 }
 
 export interface NodeMetricPoint {
@@ -490,10 +564,13 @@ export interface NodeMetricPoint {
   udp_conns: number;
   process_count: number;
   uptime_sec: number;
+  gpu_percent?: number;
+  gpu_mem_percent?: number;
 }
 
 export interface NodeRelease {
   id: string;
+  agent_kind?: NodeKind;
   version: string;
   os: string;
   arch: "amd64" | "arm64";

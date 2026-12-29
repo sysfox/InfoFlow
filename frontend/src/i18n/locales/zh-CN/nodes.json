@@ -26,6 +26,11 @@
     },
     "searchPlaceholder": "搜索节点名称、主机名、IP...",
     "allStatuses": "全部状态",
+    "kinds": {
+      "all": "全部",
+      "gateway": "Gateway",
+      "compute": "Compute"
+    },
     "statuses": {
       "online": "在线",
       "offline": "离线",
@@ -41,6 +46,7 @@
     "generateAuthCode": "生成授权码",
     "columns": {
       "node": "节点",
+      "kind": "类型",
       "status": "状态",
       "cpu": "CPU",
       "mem": "内存",
@@ -101,6 +107,11 @@
   "authCodes": {
     "title": "生成节点授权码",
     "labelField": "标签",
+    "kindField": "节点类型",
+    "kinds": {
+      "gateway": "Gateway (Linux)",
+      "compute": "Compute (Windows / Ubuntu)"
+    },
     "groupField": "分组",
     "maxUsesField": "最大使用次数",
     "expiresField": "有效期 (小时)",
@@ -111,6 +122,7 @@
     "revokeFailed": "吊销授权码失败。",
     "columns": {
       "label": "标签",
+      "kind": "类型",
       "prefix": "前缀",
       "group": "分组",
       "uses": "使用次数",
@@ -129,6 +141,10 @@
     "copyCodeLabel": "授权码",
     "copyGuidedLabel": "引导式一键安装命令（交互式）",
     "copyHeadlessLabel": "无交互一键安装命令（自动化）",
+    "copyComputeWindowsLabel": "Windows PowerShell 安装命令",
+    "copyComputeLinuxLabel": "Ubuntu / Linux Bash 安装命令",
+    "windowsSmartScreenNote": "第一期为免签二进制：Windows 首次运行可能触发 SmartScreen 提示。",
+    "localGuiHint": "本地 Web GUI：http://127.0.0.1:19820（桌面环境含托盘图标；无桌面 Linux 可通过 SSH 端口转发访问）。",
     "copy": "复制",
     "copied": "已复制"
   },
@@ -228,7 +244,15 @@
     "uploadTitle": "上传 Linux Agent 二进制包",
     "updateAll": "一键更新在线节点",
     "versionField": "版本号",
+    "kindField": "Agent 类型",
+    "osField": "系统",
     "archField": "架构",
+    "allKinds": "全部类型",
+    "allOs": "全部系统",
+    "kinds": {
+      "gateway": "Gateway",
+      "compute": "Compute"
+    },
     "notesField": "更新说明",
     "notesPlaceholder": "问题修复与优化...",
     "binaryField": "二进制文件",
@@ -246,6 +270,7 @@
     "emptyTitle": "暂未缓存任何 Agent 安装包",
     "columns": {
       "version": "版本",
+      "kind": "类型",
       "platform": "平台",
       "size": "大小",
       "sha256": "SHA-256",
@@ -392,6 +417,42 @@
       "group": "分组",
       "capabilities": "已开启能力",
       "readOnly": "只读"
+    },
+    "bindings": {
+      "title": "共享工作空间",
+      "addButton": "绑定工作空间",
+      "workspaceField": "工作空间",
+      "selectWorkspace": "选择工作空间...",
+      "displayNameField": "显示名称（可选）",
+      "maxConcurrencyField": "最大并发",
+      "storageQuotaField": "配额 (GB)",
+      "enabled": "启用",
+      "allowMcp": "允许 MCP",
+      "allowMcpSubmit": "允许 MCP 提交",
+      "isolateStorage": "隔离存储",
+      "isolatePython": "隔离 Python",
+      "sharedDataDirs": "只读公共数据目录",
+      "noSharedDirs": "本地未配置",
+      "empty": "暂无共享工作空间绑定。",
+      "save": "保存绑定",
+      "edit": "编辑",
+      "remove": "移除",
+      "cancel": "取消",
+      "confirmRemove": "确定移除「{{name}}」的绑定并吊销其成员授权吗？",
+      "loadFailed": "加载工作空间绑定失败。",
+      "saveFailed": "保存绑定失败。",
+      "deleteFailed": "移除绑定失败。",
+      "modalTitle": "绑定工作空间",
+      "editModalTitle": "编辑绑定：{{name}}",
+      "columns": {
+        "workspace": "工作空间",
+        "status": "状态",
+        "limits": "并发 / 配额",
+        "policies": "隔离与 MCP",
+        "sharedDirs": "公共数据目录",
+        "actions": "操作"
+      },
+      "disabled": "已禁用"
     }
   },
   "terminal": {

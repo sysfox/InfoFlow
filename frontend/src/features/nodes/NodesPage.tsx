@@ -26,7 +26,7 @@ import { NodeUpdateCenter } from "./NodeUpdateCenter";
 import { FleetUpdateBar, NodeUpdateStatusBadge } from "./NodeUpdateFeedback";
 import { useFleetUpdate } from "./useNodeUpdates";
 import { copyText, formatBytes, formatSpeed, formatTimeAgo, formatUptime, formatVersion, usageBarColor } from "./utils";
-import type { ManagedNode, NodeAlertRule, NodeAuthCodeCreateResult, NodeTaskRun, Workspace } from "../../types/api";
+import type { ManagedNode, NodeAlertRule, NodeAuthCodeCreateResult, NodeKind, NodeTaskRun, Workspace } from "../../types/api";
 import { Badge, Button, cn, EmptyState, Input, Modal, Spinner } from "../../components/ui";
 
 type HubTab = "fleet" | "auth-codes" | "tasks" | "monitors" | "alerts" | "releases" | "audit";
@@ -164,6 +164,16 @@ export function NodesPage() {
   );
 }
 
+function NodeKindBadge({ kind }: { kind?: NodeKind }) {
+  const { t } = useTranslation("nodes");
+  const normalized: NodeKind = kind === "compute" ? "compute" : "gateway";
+  return (
+    <Badge variant={normalized === "compute" ? "info" : "neutral"}>
+      {t(`fleet.kinds.${normalized}`)}
+    </Badge>
+  );
+}
+
 // --- 1. Fleet Overview ---
 
 function FleetTab({
@@ -178,6 +188,7 @@ function FleetTab({
   const { t } = useTranslation("nodes");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [kindFilter, setKindFilter] = useState<"" | NodeKind>("");
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
   const fleetUpdate = useFleetUpdate(wsId);
 
@@ -189,6 +200,9 @@ function FleetTab({
   });
 
   const nodes = nodesQuery.data?.data ?? [];
+  const visibleNodes = kindFilter
+    ? nodes.filter((n) => (n.node_kind === "compute" ? "compute" : "gateway") === kindFilter)
+    : nodes;
   const totalNodes = nodesQuery.data?.meta?.total ?? nodes.length;
   const summary = nodesQuery.data?.summary;
 
@@ -239,11 +253,33 @@ function FleetTab({
             <option value="offline">{t("fleet.statuses.offline")}</option>
             <option value="revoked">{t("fleet.statuses.revoked")}</option>
           </select>
+          <div
+            role="group"
+            aria-label={t("fleet.columns.kind")}
+            className="inline-flex items-center rounded-lg border border-subtle bg-surface-2 p-0.5"
+          >
+            {(["", "gateway", "compute"] as const).map((kind) => (
+              <button
+                key={kind || "all"}
+                type="button"
+                aria-pressed={kindFilter === kind}
+                onClick={() => setKindFilter(kind)}
+                className={cn(
+                  "px-2.5 py-1 text-11 font-medium rounded-md transition-colors whitespace-nowrap",
+                  kindFilter === kind
+                    ? "bg-surface-1 text-primary shadow-sm"
+                    : "text-tertiary hover:text-primary"
+                )}
+              >
+                {t(`fleet.kinds.${kind || "all"}`)}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="flex items-center gap-1.5">
-          {totalNodes > nodes.length && (
+          {totalNodes > visibleNodes.length && (
             <span className="text-11 text-warning-primary mr-2">
-              {t("fleet.showingCount", { shown: nodes.length, total: totalNodes })}
+              {t("fleet.showingCount", { shown: visibleNodes.length, total: totalNodes })}
             </span>
           )}
           <button
@@ -276,7 +312,7 @@ function FleetTab({
             {t("fleet.retry")}
           </Button>
         </div>
-      ) : nodes.length === 0 ? (
+      ) : visibleNodes.length === 0 ? (
         <EmptyState
           icon={<Server className="h-5 w-5" />}
           title={t("fleet.emptyTitle")}
@@ -290,7 +326,7 @@ function FleetTab({
         />
       ) : viewMode === "cards" ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {nodes.map((node) => (
+          {visibleNodes.map((node) => (
             <NodeCard key={node.id} wsId={wsId} node={node} />
           ))}
         </div>
@@ -300,6 +336,7 @@ function FleetTab({
             <thead className="bg-surface-2 text-tertiary border-b border-subtle">
               <tr>
                 <th scope="col" className="text-left px-3 py-2 font-medium">{t("fleet.columns.node")}</th>
+                <th scope="col" className="text-left px-3 py-2 font-medium">{t("fleet.columns.kind")}</th>
                 <th scope="col" className="text-left px-3 py-2 font-medium">{t("fleet.columns.status")}</th>
                 <th scope="col" className="text-left px-3 py-2 font-medium">{t("fleet.columns.cpu")}</th>
                 <th scope="col" className="text-left px-3 py-2 font-medium">{t("fleet.columns.mem")}</th>
@@ -310,7 +347,7 @@ function FleetTab({
               </tr>
             </thead>
             <tbody className="divide-y divide-subtle/60">
-              {nodes.map((n) => {
+              {visibleNodes.map((n) => {
                 const m = n.latest_metrics;
                 return (
                   <tr key={n.id} className="hover:bg-layer-transparent-hover">
@@ -319,6 +356,9 @@ function FleetTab({
                         {n.name}
                       </Link>
                       <div className="text-11 text-tertiary font-code">{n.public_ip || n.hostname}</div>
+                    </td>
+                    <td className="px-3 py-2">
+                      <NodeKindBadge kind={n.node_kind} />
                     </td>
                     <td className="px-3 py-2">
                       <Badge
@@ -380,7 +420,10 @@ function NodeCard({ wsId, node }: { wsId: string; node: ManagedNode }) {
               {node.os_name || "Linux"} · {node.arch || "amd64"} · {formatVersion(node.agent_version)}
             </div>
           </div>
-          <span className="rounded bg-layer-2 px-1.5 py-0.5 text-10 font-code text-tertiary shrink-0">{node.node_group}</span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <NodeKindBadge kind={node.node_kind} />
+            <span className="rounded bg-layer-2 px-1.5 py-0.5 text-10 font-code text-tertiary">{node.node_group}</span>
+          </div>
         </div>
 
         <div className="space-y-2">
@@ -424,6 +467,7 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
   const { t } = useTranslation("nodes");
   const qc = useQueryClient();
   const [label, setLabel] = useState("");
+  const [nodeKind, setNodeKind] = useState<NodeKind>("gateway");
   const [group, setGroup] = useState("default");
   const [maxUses, setMaxUses] = useState(1);
   const [expiresHours, setExpiresHours] = useState(24);
@@ -437,7 +481,14 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
   });
 
   const createMut = useMutation({
-    mutationFn: () => nodesApi.createAuthCode(wsId, { label: label.trim(), node_group: group.trim() || "default", max_uses: maxUses, expires_in_hours: expiresHours }),
+    mutationFn: () =>
+      nodesApi.createAuthCode(wsId, {
+        label: label.trim(),
+        node_group: group.trim() || "default",
+        node_kind: nodeKind,
+        max_uses: maxUses,
+        expires_in_hours: expiresHours,
+      }),
     onSuccess: (res) => {
       setCreated(res);
       setLabel("");
@@ -456,19 +507,54 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
     setTimeout(() => setCopiedKey(""), 1500);
   };
 
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const isComputeCreated = created?.auth_code.node_kind === "compute";
+  const computeWinCmd = created
+    ? created.install_cmd_windows ||
+      `$env:INFOFLOW_AUTH_CODE='${created.code}'; $env:INFOFLOW_MASTER='${origin}'; irm ${origin}/api/v1/agent/install-compute.ps1 | iex`
+    : "";
+  const computeLinuxCmd = created
+    ? created.install_cmd_linux ||
+      created.install_cmd_headless ||
+      `curl -fsSL ${origin}/api/v1/agent/install-compute.sh | INFOFLOW_AUTH_CODE='${created.code}' bash -s -- --master ${origin} --yes`
+    : "";
+
   return (
     <div className="space-y-4">
       {canManage ? (
         <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
           <div className="text-13 font-semibold text-primary">{t("authCodes.title")}</div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
             <div className="lg:col-span-2">
-              <Input id="ac-label" label={t("authCodes.labelField")} placeholder="prod-sg-01" value={label} onChange={(e) => setLabel(e.target.value)} />
+              <Input id="ac-label" label={t("authCodes.labelField")} placeholder={nodeKind === "compute" ? "gpu-win-01" : "prod-sg-01"} value={label} onChange={(e) => setLabel(e.target.value)} />
+            </div>
+            <div>
+              <label htmlFor="ac-kind" className="block text-12 font-medium text-secondary mb-1">
+                {t("authCodes.kindField")}
+              </label>
+              <select
+                id="ac-kind"
+                value={nodeKind}
+                onChange={(e) => setNodeKind(e.target.value === "compute" ? "compute" : "gateway")}
+                className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary"
+              >
+                <option value="gateway">{t("authCodes.kinds.gateway")}</option>
+                <option value="compute">{t("authCodes.kinds.compute")}</option>
+              </select>
             </div>
             <Input id="ac-group" label={t("authCodes.groupField")} value={group} onChange={(e) => setGroup(e.target.value)} />
             <Input id="ac-uses" type="number" label={t("authCodes.maxUsesField")} value={maxUses} onChange={(e) => setMaxUses(Number(e.target.value) || 1)} />
             <Input id="ac-exp" type="number" label={t("authCodes.expiresField")} value={expiresHours} onChange={(e) => setExpiresHours(Number(e.target.value) || 24)} />
           </div>
+          {nodeKind === "compute" && (
+            <div className="rounded-lg border border-subtle bg-surface-2 px-3 py-2 text-11 text-secondary space-y-0.5">
+              <div className="font-code text-tertiary">
+                install-compute.ps1 · install-compute.sh
+              </div>
+              <div>{t("authCodes.windowsSmartScreenNote")}</div>
+              <div>{t("authCodes.localGuiHint")}</div>
+            </div>
+          )}
           <div className="flex items-center gap-3">
             <Button variant="primary" size="sm" disabled={!label.trim()} loading={createMut.isPending} onClick={() => createMut.mutate()}>
               <Plus className="h-3.5 w-3.5" />
@@ -499,6 +585,7 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
           <thead className="bg-surface-2 text-tertiary border-b border-subtle">
             <tr>
               <th className="text-left px-3 py-2 font-medium">{t("authCodes.columns.label")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("authCodes.columns.kind")}</th>
               <th className="text-left px-3 py-2 font-medium">{t("authCodes.columns.prefix")}</th>
               <th className="text-left px-3 py-2 font-medium">{t("authCodes.columns.group")}</th>
               <th className="text-left px-3 py-2 font-medium">{t("authCodes.columns.uses")}</th>
@@ -515,6 +602,7 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
               return (
                 <tr key={c.id}>
                   <td className="px-3 py-2 font-medium text-primary">{c.label}</td>
+                  <td className="px-3 py-2"><NodeKindBadge kind={c.node_kind} /></td>
                   <td className="px-3 py-2 font-code text-secondary">{c.code_prefix}...</td>
                   <td className="px-3 py-2 text-tertiary">{c.node_group}</td>
                   <td className="px-3 py-2 font-code">{c.used_count} / {c.max_uses}</td>
@@ -540,8 +628,23 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
         {created && (
           <div className="space-y-4">
             <CopyBlock label={t("authCodes.copyCodeLabel")} value={created.code} copied={copiedKey === "code"} onCopy={() => void doCopy("code", created.code)} />
-            <CopyBlock label={t("authCodes.copyGuidedLabel")} value={created.install_cmd_guided} copied={copiedKey === "guided"} onCopy={() => void doCopy("guided", created.install_cmd_guided)} />
-            <CopyBlock label={t("authCodes.copyHeadlessLabel")} value={created.install_cmd_headless} copied={copiedKey === "headless"} onCopy={() => void doCopy("headless", created.install_cmd_headless)} />
+            {isComputeCreated ? (
+              <>
+                <div className="space-y-1.5">
+                  <CopyBlock label={t("authCodes.copyComputeWindowsLabel")} value={computeWinCmd} copied={copiedKey === "win"} onCopy={() => void doCopy("win", computeWinCmd)} />
+                  <p className="text-11 text-warning-primary">{t("authCodes.windowsSmartScreenNote")}</p>
+                </div>
+                <CopyBlock label={t("authCodes.copyComputeLinuxLabel")} value={computeLinuxCmd} copied={copiedKey === "linux"} onCopy={() => void doCopy("linux", computeLinuxCmd)} />
+                <p className="rounded-lg border border-subtle bg-surface-2 px-3 py-2 text-11 text-secondary">
+                  {t("authCodes.localGuiHint")}
+                </p>
+              </>
+            ) : (
+              <>
+                <CopyBlock label={t("authCodes.copyGuidedLabel")} value={created.install_cmd_guided} copied={copiedKey === "guided"} onCopy={() => void doCopy("guided", created.install_cmd_guided)} />
+                <CopyBlock label={t("authCodes.copyHeadlessLabel")} value={created.install_cmd_headless} copied={copiedKey === "headless"} onCopy={() => void doCopy("headless", created.install_cmd_headless)} />
+              </>
+            )}
           </div>
         )}
       </Modal>

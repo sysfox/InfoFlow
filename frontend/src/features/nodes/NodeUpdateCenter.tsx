@@ -7,6 +7,7 @@ import { nodesApi } from "./api";
 import { UpdateResultStrip } from "./NodeUpdateFeedback";
 import { deriveFleetUpdateState, useFleetUpdate } from "./useNodeUpdates";
 import { formatBytes, formatVersion } from "./utils";
+import type { NodeKind } from "../../types/api";
 import { Badge, Button, cn, Input } from "../../components/ui";
 
 function errorMessage(err: unknown, fallback: string): string {
@@ -27,7 +28,11 @@ export function NodeUpdateCenter({
   const fleetUpdate = useFleetUpdate(wsId);
 
   const [version, setVersion] = useState("0.1.0");
+  const [uploadKind, setUploadKind] = useState<NodeKind>("gateway");
+  const [uploadOs, setUploadOs] = useState<"linux" | "windows">("linux");
   const [arch, setArch] = useState<"amd64" | "arm64">("amd64");
+  const [kindFilter, setKindFilter] = useState<"" | NodeKind>("");
+  const [osFilter, setOsFilter] = useState<"" | "linux" | "windows">("");
   const [notes, setNotes] = useState("");
   const [isLatest, setIsLatest] = useState(true);
   const [uploadMsg, setUploadMsg] = useState("");
@@ -113,8 +118,9 @@ export function NodeUpdateCenter({
     const f = fileRef.current?.files?.[0];
     if (!f || !version.trim()) return;
     const fd = new FormData();
+    fd.append("agent_kind", uploadKind);
     fd.append("version", version.trim());
-    fd.append("os", "linux");
+    fd.append("os", uploadOs);
     fd.append("arch", arch);
     fd.append("release_notes", notes);
     fd.append("is_latest", String(isLatest));
@@ -131,6 +137,12 @@ export function NodeUpdateCenter({
   };
 
   const releases = listQuery.data?.data ?? [];
+  const filteredReleases = releases.filter((rel) => {
+    const rk: NodeKind = rel.agent_kind === "compute" ? "compute" : "gateway";
+    if (kindFilter && rk !== kindFilter) return false;
+    if (osFilter && rel.os.toLowerCase() !== osFilter) return false;
+    return true;
+  });
   const otaStatus = otaQuery.data;
   const nodes = nodesQuery.data?.data ?? [];
   const summary = nodesQuery.data?.summary;
@@ -145,8 +157,8 @@ export function NodeUpdateCenter({
   const localLatestSummary = (["amd64", "arm64"] as const)
     .map((a) => {
       const match =
-        releases.find((r) => r.arch === a && r.is_latest) ??
-        releases.find((r) => r.arch === a);
+        releases.find((r) => (r.agent_kind ?? "gateway") === "gateway" && r.os === "linux" && r.arch === a && r.is_latest) ??
+        releases.find((r) => (r.agent_kind ?? "gateway") === "gateway" && r.os === "linux" && r.arch === a);
       return match ? `${a}: ${formatVersion(match.version)}` : null;
     })
     .filter(Boolean)
@@ -387,10 +399,32 @@ export function NodeUpdateCenter({
 
       {/* 2. Cached Release Packages Table (no redundant push button) */}
       <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
-        <div className="px-3.5 py-2.5 border-b border-subtle text-12 font-semibold text-primary">
-          {t("releases.center.tableTitle")}
+        <div className="px-3.5 py-2.5 border-b border-subtle flex flex-wrap items-center justify-between gap-2">
+          <span className="text-12 font-semibold text-primary">{t("releases.center.tableTitle")}</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label={t("releases.kindField")}
+              value={kindFilter}
+              onChange={(e) => setKindFilter(e.target.value as "" | NodeKind)}
+              className="h-7 rounded-md border border-subtle bg-layer-1 px-2 text-11 text-primary"
+            >
+              <option value="">{t("releases.allKinds")}</option>
+              <option value="gateway">{t("releases.kinds.gateway")}</option>
+              <option value="compute">{t("releases.kinds.compute")}</option>
+            </select>
+            <select
+              aria-label={t("releases.osField")}
+              value={osFilter}
+              onChange={(e) => setOsFilter(e.target.value as "" | "linux" | "windows")}
+              className="h-7 rounded-md border border-subtle bg-layer-1 px-2 text-11 text-primary"
+            >
+              <option value="">{t("releases.allOs")}</option>
+              <option value="linux">linux</option>
+              <option value="windows">windows</option>
+            </select>
+          </div>
         </div>
-        {releases.length === 0 ? (
+        {filteredReleases.length === 0 ? (
           <div className="p-6 text-center text-13 font-medium text-primary">
             {t("releases.emptyTitle")}
           </div>
@@ -400,6 +434,9 @@ export function NodeUpdateCenter({
               <tr>
                 <th scope="col" className="text-left px-3 py-2 font-medium">
                   {t("releases.columns.version")}
+                </th>
+                <th scope="col" className="text-left px-3 py-2 font-medium">
+                  {t("releases.columns.kind")}
                 </th>
                 <th scope="col" className="text-left px-3 py-2 font-medium">
                   {t("releases.columns.platform")}
@@ -418,11 +455,18 @@ export function NodeUpdateCenter({
               </tr>
             </thead>
             <tbody className="divide-y divide-subtle/60">
-              {releases.map((rel) => (
+              {filteredReleases.map((rel) => {
+                const relKind: NodeKind = rel.agent_kind === "compute" ? "compute" : "gateway";
+                return (
                 <tr key={rel.id}>
                   <td className="px-3 py-2 font-code font-medium text-primary">
                     {formatVersion(rel.version)}{" "}
                     {rel.is_latest && <Badge variant="success">{t("releases.latestBadge")}</Badge>}
+                  </td>
+                  <td className="px-3 py-2">
+                    <Badge variant={relKind === "compute" ? "info" : "neutral"}>
+                      {t(`releases.kinds.${relKind}`)}
+                    </Badge>
                   </td>
                   <td className="px-3 py-2 font-code text-secondary">
                     {rel.os}/{rel.arch}
@@ -447,7 +491,8 @@ export function NodeUpdateCenter({
                     </td>
                   )}
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         )}
@@ -457,7 +502,7 @@ export function NodeUpdateCenter({
       {isSystemAdmin ? (
         <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
           <div className="text-13 font-semibold text-primary">{t("releases.uploadTitle")}</div>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-2 items-end">
+          <div className="grid grid-cols-1 md:grid-cols-6 gap-2 items-end">
             <Input
               id="rel-ver"
               label={t("releases.versionField")}
@@ -465,6 +510,42 @@ export function NodeUpdateCenter({
               onChange={(e) => setVersion(e.target.value)}
               placeholder="0.2.0"
             />
+            <div>
+              <label htmlFor="rel-kind" className="block text-12 font-medium text-secondary mb-1">
+                {t("releases.kindField")}
+              </label>
+              <select
+                id="rel-kind"
+                value={uploadKind}
+                onChange={(e) => {
+                  const nextKind: NodeKind = e.target.value === "compute" ? "compute" : "gateway";
+                  setUploadKind(nextKind);
+                  if (nextKind === "gateway") setUploadOs("linux");
+                }}
+                className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary"
+              >
+                <option value="gateway">{t("releases.kinds.gateway")}</option>
+                <option value="compute">{t("releases.kinds.compute")}</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="rel-os" className="block text-12 font-medium text-secondary mb-1">
+                {t("releases.osField")}
+              </label>
+              <select
+                id="rel-os"
+                value={uploadOs}
+                onChange={(e) => {
+                  const nextOs = e.target.value === "windows" ? "windows" : "linux";
+                  setUploadOs(nextOs);
+                  if (nextOs === "windows") setArch("amd64");
+                }}
+                className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary"
+              >
+                <option value="linux">linux</option>
+                {uploadKind === "compute" && <option value="windows">windows</option>}
+              </select>
+            </div>
             <div>
               <label htmlFor="rel-arch" className="block text-12 font-medium text-secondary mb-1">
                 {t("releases.archField")}
@@ -475,8 +556,8 @@ export function NodeUpdateCenter({
                 onChange={(e) => setArch(e.target.value as "amd64" | "arm64")}
                 className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary"
               >
-                <option value="amd64">linux/amd64</option>
-                <option value="arm64">linux/arm64</option>
+                <option value="amd64">{uploadOs}/amd64</option>
+                {uploadOs === "linux" && <option value="arm64">{uploadOs}/arm64</option>}
               </select>
             </div>
             <Input

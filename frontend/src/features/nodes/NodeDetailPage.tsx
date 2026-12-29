@@ -13,6 +13,7 @@ import {
   FolderPlus,
   HardDrive,
   Play,
+  Plus,
   Power,
   Printer,
   RefreshCw,
@@ -24,6 +25,7 @@ import {
   Upload,
 } from "lucide-react";
 import { api } from "../../api/client";
+import { useAuth } from "../../hooks/useAuth";
 import { nodesApi } from "./api";
 import { printersApi } from "../printers/api";
 import { brandLabel, normalizePrinterState, stateBadgeVariant } from "../printers/constants";
@@ -32,7 +34,7 @@ import { MetricChart } from "./MetricChart";
 import { NodeUpdateProgressBanner, useUpdateStageLabel } from "./NodeUpdateFeedback";
 import { useSingleNodeUpdate } from "./useNodeUpdates";
 import { formatBytes, formatSpeed, formatTimeAgo, formatUptime, formatVersion, isUpdateInProgress, usageBarColor } from "./utils";
-import type { ManagedNode, NodeTaskRun, RemoteFileEntry, RemoteProcess, RemoteService, Workspace } from "../../types/api";
+import type { ManagedNode, NodeTaskRun, NodeWorkspaceBinding, RemoteFileEntry, RemoteProcess, RemoteService, Workspace } from "../../types/api";
 import { Badge, Button, cn, Input, Modal, Spinner } from "../../components/ui";
 
 type DetailTab = "overview" | "terminal" | "exec" | "files" | "processes" | "printers";
@@ -56,6 +58,7 @@ function errorMessage(err: unknown, fallback: string): string {
 
 export function NodeDetailPage() {
   const { t } = useTranslation("nodes");
+  const { user } = useAuth();
   const stageLabel = useUpdateStageLabel();
   const { wsId = "", nodeId = "" } = useParams<{ wsId: string; nodeId: string }>();
   const navigate = useNavigate();
@@ -77,6 +80,7 @@ export function NodeDetailPage() {
   const role = workspaceQuery.data?.role;
   const isGuest = role === "guest";
   const canManage = role === "owner" || role === "admin";
+  const isSystemAdmin = Boolean(user?.is_system_admin);
   const tab: DetailTab = !workspaceQuery.isLoading && !canManage ? "overview" : rawTab;
 
   const setTab = (next: DetailTab) => {
@@ -178,6 +182,7 @@ export function NodeDetailPage() {
   }
 
   const m = node.latest_metrics;
+  const isCompute = node.node_kind === "compute";
   const statusVariant = node.status === "online" ? "success" : node.status === "revoked" ? "danger" : "neutral";
   const updateInProgress = isUpdateInProgress(node.update_status);
   const updateFailed = node.update_status?.stage === "failed";
@@ -201,6 +206,9 @@ export function NodeDetailPage() {
           </Link>
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-20 font-semibold text-primary truncate">{node.name}</h1>
+            <Badge variant={isCompute ? "info" : "neutral"}>
+              {t(`fleet.kinds.${isCompute ? "compute" : "gateway"}`)}
+            </Badge>
             <Badge
               variant={statusVariant}
               dotColor={node.status === "online" ? "var(--bg-success-primary)" : node.status === "revoked" ? "var(--bg-danger-primary)" : undefined}
@@ -310,7 +318,7 @@ export function NodeDetailPage() {
             { id: "printers", label: t("detail.tabs.printers"), icon: Printer, adminOnly: false },
           ] as const
         )
-          .filter((item) => !item.adminOnly || canManage)
+          .filter((item) => (!item.adminOnly || canManage) && (!isCompute || item.id !== "printers"))
           .map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -438,6 +446,11 @@ export function NodeDetailPage() {
             />
           </div>
 
+          {/* System-Admin Shared Workspaces Panel (compute nodes only) */}
+          {isSystemAdmin && isCompute && (
+            <NodeBindingsPanel wsId={wsId} nodeId={nodeId} />
+          )}
+
           {/* Host spec + Disks */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <NodeSpecsCard node={node} />
@@ -482,7 +495,376 @@ export function NodeDetailPage() {
       {canManage && tab === "exec" && <ExecPanel wsId={wsId} nodeId={nodeId} disabled={node.status !== "online" || !node.allow_remote_exec} />}
       {canManage && tab === "files" && <FilesPanel wsId={wsId} nodeId={nodeId} disabled={node.status !== "online" || !node.allow_file_manage} />}
       {canManage && tab === "processes" && <ProcessesPanel wsId={wsId} nodeId={nodeId} disabled={node.status !== "online"} />}
-      {tab === "printers" && <NodePrintersPanel wsId={wsId} nodeId={nodeId} />}
+      {!isCompute && tab === "printers" && <NodePrintersPanel wsId={wsId} nodeId={nodeId} />}
+    </div>
+  );
+}
+
+interface BindingFormState {
+  mode: "create" | "edit";
+  workspace_id: string;
+  workspace_name?: string;
+  display_name: string;
+  enabled: boolean;
+  allow_mcp: boolean;
+  allow_mcp_submit: boolean;
+  max_concurrency: number;
+  storage_quota_gb: number;
+  isolate_storage: boolean;
+  isolate_python: boolean;
+  shared_data_dirs: { alias: string; path: string }[];
+}
+
+function NodeBindingsPanel({ wsId, nodeId }: { wsId: string; nodeId: string }) {
+  const { t } = useTranslation("nodes");
+  const qc = useQueryClient();
+  const [form, setForm] = useState<BindingFormState | null>(null);
+  const [actionError, setActionError] = useState("");
+
+  const bindingsQuery = useQuery({
+    queryKey: ["node-bindings", wsId, nodeId],
+    queryFn: () => nodesApi.listBindings(wsId, nodeId),
+    enabled: Boolean(wsId && nodeId),
+  });
+
+  const workspacesQuery = useQuery({
+    queryKey: ["workspaces"],
+    queryFn: () => api.getList<Workspace>("/api/v1/workspaces"),
+    enabled: Boolean(form?.mode === "create"),
+    staleTime: 60_000,
+  });
+
+  const saveMut = useMutation({
+    mutationFn: (payload: BindingFormState) =>
+      nodesApi.upsertBinding(wsId, nodeId, {
+        workspace_id: payload.workspace_id,
+        display_name: payload.display_name.trim(),
+        enabled: payload.enabled,
+        allow_mcp: payload.allow_mcp,
+        allow_mcp_submit: payload.allow_mcp_submit,
+        max_concurrency: payload.max_concurrency,
+        storage_quota_gb: payload.storage_quota_gb,
+        isolate_storage: payload.isolate_storage,
+        isolate_python: payload.isolate_python,
+      }),
+    onSuccess: () => {
+      setActionError("");
+      setForm(null);
+      void qc.invalidateQueries({ queryKey: ["node-bindings", wsId, nodeId] });
+    },
+    onError: (err) => setActionError(errorMessage(err, t("detail.bindings.saveFailed"))),
+  });
+
+  const deleteMut = useMutation({
+    mutationFn: (targetWsId: string) => nodesApi.deleteBinding(wsId, nodeId, targetWsId),
+    onSuccess: () => {
+      setActionError("");
+      void qc.invalidateQueries({ queryKey: ["node-bindings", wsId, nodeId] });
+    },
+    onError: (err) => setActionError(errorMessage(err, t("detail.bindings.deleteFailed"))),
+  });
+
+  const bindings: NodeWorkspaceBinding[] = bindingsQuery.data?.data ?? [];
+  const boundWsIds = new Set(bindings.map((b) => b.workspace_id));
+  const availableWorkspaces = (workspacesQuery.data?.data ?? []).filter((w) => !boundWsIds.has(w.id));
+
+  const openCreate = () => {
+    setActionError("");
+    setForm({
+      mode: "create",
+      workspace_id: "",
+      display_name: "",
+      enabled: true,
+      allow_mcp: true,
+      allow_mcp_submit: true,
+      max_concurrency: 1,
+      storage_quota_gb: 100,
+      isolate_storage: true,
+      isolate_python: true,
+      shared_data_dirs: [],
+    });
+  };
+
+  const openEdit = (b: NodeWorkspaceBinding) => {
+    setActionError("");
+    setForm({
+      mode: "edit",
+      workspace_id: b.workspace_id,
+      workspace_name: b.workspace_name || b.workspace_slug || b.workspace_id,
+      display_name: b.display_name,
+      enabled: b.enabled,
+      allow_mcp: b.allow_mcp,
+      allow_mcp_submit: b.allow_mcp_submit,
+      max_concurrency: b.max_concurrency,
+      storage_quota_gb: b.storage_quota_gb,
+      isolate_storage: b.isolate_storage,
+      isolate_python: b.isolate_python,
+      shared_data_dirs: b.shared_data_dirs ?? [],
+    });
+  };
+
+  return (
+    <div className="rounded-xl border border-subtle bg-surface-1 overflow-hidden">
+      <div className="px-4 py-3 border-b border-subtle flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-13 font-semibold text-primary">{t("detail.bindings.title")}</h2>
+        <Button size="xs" variant="primary" onClick={openCreate}>
+          <Plus className="h-3.5 w-3.5" />
+          {t("detail.bindings.addButton")}
+        </Button>
+      </div>
+
+      {(bindingsQuery.isError || actionError) && (
+        <div className="px-4 py-2 text-12 text-danger-primary bg-danger-subtle border-b border-danger-subtle">
+          {actionError || errorMessage(bindingsQuery.error, t("detail.bindings.loadFailed"))}
+        </div>
+      )}
+
+      {bindingsQuery.isLoading ? (
+        <div className="p-6 flex justify-center">
+          <Spinner size="sm" />
+        </div>
+      ) : bindings.length === 0 ? (
+        <div className="p-5 text-12 text-tertiary">{t("detail.bindings.empty")}</div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-12">
+            <thead className="bg-surface-2 text-tertiary border-b border-subtle">
+              <tr>
+                <th className="text-left px-3 py-2 font-medium">{t("detail.bindings.columns.workspace")}</th>
+                <th className="text-left px-3 py-2 font-medium">{t("detail.bindings.columns.status")}</th>
+                <th className="text-left px-3 py-2 font-medium">{t("detail.bindings.columns.limits")}</th>
+                <th className="text-left px-3 py-2 font-medium">{t("detail.bindings.columns.policies")}</th>
+                <th className="text-left px-3 py-2 font-medium">{t("detail.bindings.columns.sharedDirs")}</th>
+                <th className="text-right px-3 py-2 font-medium">{t("detail.bindings.columns.actions")}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-subtle/60">
+              {bindings.map((b) => {
+                const wsLabel = b.workspace_name || b.workspace_slug || b.workspace_id;
+                const flags = [
+                  b.isolate_storage && t("detail.bindings.isolateStorage"),
+                  b.isolate_python && t("detail.bindings.isolatePython"),
+                  b.allow_mcp && "MCP",
+                  b.allow_mcp && b.allow_mcp_submit && "MCP submit",
+                ].filter(Boolean) as string[];
+                return (
+                  <tr key={b.id}>
+                    <td className="px-3 py-2">
+                      <div className="font-medium text-primary">{wsLabel}</div>
+                      {b.display_name && (
+                        <div className="text-11 text-tertiary font-code">{b.display_name}</div>
+                      )}
+                    </td>
+                    <td className="px-3 py-2">
+                      <Badge variant={b.enabled ? "success" : "neutral"}>
+                        {b.enabled ? t("detail.bindings.enabled") : t("detail.bindings.disabled")}
+                      </Badge>
+                    </td>
+                    <td className="px-3 py-2 font-code text-secondary whitespace-nowrap">
+                      {b.max_concurrency} / {b.storage_quota_gb} GB
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="flex flex-wrap gap-1">
+                        {flags.map((f) => (
+                          <span key={f} className="rounded bg-layer-2 px-1.5 py-0.5 text-10 text-secondary">
+                            {f}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2">
+                      {b.shared_data_dirs && b.shared_data_dirs.length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {b.shared_data_dirs.map((d) => (
+                            <span
+                              key={`${d.alias}:${d.path}`}
+                              className="rounded bg-surface-2 border border-subtle px-1.5 py-0.5 text-10 font-code text-secondary"
+                              title={t("detail.specs.readOnly")}
+                            >
+                              {d.alias}: {d.path}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-11 text-tertiary">{t("detail.bindings.noSharedDirs")}</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 text-right space-x-1 whitespace-nowrap">
+                      <Button size="xs" variant="ghost" onClick={() => openEdit(b)}>
+                        {t("detail.bindings.edit")}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => {
+                          if (window.confirm(t("detail.bindings.confirmRemove", { name: wsLabel }))) {
+                            deleteMut.mutate(b.workspace_id);
+                          }
+                        }}
+                      >
+                        {t("detail.bindings.remove")}
+                      </Button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <Modal
+        open={Boolean(form)}
+        onClose={() => setForm(null)}
+        title={
+          form?.mode === "edit"
+            ? t("detail.bindings.editModalTitle", { name: form.workspace_name ?? form.workspace_id })
+            : t("detail.bindings.modalTitle")
+        }
+        footer={
+          form ? (
+            <>
+              <Button variant="ghost" onClick={() => setForm(null)}>
+                {t("detail.bindings.cancel")}
+              </Button>
+              <Button
+                variant="primary"
+                disabled={!form.workspace_id}
+                loading={saveMut.isPending}
+                onClick={() => saveMut.mutate(form)}
+              >
+                {t("detail.bindings.save")}
+              </Button>
+            </>
+          ) : undefined
+        }
+      >
+        {form && (
+          <div className="space-y-3 text-12">
+            {form.mode === "create" && (
+              <div>
+                <label htmlFor="binding-ws" className="block text-12 font-medium text-secondary mb-1">
+                  {t("detail.bindings.workspaceField")}
+                </label>
+                <select
+                  id="binding-ws"
+                  value={form.workspace_id}
+                  onChange={(e) => setForm({ ...form, workspace_id: e.target.value })}
+                  className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary"
+                >
+                  <option value="">{t("detail.bindings.selectWorkspace")}</option>
+                  {availableWorkspaces.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name} ({w.slug})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <Input
+              id="binding-display-name"
+              label={t("detail.bindings.displayNameField")}
+              value={form.display_name}
+              onChange={(e) => setForm({ ...form, display_name: e.target.value })}
+            />
+
+            <div className="grid grid-cols-2 gap-3">
+              <Input
+                id="binding-concurrency"
+                type="number"
+                min={1}
+                max={64}
+                label={t("detail.bindings.maxConcurrencyField")}
+                value={form.max_concurrency}
+                onChange={(e) =>
+                  setForm({ ...form, max_concurrency: Math.max(1, Math.min(64, Number(e.target.value) || 1)) })
+                }
+              />
+              <Input
+                id="binding-quota"
+                type="number"
+                min={1}
+                max={102400}
+                label={t("detail.bindings.storageQuotaField")}
+                value={form.storage_quota_gb}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    storage_quota_gb: Math.max(1, Math.min(102400, Number(e.target.value) || 100)),
+                  })
+                }
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-1 text-secondary">
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={form.enabled}
+                  onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
+                />
+                {t("detail.bindings.enabled")}
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={form.isolate_storage}
+                  onChange={(e) => setForm({ ...form, isolate_storage: e.target.checked })}
+                />
+                {t("detail.bindings.isolateStorage")}
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={form.isolate_python}
+                  onChange={(e) => setForm({ ...form, isolate_python: e.target.checked })}
+                />
+                {t("detail.bindings.isolatePython")}
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={form.allow_mcp}
+                  onChange={(e) => setForm({ ...form, allow_mcp: e.target.checked })}
+                />
+                {t("detail.bindings.allowMcp")}
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={form.allow_mcp_submit}
+                  disabled={!form.allow_mcp}
+                  onChange={(e) => setForm({ ...form, allow_mcp_submit: e.target.checked })}
+                />
+                {t("detail.bindings.allowMcpSubmit")}
+              </label>
+            </div>
+
+            {form.mode === "edit" && (
+              <div className="pt-2 border-t border-subtle space-y-1.5">
+                <div className="text-11 font-medium text-secondary">
+                  {t("detail.bindings.sharedDataDirs")}
+                </div>
+                {form.shared_data_dirs.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {form.shared_data_dirs.map((d) => (
+                      <span
+                        key={`${d.alias}:${d.path}`}
+                        className="rounded bg-surface-2 border border-subtle px-2 py-0.5 text-11 font-code text-secondary"
+                      >
+                        {d.alias}: {d.path}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-11 text-tertiary">{t("detail.bindings.noSharedDirs")}</p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

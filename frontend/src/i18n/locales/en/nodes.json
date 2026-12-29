@@ -26,6 +26,11 @@
     },
     "searchPlaceholder": "Search node, hostname, IP...",
     "allStatuses": "All statuses",
+    "kinds": {
+      "all": "All",
+      "gateway": "Gateway",
+      "compute": "Compute"
+    },
     "statuses": {
       "online": "Online",
       "offline": "Offline",
@@ -41,6 +46,7 @@
     "generateAuthCode": "Generate Auth Code",
     "columns": {
       "node": "Node",
+      "kind": "Type",
       "status": "Status",
       "cpu": "CPU",
       "mem": "Mem",
@@ -101,6 +107,11 @@
   "authCodes": {
     "title": "Generate Node Authorization Code",
     "labelField": "Label",
+    "kindField": "Node Type",
+    "kinds": {
+      "gateway": "Gateway (Linux)",
+      "compute": "Compute (Windows / Ubuntu)"
+    },
     "groupField": "Group",
     "maxUsesField": "Max Uses",
     "expiresField": "Expires (h)",
@@ -111,6 +122,7 @@
     "revokeFailed": "Failed to revoke authorization code.",
     "columns": {
       "label": "Label",
+      "kind": "Type",
       "prefix": "Prefix",
       "group": "Group",
       "uses": "Uses",
@@ -129,6 +141,10 @@
     "copyCodeLabel": "Authorization Code",
     "copyGuidedLabel": "Guided One-Click Installer (Interactive)",
     "copyHeadlessLabel": "Headless One-Click Installer (Non-Interactive)",
+    "copyComputeWindowsLabel": "Windows PowerShell Installer",
+    "copyComputeLinuxLabel": "Ubuntu / Linux Bash Installer",
+    "windowsSmartScreenNote": "Unsigned first-phase binary: Windows SmartScreen may prompt before running.",
+    "localGuiHint": "Local Web GUI: http://127.0.0.1:19820 (tray icon on desktop; SSH port-forward on headless Linux).",
     "copy": "Copy",
     "copied": "Copied"
   },
@@ -228,7 +244,15 @@
     "uploadTitle": "Upload Linux Agent Binary",
     "updateAll": "Update All Online Nodes",
     "versionField": "Version",
+    "kindField": "Agent Kind",
+    "osField": "OS",
     "archField": "Arch",
+    "allKinds": "All kinds",
+    "allOs": "All OS",
+    "kinds": {
+      "gateway": "Gateway",
+      "compute": "Compute"
+    },
     "notesField": "Release Notes",
     "notesPlaceholder": "Bug fixes...",
     "binaryField": "Binary",
@@ -246,6 +270,7 @@
     "emptyTitle": "No cached agent packages yet",
     "columns": {
       "version": "Version",
+      "kind": "Kind",
       "platform": "Platform",
       "size": "Size",
       "sha256": "SHA-256",
@@ -392,6 +417,42 @@
       "group": "Group",
       "capabilities": "Capabilities",
       "readOnly": "read-only"
+    },
+    "bindings": {
+      "title": "Shared Workspaces",
+      "addButton": "Bind Workspace",
+      "workspaceField": "Workspace",
+      "selectWorkspace": "Select workspace...",
+      "displayNameField": "Display Name (optional)",
+      "maxConcurrencyField": "Max Concurrency",
+      "storageQuotaField": "Quota (GB)",
+      "enabled": "Enabled",
+      "allowMcp": "Allow MCP",
+      "allowMcpSubmit": "Allow MCP Submit",
+      "isolateStorage": "Isolate Storage",
+      "isolatePython": "Isolate Python",
+      "sharedDataDirs": "Shared Data Dirs (read-only)",
+      "noSharedDirs": "None configured locally",
+      "empty": "No workspace bindings yet.",
+      "save": "Save Binding",
+      "edit": "Edit",
+      "remove": "Remove",
+      "cancel": "Cancel",
+      "confirmRemove": "Remove binding for '{{name}}' and revoke its member grants?",
+      "loadFailed": "Failed to load workspace bindings.",
+      "saveFailed": "Failed to save binding.",
+      "deleteFailed": "Failed to remove binding.",
+      "modalTitle": "Bind Workspace",
+      "editModalTitle": "Edit Binding: {{name}}",
+      "columns": {
+        "workspace": "Workspace",
+        "status": "Status",
+        "limits": "Concurrency / Quota",
+        "policies": "Isolation & MCP",
+        "sharedDirs": "Shared Data Dirs",
+        "actions": "Actions"
+      },
+      "disabled": "Disabled"
     }
   },
   "terminal": {
