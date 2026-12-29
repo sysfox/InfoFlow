@@ -187,8 +187,13 @@ test('buildLatestReleaseManifest and buildAgentManifest compute sizes and SHA-25
       'infoflow-api-v0.2.0-linux-amd64.tar.gz': Buffer.from('api-linux-amd64'),
       'infoflow-frontend-v0.2.0.tar.gz': Buffer.from('frontend-spa'),
       'install-agent.sh': Buffer.from('#!/usr/bin/env bash\n'),
+      'install-compute.sh': Buffer.from('#!/usr/bin/env bash\n# compute\n'),
+      'install-compute.ps1': Buffer.from('# compute windows installer\n'),
       'infoflow-agent-v0.2.0-linux-amd64': Buffer.from('agent-amd64-elf'),
       'infoflow-agent-v0.2.0-linux-arm64': Buffer.from('agent-arm64-elf'),
+      'infoflow-compute-agent-v0.2.0-linux-amd64': Buffer.from('compute-agent-amd64-elf'),
+      'infoflow-compute-agent-v0.2.0-linux-arm64': Buffer.from('compute-agent-arm64-elf'),
+      'infoflow-compute-agent-v0.2.0-windows-amd64.exe': Buffer.from('compute-agent-win-amd64-pe'),
     };
     for (const [name, data] of Object.entries(sampleFiles)) {
       fs.writeFileSync(path.join(distDir, name), data);
@@ -214,6 +219,8 @@ test('buildLatestReleaseManifest and buildAgentManifest compute sizes and SHA-25
     assert.equal(latest.assets['api-linux-amd64'].file, 'infoflow-api-v0.2.0-linux-amd64.tar.gz');
     assert.equal(latest.assets['frontend'].file, 'infoflow-frontend-v0.2.0.tar.gz');
     assert.equal(latest.assets['install-agent'].file, 'install-agent.sh');
+    assert.equal(latest.assets['install-compute-sh'].file, 'install-compute.sh');
+    assert.equal(latest.assets['install-compute-ps1'].file, 'install-compute.ps1');
 
     const agent = buildAgentManifest({
       version: '0.2.0',
@@ -224,11 +231,22 @@ test('buildLatestReleaseManifest and buildAgentManifest compute sizes and SHA-25
       releaseNotes: 'Notes',
       releaseConfig: cfg,
     });
-    assert.equal(Object.keys(agent.assets).length, 2);
+    assert.equal(Object.keys(agent.assets).length, 5);
     assert.equal(agent.assets['linux-amd64'].arch, 'amd64');
     assert.equal(agent.assets['linux-arm64'].arch, 'arm64');
+    assert.equal(agent.assets['compute-linux-amd64'].agent_kind, 'compute');
+    assert.equal(agent.assets['compute-linux-amd64'].os, 'linux');
+    assert.equal(agent.assets['compute-linux-amd64'].arch, 'amd64');
+    assert.equal(agent.assets['compute-linux-arm64'].agent_kind, 'compute');
+    assert.equal(agent.assets['compute-linux-arm64'].os, 'linux');
+    assert.equal(agent.assets['compute-linux-arm64'].arch, 'arm64');
+    assert.equal(agent.assets['compute-windows-amd64'].agent_kind, 'compute');
+    assert.equal(agent.assets['compute-windows-amd64'].os, 'windows');
+    assert.equal(agent.assets['compute-windows-amd64'].arch, 'amd64');
     const expectedAgentSha = crypto.createHash('sha256').update(sampleFiles['infoflow-agent-v0.2.0-linux-amd64']).digest('hex');
     assert.equal(agent.assets['linux-amd64'].sha256, expectedAgentSha);
+    const expectedComputeWinSha = crypto.createHash('sha256').update(sampleFiles['infoflow-compute-agent-v0.2.0-windows-amd64.exe']).digest('hex');
+    assert.equal(agent.assets['compute-windows-amd64'].sha256, expectedComputeWinSha);
   } finally {
     fs.rmSync(distDir, { recursive: true, force: true });
   }

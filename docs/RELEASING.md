@@ -13,10 +13,12 @@
    ```bash
    node scripts/version.mjs bump 0.2.0
    ```
-   该命令会同步更新以下 4 处：
+   该命令会同步更新以下 6 处：
    - `backend/internal/buildinfo/buildinfo.go`（`Version`）
    - `frontend/package.json`（`version`）
    - `agent/Cargo.toml`（仅 `[package]` 段下的 `version`）
+   - `agent/crates/agent-common/Cargo.toml`（仅 `[package]` 段下的 `version`）
+   - `agent/crates/compute-agent/Cargo.toml`（仅 `[package]` 段下的 `version`）
    - `deploy/Dockerfile.agent`（`ARG AGENT_VERSION`）
 
    > 若本次变更涉及**不兼容的 Agent WebSocket 协议或 API 改动**，请同时手动调高根目录 `release.config.json` 中的 `minAgentVersion` 或 `minServerVersion`。普通功能/补丁版本无需改动。
@@ -36,7 +38,7 @@
 
 4. **提交并精确推送单个 tag**：
    ```bash
-   git add backend/internal/buildinfo/buildinfo.go frontend/package.json agent/Cargo.toml deploy/Dockerfile.agent CHANGELOG.md
+   git add backend/internal/buildinfo/buildinfo.go frontend/package.json agent/Cargo.toml agent/crates/agent-common/Cargo.toml agent/crates/compute-agent/Cargo.toml deploy/Dockerfile.agent CHANGELOG.md
    git commit -m "chore(release): v0.2.0"
    git tag -a v0.2.0 -m "Release v0.2.0"
    git push origin master v0.2.0
@@ -54,8 +56,12 @@
        - `infoflow-v<ver>-{linux,darwin}-{amd64,arm64}.tar.gz`、`infoflow-v<ver>-windows-amd64.zip`（一体化服务端）
        - `infoflow-api-v<ver>-linux-{amd64,arm64}.tar.gz`、`infoflow-api-v<ver>-windows-amd64.zip`（纯 API 后端）
        - `infoflow-frontend-v<ver>.tar.gz`（独立前端 SPA）
-       - `infoflow-agent-v<ver>-linux-{amd64,arm64}`（静态 musl Linux Agent 裸二进制）
-       - `install-agent.sh`（一键安装脚本快照）
+       - `infoflow-agent-v<ver>-linux-{amd64,arm64}`（静态 musl Linux Gateway Agent 裸二进制）
+       - `infoflow-compute-agent-v<ver>-linux-{amd64,arm64}`（静态 musl Linux Compute Agent 裸二进制）
+       - `infoflow-compute-agent-v<ver>-windows-amd64.exe`（Windows Compute Agent 可执行文件）
+       - `install-agent.sh`（Gateway Agent 一键安装脚本快照）
+       - `install-compute.sh`（Linux Compute Agent 一键安装脚本快照）
+       - `install-compute.ps1`（Windows Compute Agent 一键安装脚本快照）
        - `agent-manifest.json`（子节点 OTA 自动发现与校验清单）
        - `latest-release.json`（全量发布资产下载索引）
        - `SHA256SUMS.txt`（全部附件的 SHA-256 校验值）

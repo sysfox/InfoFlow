@@ -23,6 +23,8 @@ const SERVER_ASSET_MATCHERS = [
   { key: 'api-windows-amd64', re: /^infoflow-api-v.+-windows-amd64\.zip$/i },
   { key: 'frontend', re: /^infoflow-frontend-v.+\.tar\.gz$/i },
   { key: 'install-agent', re: /^install-agent\.sh$/i },
+  { key: 'install-compute-sh', re: /^install-compute\.sh$/i },
+  { key: 'install-compute-ps1', re: /^install-compute\.ps1$/i },
 ];
 
 const AGENT_ASSET_MATCHERS = [
