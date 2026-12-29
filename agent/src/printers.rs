@@ -19,10 +19,10 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Mutex, RwLock};
 use tokio::task::JoinHandle;
-use tracing::debug;
+use tracing::{debug, info, warn};
 
 const MAX_UPLOAD_BYTES: usize = 100 * 1024 * 1024; // 100 MiB
 const DEFAULT_CAMERA_FPS: u8 = 5;
@@ -136,7 +136,27 @@ impl PrinterHub {
 
     /// Dispatch a `printer_*` RPC operation.
     pub async fn handle_rpc(&self, op: &str, payload: Option<Value>) -> RpcResponse {
+        let started = Instant::now();
         let p = payload.unwrap_or_else(|| json!({}));
+        let printer_id = p
+            .get("target")
+            .and_then(|t| t.get("printer_id"))
+            .or_else(|| p.get("printer_id"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let action = p
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let filename = p
+            .get("filename")
+            .or_else(|| p.get("path"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+
         let res = match op {
             "printer_discover" => self.rpc_discover(p).await,
             "printer_pair" => self.rpc_pair(p).await,
@@ -162,9 +182,40 @@ impl PrinterHub {
             "printer_cloud_flashforge" => self.rpc_cloud_flashforge(p).await,
             other => Err(format!("unknown printer RPC operation: {}", other)),
         };
+        let elapsed_ms = started.elapsed().as_millis() as u64;
         match res {
-            Ok(v) => RpcResponse::success(v),
-            Err(e) => RpcResponse::err(e),
+            Ok(v) => {
+                if matches!(
+                    op,
+                    "printer_upload_commit"
+                        | "printer_start_print"
+                        | "printer_pair"
+                        | "printer_connect"
+                        | "printer_command"
+                ) {
+                    info!(
+                        op,
+                        printer_id = %printer_id,
+                        action = %action,
+                        filename = %filename,
+                        elapsed_ms,
+                        "printer RPC succeeded"
+                    );
+                }
+                RpcResponse::success(v)
+            }
+            Err(e) => {
+                warn!(
+                    op,
+                    printer_id = %printer_id,
+                    action = %action,
+                    filename = %filename,
+                    elapsed_ms,
+                    error = %e,
+                    "printer RPC failed"
+                );
+                RpcResponse::err(e)
+            }
         }
     }
 
@@ -712,16 +763,22 @@ impl PrinterHub {
             }
             UnifiedPrinter::BambuLab(bl) => {
                 bl.connect().await.map_err(|e| e.to_string())?;
-                let md5 = p.get("md5").and_then(Value::as_str).unwrap_or("");
+                let project_url = bl.project_file_url(&filename);
+                let md5 = p
+                    .get("md5")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_uppercase();
                 let dual_mapping = parse_ams_mapping2(p.get("ams_mapping2"));
                 if !dual_mapping.is_empty() {
                     bl.mqtt()
-                        .start_project_file_dual(&filename, &options, &dual_mapping, md5)
+                        .start_project_file_dual(&project_url, &options, &dual_mapping, &md5)
                         .await
                         .map_err(|e| e.to_string())?;
                 } else {
                     bl.mqtt()
-                        .start_project_file(&filename, &options, md5)
+                        .start_project_file(&project_url, &options, &md5)
                         .await
                         .map_err(|e| e.to_string())?;
                 }
@@ -859,16 +916,17 @@ impl PrinterHub {
                     .map_err(|e| e.to_string())?;
                 if options.start_immediately {
                     bl.connect().await.map_err(|e| e.to_string())?;
-                    let md5 = printer_kit::bambulab::md5_hex(&data);
+                    let project_url = bl.project_file_url(&remote);
+                    let md5 = printer_kit::bambulab::md5_hex(&data).to_ascii_uppercase();
                     let dual_mapping = parse_ams_mapping2(p.get("ams_mapping2"));
                     if !dual_mapping.is_empty() {
                         bl.mqtt()
-                            .start_project_file_dual(&remote, &options, &dual_mapping, &md5)
+                            .start_project_file_dual(&project_url, &options, &dual_mapping, &md5)
                             .await
                             .map_err(|e| e.to_string())?;
                     } else {
                         bl.mqtt()
-                            .start_project_file(&remote, &options, &md5)
+                            .start_project_file(&project_url, &options, &md5)
                             .await
                             .map_err(|e| e.to_string())?;
                     }

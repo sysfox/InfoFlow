@@ -44,6 +44,7 @@ pub struct BambuFtpsClient {
     access_code: String,
     tls_config: Arc<ClientConfig>,
     timeout: Duration,
+    transfer_timeout: Duration,
 }
 
 impl BambuFtpsClient {
@@ -54,6 +55,7 @@ impl BambuFtpsClient {
             access_code: access_code.into(),
             tls_config: insecure_lan_tls_config(),
             timeout: Duration::from_secs(30),
+            transfer_timeout: Duration::from_secs(120),
         }
     }
 
@@ -70,15 +72,18 @@ impl BambuFtpsClient {
             .map_err(|e| PrinterError::Tls(format!("FTPS TLS handshake {addr}: {e}")))
     }
 
-    async fn read_reply(reader: &mut BufReader<TlsStream<TcpStream>>) -> Result<(u16, String)> {
+    async fn read_reply(
+        reader: &mut BufReader<TlsStream<TcpStream>>,
+        timeout: Duration,
+    ) -> Result<(u16, String)> {
         let mut full = String::new();
         let mut line = String::new();
         let mut code_str: Option<String> = None;
         loop {
             line.clear();
-            let n = reader
-                .read_line(&mut line)
+            let n = tokio::time::timeout(timeout, reader.read_line(&mut line))
                 .await
+                .map_err(|_| PrinterError::Timeout("FTPS control reply".into()))?
                 .map_err(|e| PrinterError::Ftp(format!("FTPS read: {e}")))?;
             if n == 0 {
                 return Err(PrinterError::Ftp("FTPS connection closed unexpectedly".into()));
@@ -104,72 +109,96 @@ impl BambuFtpsClient {
     async fn send_cmd(
         reader: &mut BufReader<TlsStream<TcpStream>>,
         cmd: &str,
+        timeout: Duration,
     ) -> Result<(u16, String)> {
-        reader
-            .get_mut()
-            .write_all(format!("{cmd}\r\n").as_bytes())
-            .await
-            .map_err(|e| PrinterError::Ftp(format!("FTPS write {cmd}: {e}")))?;
-        reader
-            .get_mut()
-            .flush()
-            .await
-            .map_err(|e| PrinterError::Ftp(format!("FTPS flush {cmd}: {e}")))?;
-        Self::read_reply(reader).await
+        tokio::time::timeout(timeout, async {
+            reader
+                .get_mut()
+                .write_all(format!("{cmd}\r\n").as_bytes())
+                .await
+                .map_err(|e| PrinterError::Ftp(format!("FTPS write {cmd}: {e}")))?;
+            reader
+                .get_mut()
+                .flush()
+                .await
+                .map_err(|e| PrinterError::Ftp(format!("FTPS flush {cmd}: {e}")))
+        })
+        .await
+        .map_err(|_| PrinterError::Timeout(format!("FTPS write {cmd}")))??;
+        Self::read_reply(reader, timeout).await
     }
 
     async fn open_control(&self) -> Result<BufReader<TlsStream<TcpStream>>> {
         let stream = self.connect_tls(SocketAddr::new(self.ip, self.port)).await?;
         let mut reader = BufReader::new(stream);
-        let (code, msg) = Self::read_reply(&mut reader).await?;
+        let (code, msg) = Self::read_reply(&mut reader, self.timeout).await?;
         if code != 220 {
             return Err(PrinterError::Ftp(format!("unexpected greeting {code}: {msg}")));
         }
-        let (code, msg) = Self::send_cmd(&mut reader, "USER bblp").await?;
+        let (code, msg) = Self::send_cmd(&mut reader, "USER bblp", self.timeout).await?;
         if code != 331 && code != 230 {
             return Err(PrinterError::Auth(format!("FTPS USER failed {code}: {msg}")));
         }
         if code == 331 {
-            let (code, msg) =
-                Self::send_cmd(&mut reader, &format!("PASS {}", self.access_code)).await?;
+            let (code, msg) = Self::send_cmd(
+                &mut reader,
+                &format!("PASS {}", self.access_code),
+                self.timeout,
+            )
+            .await?;
             if code != 230 {
                 return Err(PrinterError::Auth(format!("FTPS PASS failed {code}: {msg}")));
             }
         }
-        let _ = Self::send_cmd(&mut reader, "PBSZ 0").await?;
-        let _ = Self::send_cmd(&mut reader, "PROT P").await?;
-        let _ = Self::send_cmd(&mut reader, "TYPE I").await?;
+        let _ = Self::send_cmd(&mut reader, "PBSZ 0", self.timeout).await?;
+        let _ = Self::send_cmd(&mut reader, "PROT P", self.timeout).await?;
+        let _ = Self::send_cmd(&mut reader, "TYPE I", self.timeout).await?;
         Ok(reader)
     }
 
-    async fn open_pasv_data(
+    async fn open_pasv_tcp(
         &self,
         ctrl: &mut BufReader<TlsStream<TcpStream>>,
-    ) -> Result<TlsStream<TcpStream>> {
-        let (code, msg) = Self::send_cmd(ctrl, "PASV").await?;
+    ) -> Result<TcpStream> {
+        let (code, msg) = Self::send_cmd(ctrl, "PASV", self.timeout).await?;
         if code != 227 {
             return Err(PrinterError::Ftp(format!("PASV failed {code}: {msg}")));
         }
         let addr = parse_pasv_addr(&msg)?;
         // Always connect data channel to the printer's known IP (avoids NAT/bad PASV IP quirks).
         let target = SocketAddr::new(self.ip, addr.port());
-        self.connect_tls(target).await
+        tokio::time::timeout(self.timeout, TcpStream::connect(target))
+            .await
+            .map_err(|_| PrinterError::Timeout(format!("FTPS data connect {target}")))?
+            .map_err(|e| PrinterError::Ftp(format!("FTPS data connect {target}: {e}")))
+    }
+
+    async fn upgrade_data_tls(&self, tcp: TcpStream) -> Result<TlsStream<TcpStream>> {
+        let connector = TlsConnector::from(self.tls_config.clone());
+        let server_name = ServerName::from(self.ip);
+        tokio::time::timeout(self.timeout, connector.connect(server_name, tcp))
+            .await
+            .map_err(|_| PrinterError::Timeout("FTPS data TLS handshake".into()))?
+            .map_err(|e| PrinterError::Tls(format!("FTPS data TLS handshake: {e}")))
     }
 
     pub async fn list_dir(&self, path: &str) -> Result<Vec<FileEntry>> {
         let mut ctrl = self.open_control().await?;
-        let mut data = self.open_pasv_data(&mut ctrl).await?;
-        let (code, msg) = Self::send_cmd(&mut ctrl, &format!("LIST {path}")).await?;
+        let tcp = self.open_pasv_tcp(&mut ctrl).await?;
+        let (code, msg) = Self::send_cmd(&mut ctrl, &format!("LIST {path}"), self.timeout).await?;
         if code != 125 && code != 150 {
             return Err(PrinterError::Ftp(format!("LIST failed {code}: {msg}")));
         }
+        let mut data = self.upgrade_data_tls(tcp).await?;
         let mut listing = String::new();
-        data.read_to_string(&mut listing)
+        tokio::time::timeout(self.transfer_timeout, data.read_to_string(&mut listing))
             .await
+            .map_err(|_| PrinterError::Timeout(format!("FTPS LIST {path}")))?
             .map_err(|e| PrinterError::Ftp(format!("LIST data read: {e}")))?;
         let _ = data.shutdown().await;
-        let _ = Self::read_reply(&mut ctrl).await?;
-        let _ = Self::send_cmd(&mut ctrl, "QUIT").await;
+        drop(data);
+        let _ = Self::read_reply(&mut ctrl, self.timeout).await?;
+        let _ = Self::send_cmd(&mut ctrl, "QUIT", self.timeout).await;
 
         let prefix = path.trim_end_matches('/');
         let entries = listing
@@ -199,47 +228,59 @@ impl BambuFtpsClient {
 
     pub async fn upload_file(&self, remote_path: &str, bytes: &[u8]) -> Result<()> {
         let mut ctrl = self.open_control().await?;
-        let mut data = self.open_pasv_data(&mut ctrl).await?;
-        let (code, msg) = Self::send_cmd(&mut ctrl, &format!("STOR {remote_path}")).await?;
+        let tcp = self.open_pasv_tcp(&mut ctrl).await?;
+        let (code, msg) =
+            Self::send_cmd(&mut ctrl, &format!("STOR {remote_path}"), self.timeout).await?;
         if code != 125 && code != 150 {
             return Err(PrinterError::Ftp(format!("STOR failed {code}: {msg}")));
         }
-        data.write_all(bytes)
-            .await
-            .map_err(|e| PrinterError::Ftp(format!("STOR write: {e}")))?;
-        data.flush()
-            .await
-            .map_err(|e| PrinterError::Ftp(format!("STOR flush: {e}")))?;
+        let mut data = self.upgrade_data_tls(tcp).await?;
+        tokio::time::timeout(self.transfer_timeout, async {
+            data.write_all(bytes)
+                .await
+                .map_err(|e| PrinterError::Ftp(format!("STOR write: {e}")))?;
+            data.flush()
+                .await
+                .map_err(|e| PrinterError::Ftp(format!("STOR flush: {e}")))
+        })
+        .await
+        .map_err(|_| PrinterError::Timeout(format!("FTPS STOR {remote_path}")))??;
         let _ = data.shutdown().await;
-        let (code, msg) = Self::read_reply(&mut ctrl).await?;
+        drop(data);
+        let (code, msg) = Self::read_reply(&mut ctrl, self.timeout).await?;
         if code != 226 && code != 250 {
             return Err(PrinterError::Ftp(format!("STOR finish failed {code}: {msg}")));
         }
-        let _ = Self::send_cmd(&mut ctrl, "QUIT").await;
+        let _ = Self::send_cmd(&mut ctrl, "QUIT", self.timeout).await;
         Ok(())
     }
 
     pub async fn download_file(&self, remote_path: &str) -> Result<Vec<u8>> {
         let mut ctrl = self.open_control().await?;
-        let mut data = self.open_pasv_data(&mut ctrl).await?;
-        let (code, msg) = Self::send_cmd(&mut ctrl, &format!("RETR {remote_path}")).await?;
+        let tcp = self.open_pasv_tcp(&mut ctrl).await?;
+        let (code, msg) =
+            Self::send_cmd(&mut ctrl, &format!("RETR {remote_path}"), self.timeout).await?;
         if code != 125 && code != 150 {
             return Err(PrinterError::Ftp(format!("RETR failed {code}: {msg}")));
         }
+        let mut data = self.upgrade_data_tls(tcp).await?;
         let mut out = Vec::new();
-        data.read_to_end(&mut out)
+        tokio::time::timeout(self.transfer_timeout, data.read_to_end(&mut out))
             .await
+            .map_err(|_| PrinterError::Timeout(format!("FTPS RETR {remote_path}")))?
             .map_err(|e| PrinterError::Ftp(format!("RETR read: {e}")))?;
         let _ = data.shutdown().await;
-        let _ = Self::read_reply(&mut ctrl).await?;
-        let _ = Self::send_cmd(&mut ctrl, "QUIT").await;
+        drop(data);
+        let _ = Self::read_reply(&mut ctrl, self.timeout).await?;
+        let _ = Self::send_cmd(&mut ctrl, "QUIT", self.timeout).await;
         Ok(out)
     }
 
     pub async fn delete_file(&self, remote_path: &str) -> Result<()> {
         let mut ctrl = self.open_control().await?;
-        let (code, msg) = Self::send_cmd(&mut ctrl, &format!("DELE {remote_path}")).await?;
-        let _ = Self::send_cmd(&mut ctrl, "QUIT").await;
+        let (code, msg) =
+            Self::send_cmd(&mut ctrl, &format!("DELE {remote_path}"), self.timeout).await?;
+        let _ = Self::send_cmd(&mut ctrl, "QUIT", self.timeout).await;
         if code != 250 {
             return Err(PrinterError::Ftp(format!("DELE failed {code}: {msg}")));
         }
@@ -249,14 +290,15 @@ impl BambuFtpsClient {
     /// Verify `bblp` + `access_code` credentials via Implicit FTPS login without transferring files.
     pub async fn verify_auth(&self) -> Result<()> {
         let mut ctrl = self.open_control().await?;
-        let _ = Self::send_cmd(&mut ctrl, "QUIT").await;
+        let _ = Self::send_cmd(&mut ctrl, "QUIT", self.timeout).await;
         Ok(())
     }
 
     pub async fn mkdir(&self, remote_path: &str) -> Result<()> {
         let mut ctrl = self.open_control().await?;
-        let (code, msg) = Self::send_cmd(&mut ctrl, &format!("MKD {remote_path}")).await?;
-        let _ = Self::send_cmd(&mut ctrl, "QUIT").await;
+        let (code, msg) =
+            Self::send_cmd(&mut ctrl, &format!("MKD {remote_path}"), self.timeout).await?;
+        let _ = Self::send_cmd(&mut ctrl, "QUIT", self.timeout).await;
         if code != 257 && code != 250 {
             return Err(PrinterError::Ftp(format!("MKD failed {code}: {msg}")));
         }

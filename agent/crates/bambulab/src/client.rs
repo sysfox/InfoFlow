@@ -51,6 +51,11 @@ impl BambuClient {
         &self.ftps
     }
 
+    /// Resolve the model-appropriate MQTT `project_file.url` URI for an uploaded filename.
+    pub fn project_file_url(&self, filename: &str) -> String {
+        self.model.project_file_url(filename)
+    }
+
     /// Return RTSPS camera URL for X1/H2/P2/X2 models.
     pub fn rtsps_camera_url(&self) -> Option<String> {
         match self.model.camera_protocol() {
@@ -224,14 +229,16 @@ impl PrinterClient for BambuClient {
         };
         self.ftps.upload_file(&remote, data).await?;
         if options.start_immediately {
-            let md5 = crate::threemf::md5_hex(data);
-            self.mqtt.start_project_file(&remote, options, &md5).await?;
+            let md5 = crate::threemf::md5_hex(data).to_ascii_uppercase();
+            let url = self.project_file_url(&remote);
+            self.mqtt.start_project_file(&url, options, &md5).await?;
         }
         Ok(())
     }
 
     async fn start_print(&self, filename: &str, options: &PrintOptions) -> Result<()> {
-        self.mqtt.start_project_file(filename, options, "").await
+        let url = self.project_file_url(filename);
+        self.mqtt.start_project_file(&url, options, "").await
     }
 
     async fn fetch_thumbnail(&self, filename: &str) -> Result<Vec<u8>> {

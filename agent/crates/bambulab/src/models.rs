@@ -106,6 +106,21 @@ impl BambuModel {
     pub const fn default_ftps_port() -> u16 {
         990
     }
+
+    /// Resolve the MQTT `project_file.url` URI expected by this model family.
+    ///
+    /// A1 / A1 Mini / X1 / H2 / P2 / X2 expect `file:///sdcard/<path>` whereas P1P / P1S
+    /// use `ftp:///<path>`. Pre-qualified `ftp://` or `file://` URLs pass through unchanged.
+    pub fn project_file_url(self, filename: &str) -> String {
+        if filename.starts_with("ftp://") || filename.starts_with("file://") {
+            return filename.to_string();
+        }
+        let trimmed = filename.trim_start_matches('/');
+        match self {
+            Self::P1P | Self::P1S => format!("ftp:///{trimmed}"),
+            _ => format!("file:///sdcard/{trimmed}"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -127,5 +142,30 @@ mod tests {
 
         assert!(BambuModel::H2D.supports_dual_extruder());
         assert!(BambuModel::H2D.supports_chamber_heater());
+
+        assert_eq!(
+            BambuModel::A1.project_file_url("job.gcode.3mf"),
+            "file:///sdcard/job.gcode.3mf"
+        );
+        assert_eq!(
+            BambuModel::A1Mini.project_file_url("/job.gcode.3mf"),
+            "file:///sdcard/job.gcode.3mf"
+        );
+        assert_eq!(
+            BambuModel::X1C.project_file_url("job.gcode.3mf"),
+            "file:///sdcard/job.gcode.3mf"
+        );
+        assert_eq!(
+            BambuModel::P1S.project_file_url("/job.gcode.3mf"),
+            "ftp:///job.gcode.3mf"
+        );
+        assert_eq!(
+            BambuModel::A1.project_file_url("ftp:///custom.gcode.3mf"),
+            "ftp:///custom.gcode.3mf"
+        );
+        assert_eq!(
+            BambuModel::P1S.project_file_url("file:///sdcard/custom.gcode.3mf"),
+            "file:///sdcard/custom.gcode.3mf"
+        );
     }
 }

@@ -31,7 +31,30 @@ pub fn project_file(seq: u64, filename: &str, options: &PrintOptions, md5: &str)
         let trimmed = filename.trim_start_matches('/');
         format!("ftp:///{trimmed}")
     };
-    let ams_mapping = if options.material_mapping.is_empty() {
+    let basename = filename
+        .rsplit('/')
+        .next()
+        .unwrap_or(filename)
+        .trim_start_matches('/');
+    let lower = basename.to_ascii_lowercase();
+    let stripped = if lower.ends_with(".gcode.3mf") {
+        &basename[..basename.len() - ".gcode.3mf".len()]
+    } else if lower.ends_with(".3mf") {
+        &basename[..basename.len() - ".3mf".len()]
+    } else if lower.ends_with(".gcode") {
+        &basename[..basename.len() - ".gcode".len()]
+    } else {
+        basename
+    };
+    let subtask_name = if stripped.is_empty() {
+        basename
+    } else {
+        stripped
+    };
+    let md5_upper = md5.trim().to_ascii_uppercase();
+    let ams_mapping = if !options.use_material_system {
+        Vec::new()
+    } else if options.material_mapping.is_empty() {
         vec![0]
     } else {
         options.material_mapping.clone()
@@ -45,10 +68,11 @@ pub fn project_file(seq: u64, filename: &str, options: &PrintOptions, md5: &str)
             "profile_id": "0",
             "task_id": "0",
             "subtask_id": "0",
-            "subtask_name": filename.trim_start_matches('/'),
+            "file": basename,
+            "subtask_name": subtask_name,
             "file_type": "",
             "url": url,
-            "md5": md5,
+            "md5": md5_upper,
             "use_ams": options.use_material_system,
             "ams_mapping": ams_mapping,
             "bed_leveling": options.bed_leveling,
@@ -480,7 +504,27 @@ mod tests {
         );
         assert_eq!(pf["print"]["command"], "project_file");
         assert_eq!(pf["print"]["url"], "ftp:///benchy.gcode.3mf");
+        assert_eq!(pf["print"]["file"], "benchy.gcode.3mf");
+        assert_eq!(pf["print"]["subtask_name"], "benchy");
+        assert_eq!(pf["print"]["md5"], "DEADBEEF");
         assert_eq!(pf["print"]["ams_mapping"], json!([0, 2]));
+
+        let pf_sd = project_file(
+            6,
+            "file:///sdcard/test.gcode.3mf",
+            &PrintOptions {
+                use_material_system: false,
+                material_mapping: vec![0],
+                ..Default::default()
+            },
+            "a1b2c3d4",
+        );
+        assert_eq!(pf_sd["print"]["url"], "file:///sdcard/test.gcode.3mf");
+        assert_eq!(pf_sd["print"]["file"], "test.gcode.3mf");
+        assert_eq!(pf_sd["print"]["subtask_name"], "test");
+        assert_eq!(pf_sd["print"]["md5"], "A1B2C3D4");
+        assert_eq!(pf_sd["print"]["use_ams"], false);
+        assert_eq!(pf_sd["print"]["ams_mapping"], json!([]));
 
         let dry = ams_filament_drying(5, 0, "start", 55, 12, true);
         assert_eq!(dry["print"]["command"], "ams_filament_drying");
