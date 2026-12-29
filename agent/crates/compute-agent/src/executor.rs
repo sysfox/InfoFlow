@@ -1,0 +1,1013 @@
+use crate::config::{normalize_alias_env_key, ComputeAgentConfig};
+use crate::env_probe;
+use crate::files;
+use crate::process_tree::{self, ProcessTreeHandle};
+use agent_common::protocol::{ComputeEnvPreset, Envelope, SharedDataDir};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::io::AsyncReadExt;
+use tokio::sync::{mpsc, RwLock};
+use tracing::{info, warn};
+
+const LOG_FLUSH_INTERVAL: Duration = Duration::from_millis(200);
+const LOG_FLUSH_BYTES: usize = 8 * 1024;
+const MAX_LOG_TAIL_BYTES: usize = 64 * 1024;
+
+const FORBIDDEN_ENV_KEYS: &[&str] = &[
+    "PATH",
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "DYLD_INSERT_LIBRARIES",
+    "BASH_ENV",
+    "ENV",
+    "PROMPT_COMMAND",
+    "IFS",
+    "COMSPEC",
+    "PATHEXT",
+];
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct JobDispatchPayload {
+    pub job_id: String,
+    pub workspace_id: String,
+    #[serde(default)]
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub env_preset: String,
+    #[serde(default)]
+    pub auto_install_requirements: bool,
+    #[serde(default)]
+    pub extra_env: HashMap<String, String>,
+    #[serde(default)]
+    pub bundle_id: Option<String>,
+    #[serde(default)]
+    pub bundle_sha256: String,
+    #[serde(default)]
+    pub bundle_filename: String,
+    #[serde(default)]
+    pub working_subdir: String,
+    #[serde(default = "default_output_subdir")]
+    pub output_subdir: String,
+    #[serde(default = "default_timeout_sec")]
+    pub timeout_sec: u64,
+    #[serde(default = "default_true")]
+    pub isolate_storage: bool,
+    #[serde(default = "default_true")]
+    pub isolate_python: bool,
+    #[serde(default)]
+    pub shell: Option<String>,
+}
+
+fn default_output_subdir() -> String {
+    "outputs".to_string()
+}
+fn default_timeout_sec() -> u64 {
+    86_400
+}
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SyncActiveJob {
+    pub job_id: String,
+    pub status: String,
+    pub log_offset: u64,
+}
+
+#[derive(Clone)]
+pub struct ActiveJobInfo {
+    pub job_id: String,
+    pub workspace_id: String,
+    pub name: String,
+    pub status: String,
+    pub log_offset: u64,
+    pub cancelled: bool,
+    pub tree: Option<Arc<ProcessTreeHandle>>,
+}
+
+#[derive(Clone)]
+pub struct JobExecutor {
+    cfg: Arc<RwLock<ComputeAgentConfig>>,
+    active: Arc<RwLock<HashMap<String, ActiveJobInfo>>>,
+    envs: Arc<RwLock<Vec<ComputeEnvPreset>>>,
+    recent_logs: Arc<RwLock<Vec<String>>>,
+}
+
+impl JobExecutor {
+    pub fn new(
+        cfg: Arc<RwLock<ComputeAgentConfig>>,
+        envs: Arc<RwLock<Vec<ComputeEnvPreset>>>,
+    ) -> Self {
+        Self {
+            cfg,
+            active: Arc::new(RwLock::new(HashMap::new())),
+            envs,
+            recent_logs: Arc::new(RwLock::new(Vec::new())),
+        }
+    }
+
+    pub async fn push_agent_log(&self, line: impl Into<String>) {
+        let mut logs = self.recent_logs.write().await;
+        if logs.len() >= 200 {
+            logs.remove(0);
+        }
+        logs.push(format!("{} {}", Utc::now().to_rfc3339(), line.into()));
+    }
+
+    pub async fn recent_agent_logs(&self) -> Vec<String> {
+        self.recent_logs.read().await.clone()
+    }
+
+    pub async fn active_job_ids(&self) -> HashSet<String> {
+        self.active.read().await.keys().cloned().collect()
+    }
+
+    pub async fn active_jobs_snapshot(&self) -> Vec<ActiveJobInfo> {
+        self.active.read().await.values().cloned().collect()
+    }
+
+    pub async fn sync_state_payload(&self) -> serde_json::Value {
+        let items: Vec<SyncActiveJob> = self
+            .active
+            .read()
+            .await
+            .values()
+            .map(|j| SyncActiveJob {
+                job_id: j.job_id.clone(),
+                status: j.status.clone(),
+                log_offset: j.log_offset,
+            })
+            .collect();
+        json!({ "active_jobs": items })
+    }
+
+    pub fn job_dir(data_root: &Path, ws_id: &str, job_id: &str) -> PathBuf {
+        data_root
+            .join("workspaces")
+            .join(ws_id)
+            .join("jobs")
+            .join(job_id)
+    }
+
+    pub async fn cancel_job(&self, job_id: &str) -> bool {
+        let tree = {
+            let mut map = self.active.write().await;
+            let Some(entry) = map.get_mut(job_id) else {
+                return false;
+            };
+            entry.cancelled = true;
+            entry.status = "cancelling".to_string();
+            entry.tree.clone()
+        };
+        if let Some(handle) = tree {
+            process_tree::kill_tree_async(handle).await;
+        }
+        true
+    }
+
+    pub async fn kill_all_active(&self) {
+        let handles: Vec<Arc<ProcessTreeHandle>> = {
+            let mut map = self.active.write().await;
+            let mut out = Vec::new();
+            for entry in map.values_mut() {
+                entry.cancelled = true;
+                entry.status = "cancelling".to_string();
+                if let Some(h) = entry.tree.clone() {
+                    out.push(h);
+                }
+            }
+            out
+        };
+        for h in handles {
+            process_tree::kill_tree_async(h).await;
+        }
+    }
+
+    pub async fn dispatch_job(
+        &self,
+        job: JobDispatchPayload,
+        out_tx: mpsc::Sender<Envelope>,
+    ) {
+        // Guard against duplicate dispatch for an already active job.
+        {
+            let mut map = self.active.write().await;
+            if map.contains_key(&job.job_id) {
+                return;
+            }
+            map.insert(
+                job.job_id.clone(),
+                ActiveJobInfo {
+                    job_id: job.job_id.clone(),
+                    workspace_id: job.workspace_id.clone(),
+                    name: job.name.clone(),
+                    status: "preparing".to_string(),
+                    log_offset: 0,
+                    cancelled: false,
+                    tree: None,
+                },
+            );
+        }
+
+        let exec = self.clone();
+        tokio::spawn(async move {
+            let result = exec.run_job_inner(job.clone(), &out_tx).await;
+            exec.active.write().await.remove(&job.job_id);
+            if let Err(err) = result {
+                warn!(job_id = %job.job_id, error = %err, "job execution failed");
+            }
+        });
+    }
+
+    async fn run_job_inner(
+        &self,
+        job: JobDispatchPayload,
+        out_tx: &mpsc::Sender<Envelope>,
+    ) -> Result<(), String> {
+        // Validate IDs strictly so they cannot traverse data_root.
+        if !is_safe_id(&job.workspace_id) || !is_safe_id(&job.job_id) {
+            return self
+                .emit_failed_ack(out_tx, &job.job_id, "invalid workspace_id or job_id")
+                .await;
+        }
+
+        let cfg = self.cfg.read().await.clone();
+        let data_root = cfg.data_root_path();
+        let ws_root = data_root.join("workspaces").join(&job.workspace_id);
+        let job_root = Self::job_dir(&data_root, &job.workspace_id, &job.job_id);
+        let work_dir = job_root.join("work");
+        let output_subdir_rel = match files::validate_safe_rel_path(&job.output_subdir, true) {
+            Ok(p) if !p.as_os_str().is_empty() => p,
+            Ok(_) => PathBuf::from("outputs"),
+            Err(e) => return self.emit_failed_ack(out_tx, &job.job_id, &e).await,
+        };
+        let outputs_dir = job_root.join(&output_subdir_rel);
+        let logs_dir = job_root.join("logs");
+        let log_path = logs_dir.join("output.log");
+
+        for d in [&work_dir, &logs_dir] {
+            if let Err(e) = fs::create_dir_all(d) {
+                return self
+                    .emit_failed_ack(out_tx, &job.job_id, &format!("mkdir failed: {}", e))
+                    .await;
+            }
+        }
+        let job_root_canon = match fs::canonicalize(&job_root) {
+            Ok(p) => p,
+            Err(e) => {
+                return self
+                    .emit_failed_ack(out_tx, &job.job_id, &format!("job_root inaccessible: {}", e))
+                    .await;
+            }
+        };
+        if let Err(e) = files::check_no_symlink_components(&job_root_canon, &output_subdir_rel) {
+            return self.emit_failed_ack(out_tx, &job.job_id, &e).await;
+        }
+        if let Err(e) = fs::create_dir_all(&outputs_dir) {
+            return self
+                .emit_failed_ack(out_tx, &job.job_id, &format!("mkdir outputs failed: {}", e))
+                .await;
+        }
+        if let Err(e) = files::ensure_within_canonical_root(&job_root_canon, &outputs_dir) {
+            return self.emit_failed_ack(out_tx, &job.job_id, &e).await;
+        }
+
+        let mut log_file = match OpenOptions::new().create(true).append(true).open(&log_path) {
+            Ok(f) => f,
+            Err(e) => {
+                return self
+                    .emit_failed_ack(out_tx, &job.job_id, &format!("open log failed: {}", e))
+                    .await;
+            }
+        };
+
+        // 1. Safe bundle extraction if bundle attached.
+        if !job.bundle_sha256.trim().is_empty() {
+            let ext = archive_ext(&job.bundle_filename);
+            let bundle_path = ws_root
+                .join("cache")
+                .join("bundles")
+                .join(format!("{}{}", job.bundle_sha256.trim().to_ascii_lowercase(), ext));
+            if !bundle_path.is_file() {
+                return self
+                    .emit_failed_ack(
+                        out_tx,
+                        &job.job_id,
+                        "cached bundle file not found on compute node",
+                    )
+                    .await;
+            }
+            let max_extract = (cfg.max_bundle_mb.max(1) as u64)
+                .saturating_mul(1024 * 1024)
+                .saturating_mul(10)
+                .max(files::DEFAULT_MAX_EXTRACT_BYTES);
+            let bpath = bundle_path.clone();
+            let wdir = work_dir.clone();
+            let extract_res =
+                tokio::task::spawn_blocking(move || files::safe_extract_archive(&bpath, &wdir, max_extract))
+                    .await
+                    .map_err(|e| e.to_string())?;
+            if let Err(e) = extract_res {
+                return self
+                    .emit_failed_ack(out_tx, &job.job_id, &format!("bundle extraction failed: {}", e))
+                    .await;
+            }
+        }
+
+        // Resolve working_subdir safely inside work_dir (blocking symlink escape).
+        let work_canon = match fs::canonicalize(&work_dir) {
+            Ok(p) => p,
+            Err(e) => {
+                return self
+                    .emit_failed_ack(out_tx, &job.job_id, &format!("work_dir inaccessible: {}", e))
+                    .await;
+            }
+        };
+        let working_rel = match files::validate_safe_rel_path(&job.working_subdir, true) {
+            Ok(rel) => rel,
+            Err(e) => return self.emit_failed_ack(out_tx, &job.job_id, &e).await,
+        };
+        if !working_rel.as_os_str().is_empty() {
+            if let Err(e) = files::check_no_symlink_components(&work_canon, &working_rel) {
+                return self.emit_failed_ack(out_tx, &job.job_id, &e).await;
+            }
+        }
+        let run_cwd = if working_rel.as_os_str().is_empty() {
+            work_canon.clone()
+        } else {
+            match files::ensure_within_canonical_root(&work_canon, &work_canon.join(&working_rel)) {
+                Ok(p) => p,
+                Err(e) => return self.emit_failed_ack(out_tx, &job.job_id, &e).await,
+            }
+        };
+        if !run_cwd.is_dir() {
+            return self
+                .emit_failed_ack(out_tx, &job.job_id, "working_subdir does not exist")
+                .await;
+        }
+
+        // 2. Resolve environment preset and optional isolated venv.
+        let detected = self.envs.read().await.clone();
+        let selected_preset = resolve_preset(&detected, &job.env_preset);
+        let mut venv_dir: Option<PathBuf> = None;
+        let mut effective_cmd = job.command.clone();
+
+        if let Some(ref preset) = selected_preset {
+            if preset.kind.eq_ignore_ascii_case("matlab") {
+                effective_cmd = wrap_matlab_command(&effective_cmd, &preset.path);
+            } else if preset.kind.eq_ignore_ascii_case("venv") && job.isolate_python {
+                let ws_r = ws_root.clone();
+                match tokio::task::spawn_blocking(move || env_probe::ensure_workspace_venv(&ws_r))
+                    .await
+                    .map_err(|e| e.to_string())?
+                {
+                    Ok(dir) => venv_dir = Some(dir),
+                    Err(e) => {
+                        append_system_log(
+                            out_tx,
+                            &job.job_id,
+                            &mut log_file,
+                            &format!("[env] warning: workspace venv unavailable: {}\n", e),
+                        )
+                        .await;
+                    }
+                }
+            }
+
+            let (should_install, skip_reason) =
+                env_probe::should_auto_install_requirements(preset, job.auto_install_requirements);
+            if let Some(reason) = skip_reason {
+                append_system_log(
+                    out_tx,
+                    &job.job_id,
+                    &mut log_file,
+                    &format!("[env] {}\n", reason),
+                )
+                .await;
+            } else if should_install && run_cwd.join("requirements.txt").is_file() {
+                if let Some(ref vd) = venv_dir {
+                    append_system_log(
+                        out_tx,
+                        &job.job_id,
+                        &mut log_file,
+                        "[env] installing requirements.txt into workspace isolated venv...\n",
+                    )
+                    .await;
+                    let py = env_probe::venv_python_path(vd);
+                    let req_path = run_cwd.join("requirements.txt");
+                    let install_res = tokio::task::spawn_blocking(move || {
+                        let uv_bin = if cfg!(windows) { "uv.exe" } else { "uv" };
+                        if let Some(uv) = env_probe::which_in_path(uv_bin) {
+                            let st = std::process::Command::new(uv)
+                                .args([
+                                    "pip",
+                                    "install",
+                                    "--python",
+                                    &py.to_string_lossy(),
+                                    "-r",
+                                    &req_path.to_string_lossy(),
+                                ])
+                                .status();
+                            if let Ok(s) = st {
+                                if s.success() {
+                                    return Ok(());
+                                }
+                            }
+                        }
+                        let st = std::process::Command::new(&py)
+                            .args(["-m", "pip", "install", "-r", &req_path.to_string_lossy()])
+                            .status()
+                            .map_err(|e| e.to_string())?;
+                        if st.success() {
+                            Ok(())
+                        } else {
+                            Err(format!("pip install exited with {}", st))
+                        }
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    if let Err(e) = install_res {
+                        return self
+                            .emit_failed_ack(
+                                out_tx,
+                                &job.job_id,
+                                &format!("requirements install failed: {}", e),
+                            )
+                            .await;
+                    }
+                }
+            }
+        }
+
+        // Check if cancelled during preparation.
+        if self.is_cancelled(&job.job_id).await {
+            self.emit_finished(out_tx, &job.job_id, "cancelled", None, "", &log_path, &outputs_dir)
+                .await;
+            return Ok(());
+        }
+
+        // 3. Build shell command and inject INFOFLOW_* + local-only shared data dirs.
+        let mut cmd = build_shell_command(&effective_cmd, job.shell.as_deref());
+        cmd.current_dir(&run_cwd);
+
+        let local_shared = cfg.local_shared_dirs_for(&job.workspace_id);
+        for (k, v) in build_job_env_vars(
+            &job.job_id,
+            &job.workspace_id,
+            &work_dir,
+            &outputs_dir,
+            &local_shared,
+            &job.extra_env,
+        ) {
+            cmd.env(k, v);
+        }
+
+        if let Some(ref vd) = venv_dir {
+            cmd.env("VIRTUAL_ENV", vd);
+            prepend_path_dir(&mut cmd, &venv_bin_dir(vd));
+        } else if let Some(ref preset) = selected_preset {
+            if matches!(
+                preset.kind.to_ascii_lowercase().as_str(),
+                "conda" | "mamba" | "micromamba" | "python"
+            ) && !preset.path.is_empty()
+            {
+                if let Some(parent) = Path::new(&preset.path).parent() {
+                    prepend_path_dir(&mut cmd, parent);
+                }
+            }
+        }
+
+        // 4. Spawn in process tree (Job Object on Windows / PGID on Unix).
+        let (mut child, tree) = match process_tree::spawn_and_track(&mut cmd) {
+            Ok(pair) => pair,
+            Err(e) => return self.emit_failed_ack(out_tx, &job.job_id, &e).await,
+        };
+        let tree_arc = Arc::new(tree);
+
+        let already_cancelled = {
+            let mut map = self.active.write().await;
+            if let Some(entry) = map.get_mut(&job.job_id) {
+                entry.tree = Some(tree_arc.clone());
+                if entry.cancelled {
+                    true
+                } else {
+                    entry.status = "running".to_string();
+                    false
+                }
+            } else {
+                false
+            }
+        };
+
+        let _ = out_tx
+            .send(Envelope {
+                msg_type: "compute.job_ack".to_string(),
+                id: None,
+                payload: Some(json!({
+                    "job_id": job.job_id,
+                    "status": "running",
+                    "started_at": Utc::now().to_rfc3339(),
+                })),
+            })
+            .await;
+
+        if already_cancelled {
+            process_tree::kill_tree_async(tree_arc.clone()).await;
+        }
+
+        // 5. Stream stdout/stderr to log file and WS (200ms or 8 KiB batches).
+        let (chunk_tx, mut chunk_rx) = mpsc::channel::<(&'static str, Vec<u8>)>(64);
+        let stdout_task = child.stdout.take().map(|mut reader| {
+            let tx = chunk_tx.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = reader.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    if tx.send(("stdout", buf[..n].to_vec())).await.is_err() {
+                        break;
+                    }
+                }
+            })
+        });
+        let stderr_task = child.stderr.take().map(|mut reader| {
+            let tx = chunk_tx.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = reader.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    if tx.send(("stderr", buf[..n].to_vec())).await.is_err() {
+                        break;
+                    }
+                }
+            })
+        });
+        drop(chunk_tx);
+
+        let timeout_dur = Duration::from_secs(job.timeout_sec.clamp(60, 604_800));
+        let deadline = tokio::time::Instant::now() + timeout_dur;
+        let mut timed_out = false;
+        let mut exit_code: Option<i32> = None;
+        let mut pending_stdout = String::new();
+        let mut pending_stderr = String::new();
+        let mut log_offset: u64 = 0;
+        let mut last_flush = Instant::now();
+        let mut flush_tick = tokio::time::interval(LOG_FLUSH_INTERVAL);
+        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        let mut wait_done = false;
+        let mut chunks_done = false;
+
+        while !wait_done || !chunks_done {
+            tokio::select! {
+                maybe_chunk = chunk_rx.recv(), if !chunks_done => {
+                    match maybe_chunk {
+                        Some((stream, data)) => {
+                            let _ = log_file.write_all(&data);
+                            log_offset = log_offset.saturating_add(data.len() as u64);
+                            let s = String::from_utf8_lossy(&data);
+                            if stream == "stderr" {
+                                pending_stderr.push_str(&s);
+                            } else {
+                                pending_stdout.push_str(&s);
+                            }
+                            if pending_stdout.len() + pending_stderr.len() >= LOG_FLUSH_BYTES
+                                || last_flush.elapsed() >= LOG_FLUSH_INTERVAL
+                            {
+                                flush_logs(out_tx, &job.job_id, &mut pending_stdout, &mut pending_stderr, log_offset).await;
+                                last_flush = Instant::now();
+                                if let Some(e) = self.active.write().await.get_mut(&job.job_id) {
+                                    e.log_offset = log_offset;
+                                }
+                            }
+                        }
+                        None => chunks_done = true,
+                    }
+                }
+                _ = flush_tick.tick() => {
+                    if !pending_stdout.is_empty() || !pending_stderr.is_empty() {
+                        flush_logs(out_tx, &job.job_id, &mut pending_stdout, &mut pending_stderr, log_offset).await;
+                        last_flush = Instant::now();
+                        if let Some(e) = self.active.write().await.get_mut(&job.job_id) {
+                            e.log_offset = log_offset;
+                        }
+                    }
+                }
+                status_res = child.wait(), if !wait_done => {
+                    wait_done = true;
+                    match status_res {
+                        Ok(st) => exit_code = st.code(),
+                        Err(e) => warn!(job_id = %job.job_id, error = %e, "child.wait error"),
+                    }
+                }
+                _ = tokio::time::sleep_until(deadline), if !wait_done && !timed_out => {
+                    timed_out = true;
+                    process_tree::kill_tree_async(tree_arc.clone()).await;
+                }
+            }
+        }
+
+        if let Some(t) = stdout_task {
+            let _ = t.await;
+        }
+        if let Some(t) = stderr_task {
+            let _ = t.await;
+        }
+        flush_logs(
+            out_tx,
+            &job.job_id,
+            &mut pending_stdout,
+            &mut pending_stderr,
+            log_offset,
+        )
+        .await;
+        let _ = log_file.flush();
+        drop(log_file);
+
+        let cancelled = self.is_cancelled(&job.job_id).await;
+        let final_status = if cancelled {
+            "cancelled"
+        } else if timed_out {
+            "timeout"
+        } else if exit_code == Some(0) {
+            "succeeded"
+        } else {
+            "failed"
+        };
+        let err_msg = if timed_out {
+            format!("job timed out after {} seconds", timeout_dur.as_secs())
+        } else {
+            String::new()
+        };
+
+        self.emit_finished(
+            out_tx,
+            &job.job_id,
+            final_status,
+            exit_code,
+            &err_msg,
+            &log_path,
+            &outputs_dir,
+        )
+        .await;
+        info!(job_id = %job.job_id, status = final_status, ?exit_code, "compute job finished");
+        Ok(())
+    }
+
+    async fn is_cancelled(&self, job_id: &str) -> bool {
+        self.active
+            .read()
+            .await
+            .get(job_id)
+            .map(|j| j.cancelled)
+            .unwrap_or(false)
+    }
+
+    async fn emit_failed_ack(
+        &self,
+        out_tx: &mpsc::Sender<Envelope>,
+        job_id: &str,
+        error: &str,
+    ) -> Result<(), String> {
+        let _ = out_tx
+            .send(Envelope {
+                msg_type: "compute.job_ack".to_string(),
+                id: None,
+                payload: Some(json!({
+                    "job_id": job_id,
+                    "status": "failed",
+                    "error": error,
+                })),
+            })
+            .await;
+        Err(error.to_string())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn emit_finished(
+        &self,
+        out_tx: &mpsc::Sender<Envelope>,
+        job_id: &str,
+        status: &str,
+        exit_code: Option<i32>,
+        error_message: &str,
+        log_path: &Path,
+        outputs_dir: &Path,
+    ) {
+        let (log_tail, _) = files::read_log_tail(log_path, 0, MAX_LOG_TAIL_BYTES);
+        let summary = files::summarize_outputs_dir(outputs_dir);
+        let _ = out_tx
+            .send(Envelope {
+                msg_type: "compute.job_finished".to_string(),
+                id: None,
+                payload: Some(json!({
+                    "job_id": job_id,
+                    "status": status,
+                    "exit_code": exit_code,
+                    "error_message": error_message,
+                    "log_tail": log_tail,
+                    "artifacts_summary": summary,
+                    "finished_at": Utc::now().to_rfc3339(),
+                })),
+            })
+            .await;
+    }
+}
+
+async fn flush_logs(
+    out_tx: &mpsc::Sender<Envelope>,
+    job_id: &str,
+    stdout: &mut String,
+    stderr: &mut String,
+    offset: u64,
+) {
+    if !stdout.is_empty() {
+        let data = std::mem::take(stdout);
+        let _ = out_tx
+            .send(Envelope {
+                msg_type: "compute.job_log".to_string(),
+                id: None,
+                payload: Some(json!({
+                    "job_id": job_id,
+                    "stream": "stdout",
+                    "data": data,
+                    "offset": offset,
+                    "ts": Utc::now().to_rfc3339(),
+                })),
+            })
+            .await;
+    }
+    if !stderr.is_empty() {
+        let data = std::mem::take(stderr);
+        let _ = out_tx
+            .send(Envelope {
+                msg_type: "compute.job_log".to_string(),
+                id: None,
+                payload: Some(json!({
+                    "job_id": job_id,
+                    "stream": "stderr",
+                    "data": data,
+                    "offset": offset,
+                    "ts": Utc::now().to_rfc3339(),
+                })),
+            })
+            .await;
+    }
+}
+
+async fn append_system_log(
+    out_tx: &mpsc::Sender<Envelope>,
+    job_id: &str,
+    log_file: &mut fs::File,
+    msg: &str,
+) {
+    let _ = log_file.write_all(msg.as_bytes());
+    let _ = out_tx
+        .send(Envelope {
+            msg_type: "compute.job_log".to_string(),
+            id: None,
+            payload: Some(json!({
+                "job_id": job_id,
+                "stream": "system",
+                "data": msg,
+                "ts": Utc::now().to_rfc3339(),
+            })),
+        })
+        .await;
+}
+
+pub fn is_safe_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 128
+        && raw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn archive_ext(filename: &str) -> &'static str {
+    let lower = filename.to_ascii_lowercase();
+    if lower.ends_with(".tar.gz") {
+        ".tar.gz"
+    } else if lower.ends_with(".tgz") {
+        ".tgz"
+    } else if lower.ends_with(".tar") {
+        ".tar"
+    } else {
+        ".zip"
+    }
+}
+
+fn resolve_preset(envs: &[ComputeEnvPreset], preset_id: &str) -> Option<ComputeEnvPreset> {
+    let trimmed = preset_id.trim();
+    if trimmed.is_empty() {
+        return envs.iter().find(|e| e.is_default).cloned();
+    }
+    if let Some(exact) = envs.iter().find(|e| e.id.eq_ignore_ascii_case(trimmed)) {
+        return Some(exact.clone());
+    }
+    if trimmed.eq_ignore_ascii_case("matlab") {
+        return envs
+            .iter()
+            .find(|e| e.kind.eq_ignore_ascii_case("matlab"))
+            .cloned();
+    }
+    if env_probe::is_workspace_venv_preset_id(trimmed) {
+        return envs
+            .iter()
+            .find(|e| e.kind.eq_ignore_ascii_case("venv"))
+            .cloned();
+    }
+    None
+}
+
+pub fn wrap_matlab_command(command: &str, matlab_bin: &str) -> String {
+    let trimmed = command.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("matlab ") || lower.starts_with("matlab.exe ") || lower == "matlab" {
+        return trimmed.to_string();
+    }
+    let escaped = trimmed.replace('"', "\\\"");
+    let exe = if matlab_bin.trim().is_empty() {
+        "matlab"
+    } else {
+        matlab_bin.trim()
+    };
+    if exe.contains(' ') {
+        format!("\"{}\" -batch \"{}\"", exe, escaped)
+    } else {
+        format!("{} -batch \"{}\"", exe, escaped)
+    }
+}
+
+pub fn build_job_env_vars(
+    job_id: &str,
+    workspace_id: &str,
+    work_dir: &Path,
+    outputs_dir: &Path,
+    local_shared_dirs: &[SharedDataDir],
+    extra_env: &HashMap<String, String>,
+) -> Vec<(String, String)> {
+    let mut vars = Vec::new();
+    for (k, v) in extra_env {
+        let upper = k.to_ascii_uppercase();
+        if upper.starts_with("INFOFLOW_")
+            || FORBIDDEN_ENV_KEYS.iter().any(|b| *b == upper)
+            || v.contains('\0')
+        {
+            continue;
+        }
+        vars.push((k.clone(), v.clone()));
+    }
+    vars.push(("INFOFLOW_JOB_ID".into(), job_id.to_string()));
+    vars.push(("INFOFLOW_WORKSPACE_ID".into(), workspace_id.to_string()));
+    vars.push((
+        "INFOFLOW_JOB_DIR".into(),
+        work_dir.to_string_lossy().into_owned(),
+    ));
+    vars.push((
+        "INFOFLOW_OUTPUT_DIR".into(),
+        outputs_dir.to_string_lossy().into_owned(),
+    ));
+    for sd in local_shared_dirs {
+        let p = Path::new(sd.path.trim());
+        if p.exists() {
+            if let Some(env_key) = normalize_alias_env_key(&sd.alias) {
+                vars.push((env_key, p.to_string_lossy().into_owned()));
+            }
+        }
+    }
+    vars
+}
+
+pub fn build_shell_command_args(command: &str, shell_hint: Option<&str>) -> (String, Vec<String>) {
+    let hint = shell_hint.unwrap_or("").trim().to_ascii_lowercase();
+    #[cfg(windows)]
+    {
+        if hint == "cmd" || hint == "cmd.exe" {
+            ("cmd.exe".into(), vec!["/C".into(), command.to_string()])
+        } else {
+            (
+                "powershell.exe".into(),
+                vec![
+                    "-NoProfile".into(),
+                    "-NonInteractive".into(),
+                    "-Command".into(),
+                    command.to_string(),
+                ],
+            )
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hint;
+        if Path::new("/bin/bash").exists() || env_probe::which_in_path("bash").is_some() {
+            ("bash".into(), vec!["-lc".into(), command.to_string()])
+        } else {
+            ("sh".into(), vec!["-c".into(), command.to_string()])
+        }
+    }
+}
+
+fn build_shell_command(command: &str, shell_hint: Option<&str>) -> tokio::process::Command {
+    let (prog, args) = build_shell_command_args(command, shell_hint);
+    let mut cmd = tokio::process::Command::new(prog);
+    cmd.args(args);
+    cmd
+}
+
+fn venv_bin_dir(venv_dir: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        venv_dir.join("Scripts")
+    }
+    #[cfg(not(windows))]
+    {
+        venv_dir.join("bin")
+    }
+}
+
+fn prepend_path_dir(cmd: &mut tokio::process::Command, dir: &Path) {
+    let cur = std::env::var_os("PATH").unwrap_or_default();
+    let mut paths = vec![dir.to_path_buf()];
+    paths.extend(std::env::split_paths(&cur));
+    if let Ok(joined) = std::env::join_paths(paths) {
+        cmd.env("PATH", joined);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wraps_matlab_and_injects_shared_env() {
+        assert_eq!(
+            wrap_matlab_command("run('sim.m'); exit", "matlab"),
+            "matlab -batch \"run('sim.m'); exit\""
+        );
+        assert_eq!(
+            wrap_matlab_command("matlab -nodisplay -r test", "matlab"),
+            "matlab -nodisplay -r test"
+        );
+        assert_eq!(
+            wrap_matlab_command("train", r"C:\Program Files\MATLAB\R2024b\bin\matlab.exe"),
+            r#""C:\Program Files\MATLAB\R2024b\bin\matlab.exe" -batch "train""#
+        );
+
+        let existing_dir = std::env::temp_dir();
+        let shared = vec![SharedDataDir {
+            alias: "rl_datasets".into(),
+            path: existing_dir.to_string_lossy().into_owned(),
+        }];
+        let mut extra = HashMap::new();
+        extra.insert("LR".into(), "3e-4".into());
+        extra.insert("INFOFLOW_JOB_ID".into(), "spoof".into());
+        extra.insert("PATH".into(), "/evil".into());
+
+        let env_list = build_job_env_vars(
+            "job-1",
+            "ws-1",
+            Path::new("/w/work"),
+            Path::new("/w/outputs"),
+            &shared,
+            &extra,
+        );
+        let map: HashMap<_, _> = env_list.into_iter().collect();
+        assert_eq!(map.get("LR").map(String::as_str), Some("3e-4"));
+        assert_eq!(map.get("INFOFLOW_JOB_ID").map(String::as_str), Some("job-1"));
+        assert_eq!(map.get("INFOFLOW_WORKSPACE_ID").map(String::as_str), Some("ws-1"));
+        assert!(!map.contains_key("PATH"));
+        assert_eq!(
+            map.get("INFOFLOW_SHARED_RL_DATASETS").map(String::as_str),
+            Some(existing_dir.to_string_lossy().as_ref())
+        );
+
+        #[cfg(windows)]
+        {
+            let (p, args) = build_shell_command_args("echo hi", Some("cmd"));
+            assert_eq!(p, "cmd.exe");
+            assert_eq!(args, vec!["/C", "echo hi"]);
+            let (p2, args2) = build_shell_command_args("Write-Host hi", None);
+            assert_eq!(p2, "powershell.exe");
+            assert_eq!(args2[0], "-NoProfile");
+        }
+        #[cfg(not(windows))]
+        {
+            let (p, args) = build_shell_command_args("echo hi", None);
+            assert!(p == "bash" || p == "sh");
+            assert_eq!(args.last().map(String::as_str), Some("echo hi"));
+        }
+    }
+}

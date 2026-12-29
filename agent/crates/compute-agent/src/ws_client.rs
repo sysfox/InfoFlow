@@ -1,0 +1,727 @@
+use crate::config::ComputeAgentConfig;
+use crate::executor::{self, JobDispatchPayload, JobExecutor};
+use crate::files;
+use crate::gc::{self, GcPolicy};
+use crate::telemetry::{self, ComputeTelemetryCollector};
+use crate::updater;
+use agent_common::protocol::{Envelope, RpcRequest, RpcResponse, UpdateCommandPayload};
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, watch, RwLock};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::Message;
+use tracing::{debug, info, warn};
+
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const WS_PING_INTERVAL: Duration = Duration::from_secs(20);
+const WS_IDLE_READ_TIMEOUT: Duration = Duration::from_secs(70);
+const GC_INTERVAL: Duration = Duration::from_secs(3600);
+
+#[derive(Debug, Deserialize)]
+struct BundleReceivePayload {
+    bundle_id: String,
+    workspace_id: String,
+    #[serde(default)]
+    ext: String,
+    #[serde(default)]
+    max_bytes: u64,
+    transfer_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ArtifactStreamPayload {
+    job_id: String,
+    workspace_id: String,
+    #[serde(default)]
+    path: String,
+    #[serde(default = "default_output_subdir")]
+    output_subdir: String,
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    max_bytes: u64,
+    transfer_url: String,
+}
+
+fn default_output_subdir() -> String {
+    "outputs".to_string()
+}
+
+pub struct ComputeRuntime {
+    pub cfg: Arc<RwLock<ComputeAgentConfig>>,
+    pub config_path: PathBuf,
+    pub executor: JobExecutor,
+    pub envs: Arc<RwLock<Vec<agent_common::protocol::ComputeEnvPreset>>>,
+    pub connected: Arc<RwLock<bool>>,
+    pub out_tx: Arc<RwLock<Option<mpsc::Sender<Envelope>>>>,
+}
+
+impl ComputeRuntime {
+    pub fn new(cfg: ComputeAgentConfig, config_path: PathBuf) -> Self {
+        let envs = Arc::new(RwLock::new(crate::env_probe::detect_environments()));
+        let cfg_lock = Arc::new(RwLock::new(cfg));
+        let executor = JobExecutor::new(cfg_lock.clone(), envs.clone());
+        Self {
+            cfg: cfg_lock,
+            config_path,
+            executor,
+            envs,
+            connected: Arc::new(RwLock::new(false)),
+            out_tx: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    pub async fn rescan_envs(&self) -> Vec<agent_common::protocol::ComputeEnvPreset> {
+        let scanned = tokio::task::spawn_blocking(crate::env_probe::detect_environments)
+            .await
+            .unwrap_or_default();
+        *self.envs.write().await = scanned.clone();
+        self.push_capabilities().await;
+        scanned
+    }
+
+    pub async fn push_capabilities(&self) {
+        let tx = self.out_tx.read().await.clone();
+        let Some(tx) = tx else { return };
+        let data_root = self.cfg.read().await.data_root_path();
+        let caps = tokio::task::spawn_blocking(move || telemetry::collect_capabilities(&data_root))
+            .await
+            .unwrap_or_default();
+        let _ = tx
+            .send(Envelope {
+                msg_type: "compute.capabilities".to_string(),
+                id: None,
+                payload: serde_json::to_value(caps).ok(),
+            })
+            .await;
+    }
+
+    pub async fn push_config_report(&self) {
+        let tx = self.out_tx.read().await.clone();
+        let Some(tx) = tx else { return };
+        let report = self.cfg.read().await.to_report();
+        let _ = tx
+            .send(Envelope {
+                msg_type: "compute.config".to_string(),
+                id: None,
+                payload: serde_json::to_value(report).ok(),
+            })
+            .await;
+    }
+
+    pub async fn set_paused(&self, paused: bool) -> Result<(), String> {
+        {
+            let mut g = self.cfg.write().await;
+            g.paused = paused;
+            g.save_atomic(&self.config_path)?;
+        }
+        self.push_config_report().await;
+        Ok(())
+    }
+
+    pub async fn trigger_gc(&self) -> gc::GcReport {
+        let (data_root, retention, watermark) = {
+            let g = self.cfg.read().await;
+            (
+                g.data_root_path(),
+                g.gc_retention_days,
+                g.gc_disk_high_watermark_pct,
+            )
+        };
+        let active = self.executor.active_job_ids().await;
+        let policy = GcPolicy::from_config(retention, watermark);
+        let report = tokio::task::spawn_blocking(move || gc::run_gc_pass(&data_root, &policy, &active))
+            .await
+            .unwrap_or_default();
+
+        if let Some(tx) = self.out_tx.read().await.clone() {
+            let _ = tx
+                .send(Envelope {
+                    msg_type: "compute.gc_report".to_string(),
+                    id: None,
+                    payload: serde_json::to_value(&report).ok(),
+                })
+                .await;
+        }
+        report
+    }
+}
+
+pub async fn run_agent_loop(rt: Arc<ComputeRuntime>) {
+    let mut backoff_secs = 1u64;
+    loop {
+        let cfg = rt.cfg.read().await.clone();
+        if !cfg.is_enrolled() {
+            *rt.connected.write().await = false;
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            continue;
+        }
+
+        let res = connect_and_serve(rt.clone(), &cfg).await;
+        *rt.connected.write().await = false;
+        *rt.out_tx.write().await = None;
+
+        match res {
+            Ok(()) => {
+                backoff_secs = 1;
+                info!("compute agent session closed cleanly; reconnecting");
+            }
+            Err(e) => {
+                if e.contains("NODE_REVOKED") || e.contains("403") {
+                    backoff_secs = 60;
+                } else {
+                    backoff_secs = (backoff_secs * 2).min(30);
+                }
+                warn!(error = %e, retry_in_sec = backoff_secs, "compute agent WS disconnected");
+                rt.executor
+                    .push_agent_log(format!("WS disconnected: {}", e))
+                    .await;
+            }
+        }
+        let jitter = (uuid::Uuid::new_v4().as_bytes()[0] as u64 * 1000) / 1024;
+        tokio::time::sleep(Duration::from_secs(backoff_secs) + Duration::from_millis(jitter)).await;
+    }
+}
+
+async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) -> Result<(), String> {
+    let ws_url = cfg.ws_url()?;
+    let mut req = ws_url
+        .as_str()
+        .into_client_request()
+        .map_err(|e| format!("invalid WS URL: {}", e))?;
+    req.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {}", cfg.node_token))
+            .map_err(|e| e.to_string())?,
+    );
+    req.headers_mut().insert(
+        "X-Node-ID",
+        HeaderValue::from_str(&cfg.node_id).map_err(|e| e.to_string())?,
+    );
+
+    info!(url = %ws_url, node_id = %cfg.node_id, "connecting compute agent");
+    let (ws_stream, _) = tokio::time::timeout(WS_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(req))
+        .await
+        .map_err(|_| "WebSocket connect timed out".to_string())?
+        .map_err(|e| format!("WebSocket connect error: {}", e))?;
+
+    *rt.connected.write().await = true;
+    rt.executor.push_agent_log("connected to InfoFlow master").await;
+
+    let (mut ws_write, mut ws_read) = ws_stream.split();
+    let (out_tx, mut out_rx) = mpsc::channel::<Envelope>(256);
+    *rt.out_tx.write().await = Some(out_tx.clone());
+
+    let mut writer = tokio::spawn(async move {
+        let mut ping = tokio::time::interval(WS_PING_INTERVAL);
+        ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        ping.tick().await;
+        loop {
+            tokio::select! {
+                maybe_env = out_rx.recv() => {
+                    let Some(env) = maybe_env else { break };
+                    if let Ok(text) = serde_json::to_string(&env) {
+                        if ws_write.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                _ = ping.tick() => {
+                    if ws_write.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    // Send hello, capabilities, config mirror, and active job sync_state immediately.
+    let data_root = cfg.data_root_path();
+    let _ = out_tx
+        .send(Envelope {
+            msg_type: "hello".to_string(),
+            id: None,
+            payload: serde_json::to_value(telemetry::collect_host_info(&data_root)).ok(),
+        })
+        .await;
+    rt.push_capabilities().await;
+    rt.push_config_report().await;
+    let sync_payload = rt.executor.sync_state_payload().await;
+    let _ = out_tx
+        .send(Envelope {
+            msg_type: "compute.sync_state".to_string(),
+            id: None,
+            payload: Some(sync_payload),
+        })
+        .await;
+
+    let (interval_tx, mut interval_rx) = watch::channel(cfg.telemetry_interval_sec.clamp(1, 3600));
+    let tel_task = {
+        let rt_c = rt.clone();
+        let tx = out_tx.clone();
+        tokio::spawn(async move {
+            let mut cur_sec = *interval_rx.borrow_and_update();
+            let mut ticker = tokio::time::interval(Duration::from_secs(cur_sec.max(1)));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = ticker.tick() => {
+                        let root = rt_c.cfg.read().await.data_root_path();
+                        let snap = tokio::task::spawn_blocking(move || {
+                            ComputeTelemetryCollector::new(root).collect()
+                        })
+                        .await;
+                        if let Ok(s) = snap {
+                            if tx
+                                .send(Envelope {
+                                    msg_type: "telemetry".to_string(),
+                                    id: None,
+                                    payload: serde_json::to_value(s).ok(),
+                                })
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    changed = interval_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        let next = (*interval_rx.borrow_and_update()).clamp(1, 3600);
+                        if next != cur_sec {
+                            cur_sec = next;
+                            ticker = tokio::time::interval(Duration::from_secs(cur_sec));
+                            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                        }
+                    }
+                }
+            }
+        })
+    };
+
+    let gc_task = {
+        let rt_c = rt.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(GC_INTERVAL);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                let report = rt_c.trigger_gc().await;
+                if !report.purged_job_ids.is_empty() {
+                    info!(count = report.purged_job_ids.len(), "compute GC purged finished jobs");
+                }
+            }
+        })
+    };
+
+    let update_task = {
+        let rt_c = rt.clone();
+        let tx = out_tx.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(
+                rt_c.cfg.read().await.auto_update_check_sec.max(60),
+            ));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let cur = rt_c.cfg.read().await.clone();
+                if cur.auto_update {
+                    if let Err(e) = updater::check_and_apply_latest(&cur, &rt_c.config_path, &tx).await
+                    {
+                        warn!(error = %e, "compute auto-update check failed");
+                    }
+                }
+            }
+        })
+    };
+
+    let result = loop {
+        let next_msg = match tokio::time::timeout(WS_IDLE_READ_TIMEOUT, ws_read.next()).await {
+            Ok(m) => m,
+            Err(_) => break Err("WebSocket idle read timeout".to_string()),
+        };
+        match next_msg {
+            Some(Ok(Message::Text(text))) => {
+                let Ok(env) = serde_json::from_str::<Envelope>(&text) else {
+                    debug!("ignoring non-JSON WS message");
+                    continue;
+                };
+                match env.msg_type.as_str() {
+                    "welcome" => {
+                        if let Some(p) = env.payload {
+                            if let Some(sec) = p.get("telemetry_interval_sec").and_then(|v| v.as_u64()) {
+                                let _ = interval_tx.send(sec.clamp(1, 3600));
+                            }
+                        }
+                    }
+                    "compute.bundle_receive" => {
+                        if let Some(p) = env.payload {
+                            if let Ok(req) = serde_json::from_value::<BundleReceivePayload>(p) {
+                                let rt_c = rt.clone();
+                                let tx = out_tx.clone();
+                                tokio::spawn(async move {
+                                    handle_bundle_receive(rt_c, req, tx).await;
+                                });
+                            }
+                        }
+                    }
+                    "compute.artifact_stream" => {
+                        if let Some(p) = env.payload {
+                            if let Ok(req) = serde_json::from_value::<ArtifactStreamPayload>(p) {
+                                let rt_c = rt.clone();
+                                tokio::spawn(async move {
+                                    handle_artifact_stream(rt_c, req).await;
+                                });
+                            }
+                        }
+                    }
+                    "compute.job_dispatch" => {
+                        if let Some(p) = env.payload {
+                            if let Ok(job) = serde_json::from_value::<JobDispatchPayload>(p) {
+                                rt.executor.dispatch_job(job, out_tx.clone()).await;
+                            }
+                        }
+                    }
+                    "compute.job_cancel" => {
+                        if let Some(p) = env.payload {
+                            if let Some(job_id) = p.get("job_id").and_then(|v| v.as_str()) {
+                                let _ = rt.executor.cancel_job(job_id).await;
+                            }
+                        }
+                    }
+                    "request" => {
+                        let req_id = env.id.clone().unwrap_or_default();
+                        let tx = out_tx.clone();
+                        let rt_c = rt.clone();
+                        tokio::spawn(async move {
+                            let resp = match env.payload.and_then(|v| serde_json::from_value::<RpcRequest>(v).ok()) {
+                                Some(rpc) => handle_rpc(rt_c, rpc).await,
+                                None => RpcResponse::err("invalid RPC request"),
+                            };
+                            let _ = tx
+                                .send(Envelope {
+                                    msg_type: "response".to_string(),
+                                    id: Some(req_id),
+                                    payload: serde_json::to_value(resp).ok(),
+                                })
+                                .await;
+                        });
+                    }
+                    "update" => {
+                        if let Some(p) = env.payload {
+                            if let Ok(cmd) = serde_json::from_value::<UpdateCommandPayload>(p) {
+                                let cur = rt.cfg.read().await.clone();
+                                let cp = rt.config_path.clone();
+                                let tx = out_tx.clone();
+                                tokio::spawn(async move {
+                                    if let Err(e) = updater::perform_update(&cur, &cp, cmd, &tx).await {
+                                        warn!(error = %e, "compute update failed");
+                                    }
+                                });
+                            }
+                        }
+                    }
+                    "pong" => {}
+                    other => debug!(msg_type = other, "unhandled compute WS message"),
+                }
+            }
+            Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {}
+            Some(Ok(Message::Close(f))) => {
+                break Err(f
+                    .map(|fr| format!("closed: {} {}", fr.code, fr.reason))
+                    .unwrap_or_else(|| "closed by master".to_string()));
+            }
+            Some(Err(e)) => break Err(format!("WebSocket read error: {}", e)),
+            None => break Ok(()),
+            _ => {}
+        }
+    };
+
+    tel_task.abort();
+    gc_task.abort();
+    update_task.abort();
+    drop(out_tx);
+    let _ = tokio::time::timeout(Duration::from_secs(2), &mut writer).await;
+    result
+}
+
+async fn handle_bundle_receive(
+    rt: Arc<ComputeRuntime>,
+    req: BundleReceivePayload,
+    out_tx: mpsc::Sender<Envelope>,
+) {
+    if !executor::is_safe_id(&req.workspace_id) || !executor::is_safe_id(&req.bundle_id) {
+        let _ = out_tx
+            .send(Envelope {
+                msg_type: "compute.bundle_ack".to_string(),
+                id: None,
+                payload: Some(json!({
+                    "bundle_id": req.bundle_id,
+                    "ok": false,
+                    "error": "invalid workspace_id or bundle_id"
+                })),
+            })
+            .await;
+        return;
+    }
+
+    let cfg = rt.cfg.read().await.clone();
+    let full_url = match resolve_and_validate_transfer_url(&cfg.master_url, &req.transfer_url) {
+        Ok(u) => u,
+        Err(e) => {
+            let _ = out_tx
+                .send(Envelope {
+                    msg_type: "compute.bundle_ack".to_string(),
+                    id: None,
+                    payload: Some(json!({
+                        "bundle_id": req.bundle_id,
+                        "ok": false,
+                        "error": e,
+                    })),
+                })
+                .await;
+            return;
+        }
+    };
+    let ext = match req.ext.to_ascii_lowercase().as_str() {
+        ".tar.gz" => ".tar.gz",
+        ".tgz" => ".tgz",
+        ".tar" => ".tar",
+        _ => ".zip",
+    };
+    let cache_dir = cfg
+        .workspace_root(&req.workspace_id)
+        .join("cache")
+        .join("bundles");
+    let tmp_dest = cache_dir.join(format!("incoming-{}{}", req.bundle_id, ext));
+    let max_bytes = if req.max_bytes > 0 {
+        req.max_bytes
+    } else {
+        (cfg.max_bundle_mb.max(1) as u64).saturating_mul(1024 * 1024)
+    };
+
+    let dl = files::download_bundle_streaming(
+        &full_url,
+        &cfg.node_id,
+        Some(&cfg.node_token),
+        "",
+        &tmp_dest,
+        max_bytes,
+    )
+    .await;
+
+    match dl {
+        Ok((sha_hex, size_bytes)) => {
+            let final_path = cache_dir.join(format!("{}{}", sha_hex, ext));
+            if let Err(e) = std::fs::rename(&tmp_dest, &final_path) {
+                let _ = std::fs::remove_file(&tmp_dest);
+                let _ = out_tx
+                    .send(Envelope {
+                        msg_type: "compute.bundle_ack".to_string(),
+                        id: None,
+                        payload: Some(json!({
+                            "bundle_id": req.bundle_id,
+                            "ok": false,
+                            "error": format!("failed to store bundle: {}", e),
+                        })),
+                    })
+                    .await;
+                return;
+            }
+            let expires_at =
+                chrono::Utc::now() + chrono::Duration::days(cfg.gc_retention_days.max(1) as i64);
+            let _ = out_tx
+                .send(Envelope {
+                    msg_type: "compute.bundle_ack".to_string(),
+                    id: None,
+                    payload: Some(json!({
+                        "bundle_id": req.bundle_id,
+                        "ok": true,
+                        "sha256": sha_hex,
+                        "size_bytes": size_bytes,
+                        "expires_at": expires_at.to_rfc3339(),
+                    })),
+                })
+                .await;
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp_dest);
+            let _ = out_tx
+                .send(Envelope {
+                    msg_type: "compute.bundle_ack".to_string(),
+                    id: None,
+                    payload: Some(json!({
+                        "bundle_id": req.bundle_id,
+                        "ok": false,
+                        "error": err,
+                    })),
+                })
+                .await;
+        }
+    }
+}
+
+async fn handle_artifact_stream(rt: Arc<ComputeRuntime>, req: ArtifactStreamPayload) {
+    if !executor::is_safe_id(&req.workspace_id) || !executor::is_safe_id(&req.job_id) {
+        return;
+    }
+    let cfg = rt.cfg.read().await.clone();
+    let full_url = match resolve_and_validate_transfer_url(&cfg.master_url, &req.transfer_url) {
+        Ok(u) => u,
+        Err(e) => {
+            warn!(job_id = %req.job_id, error = %e, "refusing cross-origin artifact upload");
+            return;
+        }
+    };
+    let out_sub = files::validate_safe_rel_path(&req.output_subdir, true)
+        .ok()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| PathBuf::from("outputs"));
+    let outputs_dir = JobExecutor::job_dir(&cfg.data_root_path(), &req.workspace_id, &req.job_id)
+        .join(out_sub);
+    let as_zip = req.mode.eq_ignore_ascii_case("archive");
+
+    if let Err(e) = files::stream_artifact_upload(
+        &full_url,
+        &cfg.node_id,
+        Some(&cfg.node_token),
+        &outputs_dir,
+        &req.path,
+        as_zip,
+        req.max_bytes,
+    )
+    .await
+    {
+        warn!(job_id = %req.job_id, error = %e, "artifact upload failed");
+    }
+}
+
+async fn handle_rpc(rt: Arc<ComputeRuntime>, req: RpcRequest) -> RpcResponse {
+    let payload = req.payload.unwrap_or(json!({}));
+    match req.op.as_str() {
+        "compute.job_files" => {
+            let ws_id = payload.get("workspace_id").and_then(|v| v.as_str()).unwrap_or("");
+            let job_id = payload.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
+            let rel = payload.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let out_sub = payload
+                .get("output_subdir")
+                .and_then(|v| v.as_str())
+                .unwrap_or("outputs");
+            if !executor::is_safe_id(ws_id) || !executor::is_safe_id(job_id) {
+                return RpcResponse::err("invalid workspace_id or job_id");
+            }
+            let Ok(sub_path) = files::validate_safe_rel_path(out_sub, true) else {
+                return RpcResponse::err("invalid output_subdir");
+            };
+            let sub_path = if sub_path.as_os_str().is_empty() {
+                PathBuf::from("outputs")
+            } else {
+                sub_path
+            };
+            let data_root = rt.cfg.read().await.data_root_path();
+            let outputs_dir = JobExecutor::job_dir(&data_root, ws_id, job_id).join(sub_path);
+            let rel_owned = rel.to_string();
+            match tokio::task::spawn_blocking(move || files::list_job_outputs(&outputs_dir, &rel_owned))
+                .await
+            {
+                Ok(Ok(entries)) => RpcResponse::success(json!({ "entries": entries })),
+                Ok(Err(e)) => RpcResponse::err(e),
+                Err(e) => RpcResponse::err(e.to_string()),
+            }
+        }
+        "compute.job_log_tail" => {
+            let ws_id = payload.get("workspace_id").and_then(|v| v.as_str()).unwrap_or("");
+            let job_id = payload.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
+            let tail_lines = payload
+                .get("tail_lines")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(200)
+                .clamp(1, 2000) as usize;
+            let max_bytes = payload
+                .get("max_bytes")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(65536)
+                .clamp(1, 65536) as usize;
+            if !executor::is_safe_id(ws_id) || !executor::is_safe_id(job_id) {
+                return RpcResponse::err("invalid workspace_id or job_id");
+            }
+            let data_root = rt.cfg.read().await.data_root_path();
+            let log_path = JobExecutor::job_dir(&data_root, ws_id, job_id)
+                .join("logs")
+                .join("output.log");
+            let (logs, truncated) = files::read_log_tail(&log_path, tail_lines, max_bytes);
+            RpcResponse::success(json!({ "logs": logs, "truncated": truncated }))
+        }
+        other => RpcResponse::err(format!("unsupported compute RPC: {}", other)),
+    }
+}
+
+pub fn resolve_and_validate_transfer_url(
+    master_url: &str,
+    transfer_url: &str,
+) -> Result<String, String> {
+    let full = join_master_url(master_url, transfer_url);
+    agent_common::ota::validate_download_origin(&full, master_url)?;
+    Ok(full)
+}
+
+fn join_master_url(master_url: &str, path: &str) -> String {
+    if path.starts_with("http://") || path.starts_with("https://") {
+        return path.to_string();
+    }
+    let base = master_url.trim_end_matches('/');
+    if path.starts_with('/') {
+        format!("{}{}", base, path)
+    } else {
+        format!("{}/{}", base, path)
+    }
+}
+
+pub fn config_parent_dir(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_cross_origin_transfer_url() {
+        assert!(resolve_and_validate_transfer_url(
+            "https://panel.example.com",
+            "/api/v1/agent/compute/transfers/abc"
+        )
+        .is_ok());
+        assert!(resolve_and_validate_transfer_url(
+            "https://panel.example.com",
+            "https://panel.example.com/api/v1/agent/compute/transfers/abc"
+        )
+        .is_ok());
+        assert!(resolve_and_validate_transfer_url(
+            "https://panel.example.com",
+            "https://evil.example/api/v1/agent/compute/transfers/abc"
+        )
+        .is_err());
+        assert!(resolve_and_validate_transfer_url(
+            "https://panel.example.com",
+            "http://panel.example.com/api/v1/agent/compute/transfers/abc"
+        )
+        .is_err());
+        assert!(resolve_and_validate_transfer_url(
+            "https://panel.example.com",
+            "https://panel.example.com@evil.example/steal"
+        )
+        .is_err());
+    }
+}
