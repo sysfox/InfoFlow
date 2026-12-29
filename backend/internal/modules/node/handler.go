@@ -29,6 +29,7 @@ type Handler struct {
 	signingSecret  string
 	publicURL      string
 	allowedOrigins []string
+	requireHTTPS   bool
 
 	// Alert engine state and hooks wired by alerts.go / monitors.go
 	alertStateMu sync.Mutex
@@ -45,6 +46,7 @@ type Options struct {
 	SigningSecret  string
 	PublicURL      string
 	AllowedOrigins []string
+	RequireHTTPS   bool
 }
 
 func NewHandler(dbMgr *db.Manager, rdb *redisx.Client, broker *realtime.Broker, opts Options) *Handler {
@@ -66,6 +68,7 @@ func NewHandler(dbMgr *db.Manager, rdb *redisx.Client, broker *realtime.Broker, 
 		signingSecret:  opts.SigningSecret,
 		publicURL:      strings.TrimRight(strings.TrimSpace(opts.PublicURL), "/"),
 		allowedOrigins: opts.AllowedOrigins,
+		requireHTTPS:   opts.RequireHTTPS,
 		alertState:     make(map[string]*alertRuntimeState),
 	}
 	h.onTelemetry = h.evaluateTelemetryAlerts

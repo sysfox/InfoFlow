@@ -230,6 +230,7 @@ func runServe() {
 		SigningSecret:  cfg.SigningSecret,
 		PublicURL:      cfg.PublicURL,
 		AllowedOrigins: cfg.CORSOrigins,
+		RequireHTTPS:   cfg.CookieSecure,
 	})
 	startWorker(nodeH.StartSweeper)
 	startWorker(nodeH.StartTaskScheduler)

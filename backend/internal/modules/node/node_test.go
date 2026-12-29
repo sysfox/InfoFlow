@@ -3,6 +3,7 @@ package node
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -353,6 +354,48 @@ func TestTerminalWSOriginEnforcement(t *testing.T) {
 	}
 	if _, ok := h.hub.ConsumeTicket(ticket, wsID, nodeID); !ok {
 		t.Fatal("cross-site origin rejection must happen before ticket consumption")
+	}
+
+	// 3. Scheme-aware downgrade check: http:// Origin must be rejected when RequireHTTPS is set.
+	hHTTPS := NewHandler(nil, nil, nil, Options{RequireHTTPS: true})
+	rHTTPS := chi.NewRouter()
+	rHTTPS.Get("/workspaces/{wsId}/nodes/{nodeId}/terminal/ws", hHTTPS.TerminalWS)
+
+	ticketHTTPS := hHTTPS.hub.CreateTicket(userID, wsID, nodeID, 30*time.Second)
+	reqDowngrade := httptest.NewRequest(http.MethodGet, basePath+"?ticket="+ticketHTTPS, nil)
+	reqDowngrade.Host = "panel.example.com"
+	reqDowngrade.Header.Set("Origin", "http://panel.example.com")
+	recDowngrade := httptest.NewRecorder()
+	rHTTPS.ServeHTTP(recDowngrade, reqDowngrade)
+	if recDowngrade.Code != http.StatusForbidden || !strings.Contains(recDowngrade.Body.String(), "CSRF_REJECTED") {
+		t.Fatalf("expected 403 CSRF_REJECTED for http Origin under RequireHTTPS, got %d: %s", recDowngrade.Code, recDowngrade.Body.String())
+	}
+	if _, ok := hHTTPS.hub.ConsumeTicket(ticketHTTPS, wsID, nodeID); !ok {
+		t.Fatal("scheme-downgrade rejection must happen before ticket consumption")
+	}
+
+	// 4. Same-host https:// Origin under RequireHTTPS passes origin check (reaches ticket check -> 401).
+	reqValidHTTPS := httptest.NewRequest(http.MethodGet, basePath+"?ticket=ifwt_invalid", nil)
+	reqValidHTTPS.Host = "panel.example.com"
+	reqValidHTTPS.Header.Set("Origin", "https://panel.example.com")
+	recValidHTTPS := httptest.NewRecorder()
+	rHTTPS.ServeHTTP(recValidHTTPS, reqValidHTTPS)
+	if recValidHTTPS.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized after passing https Origin check, got %d: %s", recValidHTTPS.Code, recValidHTTPS.Body.String())
+	}
+
+	// 5. Direct TLS request rejects http:// Origin even when RequireHTTPS option is false.
+	hTLS := NewHandler(nil, nil, nil, Options{})
+	rTLS := chi.NewRouter()
+	rTLS.Get("/workspaces/{wsId}/nodes/{nodeId}/terminal/ws", hTLS.TerminalWS)
+	reqTLS := httptest.NewRequest(http.MethodGet, basePath+"?ticket=ifwt_invalid", nil)
+	reqTLS.Host = "panel.example.com"
+	reqTLS.TLS = &tls.ConnectionState{}
+	reqTLS.Header.Set("Origin", "http://panel.example.com")
+	recTLS := httptest.NewRecorder()
+	rTLS.ServeHTTP(recTLS, reqTLS)
+	if recTLS.Code != http.StatusForbidden || !strings.Contains(recTLS.Body.String(), "CSRF_REJECTED") {
+		t.Fatalf("expected 403 CSRF_REJECTED for http Origin on TLS request, got %d: %s", recTLS.Code, recTLS.Body.String())
 	}
 }
 

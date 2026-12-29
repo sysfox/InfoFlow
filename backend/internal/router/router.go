@@ -101,6 +101,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			SigningSecret:  cfg.SigningSecret,
 			PublicURL:      cfg.PublicURL,
 			AllowedOrigins: cfg.CORSOrigins,
+			RequireHTTPS:   cfg.CookieSecure,
 		})
 	}
 

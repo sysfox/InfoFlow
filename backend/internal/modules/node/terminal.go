@@ -215,9 +215,9 @@ func (h *Handler) TerminalWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Enforce CSRF Origin verification strictly on browser WebSocket endpoints.
+	// Enforce scheme-aware CSRF Origin verification strictly on browser WebSocket endpoints.
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
-	if origin != "" && !httpx.IsSameOriginOrAllowed(origin, r.Host, h.allowedOrigins) {
+	if origin != "" && !httpx.IsSameOriginOrAllowedRequest(r, origin, h.allowedOrigins, h.requireHTTPS) {
 		httpx.WriteError(w, httpx.Forbidden("CSRF_REJECTED", "cross-site WebSocket origin rejected"))
 		return
 	}
@@ -271,7 +271,7 @@ func (h *Handler) TerminalWS(w http.ResponseWriter, r *http.Request) {
 			if orig == "" {
 				return ticketStr != ""
 			}
-			return httpx.IsSameOriginOrAllowed(orig, req.Host, h.allowedOrigins)
+			return httpx.IsSameOriginOrAllowedRequest(req, orig, h.allowedOrigins, h.requireHTTPS)
 		},
 	}
 
