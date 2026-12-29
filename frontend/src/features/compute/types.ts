@@ -1,0 +1,414 @@
+import type { NodeMetricPoint, TelemetrySnapshot } from "../../types/api";
+
+export interface SharedDataDirDTO {
+  alias: string;
+  path?: string;
+}
+
+export interface ComputeGPUMetric {
+  index: number;
+  name: string;
+  util_percent: number;
+  mem_used_mb: number;
+  mem_total_mb: number;
+  mem_percent: number;
+  temp_c: number;
+  power_w: number;
+}
+
+export type ComputeEnvKind = "matlab" | "python" | "conda" | "mamba" | "uv" | "venv" | string;
+
+export interface ComputeEnvPreset {
+  id: string;
+  kind: ComputeEnvKind;
+  name: string;
+  version?: string;
+  path?: string;
+  read_only?: boolean;
+  is_default?: boolean;
+}
+
+export interface ComputeCapabilities {
+  gpus?: ComputeGPUMetric[];
+  envs?: ComputeEnvPreset[];
+  os_family?: string;
+  has_desktop?: boolean;
+  disk_free_bytes?: number;
+  agent_platform?: string;
+}
+
+export interface ComputeConfig {
+  global_max_concurrency?: number;
+  gc_retention_days?: number;
+  gc_disk_high_watermark_pct?: number;
+  data_root?: string;
+  paused?: boolean;
+  default_timeout_sec?: number;
+  max_bundle_mb?: number;
+}
+
+export interface ComputeTelemetrySnapshot extends TelemetrySnapshot {
+  gpus?: ComputeGPUMetric[];
+}
+
+export interface ComputeMetricPoint extends NodeMetricPoint {
+  gpu_percent?: number;
+  gpu_mem_percent?: number;
+}
+
+export interface WorkspaceBindingDTO {
+  id: string;
+  node_id: string;
+  workspace_id: string;
+  workspace_name?: string;
+  workspace_slug?: string;
+  node_name?: string;
+  display_name: string;
+  enabled: boolean;
+  allow_mcp: boolean;
+  allow_mcp_submit: boolean;
+  max_concurrency: number;
+  storage_quota_gb: number;
+  isolate_storage: boolean;
+  isolate_python: boolean;
+  shared_data_dirs: SharedDataDirDTO[];
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ComputeNodeMemberDTO {
+  id: string;
+  workspace_id: string;
+  node_id: string;
+  user_id: string;
+  user_name?: string;
+  user_email?: string;
+  avatar_color?: string;
+  granted_by?: string | null;
+  created_at: string;
+}
+
+export interface ComputeNodeDTO {
+  id: string;
+  workspace_id: string;
+  name: string;
+  display_name: string;
+  node_kind: string;
+  status: string;
+  connected: boolean;
+  hostname: string;
+  os_name: string;
+  os_version: string;
+  arch: string;
+  platform: string;
+  cpu_model: string;
+  cpu_cores: number;
+  mem_total_bytes: number;
+  disk_total_bytes: number;
+  agent_version: string;
+  compute_config?: ComputeConfig | null;
+  compute_capabilities?: ComputeCapabilities | null;
+  latest_metrics?: ComputeTelemetrySnapshot | null;
+  last_seen_at?: string | null;
+  binding: WorkspaceBindingDTO;
+  running_jobs: number;
+  queued_jobs: number;
+  is_admin: boolean;
+  can_submit: boolean;
+}
+
+export type ComputeJobStatus =
+  | "queued"
+  | "preparing"
+  | "running"
+  | "cancelling"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "timeout";
+
+export type ComputeJobSource = "web" | "mcp" | "api";
+
+export interface ForeignQueueEntry {
+  is_external: true;
+  status: ComputeJobStatus | string;
+  queue_position: number;
+  started_at: string | null;
+}
+
+export interface LocalQueueEntry {
+  is_external: false;
+  id: string;
+  workspace_id: string;
+  node_id: string;
+  submitted_by?: string | null;
+  submitter_name: string;
+  source: ComputeJobSource | string;
+  name: string;
+  command: string;
+  env_preset: string;
+  auto_install_requirements: boolean;
+  extra_env: Record<string, string>;
+  bundle_id?: string | null;
+  working_subdir: string;
+  output_subdir: string;
+  status: ComputeJobStatus | string;
+  priority: number;
+  timeout_sec: number;
+  queue_position: number;
+  queued_at: string;
+  started_at: string | null;
+  created_at: string;
+  is_mine: boolean;
+}
+
+export type QueueEntry = ForeignQueueEntry | LocalQueueEntry;
+
+export interface BundleDTO {
+  id: string;
+  workspace_id: string;
+  node_id: string;
+  uploaded_by?: string | null;
+  filename: string;
+  size_bytes: number;
+  sha256: string;
+  storage_mode: "node_cached" | "purged" | string;
+  expires_at?: string | null;
+  created_at: string;
+}
+
+export interface JobDTO {
+  id: string;
+  workspace_id: string;
+  node_id: string;
+  node_name?: string;
+  submitted_by?: string | null;
+  submitter_name?: string;
+  source: ComputeJobSource | string;
+  name: string;
+  command: string;
+  env_preset: string;
+  auto_install_requirements: boolean;
+  extra_env: Record<string, string>;
+  bundle_id?: string | null;
+  working_subdir: string;
+  output_subdir: string;
+  status: ComputeJobStatus | string;
+  priority: number;
+  timeout_sec: number;
+  exit_code?: number | null;
+  error_message: string;
+  log_tail: string;
+  artifacts_purged: boolean;
+  artifacts_summary: Record<string, unknown>;
+  gpu_peak_util?: number | null;
+  gpu_peak_mem_mb?: number | null;
+  queued_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  created_at: string;
+  updated_at: string;
+  is_mine: boolean;
+}
+
+export interface SubmitJobRequest {
+  node_id?: string;
+  name: string;
+  command: string;
+  env_preset?: string;
+  auto_install_requirements?: boolean;
+  extra_env?: Record<string, string>;
+  bundle_id?: string;
+  working_subdir?: string;
+  output_subdir?: string;
+  priority?: number;
+  timeout_sec?: number;
+}
+
+export interface UpdateWorkspaceBindingRequest {
+  display_name?: string;
+  enabled?: boolean;
+  allow_mcp?: boolean;
+  allow_mcp_submit?: boolean;
+  max_concurrency?: number;
+  storage_quota_gb?: number;
+  isolate_storage?: boolean;
+  isolate_python?: boolean;
+}
+
+export interface LogChunk {
+  job_id: string;
+  stream: "stdout" | "stderr" | "system" | string;
+  data: string;
+  offset?: number;
+  ts?: string;
+  eof?: boolean;
+  overflow?: boolean;
+}
+
+export interface JobLogsDTO {
+  job_id: string;
+  status: string;
+  stream: string;
+  logs: string;
+  truncated: boolean;
+  source: string;
+}
+
+export interface ArtifactEntryDTO {
+  name: string;
+  path: string;
+  size_bytes: number;
+  is_dir: boolean;
+  mod_time?: string | null;
+  mime_type?: string;
+}
+
+export interface ArtifactListDTO {
+  job_id: string;
+  path: string;
+  entries: ArtifactEntryDTO[];
+}
+
+export type WindowsShell = "powershell" | "cmd";
+
+export const MIN_JOB_TIMEOUT_SEC = 60;
+export const MAX_JOB_TIMEOUT_SEC = 604800; // 7 days
+export const DEFAULT_JOB_TIMEOUT_SEC = 86400; // 24 hours
+
+export const TEXT_PREVIEW_EXTS = new Set([
+  ".txt",
+  ".log",
+  ".csv",
+  ".json",
+  ".md",
+  ".yaml",
+  ".yml",
+  ".toml",
+]);
+
+export const IMAGE_PREVIEW_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
+
+export const RESERVED_ENV_KEYS = new Set([
+  "PATH",
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "LD_AUDIT",
+  "DYLD_INSERT_LIBRARIES",
+  "BASH_ENV",
+  "ENV",
+  "PROMPT_COMMAND",
+  "IFS",
+  "COMSPEC",
+  "PATHEXT",
+]);
+
+export function isReservedEnvKey(key: string): boolean {
+  const upper = key.trim().toUpperCase();
+  return upper.startsWith("INFOFLOW_") || RESERVED_ENV_KEYS.has(upper);
+}
+
+export function isTerminalJobStatus(status?: string | null): boolean {
+  return (
+    status === "succeeded" ||
+    status === "failed" ||
+    status === "cancelled" ||
+    status === "timeout"
+  );
+}
+
+export function isActiveJobStatus(status?: string | null): boolean {
+  return status === "preparing" || status === "running" || status === "cancelling";
+}
+
+export function isWindowsComputeNode(node?: ComputeNodeDTO | null): boolean {
+  if (!node) return false;
+  const osFamily = (node.compute_capabilities?.os_family ?? "").toLowerCase();
+  const osName = (node.os_name ?? "").toLowerCase();
+  const platform = (node.platform ?? "").toLowerCase();
+  return osFamily === "windows" || osName.includes("win") || platform.includes("win");
+}
+
+export function isReadOnlyHostCondaPreset(preset?: ComputeEnvPreset | null): boolean {
+  if (!preset) return false;
+  const kind = preset.kind.toLowerCase();
+  if (preset.read_only) return true;
+  return (kind === "conda" || kind === "mamba") && preset.read_only !== false;
+}
+
+export function isReadOnlyPreset(preset?: ComputeEnvPreset | null): boolean {
+  if (!preset) return false;
+  if (preset.read_only) return true;
+  const kind = preset.kind.toLowerCase();
+  return kind === "conda" || kind === "mamba" || kind === "matlab";
+}
+
+export function isIsolatedVenvPreset(preset?: ComputeEnvPreset | null): boolean {
+  if (!preset) return false;
+  return preset.kind.toLowerCase() === "venv" && !preset.read_only;
+}
+
+export function canAutoInstallRequirements(preset?: ComputeEnvPreset | null): boolean {
+  if (!preset) return true;
+  if (isReadOnlyHostCondaPreset(preset)) return false;
+  if (preset.read_only) return false;
+  const kind = preset.kind.toLowerCase();
+  return kind === "venv" || kind === "python" || kind === "uv";
+}
+
+export function getFileExtension(name: string): string {
+  const idx = name.lastIndexOf(".");
+  if (idx < 0 || idx === name.length - 1) return "";
+  return name.slice(idx).toLowerCase();
+}
+
+export function classifyArtifactPreview(filename: string): "text" | "image" | "none" {
+  const ext = getFileExtension(filename);
+  if (TEXT_PREVIEW_EXTS.has(ext)) return "text";
+  if (IMAGE_PREVIEW_EXTS.has(ext)) return "image";
+  return "none";
+}
+
+export function wrapWindowsCommand(command: string, shell: WindowsShell): string {
+  const trimmed = command.trim();
+  if (shell !== "cmd" || !trimmed) return trimmed;
+  if (/^cmd(\.exe)?\s+\/c\b/i.test(trimmed)) return trimmed;
+  return `cmd.exe /C '${trimmed.replace(/'/g, "''")}'`;
+}
+
+export function formatDurationSec(sec: number | undefined | null): string {
+  if (!sec || sec <= 0) return "0s";
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = Math.floor(sec % 60);
+  const parts: string[] = [];
+  if (d > 0) parts.push(`${d}d`);
+  if (h > 0) parts.push(`${h}h`);
+  if (m > 0 && d === 0) parts.push(`${m}m`);
+  if (s > 0 && d === 0 && h === 0) parts.push(`${s}s`);
+  return parts.join(" ") || "0s";
+}
+
+export function jobStatusBadgeVariant(
+  status: string
+): "neutral" | "accent" | "success" | "warning" | "danger" | "info" {
+  switch (status) {
+    case "running":
+      return "accent";
+    case "preparing":
+    case "queued":
+      return "info";
+    case "cancelling":
+      return "warning";
+    case "succeeded":
+      return "success";
+    case "failed":
+    case "timeout":
+      return "danger";
+    case "cancelled":
+    default:
+      return "neutral";
+  }
+}

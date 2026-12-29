@@ -147,6 +147,7 @@
     "searchPlaceholder": "搜索...",
     "overview": "概览",
     "nodes": "子节点",
+    "compute": "算力",
     "printers": "3D 打印机",
     "slicer": "3D 切片",
     "pages": "文档",
@@ -279,6 +280,16 @@
     },
     "hints": {
       "resultSummary": "找到 {{issues}} 个任务 · {{pages}} 篇文档"
+    }
+  },
+  "computeToast": {
+    "title": "计算任务已结束",
+    "view": "查看",
+    "status": {
+      "succeeded": "已成功",
+      "failed": "已失败",
+      "cancelled": "已取消",
+      "timeout": "已超时"
     }
   }
 }

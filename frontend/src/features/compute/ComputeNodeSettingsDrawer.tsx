@@ -1,0 +1,305 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import { FolderLock, X } from "lucide-react";
+import { api, ApiError } from "../../api/client";
+import type { WorkspaceMember } from "../../types/api";
+import { Avatar, Badge, Button, Input, Spinner } from "../../components/ui";
+import { computeApi } from "./api";
+import type { ComputeNodeDTO } from "./types";
+
+export interface ComputeNodeSettingsDrawerProps {
+  open: boolean;
+  onClose: () => void;
+  wsId: string;
+  node: ComputeNodeDTO | null;
+}
+
+export function ComputeNodeSettingsDrawer({
+  open,
+  onClose,
+  wsId,
+  node,
+}: ComputeNodeSettingsDrawerProps) {
+  const { t } = useTranslation("compute");
+  const queryClient = useQueryClient();
+
+  const [displayName, setDisplayName] = useState("");
+  const [maxConcurrency, setMaxConcurrency] = useState("1");
+  const [enabled, setEnabled] = useState(true);
+  const [allowMCP, setAllowMCP] = useState(true);
+  const [allowMCPSubmit, setAllowMCPSubmit] = useState(true);
+  const [saveFeedback, setSaveFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(
+    null
+  );
+  const [memberError, setMemberError] = useState("");
+
+  useEffect(() => {
+    if (!open || !node) return;
+    setDisplayName(node.binding.display_name || "");
+    setMaxConcurrency(String(node.binding.max_concurrency || 1));
+    setEnabled(Boolean(node.binding.enabled));
+    setAllowMCP(Boolean(node.binding.allow_mcp));
+    setAllowMCPSubmit(Boolean(node.binding.allow_mcp_submit));
+    setSaveFeedback(null);
+    setMemberError("");
+  }, [open, node]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
+  const membersQuery = useQuery({
+    queryKey: ["workspace-members", wsId],
+    queryFn: async () => {
+      const res = await api.getList<WorkspaceMember>(`/api/v1/workspaces/${encodeURIComponent(wsId)}/members`);
+      return res.data ?? [];
+    },
+    enabled: Boolean(open && wsId && node),
+  });
+
+  const nodeMembersQuery = useQuery({
+    queryKey: ["compute-node-members", wsId, node?.id],
+    queryFn: async () => {
+      if (!node) return [];
+      const res = await computeApi.listNodeMembers(wsId, node.id);
+      return res.data ?? [];
+    },
+    enabled: Boolean(open && wsId && node),
+    retry: false,
+  });
+
+  const saveMutation = useMutation({
+    mutationFn: () => {
+      if (!node) throw new Error("No node selected");
+      const conc = Math.max(1, Math.min(64, Math.round(Number(maxConcurrency) || 1)));
+      return computeApi.updateBinding(wsId, node.id, {
+        display_name: displayName.trim(),
+        max_concurrency: conc,
+        enabled,
+        allow_mcp: allowMCP,
+        allow_mcp_submit: allowMCP ? allowMCPSubmit : false,
+      });
+    },
+    onSuccess: () => {
+      setSaveFeedback({ kind: "ok", text: t("settings.saved") });
+      void queryClient.invalidateQueries({ queryKey: ["compute-nodes", wsId] });
+    },
+    onError: (err) => {
+      setSaveFeedback({
+        kind: "err",
+        text: err instanceof ApiError ? err.message : t("settings.saveFailed"),
+      });
+    },
+  });
+
+  const toggleMemberMutation = useMutation({
+    mutationFn: async ({ userId, grant }: { userId: string; grant: boolean }) => {
+      if (!node) return;
+      if (grant) {
+        await computeApi.grantNodeMember(wsId, node.id, userId);
+      } else {
+        await computeApi.revokeNodeMember(wsId, node.id, userId);
+      }
+    },
+    onSuccess: () => {
+      setMemberError("");
+      void queryClient.invalidateQueries({ queryKey: ["compute-node-members", wsId, node?.id] });
+    },
+    onError: (err) => {
+      setMemberError(err instanceof ApiError ? err.message : t("settings.memberFailed"));
+    },
+  });
+
+  if (!open || !node) return null;
+
+  const grantedIds = new Set((nodeMembersQuery.data ?? []).map((m) => m.user_id));
+  const eligibleMembers = (membersQuery.data ?? []).filter((m) => m.role === "member");
+  const sharedDirs = node.binding.shared_data_dirs ?? [];
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={t("settings.title")}>
+      <div
+        className="fixed inset-0 bg-backdrop backdrop-blur-[1px]"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <aside className="relative z-10 w-full max-w-md h-full bg-surface-1 border-l border-subtle shadow-overlay-200 flex flex-col">
+        <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-subtle shrink-0">
+          <div className="min-w-0">
+            <h2 className="text-15 font-semibold text-primary truncate">{t("settings.title")}</h2>
+            <p className="text-11 font-code text-tertiary truncate">{node.name}</p>
+          </div>
+          <Button size="icon" variant="ghost" aria-label={t("actions.close")} onClick={onClose}>
+            <X className="h-4 w-4" aria-hidden="true" />
+          </Button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto scrollbar-sm px-5 py-4 space-y-6">
+          {/* Workspace binding policy */}
+          <div className="space-y-3">
+            <Input
+              id="compute-setting-name"
+              label={t("settings.displayName")}
+              value={displayName}
+              placeholder={node.name}
+              onChange={(e) => setDisplayName(e.target.value)}
+            />
+            <Input
+              id="compute-setting-concurrency"
+              type="number"
+              min={1}
+              max={64}
+              label={t("settings.maxConcurrency")}
+              value={maxConcurrency}
+              onChange={(e) => setMaxConcurrency(e.target.value)}
+            />
+            <div className="space-y-2 pt-1">
+              <label className="flex items-center gap-2 text-13 text-primary cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enabled}
+                  onChange={(e) => setEnabled(e.target.checked)}
+                />
+                <span>{t("settings.enabled")}</span>
+              </label>
+              <label className="flex items-center gap-2 text-13 text-primary cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowMCP}
+                  onChange={(e) => setAllowMCP(e.target.checked)}
+                />
+                <span>{t("settings.allowMcp")}</span>
+              </label>
+              <label className="flex items-center gap-2 text-13 text-primary cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowMCP ? allowMCPSubmit : false}
+                  disabled={!allowMCP}
+                  onChange={(e) => setAllowMCPSubmit(e.target.checked)}
+                />
+                <span className={!allowMCP ? "text-tertiary" : ""}>
+                  {t("settings.allowMcpSubmit")}
+                </span>
+              </label>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              {saveFeedback ? (
+                <span
+                  className={
+                    saveFeedback.kind === "ok"
+                      ? "text-12 text-success-primary"
+                      : "text-12 text-danger-primary"
+                  }
+                >
+                  {saveFeedback.text}
+                </span>
+              ) : (
+                <span />
+              )}
+              <Button
+                size="sm"
+                variant="primary"
+                loading={saveMutation.isPending}
+                onClick={() => {
+                  setSaveFeedback(null);
+                  saveMutation.mutate();
+                }}
+              >
+                {t("actions.save")}
+              </Button>
+            </div>
+          </div>
+
+          {/* Read-only shared_data_dirs */}
+          <div className="space-y-2 pt-4 border-t border-subtle">
+            <div className="flex items-center gap-1.5 text-12 font-semibold text-primary">
+              <FolderLock className="h-3.5 w-3.5 text-icon-tertiary" aria-hidden="true" />
+              <span>{t("settings.sharedDirs")}</span>
+            </div>
+            {sharedDirs.length === 0 ? (
+              <p className="text-12 text-tertiary">{t("settings.noSharedDirs")}</p>
+            ) : (
+              <div className="space-y-1.5">
+                {sharedDirs.map((dir) => (
+                  <div
+                    key={dir.alias}
+                    className="rounded-lg border border-subtle bg-layer-1 px-3 py-2 flex items-center justify-between gap-2 text-11"
+                  >
+                    <Badge variant="neutral" className="font-code">
+                      INFOFLOW_SHARED_{dir.alias.toUpperCase()}
+                    </Badge>
+                    {dir.path && (
+                      <span className="font-code text-tertiary truncate" title={dir.path}>
+                        {dir.path}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Member ACL */}
+          <div className="space-y-2 pt-4 border-t border-subtle">
+            <div className="text-12 font-semibold text-primary">{t("settings.members")}</div>
+            <p className="text-11 text-tertiary">{t("settings.membersHint")}</p>
+
+            {memberError && (
+              <p role="alert" className="text-12 text-danger-primary">
+                {memberError}
+              </p>
+            )}
+
+            {membersQuery.isLoading || nodeMembersQuery.isLoading ? (
+              <div className="py-4 flex justify-center">
+                <Spinner size="sm" />
+              </div>
+            ) : eligibleMembers.length === 0 ? (
+              <p className="text-12 text-tertiary">{t("empty.noMembers")}</p>
+            ) : (
+              <div className="space-y-1.5">
+                {eligibleMembers.map((member) => {
+                  const display = member.name || member.user?.name || member.email || member.user_id;
+                  const email = member.email || member.user?.email || "";
+                  const color = member.avatar_color || member.user?.avatar_color;
+                  const granted = grantedIds.has(member.user_id);
+
+                  return (
+                    <label
+                      key={member.user_id}
+                      className="flex items-center gap-2.5 rounded-lg border border-subtle bg-layer-1 px-3 py-2 cursor-pointer hover:bg-layer-2 transition-colors"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={granted}
+                        disabled={toggleMemberMutation.isPending}
+                        onChange={(e) =>
+                          toggleMemberMutation.mutate({
+                            userId: member.user_id,
+                            grant: e.target.checked,
+                          })
+                        }
+                      />
+                      <Avatar name={display} color={color} size="sm" />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-12 font-medium text-primary truncate">{display}</div>
+                        {email && <div className="text-11 text-tertiary truncate">{email}</div>}
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </aside>
+    </div>
+  );
+}

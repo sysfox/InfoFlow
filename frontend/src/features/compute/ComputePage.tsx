@@ -1,0 +1,611 @@
+import { useEffect, useMemo, useState } from "react";
+import { useParams, useSearchParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import { Cpu, Lock, Plus, RefreshCw, Square } from "lucide-react";
+import { Badge, Button, EmptyState, Spinner } from "../../components/ui";
+import { formatTimeAgo } from "../nodes/utils";
+import { computeApi } from "./api";
+import { ComputeNodeCard } from "./ComputeNodeCard";
+import { ComputeNodeSettingsDrawer } from "./ComputeNodeSettingsDrawer";
+import { JobDetailDrawer } from "./JobDetailDrawer";
+import { SubmitJobModal } from "./SubmitJobModal";
+import {
+  formatDurationSec,
+  isActiveJobStatus,
+  jobStatusBadgeVariant,
+  type ComputeNodeDTO,
+  type LocalQueueEntry,
+  type QueueEntry,
+} from "./types";
+
+type PageTab = "queue" | "jobs";
+
+export function ComputePage() {
+  const { wsId } = useParams<{ wsId: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { t } = useTranslation("compute");
+  const queryClient = useQueryClient();
+
+  const tabParam = searchParams.get("tab") === "jobs" ? "jobs" : "queue";
+  const jobParam = searchParams.get("job");
+
+  const [selectedNodeId, setSelectedNodeId] = useState<string>("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [mineOnly, setMineOnly] = useState(false);
+
+  const [submitOpen, setSubmitOpen] = useState(false);
+  const [submitNodeId, setSubmitNodeId] = useState<string | undefined>(undefined);
+  const [settingsNode, setSettingsNode] = useState<ComputeNodeDTO | null>(null);
+
+  const nodesQuery = useQuery({
+    queryKey: ["compute-nodes", wsId],
+    queryFn: async () => {
+      const res = await computeApi.listNodes(wsId!);
+      return res.data ?? [];
+    },
+    enabled: Boolean(wsId),
+    refetchInterval: 15_000,
+  });
+
+  const nodes = nodesQuery.data ?? [];
+  const isAdmin = nodes.some((n) => n.is_admin);
+  const hasSubmittable = nodes.some((n) => n.binding.enabled && n.can_submit);
+
+  useEffect(() => {
+    if (nodes.length === 0) {
+      setSelectedNodeId("");
+      return;
+    }
+    if (!selectedNodeId || !nodes.some((n) => n.id === selectedNodeId)) {
+      setSelectedNodeId(nodes[0].id);
+    }
+  }, [nodes, selectedNodeId]);
+
+  const queueQuery = useQuery({
+    queryKey: ["compute-queue", wsId, selectedNodeId],
+    queryFn: async () => {
+      const res = await computeApi.getNodeQueue(wsId!, selectedNodeId);
+      return res.data ?? [];
+    },
+    enabled: Boolean(wsId && selectedNodeId && tabParam === "queue"),
+    refetchInterval: 5_000,
+  });
+
+  const jobsQuery = useQuery({
+    queryKey: ["compute-jobs", wsId, selectedNodeId, statusFilter, mineOnly],
+    queryFn: async () => {
+      const res = await computeApi.listJobs(wsId!, {
+        node_id: selectedNodeId || undefined,
+        status: statusFilter || undefined,
+        mine: mineOnly || undefined,
+        limit: 100,
+      });
+      return res.data ?? [];
+    },
+    enabled: Boolean(wsId && tabParam === "jobs"),
+    refetchInterval: 10_000,
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: (jobId: string) => computeApi.cancelJob(wsId!, jobId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["compute-queue", wsId] });
+      void queryClient.invalidateQueries({ queryKey: ["compute-jobs", wsId] });
+      void queryClient.invalidateQueries({ queryKey: ["compute-nodes", wsId] });
+    },
+  });
+
+  const priorityMutation = useMutation({
+    mutationFn: ({ jobId, priority }: { jobId: string; priority: number }) =>
+      computeApi.updateJobPriority(wsId!, jobId, priority),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["compute-queue", wsId] });
+      void queryClient.invalidateQueries({ queryKey: ["compute-jobs", wsId] });
+    },
+  });
+
+  const setTab = (next: PageTab) => {
+    const params = new URLSearchParams(searchParams);
+    params.set("tab", next);
+    setSearchParams(params, { replace: true });
+  };
+
+  const openJobDrawer = (jobId: string) => {
+    const params = new URLSearchParams(searchParams);
+    params.set("job", jobId);
+    setSearchParams(params, { replace: true });
+  };
+
+  const closeJobDrawer = () => {
+    const params = new URLSearchParams(searchParams);
+    params.delete("job");
+    setSearchParams(params, { replace: true });
+  };
+
+  const selectedNode = useMemo(
+    () => nodes.find((n) => n.id === selectedNodeId) ?? null,
+    [nodes, selectedNodeId]
+  );
+
+  if (!wsId) return null;
+
+  return (
+    <div className="p-6 max-w-7xl mx-auto space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-18 font-semibold text-primary">{t("title")}</h1>
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              void nodesQuery.refetch();
+              if (tabParam === "queue") void queueQuery.refetch();
+              else void jobsQuery.refetch();
+            }}
+            aria-label={t("actions.refresh")}
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("actions.refresh")}
+          </Button>
+          {hasSubmittable && (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                setSubmitNodeId(selectedNodeId || undefined);
+                setSubmitOpen(true);
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("actions.submitJob")}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Nodes grid */}
+      {nodesQuery.isLoading ? (
+        <div className="py-16 flex justify-center">
+          <Spinner size="lg" />
+        </div>
+      ) : nodes.length === 0 ? (
+        <EmptyState
+          icon={<Cpu className="h-5 w-5" aria-hidden="true" />}
+          title={t("empty.noNodes")}
+        />
+      ) : (
+        <>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {nodes.map((node) => (
+              <ComputeNodeCard
+                key={node.id}
+                node={node}
+                selected={node.id === selectedNodeId}
+                onSubmit={(target) => {
+                  setSubmitNodeId(target.id);
+                  setSubmitOpen(true);
+                }}
+                onViewQueue={(target) => {
+                  setSelectedNodeId(target.id);
+                  setTab("queue");
+                }}
+                onOpenSettings={node.is_admin ? (target) => setSettingsNode(target) : undefined}
+              />
+            ))}
+          </div>
+
+          {/* Queue / Jobs Tabs */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-subtle pb-2">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setTab("queue")}
+                  aria-current={tabParam === "queue" ? "page" : undefined}
+                  className={`rounded-md px-3 py-1.5 text-13 font-medium transition-colors ${
+                    tabParam === "queue"
+                      ? "bg-accent-subtle text-accent-primary"
+                      : "text-secondary hover:text-primary hover:bg-layer-transparent-hover"
+                  }`}
+                >
+                  {t("tabs.queue")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab("jobs")}
+                  aria-current={tabParam === "jobs" ? "page" : undefined}
+                  className={`rounded-md px-3 py-1.5 text-13 font-medium transition-colors ${
+                    tabParam === "jobs"
+                      ? "bg-accent-subtle text-accent-primary"
+                      : "text-secondary hover:text-primary hover:bg-layer-transparent-hover"
+                  }`}
+                >
+                  {t("tabs.jobs")}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {nodes.length > 1 && (
+                  <select
+                    aria-label={t("jobs.node")}
+                    value={selectedNodeId}
+                    onChange={(e) => setSelectedNodeId(e.target.value)}
+                    className="h-8 rounded-md border border-strong bg-surface-1 px-2 text-12 text-primary"
+                  >
+                    {nodes.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.display_name || n.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {tabParam === "jobs" && (
+                  <>
+                    <select
+                      aria-label={t("jobs.status")}
+                      value={statusFilter}
+                      onChange={(e) => setStatusFilter(e.target.value)}
+                      className="h-8 rounded-md border border-strong bg-surface-1 px-2 text-12 text-primary"
+                    >
+                      <option value="">{t("jobs.allStatuses")}</option>
+                      {([
+                        "queued",
+                        "preparing",
+                        "running",
+                        "cancelling",
+                        "succeeded",
+                        "failed",
+                        "cancelled",
+                        "timeout",
+                      ] as const).map((st) => (
+                        <option key={st} value={st}>
+                          {t(`status.${st}`)}
+                        </option>
+                      ))}
+                    </select>
+                    <label className="inline-flex items-center gap-1.5 text-12 text-secondary cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={mineOnly}
+                        onChange={(e) => setMineOnly(e.target.checked)}
+                      />
+                      <span>{t("jobs.mineOnly")}</span>
+                    </label>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {tabParam === "queue" ? (
+              <QueueTable
+                entries={queueQuery.data ?? []}
+                loading={queueQuery.isLoading}
+                isAdmin={Boolean(selectedNode?.is_admin)}
+                cancelling={cancelMutation.isPending}
+                onOpenJob={openJobDrawer}
+                onCancel={(jobId) => cancelMutation.mutate(jobId)}
+                onChangePriority={(jobId, priority) =>
+                  priorityMutation.mutate({ jobId, priority })
+                }
+              />
+            ) : (
+              <JobsTable
+                jobs={jobsQuery.data ?? []}
+                loading={jobsQuery.isLoading}
+                isAdmin={isAdmin}
+                onOpenJob={openJobDrawer}
+              />
+            )}
+          </div>
+        </>
+      )}
+
+      <SubmitJobModal
+        open={submitOpen}
+        onClose={() => setSubmitOpen(false)}
+        wsId={wsId}
+        nodes={nodes}
+        initialNodeId={submitNodeId}
+        onSubmitted={(jobId) => openJobDrawer(jobId)}
+      />
+
+      <JobDetailDrawer
+        open={Boolean(jobParam)}
+        onClose={closeJobDrawer}
+        wsId={wsId}
+        jobId={jobParam}
+        nodes={nodes}
+        isAdmin={isAdmin}
+      />
+
+      <ComputeNodeSettingsDrawer
+        open={Boolean(settingsNode)}
+        onClose={() => setSettingsNode(null)}
+        wsId={wsId}
+        node={settingsNode}
+      />
+    </div>
+  );
+}
+
+function QueueTable({
+  entries,
+  loading,
+  isAdmin,
+  cancelling,
+  onOpenJob,
+  onCancel,
+  onChangePriority,
+}: {
+  entries: QueueEntry[];
+  loading: boolean;
+  isAdmin: boolean;
+  cancelling: boolean;
+  onOpenJob: (jobId: string) => void;
+  onCancel: (jobId: string) => void;
+  onChangePriority: (jobId: string, priority: number) => void;
+}) {
+  const { t } = useTranslation("compute");
+
+  if (loading) {
+    return (
+      <div className="py-10 flex justify-center">
+        <Spinner size="md" />
+      </div>
+    );
+  }
+  if (entries.length === 0) {
+    return <EmptyState title={t("empty.noQueue")} />;
+  }
+
+  return (
+    <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
+      <table className="w-full text-12">
+        <thead className="bg-layer-1 border-b border-subtle text-tertiary text-left">
+          <tr>
+            <th className="py-2 px-3 font-medium w-16">#</th>
+            <th className="py-2 px-3 font-medium">{t("jobs.name")}</th>
+            <th className="py-2 px-3 font-medium w-28">{t("jobs.status")}</th>
+            <th className="py-2 px-3 font-medium w-32">{t("queue.submitter")}</th>
+            <th className="py-2 px-3 font-medium w-32 hidden md:table-cell">{t("queue.preset")}</th>
+            <th className="py-2 px-3 font-medium w-24 hidden sm:table-cell">{t("queue.startedAt")}</th>
+            <th className="py-2 px-3 font-medium w-28 text-right">{t("queue.actions")}</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-subtle">
+          {entries.map((entry, idx) => {
+            if (entry.is_external) {
+              // Strictly redacted placeholder for foreign workspace jobs — zero leakable fields rendered.
+              return (
+                <tr
+                  key={`ext-${idx}`}
+                  data-testid="foreign-queue-row"
+                  className="bg-layer-1/40 text-tertiary"
+                >
+                  <td className="py-2.5 px-3 font-code">
+                    {entry.queue_position > 0
+                      ? t("queue.position", { pos: entry.queue_position })
+                      : "-"}
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{t("queue.externalJob")}</span>
+                    </span>
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <Badge variant={jobStatusBadgeVariant(entry.status)}>
+                      {t(`status.${entry.status}`, { defaultValue: entry.status })}
+                    </Badge>
+                  </td>
+                  <td className="py-2.5 px-3">-</td>
+                  <td className="py-2.5 px-3 hidden md:table-cell">-</td>
+                  <td className="py-2.5 px-3 hidden sm:table-cell">
+                    {entry.started_at ? formatTimeAgo(entry.started_at) : "-"}
+                  </td>
+                  <td className="py-2.5 px-3 text-right">-</td>
+                </tr>
+              );
+            }
+
+            const local = entry as LocalQueueEntry;
+            const canInspect = isAdmin || local.is_mine;
+            const canCancel =
+              canInspect &&
+              (local.status === "queued" || isActiveJobStatus(local.status)) &&
+              local.status !== "cancelling";
+
+            return (
+              <tr
+                key={local.id}
+                className="hover:bg-layer-transparent-hover transition-colors"
+              >
+                <td className="py-2.5 px-3 font-code text-secondary">
+                  {local.queue_position > 0
+                    ? t("queue.position", { pos: local.queue_position })
+                    : "-"}
+                </td>
+                <td className="py-2.5 px-3">
+                  {canInspect ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenJob(local.id)}
+                      className="font-medium text-primary hover:text-accent-primary text-left"
+                    >
+                      {local.name}
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 text-secondary">
+                      <span>{local.name}</span>
+                      <Badge variant="neutral">{t("queue.privateJob")}</Badge>
+                    </span>
+                  )}
+                </td>
+                <td className="py-2.5 px-3">
+                  <Badge variant={jobStatusBadgeVariant(local.status)}>
+                    {t(`status.${local.status}`, { defaultValue: local.status })}
+                  </Badge>
+                </td>
+                <td className="py-2.5 px-3 text-secondary truncate max-w-[140px]">
+                  {local.submitter_name || "-"}
+                </td>
+                <td className="py-2.5 px-3 font-code text-tertiary hidden md:table-cell truncate max-w-[140px]">
+                  {local.env_preset || "-"}
+                </td>
+                <td className="py-2.5 px-3 text-tertiary hidden sm:table-cell">
+                  {local.started_at ? formatTimeAgo(local.started_at) : "-"}
+                </td>
+                <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                  <div className="inline-flex items-center gap-1 justify-end">
+                    {isAdmin && local.status === "queued" && (
+                      <input
+                        type="number"
+                        aria-label={t("queue.priority")}
+                        defaultValue={local.priority}
+                        className="w-14 h-6 rounded border border-subtle bg-surface-1 px-1 text-11 font-code text-primary text-right"
+                        onBlur={(e) => {
+                          const next = Math.round(Number(e.target.value));
+                          if (Number.isFinite(next) && next !== local.priority) {
+                            onChangePriority(local.id, next);
+                          }
+                        }}
+                      />
+                    )}
+                    {canCancel && (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        disabled={cancelling}
+                        aria-label={t("actions.cancelJob")}
+                        title={t("actions.cancelJob")}
+                        onClick={() => onCancel(local.id)}
+                      >
+                        <Square className="h-3 w-3 text-danger-primary" aria-hidden="true" />
+                      </Button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function JobsTable({
+  jobs,
+  loading,
+  isAdmin,
+  onOpenJob,
+}: {
+  jobs: Array<{
+    id: string;
+    name: string;
+    node_name?: string;
+    node_id: string;
+    status: string;
+    source: string;
+    submitter_name?: string;
+    exit_code?: number | null;
+    started_at?: string | null;
+    finished_at?: string | null;
+    created_at: string;
+    is_mine: boolean;
+  }>;
+  loading: boolean;
+  isAdmin: boolean;
+  onOpenJob: (jobId: string) => void;
+}) {
+  const { t } = useTranslation("compute");
+
+  if (loading) {
+    return (
+      <div className="py-10 flex justify-center">
+        <Spinner size="md" />
+      </div>
+    );
+  }
+  if (jobs.length === 0) {
+    return <EmptyState title={t("empty.noJobs")} />;
+  }
+
+  return (
+    <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
+      <table className="w-full text-12">
+        <thead className="bg-layer-1 border-b border-subtle text-tertiary text-left">
+          <tr>
+            <th className="py-2 px-3 font-medium">{t("jobs.name")}</th>
+            <th className="py-2 px-3 font-medium w-32 hidden md:table-cell">{t("jobs.node")}</th>
+            <th className="py-2 px-3 font-medium w-28">{t("jobs.status")}</th>
+            <th className="py-2 px-3 font-medium w-20 hidden sm:table-cell">{t("jobs.source")}</th>
+            <th className="py-2 px-3 font-medium w-28 hidden lg:table-cell">{t("jobs.submitter")}</th>
+            <th className="py-2 px-3 font-medium w-24 hidden sm:table-cell">{t("jobs.duration")}</th>
+            <th className="py-2 px-3 font-medium w-28 text-right">{t("jobs.createdAt")}</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-subtle">
+          {jobs.map((job) => {
+            const canInspect = isAdmin || job.is_mine;
+            const durationSec =
+              job.started_at && job.finished_at
+                ? Math.max(
+                    0,
+                    Math.round(
+                      (new Date(job.finished_at).getTime() - new Date(job.started_at).getTime()) /
+                        1000
+                    )
+                  )
+                : null;
+            return (
+              <tr key={job.id} className="hover:bg-layer-transparent-hover transition-colors">
+                <td className="py-2.5 px-3">
+                  {canInspect ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenJob(job.id)}
+                      className="font-medium text-primary hover:text-accent-primary text-left"
+                    >
+                      {job.name}
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 text-secondary">
+                      <span>{job.name}</span>
+                      <Badge variant="neutral">{t("queue.privateJob")}</Badge>
+                    </span>
+                  )}
+                </td>
+                <td className="py-2.5 px-3 text-secondary hidden md:table-cell truncate max-w-[140px]">
+                  {job.node_name || job.node_id.slice(0, 8)}
+                </td>
+                <td className="py-2.5 px-3">
+                  <Badge variant={jobStatusBadgeVariant(job.status)}>
+                    {t(`status.${job.status}`, { defaultValue: job.status })}
+                  </Badge>
+                </td>
+                <td className="py-2.5 px-3 hidden sm:table-cell">
+                  <Badge variant="neutral">
+                    {t(`source.${job.source}`, { defaultValue: job.source })}
+                  </Badge>
+                </td>
+                <td className="py-2.5 px-3 text-secondary hidden lg:table-cell truncate max-w-[120px]">
+                  {job.submitter_name || "-"}
+                </td>
+                <td className="py-2.5 px-3 font-code text-secondary hidden sm:table-cell">
+                  {durationSec !== null ? formatDurationSec(durationSec) : "-"}
+                </td>
+                <td className="py-2.5 px-3 text-right text-tertiary whitespace-nowrap">
+                  {formatTimeAgo(job.created_at)}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}

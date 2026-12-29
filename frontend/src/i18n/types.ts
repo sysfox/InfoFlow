@@ -5,6 +5,7 @@ import type cycles from "./locales/en/cycles.json";
 import type modules from "./locales/en/modules.json";
 import type pages from "./locales/en/pages.json";
 import type nodes from "./locales/en/nodes.json";
+import type compute from "./locales/en/compute.json";
 import type printers from "./locales/en/printers.json";
 import type slicer from "./locales/en/slicer.json";
 import type settings from "./locales/en/settings.json";
@@ -28,6 +29,7 @@ export const I18N_NAMESPACES = [
   "modules",
   "pages",
   "nodes",
+  "compute",
   "printers",
   "slicer",
   "settings",
@@ -46,6 +48,7 @@ declare module "i18next" {
       modules: typeof modules;
       pages: typeof pages;
       nodes: typeof nodes;
+      compute: typeof compute;
       printers: typeof printers;
       slicer: typeof slicer;
       settings: typeof settings;

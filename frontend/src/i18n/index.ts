@@ -14,6 +14,7 @@ import enCycles from "./locales/en/cycles.json";
 import enModules from "./locales/en/modules.json";
 import enPages from "./locales/en/pages.json";
 import enNodes from "./locales/en/nodes.json";
+import enCompute from "./locales/en/compute.json";
 import enPrinters from "./locales/en/printers.json";
 import enSlicer from "./locales/en/slicer.json";
 import enSettings from "./locales/en/settings.json";
@@ -25,6 +26,7 @@ import zhCycles from "./locales/zh-CN/cycles.json";
 import zhModules from "./locales/zh-CN/modules.json";
 import zhPages from "./locales/zh-CN/pages.json";
 import zhNodes from "./locales/zh-CN/nodes.json";
+import zhCompute from "./locales/zh-CN/compute.json";
 import zhPrinters from "./locales/zh-CN/printers.json";
 import zhSlicer from "./locales/zh-CN/slicer.json";
 import zhSettings from "./locales/zh-CN/settings.json";
@@ -85,6 +87,7 @@ export const resources = {
     modules: enModules,
     pages: enPages,
     nodes: enNodes,
+    compute: enCompute,
     printers: enPrinters,
     slicer: enSlicer,
     settings: enSettings,
@@ -97,6 +100,7 @@ export const resources = {
     modules: zhModules,
     pages: zhPages,
     nodes: zhNodes,
+    compute: zhCompute,
     printers: zhPrinters,
     slicer: zhSlicer,
     settings: zhSettings,

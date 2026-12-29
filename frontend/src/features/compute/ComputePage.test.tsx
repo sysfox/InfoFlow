@@ -1,0 +1,355 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import i18n from "../../i18n";
+import enCompute from "../../i18n/locales/en/compute.json";
+import zhCompute from "../../i18n/locales/zh-CN/compute.json";
+import { ArtifactBrowser } from "./ArtifactBrowser";
+import { ComputePage } from "./ComputePage";
+import { SubmitJobModal } from "./SubmitJobModal";
+import type { ArtifactEntryDTO, ComputeNodeDTO, QueueEntry } from "./types";
+
+function flattenStrings(obj: unknown, prefix = ""): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+      const next = prefix ? `${prefix}.${k}` : k;
+      if (typeof v === "string") {
+        out[next] = v;
+      } else if (v && typeof v === "object" && !Array.isArray(v)) {
+        Object.assign(out, flattenStrings(v, next));
+      } else {
+        throw new Error(`Unexpected leaf type at ${next}: ${typeof v}`);
+      }
+    }
+  }
+  return out;
+}
+
+function extractPlaceholders(value: string): string[] {
+  const matches = value.matchAll(/\{\{\s*([^},\s]+)[^}]*\}\}/g);
+  return Array.from(new Set(Array.from(matches, (m) => m[1]))).sort();
+}
+
+function okJson(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function createQueryClient() {
+  return new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+}
+
+const SAMPLE_NODE: ComputeNodeDTO = {
+  id: "node-1",
+  workspace_id: "ws-1",
+  name: "gpu-box-1",
+  display_name: "GPU Box 1",
+  node_kind: "compute",
+  status: "online",
+  connected: true,
+  hostname: "gpu-box-1",
+  os_name: "Ubuntu",
+  os_version: "24.04",
+  arch: "amd64",
+  platform: "linux",
+  cpu_model: "AMD EPYC",
+  cpu_cores: 32,
+  mem_total_bytes: 128 * 1024 * 1024 * 1024,
+  disk_total_bytes: 1024 * 1024 * 1024 * 1024,
+  agent_version: "0.3.1",
+  compute_config: {
+    global_max_concurrency: 2,
+    paused: false,
+  },
+  compute_capabilities: {
+    os_family: "linux",
+    gpus: [
+      {
+        index: 0,
+        name: "NVIDIA RTX 4090",
+        util_percent: 42,
+        mem_used_mb: 8192,
+        mem_total_mb: 24576,
+        mem_percent: 33,
+        temp_c: 58,
+        power_w: 220,
+      },
+    ],
+    envs: [
+      {
+        id: "venv-ws",
+        kind: "venv",
+        name: "Workspace Python",
+        version: "3.12",
+        read_only: false,
+        is_default: true,
+      },
+      {
+        id: "conda-rl",
+        kind: "conda",
+        name: "host-rl-torch",
+        version: "3.11",
+        read_only: true,
+      },
+      {
+        id: "matlab-2024b",
+        kind: "matlab",
+        name: "MATLAB",
+        version: "R2024b",
+        read_only: true,
+      },
+    ],
+  },
+  binding: {
+    id: "bind-1",
+    node_id: "node-1",
+    workspace_id: "ws-1",
+    display_name: "GPU Box 1",
+    enabled: true,
+    allow_mcp: true,
+    allow_mcp_submit: true,
+    max_concurrency: 1,
+    storage_quota_gb: 100,
+    isolate_storage: true,
+    isolate_python: true,
+    shared_data_dirs: [{ alias: "rl_datasets", path: "/data/rl" }],
+    created_at: "2026-12-29T00:00:00Z",
+    updated_at: "2026-12-29T00:00:00Z",
+  },
+  running_jobs: 1,
+  queued_jobs: 1,
+  is_admin: true,
+  can_submit: true,
+};
+
+describe("Compute Center", () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage("en");
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("keeps en/compute.json and zh-CN/compute.json key sets and placeholders symmetric", () => {
+    const enMap = flattenStrings(enCompute);
+    const zhMap = flattenStrings(zhCompute);
+
+    const enKeys = Object.keys(enMap).sort();
+    const zhKeys = Object.keys(zhMap).sort();
+    expect(zhKeys).toEqual(enKeys);
+
+    for (const key of enKeys) {
+      expect(enMap[key].trim().length, `empty en key: ${key}`).toBeGreaterThan(0);
+      expect(zhMap[key].trim().length, `empty zh-CN key: ${key}`).toBeGreaterThan(0);
+      expect(extractPlaceholders(zhMap[key]), `placeholder mismatch: ${key}`).toEqual(
+        extractPlaceholders(enMap[key])
+      );
+    }
+  });
+
+  it("renders masked placeholder for foreign queue entries with no leakable fields", async () => {
+    const foreignWithExtraNoise = {
+      is_external: true,
+      status: "running",
+      queue_position: 0,
+      started_at: "2026-12-29T08:00:00Z",
+      // Even if unexpected fields existed, UI must never render them:
+      name: "TOP_SECRET_OTHER_WS_JOB",
+      command: "python secret_exploit.py",
+      submitter_name: "EvilUser",
+      env_preset: "secret-env",
+    } as unknown as QueueEntry;
+
+    const localEntry: QueueEntry = {
+      is_external: false,
+      id: "job-local-1",
+      workspace_id: "ws-1",
+      node_id: "node-1",
+      submitter_name: "Alice",
+      source: "web",
+      name: "ppo-train-v1",
+      command: "python train.py",
+      env_preset: "venv-ws",
+      auto_install_requirements: false,
+      extra_env: {},
+      working_subdir: "",
+      output_subdir: "outputs",
+      status: "queued",
+      priority: 0,
+      timeout_sec: 86400,
+      queue_position: 1,
+      queued_at: "2026-12-29T08:05:00Z",
+      started_at: null,
+      created_at: "2026-12-29T08:05:00Z",
+      is_mine: true,
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/compute/nodes/node-1/queue")) {
+        return okJson({
+          data: [foreignWithExtraNoise, localEntry],
+          meta: { total: 2, limit: 50, offset: 0 },
+        });
+      }
+      if (url.includes("/compute/nodes")) {
+        return okJson({
+          data: [SAMPLE_NODE],
+          meta: { total: 1, limit: 50, offset: 0 },
+        });
+      }
+      return okJson({ data: [], meta: { total: 0, limit: 50, offset: 0 } });
+    });
+
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter initialEntries={["/w/ws-1/compute"]}>
+          <Routes>
+            <Route path="/w/:wsId/compute" element={<ComputePage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    const foreignRow = await screen.findByTestId("foreign-queue-row");
+    expect(within(foreignRow).getByText("Other workspace job")).toBeInTheDocument();
+    expect(within(foreignRow).getByText("Running")).toBeInTheDocument();
+    expect(screen.queryByText("TOP_SECRET_OTHER_WS_JOB")).not.toBeInTheDocument();
+    expect(screen.queryByText("python secret_exploit.py")).not.toBeInTheDocument();
+    expect(screen.queryByText("EvilUser")).not.toBeInTheDocument();
+    expect(screen.queryByText("secret-env")).not.toBeInTheDocument();
+
+    expect(await screen.findByRole("button", { name: "ppo-train-v1" })).toBeInTheDocument();
+  });
+
+  it("disables auto_install_requirements on read-only host Conda/Mamba and enables it on isolated venv", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      okJson({ data: [], meta: { total: 0, limit: 50, offset: 0 } })
+    );
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <SubmitJobModal
+          open={true}
+          onClose={vi.fn()}
+          wsId="ws-1"
+          nodes={[SAMPLE_NODE]}
+          initialNodeId="node-1"
+        />
+      </QueryClientProvider>
+    );
+
+    // Open Advanced options section
+    await user.click(await screen.findByRole("button", { name: "Advanced" }));
+
+    const checkbox = screen.getByLabelText("Auto-install requirements.txt") as HTMLInputElement;
+    // Default preset is isolated workspace venv -> enabled
+    expect(checkbox).not.toBeDisabled();
+    await user.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+
+    // Switch to read-only host Conda/Mamba preset -> disabled & unchecked with hint
+    const envSelect = screen.getByLabelText("Environment preset");
+    await user.selectOptions(envSelect, "conda-rl");
+
+    expect(checkbox).toBeDisabled();
+    expect(checkbox.checked).toBe(false);
+    expect(
+      screen.getByText("Disabled for read-only host Conda/Mamba environments.")
+    ).toBeInTheDocument();
+
+    // Switch back to isolated workspace venv -> enabled again
+    await user.selectOptions(envSelect, "venv-ws");
+    expect(checkbox).not.toBeDisabled();
+  });
+
+  it("offers inline preview only for .log/.png and download-only for .pt/.svg in ArtifactBrowser", async () => {
+    const entries: ArtifactEntryDTO[] = [
+      {
+        name: "train.log",
+        path: "train.log",
+        size_bytes: 2048,
+        is_dir: false,
+        mod_time: "2026-12-29T09:00:00Z",
+      },
+      {
+        name: "reward_curve.png",
+        path: "reward_curve.png",
+        size_bytes: 40960,
+        is_dir: false,
+        mod_time: "2026-12-29T09:00:00Z",
+      },
+      {
+        name: "policy.pt",
+        path: "policy.pt",
+        size_bytes: 1024 * 1024 * 12,
+        is_dir: false,
+        mod_time: "2026-12-29T09:00:00Z",
+      },
+      {
+        name: "diagram.svg",
+        path: "diagram.svg",
+        size_bytes: 8192,
+        is_dir: false,
+        mod_time: "2026-12-29T09:00:00Z",
+      },
+    ];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/artifacts")) {
+        return okJson({
+          data: {
+            job_id: "job-1",
+            path: "",
+            entries,
+          },
+        });
+      }
+      return okJson({ data: [] });
+    });
+
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <ArtifactBrowser
+          wsId="ws-1"
+          jobId="job-1"
+          artifactsPurged={false}
+          nodeOnline={true}
+        />
+      </QueryClientProvider>
+    );
+
+    const logRow = (await screen.findByText("train.log")).closest("tr")!;
+    const pngRow = screen.getByText("reward_curve.png").closest("tr")!;
+    const ptRow = screen.getByText("policy.pt").closest("tr")!;
+    const svgRow = screen.getByText("diagram.svg").closest("tr")!;
+
+    expect(within(logRow).getByRole("button", { name: "Preview" })).toBeInTheDocument();
+    expect(within(logRow).getByRole("button", { name: "Download" })).toBeInTheDocument();
+
+    expect(within(pngRow).getByRole("button", { name: "Preview" })).toBeInTheDocument();
+    expect(within(pngRow).getByRole("button", { name: "Download" })).toBeInTheDocument();
+
+    expect(within(ptRow).queryByRole("button", { name: "Preview" })).not.toBeInTheDocument();
+    expect(within(ptRow).getByText("Download only")).toBeInTheDocument();
+    expect(within(ptRow).getByRole("button", { name: "Download" })).toBeInTheDocument();
+
+    expect(within(svgRow).queryByRole("button", { name: "Preview" })).not.toBeInTheDocument();
+    expect(within(svgRow).getByText("Download only")).toBeInTheDocument();
+    expect(within(svgRow).getByRole("button", { name: "Download" })).toBeInTheDocument();
+  });
+});

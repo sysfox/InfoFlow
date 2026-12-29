@@ -22,6 +22,9 @@ import { WorkspaceOverviewPage } from "./features/workspace";
 const SlicerPage = lazy(() =>
   import("./features/slicer/SlicerPage").then((m) => ({ default: m.SlicerPage }))
 );
+const ComputePage = lazy(() =>
+  import("./features/compute/ComputePage").then((m) => ({ default: m.ComputePage }))
+);
 
 function FullPageLoader() {
   const { t } = useTranslation("common");
@@ -120,6 +123,14 @@ export function App() {
         <Route index element={<WorkspaceOverviewPage />} />
         <Route path="nodes" element={<NodesPage />} />
         <Route path="nodes/:nodeId" element={<NodeDetailPage />} />
+        <Route
+          path="compute"
+          element={
+            <Suspense fallback={<FullPageLoader />}>
+              <ComputePage />
+            </Suspense>
+          }
+        />
         <Route path="printers" element={<PrintersPage />} />
         <Route path="printers/:printerId" element={<PrinterDetailPage />} />
         <Route

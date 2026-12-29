@@ -9,6 +9,7 @@ import {
   ChevronsUpDown,
   CircleDot,
   Contrast,
+  Cpu,
   FileText,
   FolderKanban,
   Home,
@@ -37,8 +38,10 @@ import { useAuth } from "../../hooks/useAuth";
 import { useRealtime } from "../../hooks/useRealtime";
 import { useTheme, type ThemePreference } from "../../hooks/useTheme";
 import { useLanguage } from "../../i18n/useLanguage";
-import type { ManagedNode, Project, Workspace } from "../../types/api";
+import type { ManagedNode, Project, RealtimeEvent, Workspace } from "../../types/api";
 import type { ManagedPrinter } from "../../features/printers/types";
+import { computeApi } from "../../features/compute/api";
+import type { JobDTO } from "../../features/compute/types";
 import { Avatar, Button, cn, Input, Modal, ProjectIcon } from "../ui";
 
 const SIDEBAR_KEY = "infoflow-sidebar-collapsed";
@@ -68,7 +71,64 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
   const { user, logout } = useAuth();
   const { theme, setTheme } = useTheme();
   const { resolvedLanguage, setLanguage } = useLanguage();
-  const { status: realtimeStatus } = useRealtime(wsId);
+  const [computeToasts, setComputeToasts] = useState<
+    Array<{ id: string; workspaceId: string; jobId: string; name?: string; status?: string }>
+  >([]);
+  const toastTimersRef = useRef<Record<string, number>>({});
+
+  const dismissComputeToast = (id: string) => {
+    const timer = toastTimersRef.current[id];
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      delete toastTimersRef.current[id];
+    }
+    setComputeToasts((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  useEffect(() => {
+    return () => {
+      for (const timer of Object.values(toastTimersRef.current)) {
+        window.clearTimeout(timer);
+      }
+      toastTimersRef.current = {};
+    };
+  }, []);
+
+  const handleComputeJobFinished = (ev: RealtimeEvent) => {
+    if (!ev.entity_id || !ev.workspace_id) return;
+    const toastId = ev.event_id || `${ev.entity_id}-${Date.now()}`;
+    const jobId = ev.entity_id;
+    const targetWsId = ev.workspace_id;
+
+    setComputeToasts((prev) => {
+      const filtered = prev.filter((item) => item.jobId !== jobId);
+      return [{ id: toastId, workspaceId: targetWsId, jobId }, ...filtered].slice(0, 3);
+    });
+
+    void computeApi
+      .getJob(targetWsId, jobId)
+      .then((job: JobDTO) => {
+        setComputeToasts((prev) =>
+          prev.map((item) =>
+            item.id === toastId ? { ...item, name: job.name, status: job.status } : item
+          )
+        );
+      })
+      .catch(() => {
+        // fallback to generic toast label
+      });
+
+    if (toastTimersRef.current[toastId] !== undefined) {
+      window.clearTimeout(toastTimersRef.current[toastId]);
+    }
+    toastTimersRef.current[toastId] = window.setTimeout(() => {
+      dismissComputeToast(toastId);
+    }, 10_000);
+  };
+
+  const { status: realtimeStatus } = useRealtime(wsId, {
+    onComputeJobFinished: handleComputeJobFinished,
+  });
 
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
@@ -133,6 +193,26 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
   const activeWorkspace = wsId ? workspaces.find((w) => w.id === wsId) : workspaces[0];
   const activeProject = projects.find((p) => p.id === projId);
   const canAccessWorkspaceTools = Boolean(activeWorkspace && activeWorkspace.role !== "guest");
+  const isWorkspaceAdmin = Boolean(
+    activeWorkspace && (activeWorkspace.role === "owner" || activeWorkspace.role === "admin")
+  );
+
+  const computeNodesQuery = useQuery({
+    queryKey: ["compute-nodes", wsId],
+    queryFn: async () => {
+      if (!wsId) return [];
+      const res = await computeApi.listNodes(wsId);
+      return res.data ?? [];
+    },
+    enabled: Boolean(wsId && canAccessWorkspaceTools),
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const canAccessCompute = Boolean(
+    canAccessWorkspaceTools &&
+      (isWorkspaceAdmin || (computeNodesQuery.data?.length ?? 0) >= 1)
+  );
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -246,6 +326,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
 
   const pathname = location.pathname;
   const isNodesRoute = Boolean(wsId && pathname.startsWith(`/w/${wsId}/nodes`));
+  const isComputeRoute = Boolean(wsId && pathname.startsWith(`/w/${wsId}/compute`));
   const isPrintersRoute = Boolean(wsId && pathname.startsWith(`/w/${wsId}/printers`));
   const isSlicerRoute = Boolean(wsId && pathname.startsWith(`/w/${wsId}/slicer`));
   const isWorkspacePagesRoute = Boolean(wsId && !projId && pathname.startsWith(`/w/${wsId}/pages`));
@@ -587,6 +668,14 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
               icon={<Server className="h-4 w-4" />}
               label={t("nav.nodes")}
             />
+            {canAccessCompute && (
+              <SidebarLink
+                to={`/w/${wsId}/compute`}
+                collapsed={collapsed}
+                icon={<Cpu className="h-4 w-4" />}
+                label={t("nav.compute")}
+              />
+            )}
             <SidebarLink
               to={`/w/${wsId}/printers`}
               collapsed={collapsed}
@@ -823,7 +912,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                   to={`/w/${wsId}`}
                   className={cn(
                     "truncate max-w-[140px] sm:max-w-[200px] rounded px-1 py-0.5 transition-colors hover:bg-layer-transparent-hover hover:text-primary",
-                    activeProject || isNodesRoute || isPrintersRoute || isSlicerRoute || isWorkspacePagesRoute || isWorkspaceSettingsRoute
+                    activeProject || isNodesRoute || isComputeRoute || isPrintersRoute || isSlicerRoute || isWorkspacePagesRoute || isWorkspaceSettingsRoute
                       ? "font-medium text-secondary"
                       : "font-semibold text-primary"
                   )}
@@ -870,6 +959,13 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                   ) : (
                     <span className="font-semibold text-primary">{t("nav.nodes")}</span>
                   )}
+                </>
+              )}
+
+              {wsId && isComputeRoute && (
+                <>
+                  <span className="text-tertiary" aria-hidden="true">/</span>
+                  <span className="font-semibold text-primary">{t("nav.compute")}</span>
                 </>
               )}
 
@@ -1106,6 +1202,51 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
           {newWsError && <p className="text-12 text-danger-primary">{newWsError}</p>}
         </div>
       </Modal>
+
+      {computeToasts.length > 0 && (
+        <div
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)]"
+        >
+          {computeToasts.map((toast) => (
+            <div
+              key={toast.id}
+              className="rounded-xl border border-subtle bg-surface-1 shadow-overlay-200 px-3.5 py-2.5 flex items-start justify-between gap-2.5 text-12"
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <Cpu className="h-4 w-4 text-accent-primary shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="min-w-0">
+                  <div className="font-medium text-primary truncate">
+                    {toast.name || t("computeToast.title")}
+                  </div>
+                  <div className="flex items-center gap-2 mt-0.5 text-11 text-secondary">
+                    {toast.status && (
+                      <span>
+                        {t(`computeToast.status.${toast.status}`, { defaultValue: toast.status })}
+                      </span>
+                    )}
+                    <Link
+                      to={`/w/${toast.workspaceId}/compute?job=${encodeURIComponent(toast.jobId)}`}
+                      onClick={() => dismissComputeToast(toast.id)}
+                      className="text-accent-primary hover:underline font-medium"
+                    >
+                      {t("computeToast.view")}
+                    </Link>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label={t("actions.close")}
+                onClick={() => dismissComputeToast(toast.id)}
+                className="text-tertiary hover:text-primary shrink-0"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

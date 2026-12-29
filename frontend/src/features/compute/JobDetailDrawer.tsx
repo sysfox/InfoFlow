@@ -1,0 +1,477 @@
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import { Lock, Square, X } from "lucide-react";
+import { ApiError } from "../../api/client";
+import type { NodeMetricPoint } from "../../types/api";
+import { Badge, Button, cn, Spinner } from "../../components/ui";
+import { MetricChart } from "../nodes/MetricChart";
+import { formatTimeAgo } from "../nodes/utils";
+import { ArtifactBrowser } from "./ArtifactBrowser";
+import { computeApi } from "./api";
+import {
+  formatDurationSec,
+  isActiveJobStatus,
+  isTerminalJobStatus,
+  jobStatusBadgeVariant,
+  type ComputeMetricPoint,
+  type ComputeNodeDTO,
+  type LogChunk,
+} from "./types";
+
+export interface JobDetailDrawerProps {
+  open: boolean;
+  onClose: () => void;
+  wsId: string;
+  jobId: string | null;
+  nodes: ComputeNodeDTO[];
+  isAdmin: boolean;
+}
+
+type DrawerTab = "logs" | "metrics" | "artifacts";
+
+export function JobDetailDrawer({
+  open,
+  onClose,
+  wsId,
+  jobId,
+  nodes,
+  isAdmin,
+}: JobDetailDrawerProps) {
+  const { t } = useTranslation("compute");
+  const queryClient = useQueryClient();
+
+  const [tab, setTab] = useState<DrawerTab>("logs");
+  const [autoScroll, setAutoScroll] = useState(true);
+  const [logChunks, setLogChunks] = useState<LogChunk[]>([]);
+  const [logStreamState, setLogStreamState] = useState<
+    "idle" | "connecting" | "connected" | "disconnected" | "error"
+  >("idle");
+  const [logError, setLogError] = useState("");
+  const [cancelError, setCancelError] = useState("");
+  const logEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setTab("logs");
+    setLogChunks([]);
+    setLogStreamState("idle");
+    setLogError("");
+    setCancelError("");
+  }, [open, jobId]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
+  const jobQuery = useQuery({
+    queryKey: ["compute-job", wsId, jobId],
+    queryFn: () => computeApi.getJob(wsId, jobId!),
+    enabled: Boolean(open && wsId && jobId),
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      return status && !isTerminalJobStatus(status) ? 5_000 : false;
+    },
+  });
+
+  const job = jobQuery.data ?? null;
+  const canInspect = Boolean(job && (isAdmin || job.is_mine));
+  const node = job ? nodes.find((n) => n.id === job.node_id) ?? null : null;
+  const nodeOnline = Boolean(node?.connected);
+
+  // Live SSE log stream (or fallback static log tail for terminal jobs)
+  useEffect(() => {
+    if (!open || !job || !canInspect) return;
+
+    if (isTerminalJobStatus(job.status)) {
+      setLogStreamState("idle");
+      if (job.log_tail) {
+        setLogChunks([{ job_id: job.id, stream: "stdout", data: job.log_tail, eof: true }]);
+      } else {
+        void computeApi
+          .getJobLogs(wsId, job.id, { tail_lines: 500 })
+          .then((res) => {
+            if (res.logs) {
+              setLogChunks([{ job_id: job.id, stream: "stdout", data: res.logs, eof: true }]);
+            }
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
+    setLogChunks([]);
+    setLogError("");
+    const unsubscribe = computeApi.subscribeJobLogs({
+      wsId,
+      jobId: job.id,
+      onStateChange: setLogStreamState,
+      onChunk: (chunk) => {
+        setLogChunks((prev) => {
+          const next = prev.length >= 2000 ? prev.slice(prev.length - 1999) : prev;
+          return [...next, chunk];
+        });
+      },
+      onDone: () => {
+        setLogStreamState("idle");
+        void queryClient.invalidateQueries({ queryKey: ["compute-job", wsId, job.id] });
+        void queryClient.invalidateQueries({ queryKey: ["compute-jobs", wsId] });
+        void queryClient.invalidateQueries({ queryKey: ["compute-queue", wsId] });
+      },
+      onError: (err) => {
+        setLogError(err.message);
+      },
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, [open, wsId, job?.id, job?.status, canInspect, queryClient]);
+
+  useEffect(() => {
+    if (autoScroll && tab === "logs" && logEndRef.current?.scrollIntoView) {
+      logEndRef.current.scrollIntoView({ behavior: "auto" });
+    }
+  }, [logChunks, autoScroll, tab]);
+
+  const metricsQuery = useQuery({
+    queryKey: ["compute-node-metrics", wsId, job?.node_id],
+    queryFn: () => computeApi.getNodeMetrics(wsId, job!.node_id, "1h"),
+    enabled: Boolean(open && job && tab === "metrics" && canInspect),
+    refetchInterval: job && !isTerminalJobStatus(job.status) ? 10_000 : false,
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: () => computeApi.cancelJob(wsId, job!.id),
+    onSuccess: (updated) => {
+      setCancelError("");
+      queryClient.setQueryData(["compute-job", wsId, updated.id], updated);
+      void queryClient.invalidateQueries({ queryKey: ["compute-jobs", wsId] });
+      void queryClient.invalidateQueries({ queryKey: ["compute-queue", wsId] });
+      void queryClient.invalidateQueries({ queryKey: ["compute-nodes", wsId] });
+    },
+    onError: (err) => {
+      setCancelError(err instanceof ApiError ? err.message : t("submit.failed"));
+    },
+  });
+
+  if (!open || !jobId) return null;
+
+  const canCancel = Boolean(
+    job &&
+      (isAdmin || job.is_mine) &&
+      (job.status === "queued" || isActiveJobStatus(job.status)) &&
+      job.status !== "cancelling"
+  );
+
+  const metricPoints: NodeMetricPoint[] = (metricsQuery.data ?? []) as NodeMetricPoint[];
+  const durationSec =
+    job?.started_at && job?.finished_at
+      ? Math.max(0, Math.round((new Date(job.finished_at).getTime() - new Date(job.started_at).getTime()) / 1000))
+      : null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex justify-end"
+      role="dialog"
+      aria-modal="true"
+      aria-label={job?.name ?? t("title")}
+    >
+      <div
+        className="fixed inset-0 bg-backdrop backdrop-blur-[1px]"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <aside className="relative z-10 w-full max-w-3xl h-full bg-surface-1 border-l border-subtle shadow-overlay-200 flex flex-col">
+        {/* Header */}
+        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-subtle shrink-0">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-15 font-semibold text-primary truncate">
+                {job?.name ?? jobId.slice(0, 8)}
+              </h2>
+              {job && (
+                <>
+                  <Badge variant={jobStatusBadgeVariant(job.status)}>
+                    {t(`status.${job.status}`, { defaultValue: job.status })}
+                  </Badge>
+                  <Badge variant="neutral">
+                    {t(`source.${job.source}`, { defaultValue: job.source })}
+                  </Badge>
+                </>
+              )}
+            </div>
+            {job && (
+              <p className="text-11 text-tertiary font-code truncate">
+                {job.node_name || node?.display_name || job.node_id.slice(0, 8)} ·{" "}
+                {job.submitter_name || "-"} · {job.id.slice(0, 8)}
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {canCancel && (
+              <Button
+                size="xs"
+                variant="danger"
+                loading={cancelMutation.isPending}
+                onClick={() => cancelMutation.mutate()}
+              >
+                <Square className="h-3 w-3" aria-hidden="true" />
+                {t("actions.cancelJob")}
+              </Button>
+            )}
+            <Button size="icon" variant="ghost" aria-label={t("actions.close")} onClick={onClose}>
+              <X className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+
+        {/* Body */}
+        {jobQuery.isLoading ? (
+          <div className="flex-1 flex items-center justify-center">
+            <Spinner size="lg" />
+          </div>
+        ) : jobQuery.isError || !job ? (
+          <div className="p-5 text-13 text-danger-primary">
+            {jobQuery.error instanceof ApiError ? jobQuery.error.message : t("empty.noJobs")}
+          </div>
+        ) : (
+          <div className="flex-1 min-h-0 flex flex-col">
+            {cancelError && (
+              <div role="alert" className="mx-5 mt-3 rounded-lg bg-danger-subtle px-3 py-2 text-12 text-danger-primary">
+                {cancelError}
+              </div>
+            )}
+
+            {/* Metadata summary */}
+            <div className="px-5 py-3 border-b border-subtle bg-layer-1/50 grid grid-cols-2 sm:grid-cols-4 gap-3 text-11 shrink-0">
+              <div>
+                <div className="text-tertiary">{t("detail.envPreset")}</div>
+                <div className="font-code text-primary truncate">{job.env_preset || "-"}</div>
+              </div>
+              <div>
+                <div className="text-tertiary">{t("detail.timeout")}</div>
+                <div className="font-code text-primary">{formatDurationSec(job.timeout_sec)}</div>
+              </div>
+              <div>
+                <div className="text-tertiary">{t("detail.exitCode")}</div>
+                <div className="font-code text-primary">
+                  {job.exit_code !== null && job.exit_code !== undefined ? job.exit_code : "-"}
+                </div>
+              </div>
+              <div>
+                <div className="text-tertiary">{t("detail.gpuPeak")}</div>
+                <div className="font-code text-primary">
+                  {job.gpu_peak_util !== null && job.gpu_peak_util !== undefined
+                    ? `${Math.round(job.gpu_peak_util)}%${
+                        job.gpu_peak_mem_mb ? ` · ${job.gpu_peak_mem_mb} MB` : ""
+                      }`
+                    : "-"}
+                </div>
+              </div>
+              <div>
+                <div className="text-tertiary">{t("detail.queuedAt")}</div>
+                <div className="text-secondary">{formatTimeAgo(job.queued_at)}</div>
+              </div>
+              <div>
+                <div className="text-tertiary">{t("detail.startedAt")}</div>
+                <div className="text-secondary">
+                  {job.started_at ? formatTimeAgo(job.started_at) : "-"}
+                </div>
+              </div>
+              <div>
+                <div className="text-tertiary">{t("detail.finishedAt")}</div>
+                <div className="text-secondary">
+                  {job.finished_at ? formatTimeAgo(job.finished_at) : "-"}
+                </div>
+              </div>
+              <div>
+                <div className="text-tertiary">{t("jobs.duration")}</div>
+                <div className="font-code text-primary">
+                  {durationSec !== null ? formatDurationSec(durationSec) : "-"}
+                </div>
+              </div>
+            </div>
+
+            {!canInspect ? (
+              <div className="p-6 flex items-center gap-2 text-13 text-secondary">
+                <Lock className="h-4 w-4 text-icon-tertiary shrink-0" aria-hidden="true" />
+                <span>{t("detail.privateNotice")}</span>
+              </div>
+            ) : (
+              <>
+                {job.command && (
+                  <div className="px-5 py-2.5 border-b border-subtle shrink-0">
+                    <div className="text-11 text-tertiary mb-1">{t("detail.command")}</div>
+                    <pre className="text-12 font-code text-primary bg-surface-2 rounded-md px-2.5 py-1.5 overflow-x-auto border border-subtle">
+                      {job.command}
+                    </pre>
+                  </div>
+                )}
+
+                {job.error_message && (
+                  <div className="mx-5 mt-3 rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-12 text-danger-primary shrink-0">
+                    <span className="font-medium">{t("detail.error")}: </span>
+                    <span className="font-code break-words">{job.error_message}</span>
+                  </div>
+                )}
+
+                {/* Tabs */}
+                <div className="flex items-center justify-between gap-2 px-5 pt-3 border-b border-subtle shrink-0">
+                  <div className="flex items-center gap-1">
+                    {(["logs", "metrics", "artifacts"] as const).map((key) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setTab(key)}
+                        className={cn(
+                          "px-3 pb-2 text-12 font-medium border-b-2 transition-colors",
+                          tab === key
+                            ? "border-accent-primary text-accent-primary"
+                            : "border-transparent text-secondary hover:text-primary"
+                        )}
+                      >
+                        {t(`detail.tabs.${key}`)}
+                      </button>
+                    ))}
+                  </div>
+
+                  {tab === "logs" && (
+                    <div className="flex items-center gap-3 pb-2 text-11">
+                      {logStreamState !== "idle" && (
+                        <span className="inline-flex items-center gap-1 text-secondary">
+                          <span
+                            className={cn(
+                              "h-1.5 w-1.5 rounded-full",
+                              logStreamState === "connected"
+                                ? "bg-success-primary"
+                                : logStreamState === "connecting"
+                                  ? "bg-warning-primary"
+                                  : "bg-danger-primary"
+                            )}
+                          />
+                          {logStreamState === "connected"
+                            ? t("detail.liveConnected")
+                            : logStreamState === "connecting"
+                              ? t("detail.liveConnecting")
+                              : t("detail.liveDisconnected")}
+                        </span>
+                      )}
+                      <label className="inline-flex items-center gap-1.5 text-secondary cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={autoScroll}
+                          onChange={(e) => setAutoScroll(e.target.checked)}
+                        />
+                        <span>{t("detail.autoScroll")}</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+
+                {/* Tab Content */}
+                <div className="flex-1 min-h-0 overflow-y-auto scrollbar-sm p-5">
+                  {tab === "logs" && (
+                    <div className="space-y-2">
+                      {logError && (
+                        <div role="alert" className="text-12 text-danger-primary">
+                          {logError}
+                        </div>
+                      )}
+                      <div className="rounded-xl border border-subtle bg-surface-2 p-3 font-code text-12 min-h-[260px] max-h-[60vh] overflow-auto">
+                        {logChunks.length === 0 ? (
+                          <div className="text-tertiary">{t("detail.waitingLogs")}</div>
+                        ) : (
+                          logChunks.map((chunk, idx) => (
+                            <span
+                              key={idx}
+                              className={cn(
+                                "whitespace-pre-wrap break-words",
+                                chunk.stream === "stderr"
+                                  ? "text-danger-primary"
+                                  : chunk.stream === "system"
+                                    ? "text-warning-primary"
+                                    : "text-primary"
+                              )}
+                            >
+                              {chunk.data}
+                            </span>
+                          ))
+                        )}
+                        <div ref={logEndRef} />
+                      </div>
+                    </div>
+                  )}
+
+                  {tab === "metrics" && (
+                    <div className="space-y-4">
+                      {metricsQuery.isLoading ? (
+                        <div className="py-10 flex justify-center">
+                          <Spinner size="md" />
+                        </div>
+                      ) : (
+                        <>
+                          <MetricChart
+                            title={t("detail.gpuChartTitle")}
+                            points={metricPoints}
+                            maxValue={100}
+                            formatValue={(v) => `${Math.round(v)}%`}
+                            series={[
+                              {
+                                label: t("detail.gpuUtil"),
+                                color: "#22c55e",
+                                accessor: (pt) => (pt as ComputeMetricPoint).gpu_percent ?? 0,
+                              },
+                              {
+                                label: t("detail.gpuMem"),
+                                color: "#3b82f6",
+                                accessor: (pt) => (pt as ComputeMetricPoint).gpu_mem_percent ?? 0,
+                              },
+                            ]}
+                          />
+                          <MetricChart
+                            title={t("detail.cpuChartTitle")}
+                            points={metricPoints}
+                            maxValue={100}
+                            formatValue={(v) => `${Math.round(v)}%`}
+                            series={[
+                              {
+                                label: t("detail.cpu"),
+                                color: "#f59e0b",
+                                accessor: (pt) => pt.cpu_percent,
+                              },
+                              {
+                                label: t("detail.memory"),
+                                color: "#8b5cf6",
+                                accessor: (pt) => pt.mem_percent,
+                              },
+                            ]}
+                          />
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {tab === "artifacts" && (
+                    <ArtifactBrowser
+                      wsId={wsId}
+                      jobId={job.id}
+                      artifactsPurged={job.artifacts_purged}
+                      nodeOnline={nodeOnline}
+                    />
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </aside>
+    </div>
+  );
+}

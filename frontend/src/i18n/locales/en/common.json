@@ -147,6 +147,7 @@
     "searchPlaceholder": "Search...",
     "overview": "Overview",
     "nodes": "Nodes",
+    "compute": "Compute",
     "printers": "3D Printers",
     "slicer": "3D Slicer",
     "pages": "Pages",
@@ -279,6 +280,16 @@
     },
     "hints": {
       "resultSummary": "{{issues}} issues · {{pages}} pages"
+    }
+  },
+  "computeToast": {
+    "title": "Compute job finished",
+    "view": "View",
+    "status": {
+      "succeeded": "succeeded",
+      "failed": "failed",
+      "cancelled": "cancelled",
+      "timeout": "timed out"
     }
   }
 }
