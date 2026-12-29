@@ -47,11 +47,19 @@ func MigrateAll(ctx context.Context, mgr *Manager) error {
 // StartStandbySyncLoop periodically copies a consistent logical snapshot from the active node
 // to the writable standby node when configured with ModeStandbySync.
 func (m *Manager) StartStandbySyncLoop(ctx context.Context) {
-	if m == nil || !m.secondary.configured || m.cfg.Mode != ModeStandbySync || m.cfg.SyncInterval <= 0 {
+	if m == nil {
 		return
 	}
-	slog.Info("starting standby logical sync loop", "interval", m.cfg.SyncInterval.String())
-	ticker := time.NewTicker(m.cfg.SyncInterval)
+	m.mu.RLock()
+	secConfigured := m.secondary != nil && m.secondary.configured
+	mode := m.cfg.Mode
+	interval := m.cfg.SyncInterval
+	m.mu.RUnlock()
+	if !secConfigured || mode != ModeStandbySync || interval <= 0 {
+		return
+	}
+	slog.Info("starting standby logical sync loop", "interval", interval.String())
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for {
@@ -90,10 +98,17 @@ func (m *Manager) SyncStandby(ctx context.Context) (*SyncReport, error) {
 	defer m.syncMu.Unlock()
 
 	m.mu.RLock()
+	if m.closed {
+		m.mu.RUnlock()
+		return nil, errors.New("database manager is closed")
+	}
 	sourceRole := m.active
 	targetRole := m.peerRole(sourceRole)
 	sourceNode := m.nodeByRoleLocked(sourceRole)
 	targetNode := m.nodeByRoleLocked(targetRole)
+	sourcePool := sourceNode.pool
+	targetPool := targetNode.pool
+	targetConfigured := targetNode.configured
 	m.mu.RUnlock()
 
 	report := &SyncReport{
@@ -113,15 +128,15 @@ func (m *Manager) SyncStandby(ctx context.Context) (*SyncReport, error) {
 		return report, err
 	}
 
-	if !targetNode.configured {
+	if !targetConfigured {
 		return fail(fmt.Errorf("target node %s is not configured", targetRole))
 	}
-	if sourceNode.pool == nil || targetNode.pool == nil {
+	if sourcePool == nil || targetPool == nil {
 		return fail(errors.New("both primary and secondary database pools must be connected to sync"))
 	}
 
 	var targetInRecovery bool
-	if err := targetNode.pool.QueryRow(ctx, "SELECT pg_is_in_recovery()").Scan(&targetInRecovery); err != nil {
+	if err := targetPool.QueryRow(ctx, "SELECT pg_is_in_recovery()").Scan(&targetInRecovery); err != nil {
 		return fail(fmt.Errorf("probe target node %s: %w", targetRole, err))
 	}
 	if targetInRecovery {
@@ -129,12 +144,12 @@ func (m *Manager) SyncStandby(ctx context.Context) (*SyncReport, error) {
 	}
 
 	// Ensure target schema is up to date before loading rows.
-	if err := Migrate(ctx, targetNode.pool); err != nil {
+	if err := Migrate(ctx, targetPool); err != nil {
 		return fail(fmt.Errorf("migrate target node %s: %w", targetRole, err))
 	}
 
 	// 1. Read consistent snapshot from source inside REPEATABLE READ READ ONLY tx.
-	srcTx, err := sourceNode.pool.BeginTx(ctx, pgx.TxOptions{
+	srcTx, err := sourcePool.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,
 	})
@@ -153,7 +168,10 @@ func (m *Manager) SyncStandby(ctx context.Context) (*SyncReport, error) {
 			continue
 		}
 		cols, err := TableColumns(ctx, srcTx, spec.Name)
-		if err != nil || len(cols) == 0 {
+		if err != nil {
+			return fail(fmt.Errorf("inspect source columns for %s: %w", spec.Name, err))
+		}
+		if len(cols) == 0 {
 			continue
 		}
 		quotedCols := make([]string, len(cols))
@@ -185,7 +203,7 @@ func (m *Manager) SyncStandby(ctx context.Context) (*SyncReport, error) {
 	_ = srcTx.Commit(ctx)
 
 	// 2. Replace target tables inside a single transaction (FK-safe order with 2-pass self-refs).
-	dstTx, err := targetNode.pool.Begin(ctx)
+	dstTx, err := targetPool.Begin(ctx)
 	if err != nil {
 		return fail(fmt.Errorf("begin target sync tx: %w", err))
 	}
@@ -193,7 +211,11 @@ func (m *Manager) SyncStandby(ctx context.Context) (*SyncReport, error) {
 
 	for i := len(snapshots) - 1; i >= 0; i-- {
 		tbl := snapshots[i].spec.Name
-		if exists, err := TableExists(ctx, dstTx, tbl); err == nil && exists {
+		exists, err := TableExists(ctx, dstTx, tbl)
+		if err != nil {
+			return fail(fmt.Errorf("check target table %s: %w", tbl, err))
+		}
+		if exists {
 			if _, err := dstTx.Exec(ctx, "DELETE FROM "+QuoteIdent(tbl)); err != nil {
 				return fail(fmt.Errorf("clear target table %s: %w", tbl, err))
 			}
@@ -203,6 +225,9 @@ func (m *Manager) SyncStandby(ctx context.Context) (*SyncReport, error) {
 	var totalRows int64
 	for _, snap := range snapshots {
 		if len(snap.rows) == 0 {
+			if err := ResetTableSequences(ctx, dstTx, snap.spec.Name); err != nil {
+				return fail(err)
+			}
 			report.TablesSynced++
 			continue
 		}
@@ -254,6 +279,9 @@ func (m *Manager) SyncStandby(ctx context.Context) (*SyncReport, error) {
 			if _, err := dstTx.Exec(ctx, stmt, upd.id, upd.parentID); err != nil {
 				return fail(fmt.Errorf("restore self-ref %s.%s: %w", snap.spec.Name, snap.spec.SelfRefColumn, err))
 			}
+		}
+		if err := ResetTableSequences(ctx, dstTx, snap.spec.Name); err != nil {
+			return fail(err)
 		}
 		report.TablesSynced++
 	}

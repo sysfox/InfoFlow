@@ -108,3 +108,59 @@ func TableColumns(ctx context.Context, q Querier, tableName string) ([]string, e
 	}
 	return cols, nil
 }
+
+// ResetTableSequences advances every SERIAL/BIGSERIAL/IDENTITY sequence owned by
+// public.<tableName> so subsequent inserts after explicit-ID loads (sync or restore)
+// cannot collide with existing primary keys.
+func ResetTableSequences(ctx context.Context, q Querier, tableName string) error {
+	rows, err := q.Query(ctx, `
+		SELECT a.attname, pg_get_serial_sequence(format('%I.%I', n.nspname, c.relname), a.attname)
+		FROM pg_attribute a
+		JOIN pg_class c ON c.oid = a.attrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public'
+		  AND c.relname = $1
+		  AND a.attnum > 0
+		  AND NOT a.attisdropped
+		  AND pg_get_serial_sequence(format('%I.%I', n.nspname, c.relname), a.attname) IS NOT NULL
+		ORDER BY a.attnum ASC
+	`, tableName)
+	if err != nil {
+		return fmt.Errorf("lookup owned sequences for %s: %w", tableName, err)
+	}
+
+	type seqCol struct {
+		col string
+		seq string
+	}
+	var owned []seqCol
+	for rows.Next() {
+		var sc seqCol
+		if err := rows.Scan(&sc.col, &sc.seq); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan sequence metadata for %s: %w", tableName, err)
+		}
+		if sc.seq != "" {
+			owned = append(owned, sc)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate sequence metadata for %s: %w", tableName, err)
+	}
+	rows.Close()
+
+	tblIdent := QuoteIdent(tableName)
+	for _, sc := range owned {
+		colIdent := QuoteIdent(sc.col)
+		stmt := fmt.Sprintf(
+			"SELECT setval($1, COALESCE(MAX(%s), 1), MAX(%s) IS NOT NULL) FROM %s",
+			colIdent, colIdent, tblIdent,
+		)
+		var ignored int64
+		if err := q.QueryRow(ctx, stmt, sc.seq).Scan(&ignored); err != nil {
+			return fmt.Errorf("reset sequence %s for %s.%s: %w", sc.seq, tableName, sc.col, err)
+		}
+	}
+	return nil
+}

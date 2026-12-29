@@ -1,9 +1,14 @@
 package db
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestLoadMigrationsEmbedded(t *testing.T) {
@@ -136,4 +141,148 @@ func TestMigrationPlans(t *testing.T) {
 	if err != nil || dir != "down" || len(to) != 2 || to[0].Version != "0002_b" || to[1].Version != "0001_a" {
 		t.Fatalf("unexpected planTo 0: dir=%s plan=%+v err=%v", dir, to, err)
 	}
+}
+
+type readOnlyMigrationQuerier struct {
+	t                 *testing.T
+	hasMigrationsTbl  bool
+	hasHistoryTbl     bool
+	legacyColsOnly    bool
+	applied           []AppliedMigration
+	executedSQL       []string
+}
+
+func (q *readOnlyMigrationQuerier) assertReadOnly(sql string) {
+	q.t.Helper()
+	q.executedSQL = append(q.executedSQL, sql)
+	if !IsReadOnlySQL(sql) {
+		q.t.Fatalf("non-read-only SQL executed during migration inspection: %s", sql)
+	}
+}
+
+func (q *readOnlyMigrationQuerier) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	q.assertReadOnly(sql)
+	if strings.Contains(sql, "to_regclass") && len(args) == 1 {
+		tbl, _ := args[0].(string)
+		var val *string
+		if tbl == "public.schema_migrations" && q.hasMigrationsTbl {
+			v := "schema_migrations"
+			val = &v
+		} else if tbl == "public.schema_migration_history" && q.hasHistoryTbl {
+			v := "schema_migration_history"
+			val = &v
+		}
+		return mockDBRow{scan: func(dest ...any) error {
+			*(dest[0].(**string)) = val
+			return nil
+		}}
+	}
+	q.t.Fatalf("unexpected QueryRow SQL: %s", sql)
+	return mockDBRow{scan: func(...any) error { return nil }}
+}
+
+type migrationMockRows struct {
+	rows [][]any
+	idx  int
+}
+
+func (r *migrationMockRows) Close()                                       {}
+func (r *migrationMockRows) Err() error                                   { return nil }
+func (r *migrationMockRows) CommandTag() pgconn.CommandTag                { return pgconn.CommandTag{} }
+func (r *migrationMockRows) FieldDescriptions() []pgconn.FieldDescription { return nil }
+func (r *migrationMockRows) Next() bool {
+	r.idx++
+	return r.idx < len(r.rows)
+}
+func (r *migrationMockRows) Scan(dest ...any) error {
+	row := r.rows[r.idx]
+	for i := range dest {
+		switch d := dest[i].(type) {
+		case *string:
+			*d = row[i].(string)
+		case *int64:
+			*d = row[i].(int64)
+		case *bool:
+			*d = row[i].(bool)
+		case *time.Time:
+			*d = row[i].(time.Time)
+		}
+	}
+	return nil
+}
+func (r *migrationMockRows) Values() ([]any, error) { return nil, nil }
+func (r *migrationMockRows) RawValues() [][]byte    { return nil }
+func (r *migrationMockRows) Conn() *pgx.Conn        { return nil }
+
+func (q *readOnlyMigrationQuerier) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
+	q.assertReadOnly(sql)
+	if strings.Contains(sql, "information_schema.columns") {
+		cols := [][]any{{"version"}, {"applied_at"}}
+		if !q.legacyColsOnly {
+			cols = append(cols, []any{"description"}, []any{"checksum"}, []any{"execution_ms"}, []any{"dirty"})
+		}
+		return &migrationMockRows{rows: cols, idx: -1}, nil
+	}
+	if strings.Contains(sql, "FROM schema_migrations") {
+		var out [][]any
+		for _, a := range q.applied {
+			if q.legacyColsOnly {
+				out = append(out, []any{a.Version, a.AppliedAt})
+			} else {
+				out = append(out, []any{a.Version, a.Description, a.Checksum, a.ExecutionMS, a.Dirty, a.AppliedAt})
+			}
+		}
+		return &migrationMockRows{rows: out, idx: -1}, nil
+	}
+	if strings.Contains(sql, "FROM schema_migration_history") {
+		return &migrationMockRows{rows: nil, idx: -1}, nil
+	}
+	q.t.Fatalf("unexpected Query SQL: %s", sql)
+	return &migrationMockRows{idx: -1}, nil
+}
+
+func TestGetMigrationStatusAndDryRunAreStrictlyReadOnly(t *testing.T) {
+	all, err := LoadMigrations()
+	if err != nil {
+		t.Fatalf("LoadMigrations: %v", err)
+	}
+
+	t.Run("uninitialized db without schema_migrations table", func(t *testing.T) {
+		q := &readOnlyMigrationQuerier{t: t, hasMigrationsTbl: false, hasHistoryTbl: false}
+		rep, err := getMigrationStatusReadOnly(context.Background(), q)
+		if err != nil {
+			t.Fatalf("getMigrationStatusReadOnly: %v", err)
+		}
+		if len(rep.Applied) != 0 || len(rep.Pending) != len(all) {
+			t.Fatalf("expected 0 applied and %d pending, got applied=%d pending=%d", len(all), len(rep.Applied), len(rep.Pending))
+		}
+
+		plan, err := dryRunReadOnly(context.Background(), q, "up", 0)
+		if err != nil {
+			t.Fatalf("dryRunReadOnly: %v", err)
+		}
+		if len(plan) != len(all) {
+			t.Fatalf("expected %d planned migrations, got %d", len(all), len(plan))
+		}
+	})
+
+	t.Run("legacy v1 schema_migrations table normalized read-only", func(t *testing.T) {
+		q := &readOnlyMigrationQuerier{
+			t:                t,
+			hasMigrationsTbl: true,
+			hasHistoryTbl:    false,
+			legacyColsOnly:   true,
+			applied:          []AppliedMigration{{Version: "0001_init.sql", AppliedAt: time.Now().UTC()}},
+		}
+		rep, err := getMigrationStatusReadOnly(context.Background(), q)
+		if err != nil {
+			t.Fatalf("getMigrationStatusReadOnly: %v", err)
+		}
+		if len(rep.Applied) != 1 || rep.Applied[0].Version != "0001_init" {
+			t.Fatalf("expected normalized 0001_init, got %+v", rep.Applied)
+		}
+		if len(rep.Pending) != len(all)-1 {
+			t.Fatalf("expected %d pending, got %d", len(all)-1, len(rep.Pending))
+		}
+	})
 }

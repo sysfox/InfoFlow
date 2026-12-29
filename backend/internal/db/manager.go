@@ -179,6 +179,7 @@ type Manager struct {
 	cfg ManagerConfig
 
 	mu            sync.RWMutex
+	closed        bool
 	primary       *nodeState
 	secondary     *nodeState
 	active        NodeRole
@@ -288,21 +289,42 @@ func WrapSinglePool(pool *pgxpool.Pool) *Manager {
 }
 
 func (m *Manager) defaultProbe(ctx context.Context, n *nodeState) probeResult {
-	if n == nil || !n.configured {
+	m.mu.RLock()
+	if m.closed || n == nil || !n.configured {
+		m.mu.RUnlock()
 		return probeResult{healthy: false, err: errors.New("node not configured")}
 	}
-	if n.pool == nil {
-		pool, err := Connect(ctx, n.dsn)
+	pool := n.pool
+	dsn := n.dsn
+	m.mu.RUnlock()
+
+	if pool == nil {
+		newPool, err := Connect(ctx, dsn)
 		if err != nil {
 			return probeResult{healthy: false, err: err}
 		}
-		n.pool = pool
+		m.mu.Lock()
+		if m.closed {
+			m.mu.Unlock()
+			newPool.Close()
+			return probeResult{healthy: false, err: errors.New("database manager closed")}
+		}
+		if n.pool != nil {
+			pool = n.pool
+			m.mu.Unlock()
+			newPool.Close()
+		} else {
+			n.pool = newPool
+			pool = newPool
+			m.mu.Unlock()
+		}
 	}
+
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	start := time.Now()
 	var inRecovery bool
-	err := n.pool.QueryRow(probeCtx, "SELECT pg_is_in_recovery()").Scan(&inRecovery)
+	err := pool.QueryRow(probeCtx, "SELECT pg_is_in_recovery()").Scan(&inRecovery)
 	latency := time.Since(start).Milliseconds()
 	if err != nil {
 		return probeResult{healthy: false, latencyMS: latency, err: err}
@@ -442,8 +464,13 @@ func (m *Manager) StartHealthMonitor(ctx context.Context) {
 // RunHealthCheck executes one probe cycle across primary and secondary nodes.
 func (m *Manager) RunHealthCheck(ctx context.Context) {
 	m.mu.RLock()
+	if m.closed {
+		m.mu.RUnlock()
+		return
+	}
 	primary := m.primary
 	secondary := m.secondary
+	secConfigured := secondary != nil && secondary.configured
 	probeFn := m.probeFn
 	m.mu.RUnlock()
 
@@ -453,12 +480,15 @@ func (m *Manager) RunHealthCheck(ctx context.Context) {
 
 	pRes := probeFn(ctx, primary)
 	var sRes probeResult
-	if secondary.configured {
+	if secConfigured {
 		sRes = probeFn(ctx, secondary)
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		return
+	}
 	m.applyProbeResult(m.primary, pRes)
 	if m.secondary.configured {
 		m.applyProbeResult(m.secondary, sRes)
@@ -473,18 +503,25 @@ func (m *Manager) SwitchTo(ctx context.Context, target NodeRole, force bool) err
 	}
 
 	m.mu.RLock()
+	if m.closed {
+		m.mu.RUnlock()
+		return errors.New("database manager is closed")
+	}
 	node := m.nodeByRoleLocked(target)
+	configured := node != nil && node.configured
 	probeFn := m.probeFn
 	m.mu.RUnlock()
 
-	if !node.configured {
+	if !configured {
 		return fmt.Errorf("target database node %q is not configured", target)
 	}
 
 	if probeFn != nil {
 		pr := probeFn(ctx, node)
 		m.mu.Lock()
-		m.applyProbeResult(node, pr)
+		if !m.closed {
+			m.applyProbeResult(node, pr)
+		}
 		m.mu.Unlock()
 		if !pr.healthy && !force {
 			return fmt.Errorf("target node %q is unhealthy: %v", target, pr.err)
@@ -496,6 +533,9 @@ func (m *Manager) SwitchTo(ctx context.Context, target NodeRole, force bool) err
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		return errors.New("database manager is closed")
+	}
 	prev := m.active
 	if prev == target {
 		return nil
@@ -645,12 +685,22 @@ func (m *Manager) selectWritePool() (*pgxpool.Pool, NodeRole, error) {
 	return active.pool, m.active, nil
 }
 
+func isReadOnlyTransactionError(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "25006"
+}
+
 func (m *Manager) noteRuntimeFailure(role NodeRole, err error) {
 	if !IsFailoverError(err) {
 		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Already operating in read-only survival mode on a streaming replica: SQLSTATE 25006
+	// is an expected read-only rejection, not a secondary node outage.
+	if m.state == StateSecondaryReadOnly && role == RoleSecondary && isReadOnlyTransactionError(err) {
+		return
+	}
 	n := m.nodeByRoleLocked(role)
 	n.consecutiveFailures++
 	n.consecutiveSuccesses = 0
@@ -661,11 +711,23 @@ func (m *Manager) noteRuntimeFailure(role NodeRole, err error) {
 }
 
 // Query executes a query on the active (or read-replica) pool with single retry on healthy peer for read-only SQL.
+// Non-read-only queries (e.g. INSERT/UPDATE/DELETE ... RETURNING or SELECT ... FOR UPDATE) are strictly gated through selectWritePool.
 func (m *Manager) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	readOnly := IsReadOnlySQL(sql)
+	if !readOnly {
+		pool, role, err := m.selectWritePool()
+		if err != nil {
+			return nil, err
+		}
+		rows, err := pool.Query(ctx, sql, args...)
+		if err != nil && IsFailoverError(err) {
+			m.noteRuntimeFailure(role, err)
+		}
+		return rows, err
+	}
 	pool, fallback, role := m.selectReadPool(sql)
 	if pool == nil {
-		if readOnly && fallback != nil {
+		if fallback != nil {
 			return fallback.Query(ctx, sql, args...)
 		}
 		return nil, errors.New("no active database pool available")
@@ -673,7 +735,7 @@ func (m *Manager) Query(ctx context.Context, sql string, args ...any) (pgx.Rows,
 	rows, err := pool.Query(ctx, sql, args...)
 	if err != nil && IsFailoverError(err) {
 		m.noteRuntimeFailure(role, err)
-		if readOnly && fallback != nil {
+		if fallback != nil {
 			return fallback.Query(ctx, sql, args...)
 		}
 	}
@@ -707,11 +769,27 @@ type errRow struct{ err error }
 func (e errRow) Scan(_ ...any) error { return e.err }
 
 // QueryRow executes a single-row query with transparent failover retry for pure read-only SQL.
+// Non-read-only queries (e.g. INSERT/UPDATE/DELETE ... RETURNING) are strictly gated through selectWritePool.
 func (m *Manager) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	readOnly := IsReadOnlySQL(sql)
+	if !readOnly {
+		pool, role, err := m.selectWritePool()
+		if err != nil {
+			return errRow{err: err}
+		}
+		return failoverRow{
+			row:      pool.QueryRow(ctx, sql, args...),
+			mgr:      m,
+			ctx:      ctx,
+			sql:      sql,
+			args:     args,
+			readOnly: false,
+			role:     role,
+		}
+	}
 	pool, fallback, role := m.selectReadPool(sql)
 	if pool == nil {
-		if readOnly && fallback != nil {
+		if fallback != nil {
 			return fallback.QueryRow(ctx, sql, args...)
 		}
 		return errRow{err: errors.New("no active database pool available")}
@@ -722,7 +800,7 @@ func (m *Manager) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 		ctx:      ctx,
 		sql:      sql,
 		args:     args,
-		readOnly: readOnly,
+		readOnly: true,
 		role:     role,
 		fallback: fallback,
 	}
@@ -802,64 +880,215 @@ func (m *Manager) Close() {
 		return
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.closed = true
+	var pPool, sPool *pgxpool.Pool
 	if m.primary != nil && m.primary.pool != nil {
-		m.primary.pool.Close()
+		pPool = m.primary.pool
 		m.primary.pool = nil
 	}
 	if m.secondary != nil && m.secondary.pool != nil {
-		m.secondary.pool.Close()
+		sPool = m.secondary.pool
 		m.secondary.pool = nil
+	}
+	m.mu.Unlock()
+
+	if pPool != nil {
+		pPool.Close()
+	}
+	if sPool != nil {
+		sPool.Close()
 	}
 }
 
-// IsReadOnlySQL conservatively returns true only for pure SELECT queries without locking or write clauses.
+// IsReadOnlySQL conservatively returns true only for pure SELECT or read-only WITH ... SELECT
+// queries without locking, DML, DDL, or side-effecting function calls.
 func IsReadOnlySQL(sql string) bool {
-	s := stripLeadingSQLComments(sql)
-	upper := strings.ToUpper(s)
-	if !strings.HasPrefix(upper, "SELECT ") && !strings.HasPrefix(upper, "SELECT\t") && !strings.HasPrefix(upper, "SELECT\n") {
+	norm, ok := normalizeSQLForReadOnly(sql)
+	if !ok || norm == "" {
 		return false
 	}
-	forbidden := []string{
+	// Trim optional trailing semicolon; reject multi-statement SQL.
+	norm = strings.TrimRight(norm, " ;")
+	if strings.ContainsRune(norm, ';') {
+		return false
+	}
+
+	tokens := splitSQLWordTokens(norm)
+	if len(tokens) == 0 {
+		return false
+	}
+	if tokens[0] != "SELECT" && tokens[0] != "WITH" {
+		return false
+	}
+
+	// Reject row-level locking clauses (whitespace already normalized to single spaces).
+	lockingClauses := []string{
 		"FOR UPDATE",
 		"FOR NO KEY UPDATE",
 		"FOR SHARE",
 		"FOR KEY SHARE",
-		"INSERT ",
-		"UPDATE ",
-		"DELETE ",
-		"PG_ADVISORY",
-		"NEXTVAL(",
-		"SETVAL(",
 	}
-	for _, kw := range forbidden {
-		if strings.Contains(upper, kw) {
+	for _, clause := range lockingClauses {
+		if strings.Contains(norm, clause) {
+			return false
+		}
+	}
+
+	for _, tok := range tokens {
+		switch tok {
+		case "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "ALTER", "DROP",
+			"TRUNCATE", "GRANT", "REVOKE", "COPY", "LOCK", "CALL", "DO",
+			"VACUUM", "REINDEX", "CLUSTER", "REFRESH", "RETURNING",
+			"NEXTVAL", "SETVAL":
+			return false
+		}
+		if strings.HasPrefix(tok, "PG_ADVISORY") {
 			return false
 		}
 	}
 	return true
 }
 
-func stripLeadingSQLComments(sql string) string {
-	s := sql
-	for {
-		s = strings.TrimSpace(s)
-		if strings.HasPrefix(s, "--") {
-			if idx := strings.IndexByte(s, '\n'); idx >= 0 {
-				s = s[idx+1:]
-				continue
-			}
-			return ""
+// normalizeSQLForReadOnly strips SQL comments, collapses string literals and quoted identifiers,
+// rejects dollar-quoted strings conservatively, normalizes all whitespace to single ASCII spaces,
+// and uppercases the result.
+func normalizeSQLForReadOnly(sql string) (string, bool) {
+	var b strings.Builder
+	b.Grow(len(sql))
+	lastSpace := true
+	writeSpace := func() {
+		if !lastSpace {
+			b.WriteByte(' ')
+			lastSpace = true
 		}
-		if strings.HasPrefix(s, "/*") {
-			if idx := strings.Index(s, "*/"); idx >= 0 {
-				s = s[idx+2:]
-				continue
-			}
-			return ""
-		}
-		return s
 	}
+
+	n := len(sql)
+	for i := 0; i < n; {
+		c := sql[i]
+
+		// Collapse ASCII whitespace (\t, \n, \v, \f, \r, ' ').
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+			writeSpace()
+			i++
+			continue
+		}
+
+		// Line comment: -- ... \n
+		if c == '-' && i+1 < n && sql[i+1] == '-' {
+			writeSpace()
+			i += 2
+			for i < n && sql[i] != '\n' {
+				i++
+			}
+			continue
+		}
+
+		// Block comment: /* ... */ (supports nesting in PostgreSQL)
+		if c == '/' && i+1 < n && sql[i+1] == '*' {
+			writeSpace()
+			depth := 1
+			i += 2
+			for i < n && depth > 0 {
+				if sql[i] == '/' && i+1 < n && sql[i+1] == '*' {
+					depth++
+					i += 2
+				} else if sql[i] == '*' && i+1 < n && sql[i+1] == '/' {
+					depth--
+					i += 2
+				} else {
+					i++
+				}
+			}
+			if depth > 0 {
+				return "", false
+			}
+			continue
+		}
+
+		// Single-quoted string literal: '...' with '' escapes.
+		if c == '\'' {
+			i++
+			closed := false
+			for i < n {
+				if sql[i] == '\'' {
+					if i+1 < n && sql[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return "", false
+			}
+			b.WriteString("''")
+			lastSpace = false
+			continue
+		}
+
+		// Double-quoted identifier: "..." with "" escapes.
+		if c == '"' {
+			i++
+			closed := false
+			for i < n {
+				if sql[i] == '"' {
+					if i+1 < n && sql[i+1] == '"' {
+						i += 2
+						continue
+					}
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return "", false
+			}
+			b.WriteByte('_')
+			lastSpace = false
+			continue
+		}
+
+		// Dollar-quoted strings ($tag$...$tag$ or $$...$$): conservatively reject.
+		// Positional parameters ($1, $2, ...) remain allowed.
+		if c == '$' && i+1 < n && (sql[i+1] < '0' || sql[i+1] > '9') {
+			return "", false
+		}
+
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		b.WriteByte(c)
+		lastSpace = false
+		i++
+	}
+	return strings.TrimSpace(b.String()), true
+}
+
+func splitSQLWordTokens(s string) []string {
+	var tokens []string
+	start := -1
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isWord := (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+		if isWord {
+			if start == -1 {
+				start = i
+			}
+		} else if start != -1 {
+			tokens = append(tokens, s[start:i])
+			start = -1
+		}
+	}
+	if start != -1 {
+		tokens = append(tokens, s[start:])
+	}
+	return tokens
 }
 
 // IsFailoverError identifies transport disconnects, shutdown SQLSTATEs, and read-only violations.

@@ -642,8 +642,83 @@ func MigrateTo(ctx context.Context, pool *pgxpool.Pool, targetVersion string) ([
 	return results, err
 }
 
-// GetMigrationStatus returns applied, pending, dirty, checksum mismatch, and recent history data.
+// fetchAppliedMigrationsReadOnly inspects schema_migrations using strictly read-only queries
+// (no CREATE/ALTER/UPDATE/advisory locks), supporting uninitialized DBs, legacy v1 schemas, and
+// read-only streaming replicas.
+func fetchAppliedMigrationsReadOnly(ctx context.Context, q Querier) ([]AppliedMigration, error) {
+	exists, err := TableExists(ctx, q, "schema_migrations")
+	if err != nil {
+		return nil, fmt.Errorf("check schema_migrations existence: %w", err)
+	}
+	if !exists {
+		return nil, nil
+	}
+
+	cols, err := TableColumns(ctx, q, "schema_migrations")
+	if err != nil {
+		return nil, fmt.Errorf("inspect schema_migrations columns: %w", err)
+	}
+	hasCol := make(map[string]bool, len(cols))
+	for _, c := range cols {
+		hasCol[c] = true
+	}
+
+	fullSchema := hasCol["description"] && hasCol["checksum"] && hasCol["execution_ms"] && hasCol["dirty"]
+	if !fullSchema {
+		rows, err := q.Query(ctx, `
+			SELECT version, applied_at
+			FROM schema_migrations
+			ORDER BY version ASC
+		`)
+		if err != nil {
+			return nil, fmt.Errorf("query legacy applied migrations: %w", err)
+		}
+		defer rows.Close()
+
+		var applied []AppliedMigration
+		for rows.Next() {
+			var a AppliedMigration
+			if err := rows.Scan(&a.Version, &a.AppliedAt); err != nil {
+				return nil, fmt.Errorf("scan legacy applied migration: %w", err)
+			}
+			a.Version = NormalizeMigrationVersion(a.Version)
+			applied = append(applied, a)
+		}
+		return applied, rows.Err()
+	}
+
+	rows, err := q.Query(ctx, `
+		SELECT version, description, checksum, execution_ms, dirty, applied_at
+		FROM schema_migrations
+		ORDER BY version ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("query applied migrations: %w", err)
+	}
+	defer rows.Close()
+
+	var applied []AppliedMigration
+	for rows.Next() {
+		var a AppliedMigration
+		if err := rows.Scan(&a.Version, &a.Description, &a.Checksum, &a.ExecutionMS, &a.Dirty, &a.AppliedAt); err != nil {
+			return nil, fmt.Errorf("scan applied migration: %w", err)
+		}
+		a.Version = NormalizeMigrationVersion(a.Version)
+		applied = append(applied, a)
+	}
+	return applied, rows.Err()
+}
+
+// GetMigrationStatus returns applied, pending, dirty, checksum mismatch, and recent history data
+// using strictly read-only queries so it works safely in read-only replica survival mode.
 func GetMigrationStatus(ctx context.Context, pool *pgxpool.Pool) (*MigrationStatusReport, error) {
+	if pool == nil {
+		return nil, errors.New("database pool is nil")
+	}
+	return getMigrationStatusReadOnly(ctx, pool)
+}
+
+func getMigrationStatusReadOnly(ctx context.Context, q Querier) (*MigrationStatusReport, error) {
 	available, err := LoadMigrations()
 	if err != nil {
 		return nil, err
@@ -656,62 +731,70 @@ func GetMigrationStatus(ctx context.Context, pool *pgxpool.Pool) (*MigrationStat
 		History:            []MigrationHistoryEntry{},
 	}
 
-	err = withMigrationLock(ctx, pool, func(conn *pgxpool.Conn) error {
-		if err := ensureMigrationTables(ctx, conn, available); err != nil {
-			return err
-		}
-		applied, err := fetchAppliedMigrations(ctx, conn)
-		if err != nil {
-			return err
-		}
-		if applied != nil {
-			report.Applied = applied
-		}
-		if len(applied) > 0 {
-			report.CurrentVersion = applied[len(applied)-1].Version
-		}
-		mismatches, dirty := detectChecksumsAndDirty(applied, available)
-		report.Dirty = dirty
-		if mismatches != nil {
-			report.ChecksumMismatches = mismatches
-		}
-		for _, m := range planUp(applied, available) {
-			report.Pending = append(report.Pending, MigrationPlanItem{
-				Version:     m.Version,
-				Description: m.Description,
-				Direction:   "up",
-				Checksum:    m.UpChecksum,
-			})
-		}
+	applied, err := fetchAppliedMigrationsReadOnly(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	if applied != nil {
+		report.Applied = applied
+	}
+	if len(applied) > 0 {
+		report.CurrentVersion = applied[len(applied)-1].Version
+	}
+	mismatches, dirty := detectChecksumsAndDirty(applied, available)
+	report.Dirty = dirty
+	if mismatches != nil {
+		report.ChecksumMismatches = mismatches
+	}
+	for _, m := range planUp(applied, available) {
+		report.Pending = append(report.Pending, MigrationPlanItem{
+			Version:     m.Version,
+			Description: m.Description,
+			Direction:   "up",
+			Checksum:    m.UpChecksum,
+		})
+	}
 
-		rows, err := conn.Query(ctx, `
+	histExists, err := TableExists(ctx, q, "schema_migration_history")
+	if err != nil {
+		return nil, fmt.Errorf("check schema_migration_history existence: %w", err)
+	}
+	if histExists {
+		rows, err := q.Query(ctx, `
 			SELECT id, version, direction, status, checksum, execution_ms, error_message, executed_at
 			FROM schema_migration_history
 			ORDER BY executed_at DESC, id DESC
 			LIMIT 50
 		`)
 		if err != nil {
-			return fmt.Errorf("query migration history: %w", err)
+			return nil, fmt.Errorf("query migration history: %w", err)
 		}
 		defer rows.Close()
 
 		for rows.Next() {
 			var h MigrationHistoryEntry
 			if err := rows.Scan(&h.ID, &h.Version, &h.Direction, &h.Status, &h.Checksum, &h.ExecutionMS, &h.ErrorMessage, &h.ExecutedAt); err != nil {
-				return fmt.Errorf("scan migration history: %w", err)
+				return nil, fmt.Errorf("scan migration history: %w", err)
 			}
 			report.History = append(report.History, h)
 		}
-		return rows.Err()
-	})
-	if err != nil {
-		return nil, err
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
 	}
+
 	return report, nil
 }
 
-// DryRun computes the planned migrations for up or down without modifying the database.
+// DryRun computes the planned migrations for up or down strictly read-only without modifying the database.
 func DryRun(ctx context.Context, pool *pgxpool.Pool, direction string, steps int) ([]MigrationPlanItem, error) {
+	if pool == nil {
+		return nil, errors.New("database pool is nil")
+	}
+	return dryRunReadOnly(ctx, pool, direction, steps)
+}
+
+func dryRunReadOnly(ctx context.Context, q Querier, direction string, steps int) ([]MigrationPlanItem, error) {
 	available, err := LoadMigrations()
 	if err != nil {
 		return nil, err
@@ -724,39 +807,34 @@ func DryRun(ctx context.Context, pool *pgxpool.Pool, direction string, steps int
 		return nil, fmt.Errorf("invalid dry-run direction %q (must be up or down)", direction)
 	}
 
+	applied, err := fetchAppliedMigrationsReadOnly(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+
 	items := []MigrationPlanItem{}
-	err = withMigrationLock(ctx, pool, func(conn *pgxpool.Conn) error {
-		if err := ensureMigrationTables(ctx, conn, available); err != nil {
-			return err
-		}
-		applied, err := fetchAppliedMigrations(ctx, conn)
-		if err != nil {
-			return err
-		}
-		if dir == "up" {
-			for _, m := range planUp(applied, available) {
-				items = append(items, MigrationPlanItem{
-					Version:     m.Version,
-					Description: m.Description,
-					Direction:   "up",
-					Checksum:    m.UpChecksum,
-				})
-			}
-			return nil
-		}
-		plan, err := planDown(applied, available, steps)
-		if err != nil {
-			return err
-		}
-		for _, m := range plan {
+	if dir == "up" {
+		for _, m := range planUp(applied, available) {
 			items = append(items, MigrationPlanItem{
 				Version:     m.Version,
 				Description: m.Description,
-				Direction:   "down",
-				Checksum:    m.DownChecksum,
+				Direction:   "up",
+				Checksum:    m.UpChecksum,
 			})
 		}
-		return nil
-	})
-	return items, err
+		return items, nil
+	}
+	plan, err := planDown(applied, available, steps)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range plan {
+		items = append(items, MigrationPlanItem{
+			Version:     m.Version,
+			Description: m.Description,
+			Direction:   "down",
+			Checksum:    m.DownChecksum,
+		})
+	}
+	return items, nil
 }
