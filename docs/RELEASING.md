@@ -75,7 +75,11 @@
 
 ```bash
 docker pull ghcr.io/sysfox/infoflow:v0.2.0
-# 或在 Docker Compose / Railway 中将镜像更新为对应版本标签并重启容器
+# 单文件 Compose：仅更新应用容器，避免连带重启 PostgreSQL / Redis
+docker compose -f deploy/docker-compose.yml --profile all-in-one up -d --no-deps app
+# 容器面板（1Panel / Portainer / Coolify / Dokploy）：拆分部署 infra 与 app 两个栈，
+# 基础设施（deploy/docker-compose.infra.yml）只需部署一次，日常仅重部署应用栈（deploy/docker-compose.app.yml）
+docker compose -f deploy/docker-compose.app.yml --profile all-in-one up -d
 ```
 
 所有发布镜像、二进制产物、独立前端与 Linux Agent 均遵循 **MIT** 协议。

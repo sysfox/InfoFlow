@@ -219,6 +219,59 @@ class DeployConfigGuardTests(unittest.TestCase):
                 f"Service '{app_svc}' must default INFOFLOW_COOKIE_SECURE to true",
             )
 
+    def test_decoupled_infra_and_app_compose_contracts(self) -> None:
+        infra_path = REPO_ROOT / "deploy" / "docker-compose.infra.yml"
+        app_path = REPO_ROOT / "deploy" / "docker-compose.app.yml"
+        self.assertTrue(infra_path.is_file(), f"Missing {infra_path}")
+        self.assertTrue(app_path.is_file(), f"Missing {app_path}")
+
+        infra_text = infra_path.read_text(encoding="utf-8")
+        infra_services = _extract_compose_service_blocks(infra_text)
+        for svc_name in ("postgres", "postgres-secondary", "redis"):
+            self.assertIn(svc_name, infra_services, f"Expected '{svc_name}' in deploy/docker-compose.infra.yml")
+            ports = _extract_ports_from_block(infra_services[svc_name])
+            self.assertGreater(len(ports), 0, f"Service '{svc_name}' must declare explicit port bindings")
+            for binding in ports:
+                self.assertTrue(
+                    binding.startswith("127.0.0.1:"),
+                    f"Infra service '{svc_name}' port binding '{binding}' must be restricted to 127.0.0.1",
+                )
+        for pg_svc in ("postgres", "postgres-secondary"):
+            self.assertRegex(
+                infra_services[pg_svc],
+                r"POSTGRES_PASSWORD:\s*\$\{POSTGRES_PASSWORD:\?[^}]+\}",
+                f"{pg_svc} must require POSTGRES_PASSWORD with `:?` syntax",
+            )
+        redis_block = infra_services["redis"]
+        self.assertRegex(
+            redis_block,
+            r"REDIS_PASSWORD:\s*\$\{REDIS_PASSWORD:\?[^}]+\}",
+            "infra redis must require REDIS_PASSWORD with `:?` syntax",
+        )
+        self.assertIn("--requirepass", redis_block)
+        self.assertIn("--appendonly yes", redis_block)
+        self.assertIn("REDISCLI_AUTH=", redis_block)
+        self.assertIn("infoflow_infra", infra_text)
+
+        app_text = app_path.read_text(encoding="utf-8")
+        app_services = _extract_compose_service_blocks(app_text)
+        for forbidden in ("postgres", "postgres-secondary", "redis"):
+            self.assertNotIn(
+                forbidden,
+                app_services,
+                f"App-only compose must not declare stateful service '{forbidden}'",
+            )
+        for app_svc in ("backend", "backend-ha", "app", "frontend", "frontend-ha"):
+            self.assertIn(app_svc, app_services, f"Expected '{app_svc}' in deploy/docker-compose.app.yml")
+        for api_svc in ("backend", "backend-ha", "app"):
+            self.assertIn(
+                'INFOFLOW_COOKIE_SECURE: "${INFOFLOW_COOKIE_SECURE:-true}"',
+                app_services[api_svc],
+                f"App service '{api_svc}' must default INFOFLOW_COOKIE_SECURE to true",
+            )
+        self.assertIn("infoflow_infra", app_text)
+        self.assertIn("external: true", app_text)
+
     def test_isolated_test_docker_compose_contract(self) -> None:
         compose_path = REPO_ROOT / "tests" / "docker-compose.test.yml"
         self.assertTrue(compose_path.is_file(), f"Missing {compose_path}")

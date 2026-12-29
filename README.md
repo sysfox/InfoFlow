@@ -45,6 +45,15 @@ docker compose -f deploy/docker-compose.yml --profile split up -d --build
 
 # 一体化单容器部署（PG + Redis + 内嵌前端的 Go 单二进制）
 docker compose -f deploy/docker-compose.yml --profile all-in-one up -d --build
+
+# 仅更新应用容器，不重启 PostgreSQL / Redis
+docker compose -f deploy/docker-compose.yml --profile all-in-one up -d --build --no-deps app
+docker compose -f deploy/docker-compose.yml --profile split up -d --build --no-deps backend frontend
+
+# 容器面板（1Panel / Portainer / Coolify / Dokploy）推荐拆分栈部署：
+# 基础设施仅部署一次，后续整栈重部署应用时不会连带重启 PostgreSQL / Redis
+docker compose -f deploy/docker-compose.infra.yml up -d
+docker compose -f deploy/docker-compose.app.yml --profile all-in-one up -d --build
 ```
 
 ### 2. 本地源码构建（Windows PowerShell）
