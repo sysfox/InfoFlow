@@ -6,6 +6,14 @@ InfoFlow 的所有重要变更均记录于此文件。
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-29
+
+### Fixed
+- **Rust Agent 闪铸打印机 `/detail` 反序列化兼容**：修复闪铸固件 `5.2.1` 返回浮点 `"printSpeedAdjust": 0.0` 时触发 `invalid type: floating point '0.0', expected u32` 导致无法校验绑定和获取状态的问题，新增 `deserialize_opt_u32` 反序列化器与回归测试。
+
+### Changed
+- **依赖升级**：升级前端 `@tanstack/react-query` 至 `5.109.0`；升级后端 Go 模块依赖并适配 `pgx.Rows` mock。
+
 ## [0.3.0] - 2026-12-29
 
 ### Added
@@ -91,7 +99,8 @@ InfoFlow 的所有重要变更均记录于此文件。
 - **前端**：搭建独立 Vitest + Testing Library 测试环境，覆盖 API 客户端、SSE、认证、实时同步、组件与安全回归测试，以及中英语言包一致性、语言切换与格式化测试。
 - **基础设施、E2E 与 CI**：新增隔离测试 Docker Compose 栈、黑盒 HTTP/SSE/安全 E2E 回归套件、静态部署与配置守卫（`tests/e2e/deploy_config_suite.py`）与跨平台统一测试入口 `tests/run-all.{sh,ps1}`；GitHub Actions CI 配置有界并发、保留标准输出、执行 `go vet`、`version-check` 门禁并在 `master` 触发。
 
-[Unreleased]: https://github.com/sysfox/InfoFlow/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/sysfox/InfoFlow/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/sysfox/InfoFlow/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/sysfox/InfoFlow/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/sysfox/InfoFlow/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/sysfox/InfoFlow/releases/tag/v0.1.0
