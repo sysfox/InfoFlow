@@ -7,9 +7,21 @@ import {
   type ToolpathLineType,
 } from "./types";
 
+const RE_X = /(?:^|\s)X([+-]?(?:\d+\.?\d*|\.\d+))/i;
+const RE_Y = /(?:^|\s)Y([+-]?(?:\d+\.?\d*|\.\d+))/i;
+const RE_Z = /(?:^|\s)Z([+-]?(?:\d+\.?\d*|\.\d+))/i;
+const RE_E = /(?:^|\s)E([+-]?(?:\d+\.?\d*|\.\d+))/i;
+const RE_F = /(?:^|\s)F([+-]?(?:\d+\.?\d*|\.\d+))/i;
+const RE_I = /(?:^|\s)I([+-]?(?:\d+\.?\d*|\.\d+))/i;
+const RE_J = /(?:^|\s)J([+-]?(?:\d+\.?\d*|\.\d+))/i;
+const RE_LAYER_MARKERS = /(?:^|\r?\n)\s*;\s*(?:LAYER_CHANGE|CHANGE_LAYER)(?:\s|$)/i;
+const RE_TOOL = /^T(\d+)/;
+const RE_MOTION = /^(G[0123])(?:\s|$)/;
+const RE_DURATION_PART = /(\d+(?:\.\d+)?)\s*([dhms])/gi;
+
 function mapTypeComment(raw: string): ToolpathLineType {
   const s = raw.trim().toLowerCase();
-  if (s.includes("outer wall") || s.includes("wall-outer") || s.includes("external perimeter")) return "outer_wall";
+  if (s.includes("outer wall") || s.includes("wall-outer") || s.includes("external perimeter") || s.includes("overhang")) return "outer_wall";
   if (s.includes("inner wall") || s.includes("wall-inner") || s.includes("perimeter")) return "inner_wall";
   if (s.includes("top surface") || s.includes("top solid")) return "top_solid";
   if (s.includes("bottom surface") || s.includes("bottom solid")) return "bottom_solid";
@@ -23,10 +35,29 @@ function mapTypeComment(raw: string): ToolpathLineType {
   return "infill";
 }
 
-function parseParam(line: string, key: string): number | undefined {
-  const re = new RegExp(`(?:^|\\s)${key}([+-]?(?:\\d+\\.?\\d*|\\.\\d+))`);
+function parseParam(line: string, re: RegExp): number | undefined {
   const m = re.exec(line);
   return m ? Number(m[1]) : undefined;
+}
+
+function parseDurationComment(comment: string): number | undefined {
+  const sepIdx = Math.max(comment.indexOf("="), comment.indexOf(":"));
+  const valuePart = sepIdx >= 0 ? comment.slice(sepIdx + 1) : comment;
+  RE_DURATION_PART.lastIndex = 0;
+  let total = 0;
+  let matched = false;
+  let m: RegExpExecArray | null;
+  while ((m = RE_DURATION_PART.exec(valuePart)) !== null) {
+    const n = Number(m[1]);
+    if (!Number.isFinite(n)) continue;
+    matched = true;
+    const unit = m[2].toLowerCase();
+    if (unit === "d") total += n * 86400;
+    else if (unit === "h") total += n * 3600;
+    else if (unit === "m") total += n * 60;
+    else if (unit === "s") total += n;
+  }
+  return matched && total > 0 ? total : undefined;
 }
 
 /**
@@ -39,8 +70,7 @@ export function parseGcodeToPreview(
   bedDepth = 256,
   plateIndex = 0
 ): PlateSliceOutput {
-  const hasLayerMarkers =
-    gcodeText.includes("; LAYER_CHANGE") || gcodeText.includes(";LAYER_CHANGE");
+  const hasLayerMarkers = RE_LAYER_MARKERS.test(gcodeText);
 
   let absXYZ = true;
   let absE = true;
@@ -52,6 +82,7 @@ export function parseGcodeToPreview(
   let slot = 0;
   let lineType: ToolpathLineType = "outer_wall";
   let currentLayer = -1;
+  let commentEstimatedSec: number | undefined;
 
   let segCap = 4096;
   let segCount = 0;
@@ -86,6 +117,37 @@ export function parseGcodeToPreview(
     currentLayer++;
   };
 
+  const emitSegment = (x0: number, y0: number, x1: number, y1: number, segZ: number, segDE: number): void => {
+    const dist = Math.hypot(x1 - x0, y1 - y0);
+    if (dist <= 0.005) return;
+    if (currentLayer < 0) {
+      if (hasLayerMarkers) {
+        // Skip start-sequence priming/homing moves before the first layer change marker
+        return;
+      }
+      startNewLayer(segZ);
+    }
+    const isExtruding = segDE > 1e-6;
+    const effectiveType: ToolpathLineType = isExtruding ? (lineType === "travel" ? "outer_wall" : lineType) : "travel";
+    ensureSegCap();
+    const p6 = segCount * 6;
+    segPos[p6] = x0;
+    segPos[p6 + 1] = y0;
+    segPos[p6 + 2] = segZ;
+    segPos[p6 + 3] = x1;
+    segPos[p6 + 4] = y1;
+    segPos[p6 + 5] = segZ;
+    segType[segCount] = LINE_TYPE_TO_ID[effectiveType];
+    segSlot[segCount] = slot;
+    segSpeed[segCount] = feedMmS;
+    segCount++;
+    totalTimeSec += (dist / Math.max(5, feedMmS)) * 1.2;
+
+    if (isExtruding) {
+      filLenBySlot.set(slot, (filLenBySlot.get(slot) ?? 0) + segDE);
+    }
+  };
+
   let cursor = 0;
   const textLen = gcodeText.length;
   while (cursor <= textLen) {
@@ -97,19 +159,32 @@ export function parseGcodeToPreview(
     if (!trimmed) continue;
 
     if (trimmed.startsWith(";")) {
-      const upper = trimmed.toUpperCase();
-      if (upper.startsWith("; TYPE:") || upper.startsWith(";TYPE:")) {
-        const val = trimmed.slice(trimmed.indexOf(":") + 1);
-        lineType = mapTypeComment(val);
-      } else if (upper.startsWith("; LAYER_CHANGE")) {
+      const comment = trimmed.slice(1).trim();
+      const upperComment = comment.toUpperCase();
+      if (upperComment.startsWith("TYPE:")) {
+        lineType = mapTypeComment(comment.slice(5));
+      } else if (
+        upperComment === "LAYER_CHANGE" ||
+        upperComment.startsWith("LAYER_CHANGE ") ||
+        upperComment === "CHANGE_LAYER" ||
+        upperComment.startsWith("CHANGE_LAYER ")
+      ) {
         startNewLayer(z);
-      } else if (upper.startsWith("; Z:") || upper.startsWith(";Z:")) {
-        const parsedZ = Number(trimmed.slice(trimmed.indexOf(":") + 1).trim());
+      } else if (upperComment.startsWith("Z:") || upperComment.startsWith("Z_HEIGHT:")) {
+        const parsedZ = Number(comment.slice(comment.indexOf(":") + 1).trim());
         if (Number.isFinite(parsedZ)) {
           z = parsedZ;
           if (currentLayer >= 0) {
             layerZ[currentLayer] = parsedZ;
           }
+        }
+      } else if (
+        upperComment.startsWith("ESTIMATED PRINTING TIME") ||
+        upperComment.includes("TOTAL ESTIMATED TIME:")
+      ) {
+        const parsedSec = parseDurationComment(comment);
+        if (parsedSec !== undefined) {
+          commentEstimatedSec = parsedSec;
         }
       }
       continue;
@@ -117,40 +192,43 @@ export function parseGcodeToPreview(
 
     const code = trimmed.split(";", 1)[0].trim();
     if (!code) continue;
+    const codeUpper = code.toUpperCase();
 
-    if (code === "G90") {
+    if (codeUpper === "G90") {
       absXYZ = true;
       continue;
     }
-    if (code === "G91") {
+    if (codeUpper === "G91") {
       absXYZ = false;
       continue;
     }
-    if (code === "M82") {
+    if (codeUpper === "M82") {
       absE = true;
       continue;
     }
-    if (code === "M83") {
+    if (codeUpper === "M83") {
       absE = false;
       continue;
     }
-    if (code.startsWith("G92")) {
-      const ne = parseParam(code, "E");
+    if (codeUpper.startsWith("G92")) {
+      const ne = parseParam(code, RE_E);
       if (ne !== undefined) e = ne;
       continue;
     }
-    const toolMatch = /^T(\d+)/.exec(code);
+    const toolMatch = RE_TOOL.exec(codeUpper);
     if (toolMatch) {
       slot = Math.min(255, parseInt(toolMatch[1], 10));
       continue;
     }
-    if (!code.startsWith("G0 ") && !code.startsWith("G1 ")) continue;
+    const motionMatch = RE_MOTION.exec(codeUpper);
+    if (!motionMatch) continue;
+    const motionCmd = motionMatch[1];
 
-    const px = parseParam(code, "X");
-    const py = parseParam(code, "Y");
-    const pz = parseParam(code, "Z");
-    const pe = parseParam(code, "E");
-    const pf = parseParam(code, "F");
+    const px = parseParam(code, RE_X);
+    const py = parseParam(code, RE_Y);
+    const pz = parseParam(code, RE_Z);
+    const pe = parseParam(code, RE_E);
+    const pf = parseParam(code, RE_F);
 
     if (pf !== undefined && pf > 0) {
       feedMmS = pf / 60;
@@ -162,36 +240,42 @@ export function parseGcodeToPreview(
     const dE = pe === undefined ? 0 : absE ? pe - e : pe;
     if (pe !== undefined) e = absE ? pe : e + pe;
 
-    const dist = Math.hypot(nx - x, ny - y);
-    if (dist > 0.005) {
-      if (currentLayer < 0) {
-        if (hasLayerMarkers) {
-          // Skip start-sequence priming/homing moves before the first ; LAYER_CHANGE marker
-          x = nx;
-          y = ny;
-          z = nz;
-          continue;
+    if (motionCmd === "G0" || motionCmd === "G1") {
+      emitSegment(x, y, nx, ny, nz, dE);
+    } else {
+      const iVal = parseParam(code, RE_I) ?? 0;
+      const jVal = parseParam(code, RE_J) ?? 0;
+      const cx = x + iVal;
+      const cy = y + jVal;
+      const r = Math.hypot(x - cx, y - cy);
+      if (r < 1e-5) {
+        emitSegment(x, y, nx, ny, nz, dE);
+      } else {
+        const isCW = motionCmd === "G2";
+        const a0 = Math.atan2(y - cy, x - cx);
+        const a1 = Math.atan2(ny - cy, nx - cx);
+        let sweep = a1 - a0;
+        if (Math.hypot(nx - x, ny - y) < 1e-4) {
+          sweep = isCW ? -2 * Math.PI : 2 * Math.PI;
+        } else if (isCW) {
+          while (sweep >= 0) sweep -= 2 * Math.PI;
+        } else {
+          while (sweep <= 0) sweep += 2 * Math.PI;
         }
-        startNewLayer(nz);
-      }
-      const isExtruding = dE > 1e-6;
-      const effectiveType: ToolpathLineType = isExtruding ? (lineType === "travel" ? "outer_wall" : lineType) : "travel";
-      ensureSegCap();
-      const p6 = segCount * 6;
-      segPos[p6] = x;
-      segPos[p6 + 1] = y;
-      segPos[p6 + 2] = nz;
-      segPos[p6 + 3] = nx;
-      segPos[p6 + 4] = ny;
-      segPos[p6 + 5] = nz;
-      segType[segCount] = LINE_TYPE_TO_ID[effectiveType];
-      segSlot[segCount] = slot;
-      segSpeed[segCount] = feedMmS;
-      segCount++;
-      totalTimeSec += (dist / Math.max(5, feedMmS)) * 1.2;
-
-      if (isExtruding) {
-        filLenBySlot.set(slot, (filLenBySlot.get(slot) ?? 0) + dE);
+        const steps = Math.max(2, Math.min(24, Math.ceil((Math.abs(sweep) * r) / 0.5)));
+        const stepE = dE / steps;
+        let prevX = x;
+        let prevY = y;
+        for (let s = 1; s <= steps; s++) {
+          const t = s / steps;
+          const angle = a0 + sweep * t;
+          const curX = s === steps ? nx : cx + r * Math.cos(angle);
+          const curY = s === steps ? ny : cy + r * Math.sin(angle);
+          const curZ = z + (nz - z) * t;
+          emitSegment(prevX, prevY, curX, curY, curZ, stepE);
+          prevX = curX;
+          prevY = curY;
+        }
       }
     }
 
@@ -232,7 +316,7 @@ export function parseGcodeToPreview(
     gcode: gcodeText,
     stats: {
       layerCount: layerZ.length,
-      estimatedSeconds: Math.round(totalTimeSec),
+      estimatedSeconds: Math.round(commentEstimatedSec ?? totalTimeSec),
       filamentLengthMm: Number(totalLen.toFixed(1)),
       filamentWeightG: Number(totalWeight.toFixed(2)),
       filamentCost: Number(totalCost.toFixed(2)),
