@@ -2,11 +2,12 @@ use crate::config::AgentConfig;
 use crate::exec::run_command;
 use crate::files;
 use crate::monitor::MonitorRunner;
+use crate::printers::PrinterHub;
 use crate::process;
 use crate::protocol::{
-    ConfigSyncPayload, Envelope, ExecRequestPayload, MonitorSpec, PtyClosePayload, PtyInputPayload,
-    PtyOpenPayload, PtyResizePayload, RpcRequest, RpcResponse, UpdateCommandPayload,
-    WelcomePayload,
+    CameraClosePayload, CameraOpenPayload, ConfigSyncPayload, Envelope, ExecRequestPayload,
+    MonitorSpec, PtyClosePayload, PtyInputPayload, PtyOpenPayload, PtyResizePayload, RpcRequest,
+    RpcResponse, UpdateCommandPayload, WelcomePayload,
 };
 use crate::pty::PtyManager;
 use crate::telemetry::{collect_host_info, TelemetryCollector};
@@ -229,6 +230,7 @@ pub async fn connect_and_serve(
     let _ = out_tx.send(hello_env).await;
 
     let pty_mgr = Arc::new(PtyManager::new(out_tx.clone()));
+    let printer_hub = Arc::new(PrinterHub::new(out_tx.clone()));
     let monitor_runner = Arc::new(MonitorRunner::new(out_tx.clone()));
 
     let mon_task = {
@@ -359,8 +361,13 @@ pub async fn connect_and_serve(
                                 let tx = out_tx.clone();
                                 let c_lock = cfg_lock.clone();
                                 let c_path = config_path.to_path_buf();
+                                let p_hub = printer_hub.clone();
                                 tokio::spawn(async move {
-                                    let resp = handle_rpc(rpc_req, c_lock, c_path).await;
+                                    let resp = if rpc_req.op.starts_with("printer_") {
+                                        p_hub.handle_rpc(&rpc_req.op, rpc_req.payload).await
+                                    } else {
+                                        handle_rpc(rpc_req, c_lock, c_path).await
+                                    };
                                     let reply = Envelope {
                                         msg_type: "response".to_string(),
                                         id: Some(req_id),
@@ -439,6 +446,30 @@ pub async fn connect_and_serve(
                             }
                         }
                     }
+                    "camera_open" => {
+                        if let Some(p) = env.payload {
+                            if let Ok(open_req) = serde_json::from_value::<CameraOpenPayload>(p) {
+                                if let Err(e) = printer_hub.open_camera_stream(open_req.clone()).await {
+                                    let _ = out_tx
+                                        .try_send(Envelope {
+                                            msg_type: "camera_exit".to_string(),
+                                            id: None,
+                                            payload: Some(json!({
+                                                "session_id": open_req.session_id,
+                                                "reason": e
+                                            })),
+                                        });
+                                }
+                            }
+                        }
+                    }
+                    "camera_close" => {
+                        if let Some(p) = env.payload {
+                            if let Ok(cl) = serde_json::from_value::<CameraClosePayload>(p) {
+                                printer_hub.close_camera_stream(&cl.session_id).await;
+                            }
+                        }
+                    }
                     "update" => {
                         if let Some(p) = env.payload {
                             if let Ok(cmd) = serde_json::from_value::<UpdateCommandPayload>(p) {
@@ -496,7 +527,9 @@ pub async fn connect_and_serve(
     mon_task.abort();
     update_task.abort();
     pty_mgr.close_all().await;
+    printer_hub.close_all().await;
     drop(pty_mgr);
+    drop(printer_hub);
     drop(monitor_runner);
     let _ = tel_task.await;
     let _ = mon_task.await;

@@ -253,3 +253,30 @@ pub struct UpdateStatusPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CameraOpenPayload {
+    pub session_id: String,
+    pub target: Value,
+    #[serde(default)]
+    pub fps: Option<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CameraClosePayload {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CameraFramePayload {
+    pub session_id: String,
+    pub jpeg_b64: String,
+    pub timestamp_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CameraExitPayload {
+    pub session_id: String,
+    #[serde(default)]
+    pub reason: String,
+}

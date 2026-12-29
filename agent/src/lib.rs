@@ -3,6 +3,7 @@ pub mod enroll;
 pub mod exec;
 pub mod files;
 pub mod monitor;
+pub mod printers;
 pub mod process;
 pub mod protocol;
 pub mod pty;
