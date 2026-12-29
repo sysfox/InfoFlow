@@ -1,6 +1,6 @@
 # InfoFlow
 
-基于 **Go + PostgreSQL + Redis** 与 **Plane 设计系统（`@makeplane/propel`）** 构建的极简高能团队协作面板。
+基于 **Go + PostgreSQL + Redis** 与 **React 19 + Tailwind CSS v4** 构建的极简高能团队协作面板。
 
 - **前后端完全可独立部署**：纯静态 SPA（`frontend/dist/`）+ 无状态 Go API 二进制（无 CGO，`12.53 MB`）。
 - **可选单二进制一体化部署**：编译时加入 `-tags embed_ui` 即可通过 `go:embed` 内嵌前端（`14.16 MB`），生产环境零 Node 运行时依赖。
@@ -20,7 +20,7 @@
 ```text
 InfoFlow/
 ├── backend/       # Go 1.26 API 服务（chi/v5, pgx/v5, go-redis/v9）
-├── frontend/      # React 19 + Vite + TypeScript + Tailwind CSS v4 + @makeplane/propel
+├── frontend/      # React 19 + Vite + TypeScript + Tailwind CSS v4
 ├── agent/         # Rust Linux 子节点后台守护程序（tokio, rustls, openpty）
 ├── .railway/      # Railway IaC 一键编排模板（railway.ts + 使用指南）
 ├── deploy/        # Dockerfile.backend / Dockerfile.frontend / Dockerfile.agent / docker-compose.yml / nginx.conf
@@ -188,6 +188,5 @@ infoflow report generate --format markdown
 
 ## 分支说明与开源协议
 
-- **`master`**：InfoFlow 全新重写主分支。
-- **`plane-master` / `preview`**：完整保留的上游 Plane 参照历史（仅本地，未推送至 `origin`）。
-- **协议**：详见 [LICENSE](LICENSE)。`backend/`、`deploy/`、`scripts/` 为干净重写的 MIT 协议；`frontend/` 使用了 Plane 的 `@makeplane/propel` 设计系统组件与样式（`AGPL-3.0-only`），分发包含前端的产物（含 `-tags embed_ui` 单二进制）时前端部分需遵循 `AGPL-3.0-only`。
+- **`master`**：InfoFlow 主分支。
+- **协议**：本项目整体遵循 **MIT** 协议，详见 [LICENSE](LICENSE)。

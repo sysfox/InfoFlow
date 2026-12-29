@@ -37,7 +37,7 @@ InfoFlow 的所有重要变更均记录于此文件。
   - **备份与恢复引擎**：支持定时、随机抖动、迁移前自动与手动备份，以及归档 SHA-256 校验、下载、恢复与 CLI 子命令。
   - **可观测性与运维接口**：结构化日志统计、HTTP 指标采集与定期运维汇报（支持 Webhook 推送）、`/api/v1/admin/*` 运维接口、全局限流、结构化 Panic 恢复与优雅停机退出。
   - **版本注入与 CLI**：新增 `backend/internal/buildinfo`、`infoflow version`（含 `--version`/`-v`）子命令、启动日志版本输出及 `/api/v1/system/status` `version` 字段。
-- **前端 SPA（React 19 + Vite + TypeScript + Tailwind CSS v4 + `@makeplane/propel`）**：
+- **前端 SPA（React 19 + Vite + TypeScript + Tailwind CSS v4）**：
   - 搭建设计 Token、API/SSE 客户端、登录/注册/初始化/邀请接受页及可折叠响应式应用壳（AppShell）。
   - 工作项看板（`@dnd-kit` 拖拽）、列表、表格三视图与详情抽屉；迭代与模块进度追踪；嵌套层级 Markdown 文档编辑器与预览器（支持图片上传/粘贴）；`Ctrl/Cmd+K` 全局命令面板与工作区搜索。
   - 工作区与项目设置（常规、成员与 RBAC、邀请链接、个人资料与安全、PAT 令牌、主题外观）。

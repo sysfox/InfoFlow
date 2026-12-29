@@ -42,7 +42,7 @@
    git push origin master v0.2.0
    ```
 
-   > **重要警告**：本地仓库可能保留有上游 `makeplane/plane` 的历史 tag（如 `v1.4.x`~`v1.5.x`）。**严禁执行 `git push --tags` 或 `git push --follow-tags`**，务必使用 `git push origin master vX.Y.Z` 精确推送单个新 tag，防止误推上游旧 tag 触发错误发版。
+   > 务必使用 `git push origin master vX.Y.Z` 精确推送单个新 tag。
 
 5. **审核并发布 Draft Release**：
    - GitHub Actions `Release` 工作流会自动运行并产出：
@@ -72,7 +72,7 @@ docker pull ghcr.io/sysfox/infoflow:v0.2.0
 # 或在 Docker Compose / Railway 中将镜像更新为对应版本标签并重启容器
 ```
 
-使用 `-tags embed_ui` 的一体化镜像与独立前端遵循 **AGPL-3.0-only**；纯 API 镜像 `infoflow-backend` 与 Linux Agent 遵循 **MIT**。
+所有发布镜像、二进制产物、独立前端与 Linux Agent 均遵循 **MIT** 协议。
 
 ---
 

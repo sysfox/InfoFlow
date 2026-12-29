@@ -537,7 +537,7 @@ export function ProjectIssuesPage() {
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-canvas">
-      {/* Compact Plane-style Header Toolbar */}
+      {/* Compact Header Toolbar */}
       <header className="shrink-0 border-b border-subtle bg-surface-1 px-4 py-2.5 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           {/* Left: Project Identity */}

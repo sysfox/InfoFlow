@@ -157,7 +157,7 @@ test('extractChangelogSection and buildReleaseBody format complete release notes
   assert.match(body, /infoflow-agent-v0\.2\.0-linux-amd64/);
   assert.match(body, /5,432,100/);
   assert.match(body, /ghcr\.io\/sysfox\/infoflow:v0\.2\.0/);
-  assert.match(body, /AGPL-3\.0-only/);
+  assert.match(body, /\*\*MIT\*\*/);
   assert.match(body, /abc123  infoflow-v0\.2\.0-linux-amd64\.tar\.gz/);
 });
 

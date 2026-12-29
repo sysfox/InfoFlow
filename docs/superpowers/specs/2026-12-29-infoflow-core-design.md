@@ -1,12 +1,12 @@
 # InfoFlow Core — Design Document
 
 - **Date:** 2026-12-29
-- **Branch:** `master` (orphan branch; original Plane history preserved on `plane-master` and `preview`)
-- **License:** MIT (clean-room implementation; zero code copied from Plane's AGPL-3.0 codebase)
+- **Branch:** `master`
+- **License:** MIT
 
 ## 1. Intent & Why
 
-Build **InfoFlow**, a lean, fast, self-hostable team collaboration board inspired by modern issue-tracking workflows (Linear / Plane), rewritten cleanly from scratch so that:
+Build **InfoFlow**, a lean, fast, self-hostable team collaboration board designed for modern issue-tracking workflows, built so that:
 
 1. **Frontend and backend deploy independently** (pure static SPA + stateless API binary).
 2. **Backend can optionally embed the frontend** into a single self-contained binary (`-tags embed_ui`).
@@ -31,7 +31,6 @@ Build **InfoFlow**, a lean, fast, self-hostable team collaboration board inspire
 - Separate background worker queues (Celery/RabbitMQ/Kafka).
 
 ### Anti-Goals
-- Copying code or assets from Plane (`AGPL-3.0`).
 - Requiring Node.js or a heavy JVM/Python runtime in production.
 - Shipping a bloated microservice topology for a core collaboration tool.
 
@@ -239,9 +238,9 @@ Every Redis failure during cache reads degrades gracefully to PostgreSQL (logged
 
 ## 9. Frontend Architecture (`frontend/`)
 
-- **UI Port Strategy**: Port **Plane's actual visual design system** (`@makeplane/propel` tokens, light/dark themes keyed by `[data-theme="light"|"dark"]`, `Inter` + `IBM Plex Mono` typography, workspace switcher, collapsible left sidebar, project nav, Kanban/List/Table layouts, peek-overview issue drawer, and Power-K command palette) onto a lean React 19 SPA wired directly to InfoFlow's `/api/v1` backend. (This avoids carrying ~3,900 Django/MobX/Hocuspocus-coupled files while faithfully delivering Plane's look & feel.)
-- **Licensing Note**: Because `frontend/` consumes `@makeplane/propel` (`AGPL-3.0-only`), the frontend and embedded-UI combined binaries follow `AGPL-3.0-only` terms; `backend/` and `deploy/` remain a clean-room MIT implementation.
-- **Stack**: React 19, Vite 6+, TypeScript (strict), Tailwind CSS v4 + `@makeplane/propel/styles`, React Router v7, TanStack Query v5, `@dnd-kit/core` (Kanban drag-and-drop), `lucide-react`, `cmdk`, `react-markdown` + `remark-gfm`.
+- **UI Strategy**: Clean self-contained design tokens (`frontend/src/styles/tokens.css`, light/dark themes keyed by `[data-theme="light"|"dark"]`, `Inter` + `IBM Plex Mono` typography, workspace switcher, collapsible left sidebar, project nav, Kanban/List/Table layouts, peek-overview issue drawer, and Power-K command palette) on a lean React 19 SPA wired directly to InfoFlow's `/api/v1` backend.
+- **Licensing Note**: The entire project including `frontend/`, `backend/`, `deploy/`, and `agent/` is licensed under **MIT**.
+- **Stack**: React 19, Vite 6+, TypeScript (strict), Tailwind CSS v4, React Router v7, TanStack Query v5, `@dnd-kit/core` (Kanban drag-and-drop), `lucide-react`, `cmdk`, `react-markdown` + `remark-gfm`.
 - **Zero-Coupling API Configuration**:
   ```ts
   const baseUrl =
@@ -285,7 +284,7 @@ Every Redis failure during cache reads degrades gracefully to PostgreSQL (logged
 
 ## 11. Git & Multi-Agent Workflow
 
-- **Branch**: All work commits directly to the clean orphan `master` branch (Plane reference remains untouched on `plane-master` and `preview`).
+- **Branch**: All work commits directly to `master`.
 - **Commit policy**: One logical feature per atomic commit (Conventional Commits: `docs:`, `chore:`, `feat(backend):`, `feat(frontend):`, `test:`, `feat(deploy):`).
 - **Parallel agents**: Dispatched per independent package/feature slice (e.g., backend scaffold vs frontend scaffold, independent domain modules with non-overlapping paths), integrated and verified (`go test ./...`, `go vet ./...`, `pnpm typecheck`, `pnpm build`) before each commit.
 

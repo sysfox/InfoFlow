@@ -1,6 +1,6 @@
 # InfoFlow Core Implementation Plan
 
-**Branch:** `master` (orphan branch; Plane history preserved on `plane-master` and `preview`)  
+**Branch:** `master`  
 **Policy:** One logical feature per atomic commit. Parallel subagents operate on disjoint directories and never commit or edit shared router files directly.
 
 ## Phase 1 — Foundation (Sequential)
@@ -21,8 +21,8 @@
   - `feat(backend): add cycles, modules, pages, attachments, and search`
   - `feat(backend): wire HTTP router and server entrypoint`
 
-## Phase 3 — Frontend UI Port (Plane Design System via `@makeplane/propel`)
-- Wave 3A: `feat(frontend): scaffold SPA with Plane design tokens, API/SSE clients, auth, and app shell`
+## Phase 3 — Frontend UI
+- Wave 3A: `feat(frontend): scaffold SPA with design tokens, API/SSE clients, auth, and app shell`
 - Wave 3B (Parallel Subagents):
   - Issues (Kanban drag-and-drop, List, Table, filters, Create Modal, Peek-Overview Drawer with Markdown/comments/activity/attachments)
   - Cycles, Modules, Pages (nested tree + Markdown editor/preview), Power-K Command Palette (`Ctrl/Cmd+K`)

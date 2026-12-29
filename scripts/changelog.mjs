@@ -101,8 +101,7 @@ export function buildReleaseBody({
 
   parts.push('');
   parts.push('## 开源协议提示');
-  parts.push('- 纯 API 后端（`infoflow-api-*`）与 Linux 子节点 Agent（`infoflow-agent-*`）遵循 **MIT** 协议。');
-  parts.push('- 独立前端（`infoflow-frontend-*`）与内嵌前端的一体化单二进制（`infoflow-v*`）因使用 `@makeplane/propel` 设计系统，前端部分遵循 **AGPL-3.0-only** 协议。');
+  parts.push('- 本项目所有发行产物（含主节点一体化单二进制、纯 API 后端、独立前端与 Linux 子节点 Agent）均遵循 **MIT** 协议。');
 
   return `${parts.join('\n')}\n`;
 }
