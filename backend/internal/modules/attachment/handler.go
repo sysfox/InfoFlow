@@ -202,6 +202,17 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 	principal := auth.MustPrincipal(r.Context())
 
+	// Enforce workspace membership & non-guest authorization BEFORE buffering multipart upload bodies.
+	wsRole, err := auth.GetWorkspaceRole(r.Context(), h.db, wsID, principal.UserID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if wsRole == auth.RoleGuest {
+		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "guests do not have permission to upload attachments"))
+		return
+	}
+
 	// Enforce upload limit with small headroom for multipart headers/fields.
 	r.Body = http.MaxBytesReader(w, r.Body, h.maxUploadBytes+(1<<20))
 	memLimit := min(h.maxUploadBytes, int64(8<<20))

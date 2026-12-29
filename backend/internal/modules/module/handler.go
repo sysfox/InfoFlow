@@ -118,12 +118,12 @@ func validateDateRange(start, target *string) error {
 	return nil
 }
 
-func (h *Handler) verifyLeadMember(ctx context.Context, wsID uuid.UUID, leadID *uuid.UUID) error {
+func verifyLeadMember(ctx context.Context, q db.Querier, wsID uuid.UUID, leadID *uuid.UUID) error {
 	if leadID == nil {
 		return nil
 	}
 	var ok bool
-	err := h.db.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id = $1 AND user_id = $2)
 	`, wsID, *leadID).Scan(&ok)
 	if err != nil {
@@ -275,7 +275,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("INVALID_STATUS", "status must be one of planned, in_progress, paused, completed, cancelled"))
 		return
 	}
-	if err := h.verifyLeadMember(r.Context(), wsID, req.LeadID); err != nil {
+	if err := verifyLeadMember(r.Context(), h.db, wsID, req.LeadID); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -375,14 +375,41 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cur, err := h.fetchModule(r.Context(), projID, moduleID)
-	if err != nil {
+	var req updateRequest
+	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 
-	var req updateRequest
-	if err := httpx.DecodeJSON(r, &req); err != nil {
+	ctx := r.Context()
+	tx, err := h.db.Begin(ctx)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var (
+		curName        string
+		curDescription string
+		curStatus      string
+		curLeadID      *uuid.UUID
+		curStartDate   *string
+		curTargetDate  *string
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT name, description, status, lead_id,
+		       TO_CHAR(start_date, 'YYYY-MM-DD'),
+		       TO_CHAR(target_date, 'YYYY-MM-DD')
+		FROM modules
+		WHERE id = $1 AND project_id = $2
+		FOR UPDATE
+	`, moduleID, projID).Scan(&curName, &curDescription, &curStatus, &curLeadID, &curStartDate, &curTargetDate)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.NotFound("module not found"))
+			return
+		}
 		httpx.WriteError(w, err)
 		return
 	}
@@ -393,10 +420,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, httpx.BadRequest("INVALID_NAME", "name must be between 1 and 200 characters"))
 			return
 		}
-		cur.Name = name
+		curName = name
 	}
 	if req.Description != nil {
-		cur.Description = *req.Description
+		curDescription = *req.Description
 	}
 	if req.Status != nil {
 		status := strings.TrimSpace(*req.Status)
@@ -404,22 +431,22 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, httpx.BadRequest("INVALID_STATUS", "status must be one of planned, in_progress, paused, completed, cancelled"))
 			return
 		}
-		cur.Status = status
+		curStatus = status
 	}
 	if req.LeadID.set {
 		if req.LeadID.value == nil || strings.TrimSpace(*req.LeadID.value) == "" {
-			cur.LeadID = nil
+			curLeadID = nil
 		} else {
 			lid, parseErr := id.Parse(strings.TrimSpace(*req.LeadID.value))
 			if parseErr != nil {
 				httpx.WriteError(w, httpx.BadRequest("INVALID_LEAD", "invalid lead_id"))
 				return
 			}
-			if err := h.verifyLeadMember(r.Context(), wsID, &lid); err != nil {
+			if err := verifyLeadMember(ctx, tx, wsID, &lid); err != nil {
 				httpx.WriteError(w, err)
 				return
 			}
-			cur.LeadID = &lid
+			curLeadID = &lid
 		}
 	}
 	if req.StartDate.set {
@@ -428,7 +455,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, parseErr)
 			return
 		}
-		cur.StartDate = d
+		curStartDate = d
 	}
 	if req.TargetDate.set {
 		d, parseErr := parseDatePtr(req.TargetDate.value, "target_date")
@@ -436,25 +463,30 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, parseErr)
 			return
 		}
-		cur.TargetDate = d
+		curTargetDate = d
 	}
-	if err := validateDateRange(cur.StartDate, cur.TargetDate); err != nil {
+	if err := validateDateRange(curStartDate, curTargetDate); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 
-	_, err = h.db.Exec(r.Context(), `
+	_, err = tx.Exec(ctx, `
 		UPDATE modules
 		SET name = $1, description = $2, status = $3, lead_id = $4,
 		    start_date = $5::date, target_date = $6::date, updated_at = NOW()
 		WHERE id = $7 AND project_id = $8
-	`, cur.Name, cur.Description, cur.Status, cur.LeadID, cur.StartDate, cur.TargetDate, moduleID, projID)
+	`, curName, curDescription, curStatus, curLeadID, curStartDate, curTargetDate, moduleID, projID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 
-	updated, err := h.fetchModule(r.Context(), projID, moduleID)
+	if err := tx.Commit(ctx); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	updated, err := h.fetchModule(ctx, projID, moduleID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

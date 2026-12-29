@@ -1,10 +1,12 @@
 package issue
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,14 +14,27 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
+	"github.com/infoflow/infoflow/backend/internal/redisx"
+	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/jackc/pgx/v5"
-	"github.com/infoflow/infoflow/backend/internal/db"
 )
 
 const dateLayout = "2006-01-02"
+
+const issueAncestorCycleSQL = `
+	WITH RECURSIVE ancestors (id, parent_id) AS (
+		SELECT id, parent_id FROM issues WHERE id = $1 AND project_id = $3
+		UNION ALL
+		SELECT i.id, i.parent_id FROM issues i
+		JOIN ancestors a ON a.parent_id = i.id
+		WHERE i.project_id = $3
+	) CYCLE id SET is_cycle USING path
+	SELECT EXISTS (SELECT 1 FROM ancestors WHERE id = $2 OR is_cycle)
+`
 
 var validPriorities = map[string]bool{
 	"urgent": true,
@@ -31,11 +46,51 @@ var validPriorities = map[string]bool{
 
 type Handler struct {
 	db     *db.Manager
+	redis  *redisx.Client
 	broker *realtime.Broker
+	store  storage.ObjectStore
 }
 
 func NewHandler(db *db.Manager, broker *realtime.Broker) *Handler {
 	return &Handler{db: db, broker: broker}
+}
+
+func (h *Handler) WithRedis(rdb *redisx.Client) *Handler {
+	h.redis = rdb
+	return h
+}
+
+func (h *Handler) WithStorage(store storage.ObjectStore) *Handler {
+	h.store = store
+	return h
+}
+
+func projectMetaCacheKey(projID uuid.UUID) string {
+	return "if:cache:proj:" + projID.String() + ":meta"
+}
+
+func (h *Handler) invalidateProjectMetaCache(ctx context.Context, projID uuid.UUID) {
+	if h.redis != nil {
+		h.redis.Del(ctx, projectMetaCacheKey(projID))
+	}
+}
+
+func orderedUUIDPair(a, b uuid.UUID) []uuid.UUID {
+	if bytes.Compare(a[:], b[:]) <= 0 {
+		return []uuid.UUID{a, b}
+	}
+	return []uuid.UUID{b, a}
+}
+
+func deleteStoredKeys(ctx context.Context, store storage.ObjectStore, keys []string) {
+	if store == nil || len(keys) == 0 {
+		return
+	}
+	for _, key := range keys {
+		if err := store.Delete(ctx, key); err != nil {
+			slog.Warn("failed to remove orphaned attachment object", "storage_key", key, "err", err)
+		}
+	}
 }
 
 func (h *Handler) requireProjectAccess(r *http.Request, write bool) (wsID, projID uuid.UUID, principal auth.Principal, access auth.ProjectAccess, err error) {
@@ -437,6 +492,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.invalidateProjectMetaCache(ctx, projID)
 	h.broker.Publish(ctx, realtime.Event{
 		Type:        "issue.created",
 		WorkspaceID: wsID,
@@ -506,6 +562,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	if req.ParentID.Set && req.ParentID.Value != nil && *req.ParentID.Value == issueID {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_PARENT", "an issue cannot be its own parent"))
+		return
+	}
 
 	ctx := r.Context()
 	tx, err := h.db.Begin(ctx)
@@ -514,6 +574,28 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+
+	// Lock child and target parent in deterministic UUID order to prevent concurrent A->B / B->A cycles & deadlocks.
+	if req.ParentID.Set && req.ParentID.Value != nil {
+		lockRows, lockErr := tx.Query(ctx, `
+			SELECT id FROM issues
+			WHERE project_id = $1 AND workspace_id = $2 AND id = ANY($3)
+			ORDER BY id ASC
+			FOR UPDATE
+		`, projID, wsID, orderedUUIDPair(issueID, *req.ParentID.Value))
+		if lockErr != nil {
+			httpx.WriteError(w, lockErr)
+			return
+		}
+		for lockRows.Next() {
+		}
+		if err := lockRows.Err(); err != nil {
+			lockRows.Close()
+			httpx.WriteError(w, err)
+			return
+		}
+		lockRows.Close()
+	}
 
 	var (
 		curTitle      string
@@ -628,16 +710,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			var createsCycle bool
-			if err := tx.QueryRow(ctx, `
-				WITH RECURSIVE ancestors AS (
-					SELECT id, parent_id FROM issues WHERE id = $1 AND project_id = $3
-					UNION ALL
-					SELECT i.id, i.parent_id FROM issues i
-					JOIN ancestors a ON a.parent_id = i.id
-					WHERE i.project_id = $3
-				)
-				SELECT EXISTS (SELECT 1 FROM ancestors WHERE id = $2)
-			`, pid, issueID, projID).Scan(&createsCycle); err != nil {
+			if err := tx.QueryRow(ctx, issueAncestorCycleSQL, pid, issueID, projID).Scan(&createsCycle); err != nil {
 				httpx.WriteError(w, err)
 				return
 			}
@@ -764,6 +837,9 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if newStateID != curStateID {
+		h.invalidateProjectMetaCache(ctx, projID)
+	}
 	h.broker.Publish(ctx, realtime.Event{
 		Type:        "issue.updated",
 		WorkspaceID: wsID,
@@ -792,19 +868,69 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	tag, err := h.db.Exec(ctx, `
-		DELETE FROM issues
-		WHERE id = $1 AND project_id = $2 AND workspace_id = $3
-	`, issueID, projID, wsID)
+	tx, err := h.db.Begin(ctx)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	if tag.RowsAffected() == 0 {
-		httpx.WriteError(w, httpx.NotFound("issue not found"))
+	defer tx.Rollback(ctx)
+
+	var existsID uuid.UUID
+	if err := tx.QueryRow(ctx, `
+		SELECT id FROM issues
+		WHERE id = $1 AND project_id = $2 AND workspace_id = $3
+		FOR UPDATE
+	`, issueID, projID, wsID).Scan(&existsID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.NotFound("issue not found"))
+			return
+		}
+		httpx.WriteError(w, err)
 		return
 	}
 
+	// Remove issue-only attachments before deleting the issue (avoiding ON DELETE SET NULL orphans).
+	attRows, err := tx.Query(ctx, `
+		DELETE FROM attachments
+		WHERE workspace_id = $1 AND issue_id = $2 AND page_id IS NULL
+		RETURNING storage_key
+	`, wsID, issueID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	var storageKeys []string
+	for attRows.Next() {
+		var key string
+		if scanErr := attRows.Scan(&key); scanErr != nil {
+			attRows.Close()
+			httpx.WriteError(w, scanErr)
+			return
+		}
+		storageKeys = append(storageKeys, key)
+	}
+	if err := attRows.Err(); err != nil {
+		attRows.Close()
+		httpx.WriteError(w, err)
+		return
+	}
+	attRows.Close()
+
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM issues
+		WHERE id = $1 AND project_id = $2 AND workspace_id = $3
+	`, issueID, projID, wsID); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	deleteStoredKeys(ctx, h.store, storageKeys)
+	h.invalidateProjectMetaCache(ctx, projID)
 	h.broker.Publish(ctx, realtime.Event{
 		Type:        "issue.deleted",
 		WorkspaceID: wsID,
@@ -912,6 +1038,18 @@ func (h *Handler) Move(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if req.AfterIssueID == nil && req.BeforeIssueID == nil {
+		// Append to the end of the target column instead of duplicating PositionBetween("", "") == "V".
+		if err := tx.QueryRow(ctx, `
+			SELECT COALESCE(MAX(position COLLATE "C"), '')
+			FROM issues
+			WHERE project_id = $1 AND state_id = $2 AND id <> $3
+		`, projID, req.StateID, issueID).Scan(&afterPos); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+	}
+
 	if afterPos != "" && beforePos != "" && afterPos >= beforePos {
 		httpx.WriteError(w, httpx.BadRequest("INVALID_ORDER", "after_issue_id must precede before_issue_id"))
 		return
@@ -948,6 +1086,9 @@ func (h *Handler) Move(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if oldStateID != req.StateID {
+		h.invalidateProjectMetaCache(ctx, projID)
+	}
 	h.broker.Publish(ctx, realtime.Event{
 		Type:        "issue.moved",
 		WorkspaceID: wsID,

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -17,13 +18,14 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
+	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/infoflow/infoflow/backend/internal/db"
 )
 
 var (
@@ -38,6 +40,7 @@ type Handler struct {
 	sessions  *auth.SessionStore
 	cookieCfg auth.CookieConfig
 	broker    *realtime.Broker
+	store     storage.ObjectStore
 }
 
 func NewHandler(db *db.Manager, redis *redisx.Client, sessions *auth.SessionStore, cookieCfg auth.CookieConfig, broker *realtime.Broker) *Handler {
@@ -48,6 +51,11 @@ func NewHandler(db *db.Manager, redis *redisx.Client, sessions *auth.SessionStor
 		cookieCfg: cookieCfg,
 		broker:    broker,
 	}
+}
+
+func (h *Handler) WithStorage(store storage.ObjectStore) *Handler {
+	h.store = store
+	return h
 }
 
 type Workspace struct {
@@ -381,6 +389,31 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
 
+	// Collect attachment storage keys before cascade deletion so files are cleaned up post-commit.
+	attRows, err := tx.Query(r.Context(), `
+		SELECT storage_key FROM attachments WHERE workspace_id = $1
+	`, wsID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	var storageKeys []string
+	for attRows.Next() {
+		var key string
+		if scanErr := attRows.Scan(&key); scanErr != nil {
+			attRows.Close()
+			httpx.WriteError(w, scanErr)
+			return
+		}
+		storageKeys = append(storageKeys, key)
+	}
+	if err := attRows.Err(); err != nil {
+		attRows.Close()
+		httpx.WriteError(w, err)
+		return
+	}
+	attRows.Close()
+
 	// Delete issues before workspace so issues.state_id ON DELETE RESTRICT cannot trip during cascade.
 	if _, err := tx.Exec(r.Context(), "DELETE FROM issues WHERE workspace_id = $1", wsID); err != nil {
 		httpx.WriteError(w, err)
@@ -398,6 +431,14 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	if err := tx.Commit(r.Context()); err != nil {
 		httpx.WriteError(w, err)
 		return
+	}
+
+	if h.store != nil {
+		for _, key := range storageKeys {
+			if delErr := h.store.Delete(r.Context(), key); delErr != nil {
+				slog.Warn("failed to remove workspace attachment object", "workspace_id", wsID, "storage_key", key, "err", delErr)
+			}
+		}
 	}
 
 	h.broker.Publish(r.Context(), realtime.Event{

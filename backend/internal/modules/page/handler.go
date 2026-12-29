@@ -1,29 +1,56 @@
 package page
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
+	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/jackc/pgx/v5"
-	"github.com/infoflow/infoflow/backend/internal/db"
 )
 
 type Handler struct {
 	db     *db.Manager
 	broker *realtime.Broker
+	store  storage.ObjectStore
 }
 
 func NewHandler(db *db.Manager, broker *realtime.Broker) *Handler {
 	return &Handler{db: db, broker: broker}
+}
+
+func (h *Handler) WithStorage(store storage.ObjectStore) *Handler {
+	h.store = store
+	return h
+}
+
+func orderedUUIDPair(a, b uuid.UUID) []uuid.UUID {
+	if bytes.Compare(a[:], b[:]) <= 0 {
+		return []uuid.UUID{a, b}
+	}
+	return []uuid.UUID{b, a}
+}
+
+func deleteStoredKeys(ctx context.Context, store storage.ObjectStore, keys []string) {
+	if store == nil || len(keys) == 0 {
+		return
+	}
+	for _, key := range keys {
+		if err := store.Delete(ctx, key); err != nil {
+			slog.Warn("failed to remove orphaned attachment object", "storage_key", key, "err", err)
+		}
+	}
 }
 
 type AuthorSummary struct {
@@ -113,7 +140,19 @@ func (h *Handler) resolveScopeAccess(ctx context.Context, wsID uuid.UUID, projec
 	}, nil
 }
 
-func (h *Handler) validateParent(ctx context.Context, wsID uuid.UUID, projectID *uuid.UUID, selfID uuid.UUID, parentID *uuid.UUID) error {
+const pageAncestorCycleSQL = `
+	WITH RECURSIVE ancestors (id, parent_id) AS (
+		SELECT id, parent_id FROM pages WHERE id = $1 AND workspace_id = $2
+		UNION ALL
+		SELECT p.id, p.parent_id
+		FROM pages p
+		JOIN ancestors a ON p.id = a.parent_id
+		WHERE p.workspace_id = $2
+	) CYCLE id SET is_cycle USING path
+	SELECT EXISTS(SELECT 1 FROM ancestors WHERE id = $3 OR is_cycle)
+`
+
+func validateParent(ctx context.Context, q db.Querier, wsID uuid.UUID, projectID *uuid.UUID, selfID uuid.UUID, parentID *uuid.UUID) error {
 	if parentID == nil {
 		return nil
 	}
@@ -122,7 +161,7 @@ func (h *Handler) validateParent(ctx context.Context, wsID uuid.UUID, projectID 
 	}
 
 	var parentProjID *uuid.UUID
-	err := h.db.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT project_id FROM pages WHERE id = $1 AND workspace_id = $2
 	`, *parentID, wsID).Scan(&parentProjID)
 	if err != nil {
@@ -140,16 +179,7 @@ func (h *Handler) validateParent(ctx context.Context, wsID uuid.UUID, projectID 
 
 	if selfID != uuid.Nil {
 		var createsCycle bool
-		err = h.db.QueryRow(ctx, `
-			WITH RECURSIVE ancestors AS (
-				SELECT id, parent_id FROM pages WHERE id = $1 AND workspace_id = $2
-				UNION ALL
-				SELECT p.id, p.parent_id
-				FROM pages p
-				JOIN ancestors a ON p.id = a.parent_id
-			)
-			SELECT EXISTS(SELECT 1 FROM ancestors WHERE id = $3)
-		`, *parentID, wsID, selfID).Scan(&createsCycle)
+		err = q.QueryRow(ctx, pageAncestorCycleSQL, *parentID, wsID, selfID).Scan(&createsCycle)
 		if err != nil {
 			return err
 		}
@@ -318,7 +348,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("INVALID_TITLE", "title must be between 1 and 300 characters"))
 		return
 	}
-	if err := h.validateParent(r.Context(), wsID, req.ProjectID, uuid.Nil, req.ParentID); err != nil {
+	if err := validateParent(r.Context(), h.db, wsID, req.ProjectID, uuid.Nil, req.ParentID); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -390,12 +420,12 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	principal := auth.MustPrincipal(r.Context())
 
-	cur, err := h.fetchPage(r.Context(), wsID, pageID)
+	preCur, err := h.fetchPage(r.Context(), wsID, pageID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	access, err := h.resolveScopeAccess(r.Context(), wsID, cur.ProjectID, principal.UserID)
+	access, err := h.resolveScopeAccess(r.Context(), wsID, preCur.ProjectID, principal.UserID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -415,11 +445,77 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if cur.IsLocked && !access.canAdmin {
+	var requestedParentID *uuid.UUID
+	if req.ParentID.set && req.ParentID.value != nil && strings.TrimSpace(*req.ParentID.value) != "" {
+		pid, parseErr := id.Parse(strings.TrimSpace(*req.ParentID.value))
+		if parseErr != nil {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_PARENT", "invalid parent_id"))
+			return
+		}
+		if pid == pageID {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_PARENT", "page cannot be its own parent"))
+			return
+		}
+		requestedParentID = &pid
+	}
+
+	ctx := r.Context()
+	tx, err := h.db.Begin(ctx)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Lock child and target parent in deterministic UUID order to prevent concurrent A->B / B->A cycles & deadlocks.
+	if requestedParentID != nil {
+		lockRows, lockErr := tx.Query(ctx, `
+			SELECT id FROM pages
+			WHERE workspace_id = $1 AND id = ANY($2)
+			ORDER BY id ASC
+			FOR UPDATE
+		`, wsID, orderedUUIDPair(pageID, *requestedParentID))
+		if lockErr != nil {
+			httpx.WriteError(w, lockErr)
+			return
+		}
+		for lockRows.Next() {
+		}
+		if err := lockRows.Err(); err != nil {
+			lockRows.Close()
+			httpx.WriteError(w, err)
+			return
+		}
+		lockRows.Close()
+	}
+
+	var (
+		curProjectID *uuid.UUID
+		curParentID  *uuid.UUID
+		curTitle     string
+		curContent   string
+		curIsLocked  bool
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT project_id, parent_id, title, content, is_locked
+		FROM pages
+		WHERE id = $1 AND workspace_id = $2
+		FOR UPDATE
+	`, pageID, wsID).Scan(&curProjectID, &curParentID, &curTitle, &curContent, &curIsLocked)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.NotFound("page not found"))
+			return
+		}
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if curIsLocked && !access.canAdmin {
 		httpx.WriteError(w, httpx.Forbidden("PAGE_LOCKED", "page is locked and can only be edited by admins"))
 		return
 	}
-	if req.IsLocked != nil && *req.IsLocked != cur.IsLocked && !access.canAdmin {
+	if req.IsLocked != nil && *req.IsLocked != curIsLocked && !access.canAdmin {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "only admins can lock or unlock pages"))
 		return
 	}
@@ -430,48 +526,48 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, httpx.BadRequest("INVALID_TITLE", "title must be between 1 and 300 characters"))
 			return
 		}
-		cur.Title = title
+		curTitle = title
 	}
 	if req.Content != nil {
-		cur.Content = *req.Content
+		curContent = *req.Content
 	}
 	if req.IsLocked != nil {
-		cur.IsLocked = *req.IsLocked
+		curIsLocked = *req.IsLocked
 	}
 	if req.ParentID.set {
-		if req.ParentID.value == nil || strings.TrimSpace(*req.ParentID.value) == "" {
-			cur.ParentID = nil
+		if requestedParentID == nil {
+			curParentID = nil
 		} else {
-			pid, parseErr := id.Parse(strings.TrimSpace(*req.ParentID.value))
-			if parseErr != nil {
-				httpx.WriteError(w, httpx.BadRequest("INVALID_PARENT", "invalid parent_id"))
-				return
-			}
-			if err := h.validateParent(r.Context(), wsID, cur.ProjectID, pageID, &pid); err != nil {
+			if err := validateParent(ctx, tx, wsID, curProjectID, pageID, requestedParentID); err != nil {
 				httpx.WriteError(w, err)
 				return
 			}
-			cur.ParentID = &pid
+			curParentID = requestedParentID
 		}
 	}
 
-	_, err = h.db.Exec(r.Context(), `
+	_, err = tx.Exec(ctx, `
 		UPDATE pages
 		SET parent_id = $1, title = $2, content = $3, is_locked = $4,
 		    updated_by = $5, updated_at = NOW()
 		WHERE id = $6 AND workspace_id = $7
-	`, cur.ParentID, cur.Title, cur.Content, cur.IsLocked, principal.UserID, pageID, wsID)
+	`, curParentID, curTitle, curContent, curIsLocked, principal.UserID, pageID, wsID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 
-	updated, err := h.fetchPage(r.Context(), wsID, pageID)
+	if err := tx.Commit(ctx); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	updated, err := h.fetchPage(ctx, wsID, pageID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	h.broker.Publish(r.Context(), realtime.Event{
+	h.broker.Publish(ctx, realtime.Event{
 		Type:        "page.updated",
 		WorkspaceID: wsID,
 		ProjectID:   updated.ProjectID,
@@ -516,14 +612,72 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := h.db.Exec(r.Context(), `
+	ctx := r.Context()
+	tx, err := h.db.Begin(ctx)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var locked bool
+	if err := tx.QueryRow(ctx, `
+		SELECT is_locked FROM pages WHERE id = $1 AND workspace_id = $2 FOR UPDATE
+	`, pageID, wsID).Scan(&locked); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.NotFound("page not found"))
+			return
+		}
+		httpx.WriteError(w, err)
+		return
+	}
+	if locked && !access.canAdmin {
+		httpx.WriteError(w, httpx.Forbidden("PAGE_LOCKED", "page is locked and can only be deleted by admins"))
+		return
+	}
+
+	// Remove page-only attachments inside the same transaction and collect keys for storage cleanup post-commit.
+	attRows, err := tx.Query(ctx, `
+		DELETE FROM attachments
+		WHERE workspace_id = $1 AND page_id = $2 AND issue_id IS NULL
+		RETURNING storage_key
+	`, wsID, pageID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	var storageKeys []string
+	for attRows.Next() {
+		var key string
+		if scanErr := attRows.Scan(&key); scanErr != nil {
+			attRows.Close()
+			httpx.WriteError(w, scanErr)
+			return
+		}
+		storageKeys = append(storageKeys, key)
+	}
+	if err := attRows.Err(); err != nil {
+		attRows.Close()
+		httpx.WriteError(w, err)
+		return
+	}
+	attRows.Close()
+
+	if _, err := tx.Exec(ctx, `
 		DELETE FROM pages WHERE id = $1 AND workspace_id = $2
 	`, pageID, wsID); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 
-	h.broker.Publish(r.Context(), realtime.Event{
+	if err := tx.Commit(ctx); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	deleteStoredKeys(ctx, h.store, storageKeys)
+
+	h.broker.Publish(ctx, realtime.Event{
 		Type:        "page.deleted",
 		WorkspaceID: wsID,
 		ProjectID:   cur.ProjectID,

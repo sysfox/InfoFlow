@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -10,13 +11,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
+	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/infoflow/infoflow/backend/internal/db"
 )
 
 const metaCacheTTL = 5 * time.Minute
@@ -30,6 +32,7 @@ type Handler struct {
 	db     *db.Manager
 	redis  *redisx.Client
 	broker *realtime.Broker
+	store  storage.ObjectStore
 }
 
 func NewHandler(db *db.Manager, redis *redisx.Client, broker *realtime.Broker) *Handler {
@@ -38,6 +41,11 @@ func NewHandler(db *db.Manager, redis *redisx.Client, broker *realtime.Broker) *
 		redis:  redis,
 		broker: broker,
 	}
+}
+
+func (h *Handler) WithStorage(store storage.ObjectStore) *Handler {
+	h.store = store
+	return h
 }
 
 type Project struct {
@@ -590,6 +598,32 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
 
+	// Collect attachment storage keys before cascade deletion so files can be removed post-commit.
+	attRows, err := tx.Query(r.Context(), `
+		SELECT storage_key FROM attachments
+		WHERE workspace_id = $1 AND project_id = $2
+	`, wsID, projID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	var storageKeys []string
+	for attRows.Next() {
+		var key string
+		if scanErr := attRows.Scan(&key); scanErr != nil {
+			attRows.Close()
+			httpx.WriteError(w, scanErr)
+			return
+		}
+		storageKeys = append(storageKeys, key)
+	}
+	if err := attRows.Err(); err != nil {
+		attRows.Close()
+		httpx.WriteError(w, err)
+		return
+	}
+	attRows.Close()
+
 	// Delete issues before project so issues.state_id ON DELETE RESTRICT cannot trip during cascade.
 	if _, err := tx.Exec(r.Context(), "DELETE FROM issues WHERE project_id = $1 AND workspace_id = $2", projID, wsID); err != nil {
 		httpx.WriteError(w, err)
@@ -607,6 +641,14 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	if err := tx.Commit(r.Context()); err != nil {
 		httpx.WriteError(w, err)
 		return
+	}
+
+	if h.store != nil {
+		for _, key := range storageKeys {
+			if delErr := h.store.Delete(r.Context(), key); delErr != nil {
+				slog.Warn("failed to remove project attachment object", "project_id", projID, "storage_key", key, "err", delErr)
+			}
+		}
 	}
 
 	h.invalidateMetaCache(r.Context(), projID)

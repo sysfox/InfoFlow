@@ -328,14 +328,41 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cur, err := h.fetchCycle(r.Context(), projID, cycleID)
-	if err != nil {
+	var req updateRequest
+	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 
-	var req updateRequest
-	if err := httpx.DecodeJSON(r, &req); err != nil {
+	ctx := r.Context()
+	tx, err := h.db.Begin(ctx)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var (
+		curName        string
+		curDescription string
+		curStartDate   *string
+		curEndDate     *string
+		curStatus      string
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT name, description,
+		       TO_CHAR(start_date, 'YYYY-MM-DD'),
+		       TO_CHAR(end_date, 'YYYY-MM-DD'),
+		       status
+		FROM cycles
+		WHERE id = $1 AND project_id = $2
+		FOR UPDATE
+	`, cycleID, projID).Scan(&curName, &curDescription, &curStartDate, &curEndDate, &curStatus)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.NotFound("cycle not found"))
+			return
+		}
 		httpx.WriteError(w, err)
 		return
 	}
@@ -346,10 +373,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, httpx.BadRequest("INVALID_NAME", "name must be between 1 and 200 characters"))
 			return
 		}
-		cur.Name = name
+		curName = name
 	}
 	if req.Description != nil {
-		cur.Description = *req.Description
+		curDescription = *req.Description
 	}
 	if req.Status != nil {
 		status := strings.TrimSpace(*req.Status)
@@ -357,7 +384,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, httpx.BadRequest("INVALID_STATUS", "status must be one of upcoming, active, completed"))
 			return
 		}
-		cur.Status = status
+		curStatus = status
 	}
 	if req.StartDate.set {
 		d, parseErr := parseDatePtr(req.StartDate.value, "start_date")
@@ -365,7 +392,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, parseErr)
 			return
 		}
-		cur.StartDate = d
+		curStartDate = d
 	}
 	if req.EndDate.set {
 		d, parseErr := parseDatePtr(req.EndDate.value, "end_date")
@@ -373,25 +400,30 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, parseErr)
 			return
 		}
-		cur.EndDate = d
+		curEndDate = d
 	}
-	if err := validateDateRange(cur.StartDate, cur.EndDate); err != nil {
+	if err := validateDateRange(curStartDate, curEndDate); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 
-	_, err = h.db.Exec(r.Context(), `
+	_, err = tx.Exec(ctx, `
 		UPDATE cycles
 		SET name = $1, description = $2, start_date = $3::date, end_date = $4::date,
 		    status = $5, updated_at = NOW()
 		WHERE id = $6 AND project_id = $7
-	`, cur.Name, cur.Description, cur.StartDate, cur.EndDate, cur.Status, cycleID, projID)
+	`, curName, curDescription, curStartDate, curEndDate, curStatus, cycleID, projID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 
-	updated, err := h.fetchCycle(r.Context(), projID, cycleID)
+	if err := tx.Commit(ctx); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	updated, err := h.fetchCycle(ctx, projID, cycleID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
