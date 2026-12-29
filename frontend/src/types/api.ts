@@ -444,6 +444,10 @@ export interface FleetSummary {
   firing_alerts: number;
   outdated_nodes?: number;
   latest_agent_version?: string;
+  remote_agent_version?: string;
+  server_version?: string;
+  ota_last_checked_at?: string | null;
+  ota_check_failed?: boolean;
 }
 
 export interface NodeAuthCode {

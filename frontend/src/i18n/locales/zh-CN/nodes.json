@@ -52,11 +52,20 @@
     },
     "upPrefix": "已运行 {{uptime}}",
     "checkUpdates": "检查更新",
+    "checkAndUpdate": "检查并更新",
     "updateAllBanner": "有 {{count}} 台在线节点可更新至 {{version}}",
-    "updateAllButton": "一键更新 ({{count}})",
+    "updateAllButton": "更新子节点 ({{count}})",
     "updateNow": "更新",
     "retryUpdate": "重试更新",
-    "updateAvailableTag": "可更新至 {{version}}"
+    "updateAvailableTag": "可更新至 {{version}}",
+    "statusUnchecked": "{{online}} 台在线节点 · 尚未检查更新",
+    "statusUpdating": "{{count}} 台节点正在更新...",
+    "statusUpToDate": "{{online}} 台在线节点均已是最新",
+    "statusUpToDateVersion": "{{online}} 台在线节点已为最新 {{version}}",
+    "statusCheckFailed": "检查远端更新失败",
+    "statusCheckFailedDetail": "检查远端更新失败：{{message}}",
+    "statusNodeFailed": "{{count}} 台节点更新失败",
+    "statusNoOnline": "暂无在线节点"
   },
   "update": {
     "stages": {
@@ -73,6 +82,13 @@
     "resultSummary": "本次更新结果：{{dispatched}} 台已下发，{{upToDate}} 台已是最新{{extra}}",
     "resultExtraOffline": "，{{count}} 台离线跳过",
     "resultExtraFailed": "，{{count}} 台失败",
+    "resultParts": {
+      "dispatched": "{{count}} 台已下发",
+      "upToDate": "{{count}} 台已是最新",
+      "offline": "{{count}} 台离线跳过",
+      "failed": "{{count}} 台失败"
+    },
+    "remoteBehindServer": "远端 {{remote}} · 服务端 {{server}}",
     "resultStatus": {
       "dispatched": "已下发",
       "up_to_date": "已是最新",
@@ -237,6 +253,7 @@
     },
     "latestBadge": "最新",
     "setLatest": "设为最新",
+    "deleteReleaseAria": "删除 {{version}} ({{arch}})",
     "center": {
       "title": "子节点一键更新",
       "localReady": "本地就绪安装包",
@@ -247,7 +264,8 @@
       "noOnlineNodes": "暂无在线节点",
       "cacheOnlyButton": "仅缓存安装包",
       "policyToggle": "自动 OTA 策略与镜像源设置",
-      "tableTitle": "已缓存版本包"
+      "tableTitle": "已缓存版本包",
+      "updateToButton": "更新至 {{version}} ({{count}})"
     },
     "ota": {
       "title": "云端 Agent OTA 与自动更新",
@@ -257,6 +275,7 @@
       "syncAndUpdateButton": "同步并更新在线节点",
       "remoteVersion": "远端最新版本",
       "notChecked": "尚未检查",
+      "checkFailedShort": "检查失败",
       "lastCheck": "上次检查",
       "lastSync": "上次同步",
       "never": "从未",

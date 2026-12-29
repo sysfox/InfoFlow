@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -7,9 +7,7 @@ import {
   ArrowUpCircle,
   Bell,
   Check,
-  ChevronRight,
   Copy,
-  Download,
   FileSearch,
   KeyRound,
   LayoutGrid,
@@ -19,16 +17,16 @@ import {
   RefreshCw,
   Server,
   Terminal,
-  Trash2,
-  Upload,
 } from "lucide-react";
 import { api } from "../../api/client";
 import { useAuth } from "../../hooks/useAuth";
 import { formatDateTime } from "../../i18n/format";
 import { nodesApi } from "./api";
-import { BatchUpdateResultsBanner, NodeUpdateStatusBadge } from "./NodeUpdateFeedback";
-import { copyText, formatBytes, formatSpeed, formatTimeAgo, formatUptime, formatVersion, isUpdateInProgress, usageBarColor } from "./utils";
-import type { ManagedNode, NodeAlertRule, NodeAuthCodeCreateResult, NodeBatchUpdateItem, NodeTaskRun, Workspace } from "../../types/api";
+import { NodeUpdateCenter } from "./NodeUpdateCenter";
+import { FleetUpdateBar, NodeUpdateStatusBadge } from "./NodeUpdateFeedback";
+import { useFleetUpdate } from "./useNodeUpdates";
+import { copyText, formatBytes, formatSpeed, formatTimeAgo, formatUptime, formatVersion, usageBarColor } from "./utils";
+import type { ManagedNode, NodeAlertRule, NodeAuthCodeCreateResult, NodeTaskRun, Workspace } from "../../types/api";
 import { Badge, Button, cn, EmptyState, Input, Modal, Spinner } from "../../components/ui";
 
 type HubTab = "fleet" | "auth-codes" | "tasks" | "monitors" | "alerts" | "releases" | "audit";
@@ -154,13 +152,13 @@ export function NodesPage() {
       </nav>
 
       {tab === "fleet" && (
-        <FleetTab wsId={wsId} canManage={canManage} isSystemAdmin={isSystemAdmin} onAddNode={() => setTab("auth-codes")} />
+        <FleetTab wsId={wsId} canManage={canManage} onAddNode={() => setTab("auth-codes")} />
       )}
       {tab === "auth-codes" && <AuthCodesTab wsId={wsId} canManage={canManage} />}
       {tab === "tasks" && <TasksTab wsId={wsId} canManage={canManage} />}
       {tab === "monitors" && <MonitorsTab wsId={wsId} canManage={canManage} />}
       {tab === "alerts" && <AlertsTab wsId={wsId} canManage={canManage} />}
-      {tab === "releases" && <ReleasesTab wsId={wsId} canManage={canManage} isSystemAdmin={isSystemAdmin} />}
+      {tab === "releases" && <NodeUpdateCenter wsId={wsId} canManage={canManage} isSystemAdmin={isSystemAdmin} />}
       {tab === "audit" && <AuditTab wsId={wsId} />}
     </div>
   );
@@ -171,22 +169,17 @@ export function NodesPage() {
 function FleetTab({
   wsId,
   canManage,
-  isSystemAdmin,
   onAddNode,
 }: {
   wsId: string;
   canManage: boolean;
-  isSystemAdmin: boolean;
   onAddNode: () => void;
 }) {
   const { t } = useTranslation("nodes");
-  const qc = useQueryClient();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
-  const [batchResults, setBatchResults] = useState<NodeBatchUpdateItem[]>([]);
-  const [updatingNodeId, setUpdatingNodeId] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ kind: "info" | "error"; text: string } | null>(null);
+  const fleetUpdate = useFleetUpdate(wsId);
 
   const nodesQuery = useQuery({
     queryKey: ["nodes", wsId, search, statusFilter],
@@ -195,72 +188,9 @@ function FleetTab({
     enabled: Boolean(wsId),
   });
 
-  const checkOtaMut = useMutation({
-    mutationFn: () => nodesApi.checkOTA(wsId),
-    onSuccess: (snap) => {
-      setNotice({
-        kind: "info",
-        text: snap.remote_manifest
-          ? t("releases.ota.checkedLatest", { version: snap.remote_manifest.version })
-          : t("releases.ota.checkedDone"),
-      });
-      void qc.invalidateQueries({ queryKey: ["nodes", wsId] });
-      void qc.invalidateQueries({ queryKey: ["node-releases-ota", wsId] });
-    },
-    onError: (e) => {
-      setNotice({
-        kind: "error",
-        text: t("releases.ota.checkFailed", { message: errorMessage(e, t("releases.ota.unknownError")) }),
-      });
-    },
-  });
-
-  const batchUpdateMut = useMutation({
-    mutationFn: () => nodesApi.batchUpdate(wsId, { sync_if_needed: true }),
-    onSuccess: (res) => {
-      setBatchResults(Array.isArray(res) ? res : []);
-      setNotice(null);
-      void qc.invalidateQueries({ queryKey: ["nodes", wsId] });
-      void qc.invalidateQueries({ queryKey: ["node-releases", wsId] });
-      void qc.invalidateQueries({ queryKey: ["node-releases-ota", wsId] });
-    },
-    onError: (e) => {
-      setNotice({ kind: "error", text: errorMessage(e, t("releases.batchFailed")) });
-    },
-  });
-
-  const singleUpdateMut = useMutation({
-    mutationFn: (nodeId: string) => nodesApi.triggerUpdate(wsId, nodeId, { sync_if_needed: true }),
-    onMutate: (nodeId) => {
-      setUpdatingNodeId(nodeId);
-    },
-    onSuccess: (res) => {
-      if (res.status === "up_to_date") {
-        setNotice({ kind: "info", text: t("detail.updateUpToDate", { version: formatVersion(res.version) }) });
-      } else if (res.synced_version) {
-        setNotice({ kind: "info", text: t("detail.updateSyncedAndDispatched", { version: formatVersion(res.version) }) });
-      } else {
-        setNotice(null);
-      }
-      void qc.invalidateQueries({ queryKey: ["nodes", wsId] });
-      void qc.invalidateQueries({ queryKey: ["node-releases", wsId] });
-      void qc.invalidateQueries({ queryKey: ["node-releases-ota", wsId] });
-    },
-    onError: (e) => {
-      setNotice({ kind: "error", text: t("detail.updateError", { message: errorMessage(e, t("releases.ota.unknownError")) }) });
-    },
-    onSettled: () => {
-      setUpdatingNodeId(null);
-    },
-  });
-
   const nodes = nodesQuery.data?.data ?? [];
   const totalNodes = nodesQuery.data?.meta?.total ?? nodes.length;
   const summary = nodesQuery.data?.summary;
-  const outdatedOnlineNodes = nodes.filter(
-    (n) => n.status === "online" && Boolean(n.available_version) && !isUpdateInProgress(n.update_status)
-  );
-  const latestTargetVersion = summary?.latest_agent_version || outdatedOnlineNodes[0]?.available_version || "";
 
   return (
     <div className="space-y-4">
@@ -278,53 +208,17 @@ function FleetTab({
         />
       </div>
 
-      {/* One-click update callout when outdated online nodes exist */}
-      {canManage && outdatedOnlineNodes.length > 0 && (
-        <div className="rounded-xl border border-accent-subtle bg-accent-subtle/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <ArrowUpCircle className="h-4 w-4 text-accent-primary shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <div className="text-13 font-semibold text-primary">
-                {t("fleet.updateAllBanner", {
-                  count: outdatedOnlineNodes.length,
-                  version: formatVersion(latestTargetVersion),
-                })}
-              </div>
-            </div>
-          </div>
-          <Button
-            size="sm"
-            variant="primary"
-            loading={batchUpdateMut.isPending}
-            onClick={() => batchUpdateMut.mutate()}
-          >
-            <ArrowUpCircle className="h-3.5 w-3.5" />
-            {t("fleet.updateAllButton", { count: outdatedOnlineNodes.length })}
-          </Button>
-        </div>
-      )}
-
-      {batchResults.length > 0 && (
-        <BatchUpdateResultsBanner results={batchResults} onDismiss={() => setBatchResults([])} />
-      )}
-
-      {notice && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={cn(
-            "rounded-lg border px-3.5 py-2 text-12 flex items-center justify-between gap-3",
-            notice.kind === "error"
-              ? "border-danger-subtle bg-danger-subtle text-danger-primary"
-              : "border-subtle bg-surface-2 text-secondary"
-          )}
-        >
-          <span>{notice.text}</span>
-          <button type="button" className="text-tertiary hover:text-primary shrink-0" onClick={() => setNotice(null)}>
-            {t("detail.dismiss")}
-          </button>
-        </div>
-      )}
+      {/* Single unified update bar (compressed to 1 button) */}
+      <FleetUpdateBar
+        nodes={nodes}
+        summary={summary}
+        canManage={canManage}
+        pending={fleetUpdate.pending}
+        results={fleetUpdate.results}
+        error={fleetUpdate.error}
+        onUpdate={fleetUpdate.run}
+        onDismiss={fleetUpdate.dismiss}
+      />
 
       {/* Filters */}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -351,12 +245,6 @@ function FleetTab({
             <span className="text-11 text-warning-primary mr-2">
               {t("fleet.showingCount", { shown: nodes.length, total: totalNodes })}
             </span>
-          )}
-          {canManage && isSystemAdmin && (
-            <Button size="xs" variant="secondary" loading={checkOtaMut.isPending} onClick={() => checkOtaMut.mutate()}>
-              <RefreshCw className="h-3 w-3" />
-              {t("fleet.checkUpdates")}
-            </Button>
           )}
           <button
             type="button"
@@ -403,14 +291,7 @@ function FleetTab({
       ) : viewMode === "cards" ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {nodes.map((node) => (
-            <NodeCard
-              key={node.id}
-              wsId={wsId}
-              node={node}
-              canManage={canManage}
-              updating={updatingNodeId === node.id}
-              onUpdate={() => singleUpdateMut.mutate(node.id)}
-            />
+            <NodeCard key={node.id} wsId={wsId} node={node} />
           ))}
         </div>
       ) : (
@@ -418,25 +299,19 @@ function FleetTab({
           <table className="w-full text-12">
             <thead className="bg-surface-2 text-tertiary border-b border-subtle">
               <tr>
-                <th className="text-left px-3 py-2 font-medium">{t("fleet.columns.node")}</th>
-                <th className="text-left px-3 py-2 font-medium">{t("fleet.columns.status")}</th>
-                <th className="text-left px-3 py-2 font-medium">{t("fleet.columns.cpu")}</th>
-                <th className="text-left px-3 py-2 font-medium">{t("fleet.columns.mem")}</th>
-                <th className="text-left px-3 py-2 font-medium">{t("fleet.columns.disk")}</th>
-                <th className="text-left px-3 py-2 font-medium">{t("fleet.columns.net")}</th>
-                <th className="text-left px-3 py-2 font-medium">{t("fleet.columns.uptime")}</th>
-                <th className="text-left px-3 py-2 font-medium">{t("fleet.columns.ver")}</th>
-                {canManage && <th className="text-right px-3 py-2 font-medium">{t("fleet.columns.actions")}</th>}
+                <th scope="col" className="text-left px-3 py-2 font-medium">{t("fleet.columns.node")}</th>
+                <th scope="col" className="text-left px-3 py-2 font-medium">{t("fleet.columns.status")}</th>
+                <th scope="col" className="text-left px-3 py-2 font-medium">{t("fleet.columns.cpu")}</th>
+                <th scope="col" className="text-left px-3 py-2 font-medium">{t("fleet.columns.mem")}</th>
+                <th scope="col" className="text-left px-3 py-2 font-medium">{t("fleet.columns.disk")}</th>
+                <th scope="col" className="text-left px-3 py-2 font-medium">{t("fleet.columns.net")}</th>
+                <th scope="col" className="text-left px-3 py-2 font-medium">{t("fleet.columns.uptime")}</th>
+                <th scope="col" className="text-left px-3 py-2 font-medium">{t("fleet.columns.ver")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-subtle/60">
               {nodes.map((n) => {
                 const m = n.latest_metrics;
-                const canUpdateRow =
-                  canManage &&
-                  n.status === "online" &&
-                  !isUpdateInProgress(n.update_status) &&
-                  (Boolean(n.available_version) || n.update_status?.stage === "failed");
                 return (
                   <tr key={n.id} className="hover:bg-layer-transparent-hover">
                     <td className="px-3 py-2">
@@ -464,21 +339,6 @@ function FleetTab({
                         <NodeUpdateStatusBadge status={n.update_status} availableVersion={n.available_version} />
                       </div>
                     </td>
-                    {canManage && (
-                      <td className="px-3 py-2 text-right">
-                        {canUpdateRow && (
-                          <Button
-                            size="xs"
-                            variant={n.update_status?.stage === "failed" ? "secondary" : "primary"}
-                            loading={updatingNodeId === n.id}
-                            onClick={() => singleUpdateMut.mutate(n.id)}
-                          >
-                            <ArrowUpCircle className="h-3 w-3" />
-                            {n.update_status?.stage === "failed" ? t("fleet.retryUpdate") : t("fleet.updateNow")}
-                          </Button>
-                        )}
-                      </td>
-                    )}
                   </tr>
                 );
               })}
@@ -501,26 +361,11 @@ function KpiCard({ label, value, accent }: { label: string; value: string; accen
   );
 }
 
-function NodeCard({
-  wsId,
-  node,
-  canManage,
-  updating,
-  onUpdate,
-}: {
-  wsId: string;
-  node: ManagedNode;
-  canManage: boolean;
-  updating: boolean;
-  onUpdate: () => void;
-}) {
+function NodeCard({ wsId, node }: { wsId: string; node: ManagedNode }) {
   const { t } = useTranslation("nodes");
   const m = node.latest_metrics;
   const online = node.status === "online";
-  const inProgress = isUpdateInProgress(node.update_status);
-  const failed = node.update_status?.stage === "failed";
   const showUpdateRow = Boolean(node.update_status || node.available_version);
-  const showUpdateAction = canManage && online && !inProgress && (Boolean(node.available_version) || failed);
 
   return (
     <div className="group rounded-xl border border-subtle bg-surface-1 hover:border-strong transition-colors shadow-raised-100 flex flex-col">
@@ -551,19 +396,8 @@ function NodeCard({
       </Link>
 
       {showUpdateRow && (
-        <div className="px-4 py-2.5 border-t border-subtle/60 bg-surface-2/50 rounded-b-xl flex items-center justify-between gap-2">
+        <div className="px-4 py-2 border-t border-subtle/60 bg-surface-2/50 rounded-b-xl flex items-center justify-between gap-2">
           <NodeUpdateStatusBadge status={node.update_status} availableVersion={node.available_version} />
-          {showUpdateAction && (
-            <Button
-              size="xs"
-              variant={failed ? "secondary" : "primary"}
-              loading={updating}
-              onClick={onUpdate}
-            >
-              <ArrowUpCircle className="h-3 w-3" />
-              {failed ? t("fleet.retryUpdate") : t("fleet.updateNow")}
-            </Button>
-          )}
         </div>
       )}
     </div>
@@ -1160,441 +994,6 @@ function AlertsTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
           </tbody>
         </table>
       </div>
-    </div>
-  );
-}
-
-// --- 6. Releases & Auto-Update ---
-
-function ReleasesTab({
-  wsId,
-  canManage,
-  isSystemAdmin,
-}: {
-  wsId: string;
-  canManage: boolean;
-  isSystemAdmin: boolean;
-}) {
-  const { t } = useTranslation("nodes");
-  const qc = useQueryClient();
-  const [version, setVersion] = useState("0.1.0");
-  const [arch, setArch] = useState<"amd64" | "arm64">("amd64");
-  const [notes, setNotes] = useState("");
-  const [isLatest, setIsLatest] = useState(true);
-  const [msg, setMsg] = useState("");
-  const [otaMsg, setOtaMsg] = useState("");
-  const [batchResults, setBatchResults] = useState<NodeBatchUpdateItem[]>([]);
-  const [pushingReleaseId, setPushingReleaseId] = useState<string | null>(null);
-  const [otaBaseUrl, setOtaBaseUrl] = useState("");
-  const [otaAutoCheck, setOtaAutoCheck] = useState(true);
-  const [otaIntervalMin, setOtaIntervalMin] = useState("360");
-  const [otaAutoSync, setOtaAutoSync] = useState(true);
-  const [otaAutoUpdateNodes, setOtaAutoUpdateNodes] = useState(false);
-  const [otaDirty, setOtaDirty] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
-
-  const listQuery = useQuery({ queryKey: ["node-releases", wsId], queryFn: () => nodesApi.listReleases(wsId) });
-  const nodesQuery = useQuery({
-    queryKey: ["nodes", wsId, "", ""],
-    queryFn: () => nodesApi.listNodes(wsId),
-    enabled: Boolean(wsId),
-    refetchInterval: (q) => (q.state.error ? false : 5000),
-  });
-  const otaQuery = useQuery({
-    queryKey: ["node-releases-ota", wsId],
-    queryFn: () => nodesApi.getOTAStatus(wsId),
-    enabled: isSystemAdmin,
-    staleTime: 30_000,
-  });
-
-  useEffect(() => {
-    const s = otaQuery.data?.settings;
-    if (!s || otaDirty) return;
-    setOtaBaseUrl(s.update_base_url);
-    setOtaAutoCheck(s.auto_check_enabled);
-    setOtaIntervalMin(String(s.check_interval_minutes));
-    setOtaAutoSync(s.auto_sync_releases);
-    setOtaAutoUpdateNodes(s.auto_update_nodes);
-  }, [otaQuery.data?.settings, otaDirty]);
-
-  const checkOtaMut = useMutation({
-    mutationFn: () => nodesApi.checkOTA(wsId),
-    onSuccess: (snap) => {
-      setOtaMsg(
-        snap.remote_manifest
-          ? t("releases.ota.checkedLatest", { version: snap.remote_manifest.version })
-          : t("releases.ota.checkedDone")
-      );
-      void qc.invalidateQueries({ queryKey: ["node-releases-ota", wsId] });
-      void qc.invalidateQueries({ queryKey: ["nodes", wsId] });
-    },
-    onError: (e) => setOtaMsg(t("releases.ota.checkFailed", { message: errorMessage(e, t("releases.ota.unknownError")) })),
-  });
-  const syncOnlyMut = useMutation({
-    mutationFn: () => nodesApi.syncReleases(wsId, false),
-    onSuccess: (res) => {
-      setOtaMsg(t("releases.ota.syncedMessage", { version: res.version }));
-      void qc.invalidateQueries({ queryKey: ["node-releases", wsId] });
-      void qc.invalidateQueries({ queryKey: ["node-releases-ota", wsId] });
-      void qc.invalidateQueries({ queryKey: ["nodes", wsId] });
-    },
-    onError: (e) => setOtaMsg(t("releases.ota.syncFailed", { message: errorMessage(e, t("releases.ota.unknownError")) })),
-  });
-  const saveOtaMut = useMutation({
-    mutationFn: () => {
-      const parsedInterval = Number.parseInt(otaIntervalMin, 10);
-      return nodesApi.updateOTASettings(wsId, {
-        update_base_url: otaBaseUrl.trim(),
-        auto_check_enabled: otaAutoCheck,
-        check_interval_minutes: Number.isFinite(parsedInterval) ? parsedInterval : 360,
-        auto_sync_releases: otaAutoSync,
-        auto_update_nodes: otaAutoUpdateNodes,
-      });
-    },
-    onSuccess: () => {
-      setOtaDirty(false);
-      setOtaMsg(t("releases.ota.settingsSaved"));
-      void qc.invalidateQueries({ queryKey: ["node-releases-ota", wsId] });
-    },
-    onError: (e) => setOtaMsg(t("releases.ota.settingsFailed", { message: errorMessage(e, t("releases.ota.unknownError")) })),
-  });
-
-  const delMut = useMutation({
-    mutationFn: (id: string) => nodesApi.deleteRelease(wsId, id),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["node-releases", wsId] });
-      void qc.invalidateQueries({ queryKey: ["nodes", wsId] });
-    },
-  });
-  const latestMut = useMutation({
-    mutationFn: (id: string) => nodesApi.setLatestRelease(wsId, id),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["node-releases", wsId] });
-      void qc.invalidateQueries({ queryKey: ["nodes", wsId] });
-    },
-  });
-  const batchUpdMut = useMutation({
-    mutationFn: (releaseId?: string) =>
-      nodesApi.batchUpdate(wsId, releaseId ? { release_id: releaseId } : { sync_if_needed: true }),
-    onMutate: (releaseId) => {
-      setPushingReleaseId(releaseId ?? null);
-    },
-    onSuccess: (res) => {
-      setBatchResults(Array.isArray(res) ? res : []);
-      setOtaMsg("");
-      void qc.invalidateQueries({ queryKey: ["nodes", wsId] });
-      void qc.invalidateQueries({ queryKey: ["node-releases", wsId] });
-      void qc.invalidateQueries({ queryKey: ["node-releases-ota", wsId] });
-    },
-    onSettled: () => {
-      setPushingReleaseId(null);
-    },
-  });
-
-  const handleUpload = async () => {
-    const f = fileRef.current?.files?.[0];
-    if (!f || !version.trim()) return;
-    const fd = new FormData();
-    fd.append("version", version.trim());
-    fd.append("os", "linux");
-    fd.append("arch", arch);
-    fd.append("release_notes", notes);
-    fd.append("is_latest", String(isLatest));
-    fd.append("binary", f);
-    try {
-      await nodesApi.uploadRelease(wsId, fd);
-      setMsg(t("releases.uploadedMessage", { version, arch }));
-      if (fileRef.current) fileRef.current.value = "";
-      void qc.invalidateQueries({ queryKey: ["node-releases", wsId] });
-      void qc.invalidateQueries({ queryKey: ["nodes", wsId] });
-    } catch (e) {
-      setMsg(t("releases.uploadFailed", { message: (e as Error).message }));
-    }
-  };
-
-  const releases = listQuery.data?.data ?? [];
-  const otaStatus = otaQuery.data;
-  const remoteManifest = otaStatus?.remote_manifest;
-  const fleetNodes = nodesQuery.data?.data ?? [];
-  const onlineNodes = fleetNodes.filter((n) => n.status === "online");
-  const outdatedOnlineCount = onlineNodes.filter((n) => Boolean(n.available_version)).length;
-
-  const localLatestSummary = (["amd64", "arm64"] as const)
-    .map((a) => {
-      const match = releases.find((r) => r.arch === a && r.is_latest) ?? releases.find((r) => r.arch === a);
-      return match ? `${a}: ${formatVersion(match.version)}` : null;
-    })
-    .filter(Boolean)
-    .join(" · ");
-
-  return (
-    <div className="space-y-4">
-      {/* 1. Unified One-Click Update Center */}
-      <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="text-14 font-semibold text-primary">{t("releases.center.title")}</div>
-          <div className="flex flex-wrap items-center gap-2">
-            {isSystemAdmin && (
-              <>
-                <Button size="sm" variant="secondary" loading={checkOtaMut.isPending} onClick={() => checkOtaMut.mutate()}>
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  {t("releases.ota.checkButton")}
-                </Button>
-                <Button size="sm" variant="ghost" loading={syncOnlyMut.isPending} onClick={() => syncOnlyMut.mutate()}>
-                  <Download className="h-3.5 w-3.5" />
-                  {t("releases.center.cacheOnlyButton")}
-                </Button>
-              </>
-            )}
-            {canManage && (
-              <Button
-                size="sm"
-                variant="primary"
-                loading={batchUpdMut.isPending && pushingReleaseId === null}
-                onClick={() => batchUpdMut.mutate(undefined)}
-              >
-                <ArrowUpCircle className="h-3.5 w-3.5" />
-                {t("releases.updateAll")}
-              </Button>
-            )}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-12">
-          <div className="rounded-lg border border-subtle bg-surface-2 px-3 py-2.5">
-            <div className="text-tertiary">{t("releases.ota.remoteVersion")}</div>
-            <div className="mt-0.5 font-code font-medium text-primary">
-              {remoteManifest
-                ? formatVersion(remoteManifest.version)
-                : nodesQuery.data?.summary?.latest_agent_version
-                ? formatVersion(nodesQuery.data.summary.latest_agent_version)
-                : t("releases.ota.notChecked")}
-              {remoteManifest?.releaseDate ? <span className="ml-2 text-11 text-tertiary">{remoteManifest.releaseDate}</span> : null}
-            </div>
-            {otaStatus?.last_checked_at && (
-              <div className="mt-1 text-11 text-tertiary">
-                {t("releases.ota.lastCheck")}: {formatDateTime(otaStatus.last_checked_at)}
-              </div>
-            )}
-            {otaStatus?.last_check_error && (
-              <div className="mt-1 text-11 text-danger-primary truncate" title={otaStatus.last_check_error}>
-                {otaStatus.last_check_error}
-              </div>
-            )}
-          </div>
-
-          <div className="rounded-lg border border-subtle bg-surface-2 px-3 py-2.5">
-            <div className="text-tertiary">{t("releases.center.localReady")}</div>
-            <div className="mt-0.5 font-code font-medium text-primary">
-              {localLatestSummary || t("releases.center.notSynced")}
-            </div>
-            {otaStatus?.last_synced_at && (
-              <div className="mt-1 text-11 text-tertiary">
-                {t("releases.ota.lastSync")}: {formatDateTime(otaStatus.last_synced_at)}
-              </div>
-            )}
-          </div>
-
-          <div className="rounded-lg border border-subtle bg-surface-2 px-3 py-2.5">
-            <div className="text-tertiary">{t("releases.center.fleetStatus")}</div>
-            <div className="mt-0.5 font-medium text-primary">
-              {onlineNodes.length === 0
-                ? t("releases.center.noOnlineNodes")
-                : outdatedOnlineCount > 0
-                ? t("releases.center.outdatedCount", { outdated: outdatedOnlineCount, online: onlineNodes.length })
-                : t("releases.center.allUpToDate", { online: onlineNodes.length })}
-            </div>
-          </div>
-        </div>
-
-        {batchResults.length > 0 && (
-          <BatchUpdateResultsBanner results={batchResults} onDismiss={() => setBatchResults([])} />
-        )}
-
-        {otaMsg && <p className="text-12 text-secondary">{otaMsg}</p>}
-
-        {isSystemAdmin && (
-          <details className="group border-t border-subtle pt-3">
-            <summary className="cursor-pointer list-none inline-flex items-center gap-1.5 text-12 font-medium text-secondary hover:text-primary select-none">
-              <ChevronRight className="h-3.5 w-3.5 transition-transform group-open:rotate-90" />
-              {t("releases.center.policyToggle")}
-            </summary>
-            <div className="mt-3 space-y-3">
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
-                <div className="md:col-span-3">
-                  <Input
-                    id="ota-base-url"
-                    label={t("releases.ota.mirrorUrlField")}
-                    value={otaBaseUrl}
-                    onChange={(e) => {
-                      setOtaBaseUrl(e.target.value);
-                      setOtaDirty(true);
-                    }}
-                    placeholder={otaStatus?.settings?.effective_base_url ?? "https://github.com/sysfox/InfoFlow/releases/latest/download"}
-                  />
-                </div>
-                <Input
-                  id="ota-interval"
-                  type="number"
-                  min={5}
-                  max={43200}
-                  label={t("releases.ota.intervalField")}
-                  value={otaIntervalMin}
-                  onChange={(e) => {
-                    setOtaIntervalMin(e.target.value);
-                    setOtaDirty(true);
-                  }}
-                />
-              </div>
-              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-12 text-secondary">
-                <label className="inline-flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={otaAutoCheck}
-                    onChange={(e) => {
-                      setOtaAutoCheck(e.target.checked);
-                      setOtaDirty(true);
-                    }}
-                  />
-                  {t("releases.ota.autoCheck")}
-                </label>
-                <label className="inline-flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={otaAutoSync}
-                    onChange={(e) => {
-                      setOtaAutoSync(e.target.checked);
-                      setOtaDirty(true);
-                    }}
-                  />
-                  {t("releases.ota.autoSync")}
-                </label>
-                <label className="inline-flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={otaAutoUpdateNodes}
-                    onChange={(e) => {
-                      setOtaAutoUpdateNodes(e.target.checked);
-                      setOtaDirty(true);
-                    }}
-                  />
-                  {t("releases.ota.autoUpdateNodes")}
-                </label>
-                <Button size="sm" variant="secondary" loading={saveOtaMut.isPending} onClick={() => saveOtaMut.mutate()}>
-                  {t("releases.ota.saveSettings")}
-                </Button>
-              </div>
-            </div>
-          </details>
-        )}
-      </div>
-
-      {(listQuery.isError || delMut.isError || latestMut.isError || batchUpdMut.isError) && (
-        <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary space-y-1">
-          {listQuery.isError && <p>{errorMessage(listQuery.error, t("releases.loadFailed"))}</p>}
-          {delMut.isError && <p>{errorMessage(delMut.error, t("releases.deleteFailed"))}</p>}
-          {latestMut.isError && <p>{errorMessage(latestMut.error, t("releases.setLatestFailed"))}</p>}
-          {batchUpdMut.isError && <p>{errorMessage(batchUpdMut.error, t("releases.batchFailed"))}</p>}
-        </div>
-      )}
-
-      {/* 2. Cached Release Packages Table */}
-      <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
-        <div className="px-3.5 py-2.5 border-b border-subtle text-12 font-semibold text-primary">
-          {t("releases.center.tableTitle")}
-        </div>
-        {releases.length === 0 ? (
-          <div className="p-6 text-center text-13 font-medium text-primary">
-            {t("releases.emptyTitle")}
-          </div>
-        ) : (
-          <table className="w-full text-12">
-            <thead className="bg-surface-2 text-tertiary border-b border-subtle">
-              <tr>
-                <th className="text-left px-3 py-2 font-medium">{t("releases.columns.version")}</th>
-                <th className="text-left px-3 py-2 font-medium">{t("releases.columns.platform")}</th>
-                <th className="text-left px-3 py-2 font-medium">{t("releases.columns.size")}</th>
-                <th className="text-left px-3 py-2 font-medium">{t("releases.columns.sha256")}</th>
-                <th className="text-right px-3 py-2 font-medium">{t("releases.columns.actions")}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-subtle/60">
-              {releases.map((rel) => (
-                <tr key={rel.id}>
-                  <td className="px-3 py-2 font-code font-medium text-primary">
-                    {formatVersion(rel.version)} {rel.is_latest && <Badge variant="success">{t("releases.latestBadge")}</Badge>}
-                  </td>
-                  <td className="px-3 py-2 font-code text-secondary">{rel.os}/{rel.arch}</td>
-                  <td className="px-3 py-2 font-code text-tertiary">{formatBytes(rel.size_bytes)}</td>
-                  <td className="px-3 py-2 font-code text-tertiary">{rel.sha256.slice(0, 16)}...</td>
-                  <td className="px-3 py-2 text-right space-x-1 whitespace-nowrap">
-                    {canManage && (
-                      <Button
-                        size="xs"
-                        variant="secondary"
-                        loading={batchUpdMut.isPending && pushingReleaseId === rel.id}
-                        onClick={() => batchUpdMut.mutate(rel.id)}
-                      >
-                        <ArrowUpCircle className="h-3 w-3" />
-                        {t("releases.pushVersion")}
-                      </Button>
-                    )}
-                    {isSystemAdmin && (
-                      <>
-                        {!rel.is_latest && (
-                          <Button size="xs" variant="ghost" onClick={() => latestMut.mutate(rel.id)}>
-                            {t("releases.setLatest")}
-                          </Button>
-                        )}
-                        <Button size="xs" variant="ghost" onClick={() => delMut.mutate(rel.id)}>
-                          <Trash2 className="h-3.5 w-3.5 text-danger-primary" />
-                        </Button>
-                      </>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      {/* 3. Manual Offline Binary Upload (System Admin Only) */}
-      {isSystemAdmin ? (
-        <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
-          <div className="text-13 font-semibold text-primary">{t("releases.uploadTitle")}</div>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-2 items-end">
-            <Input id="rel-ver" label={t("releases.versionField")} value={version} onChange={(e) => setVersion(e.target.value)} placeholder="0.2.0" />
-            <div>
-              <label className="block text-12 font-medium text-secondary mb-1">{t("releases.archField")}</label>
-              <select value={arch} onChange={(e) => setArch(e.target.value as "amd64" | "arm64")} className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary">
-                <option value="amd64">linux/amd64</option>
-                <option value="arm64">linux/arm64</option>
-              </select>
-            </div>
-            <Input id="rel-notes" label={t("releases.notesField")} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={t("releases.notesPlaceholder")} />
-            <div>
-              <label className="block text-12 font-medium text-secondary mb-1">{t("releases.binaryField")}</label>
-              <input ref={fileRef} type="file" className="text-11 text-secondary w-full" />
-            </div>
-          </div>
-          <div className="flex items-center gap-4">
-            <label className="inline-flex items-center gap-1.5 text-12 text-secondary">
-              <input type="checkbox" checked={isLatest} onChange={(e) => setIsLatest(e.target.checked)} />
-              {t("releases.markLatest")}
-            </label>
-            <Button size="sm" variant="secondary" onClick={() => void handleUpload()}>
-              <Upload className="h-3.5 w-3.5" />
-              {t("releases.uploadButton")}
-            </Button>
-            {msg && <span className="text-12 text-secondary">{msg}</span>}
-          </div>
-        </div>
-      ) : (
-        <div className="rounded-lg border border-subtle bg-surface-2 px-3.5 py-2.5 text-12 text-secondary">
-          {t("releases.sysAdminOnlyNotice")}
-        </div>
-      )}
     </div>
   );
 }

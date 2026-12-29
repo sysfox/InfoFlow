@@ -52,11 +52,20 @@
     },
     "upPrefix": "Up {{uptime}}",
     "checkUpdates": "Check Updates",
+    "checkAndUpdate": "Check & Update",
     "updateAllBanner": "{{count}} online node(s) can be updated to {{version}}",
-    "updateAllButton": "Update All ({{count}})",
+    "updateAllButton": "Update Nodes ({{count}})",
     "updateNow": "Update",
     "retryUpdate": "Retry",
-    "updateAvailableTag": "Update to {{version}}"
+    "updateAvailableTag": "Update to {{version}}",
+    "statusUnchecked": "{{online}} online node(s) · Not checked yet",
+    "statusUpdating": "Updating {{count}} node(s)...",
+    "statusUpToDate": "All {{online}} online node(s) up to date",
+    "statusUpToDateVersion": "All {{online}} online node(s) on {{version}}",
+    "statusCheckFailed": "Remote update check failed",
+    "statusCheckFailedDetail": "Remote update check failed: {{message}}",
+    "statusNodeFailed": "{{count}} node(s) failed to update",
+    "statusNoOnline": "No online nodes"
   },
   "update": {
     "stages": {
@@ -73,6 +82,13 @@
     "resultSummary": "Update summary: {{dispatched}} dispatched, {{upToDate}} up to date{{extra}}",
     "resultExtraOffline": ", {{count}} offline",
     "resultExtraFailed": ", {{count}} failed",
+    "resultParts": {
+      "dispatched": "{{count}} dispatched",
+      "upToDate": "{{count}} up to date",
+      "offline": "{{count}} offline",
+      "failed": "{{count}} failed"
+    },
+    "remoteBehindServer": "Remote {{remote}} · Server {{server}}",
     "resultStatus": {
       "dispatched": "Dispatched",
       "up_to_date": "Up to date",
@@ -237,6 +253,7 @@
     },
     "latestBadge": "latest",
     "setLatest": "Set Latest",
+    "deleteReleaseAria": "Delete {{version}} ({{arch}})",
     "center": {
       "title": "One-Click Sub-Node Updates",
       "localReady": "Cached Packages",
@@ -247,7 +264,8 @@
       "noOnlineNodes": "No online nodes",
       "cacheOnlyButton": "Cache Packages Only",
       "policyToggle": "Auto-OTA Policy & Mirror Source",
-      "tableTitle": "Cached Release Packages"
+      "tableTitle": "Cached Release Packages",
+      "updateToButton": "Update to {{version}} ({{count}})"
     },
     "ota": {
       "title": "Cloud Agent OTA & Auto-Update",
@@ -257,6 +275,7 @@
       "syncAndUpdateButton": "Sync & Update Online Nodes",
       "remoteVersion": "Remote Version",
       "notChecked": "Not checked",
+      "checkFailedShort": "Check failed",
       "lastCheck": "Last Check",
       "lastSync": "Last Sync",
       "never": "Never",

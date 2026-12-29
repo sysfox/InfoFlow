@@ -30,6 +30,7 @@ import { brandLabel, normalizePrinterState, stateBadgeVariant } from "../printer
 import { NodeTerminal } from "./NodeTerminal";
 import { MetricChart } from "./MetricChart";
 import { NodeUpdateProgressBanner, useUpdateStageLabel } from "./NodeUpdateFeedback";
+import { useSingleNodeUpdate } from "./useNodeUpdates";
 import { formatBytes, formatSpeed, formatTimeAgo, formatUptime, formatVersion, isUpdateInProgress, usageBarColor } from "./utils";
 import type { ManagedNode, NodeTaskRun, RemoteFileEntry, RemoteProcess, RemoteService, Workspace } from "../../types/api";
 import { Badge, Button, cn, Input, Modal, Spinner } from "../../components/ui";
@@ -99,22 +100,7 @@ export function NodeDetailPage() {
     refetchInterval: (q) => (q.state.error ? false : 10000),
   });
 
-  const updateMutation = useMutation({
-    mutationFn: () => nodesApi.triggerUpdate(wsId, nodeId, { sync_if_needed: true }),
-    onSuccess: (res) => {
-      if (res.status === "up_to_date") {
-        setFeedback(t("detail.updateUpToDate", { version: formatVersion(res.version) }));
-      } else if (res.synced_version) {
-        setFeedback(t("detail.updateSyncedAndDispatched", { version: formatVersion(res.version) }));
-      } else {
-        setFeedback(t("detail.updateDispatched"));
-      }
-      void queryClient.invalidateQueries({ queryKey: ["node", wsId, nodeId] });
-      void queryClient.invalidateQueries({ queryKey: ["nodes", wsId] });
-      void queryClient.invalidateQueries({ queryKey: ["node-releases", wsId] });
-    },
-    onError: (e: Error) => setFeedback(t("detail.updateError", { message: e.message })),
-  });
+  const nodeUpdate = useSingleNodeUpdate(wsId, nodeId);
 
   const powerMutation = useMutation({
     mutationFn: (action: "restart_agent" | "reboot" | "shutdown" | "uninstall") =>
@@ -194,12 +180,15 @@ export function NodeDetailPage() {
   const m = node.latest_metrics;
   const statusVariant = node.status === "online" ? "success" : node.status === "revoked" ? "danger" : "neutral";
   const updateInProgress = isUpdateInProgress(node.update_status);
-  const updateBusy = updateMutation.isPending || updateInProgress;
+  const updateFailed = node.update_status?.stage === "failed";
+  const updateBusy = nodeUpdate.pending || updateInProgress;
   const updateButtonLabel = updateInProgress
     ? t("detail.updatingStage", { stage: stageLabel(node.update_status!.stage, node.update_status!.target_version) })
     : node.available_version
     ? t("detail.updateToVersion", { version: formatVersion(node.available_version) })
-    : t("detail.updateAgent");
+    : updateFailed
+    ? t("fleet.retryUpdate")
+    : t("fleet.checkAndUpdate");
 
   return (
     <div className="p-5 lg:p-6 max-w-7xl mx-auto space-y-5">
@@ -237,9 +226,14 @@ export function NodeDetailPage() {
               variant={node.available_version && !updateBusy ? "primary" : "secondary"}
               disabled={node.status !== "online" || updateBusy}
               loading={updateBusy}
-              onClick={() => updateMutation.mutate()}
+              onClick={nodeUpdate.run}
             >
-              {!updateBusy && <ArrowUpCircle className="h-3.5 w-3.5" />}
+              {!updateBusy &&
+                (node.available_version ? (
+                  <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                ))}
               {updateButtonLabel}
             </Button>
             <Button
@@ -291,9 +285,8 @@ export function NodeDetailPage() {
 
       <NodeUpdateProgressBanner
         status={node.update_status}
-        canManage={canManage}
-        onRetry={() => updateMutation.mutate()}
-        retrying={updateMutation.isPending}
+        feedback={nodeUpdate.feedback}
+        onDismissFeedback={nodeUpdate.dismiss}
       />
 
       {feedback && (
