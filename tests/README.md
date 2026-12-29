@@ -46,6 +46,9 @@ InfoFlow uses a **6-layer isolated test architecture** covering static deploymen
 # Unit mode with coverage reports
 .\tests\run-all.ps1 -Mode unit -Coverage
 
+# Override Go (-p) and Cargo (-j) worker parallelism (default: 4)
+.\tests\run-all.ps1 -Mode unit -Parallel 2
+
 # Layer 3: Backend Go integration tests (auto-starts & tears down Postgres + Redis)
 .\tests\run-all.ps1 -Mode integration
 
@@ -67,6 +70,9 @@ InfoFlow uses a **6-layer isolated test architecture** covering static deploymen
 
 # Unit mode with coverage
 ./tests/run-all.sh --mode unit --coverage
+
+# Optionally bound Go (-p) and Cargo (-j) parallelism
+./tests/run-all.sh --mode unit --parallel 4
 
 # Backend Go integration tests
 ./tests/run-all.sh --mode integration
@@ -128,12 +134,13 @@ docker compose -p infoflow-test -f tests/docker-compose.test.yml --profile fulls
 | `INFOFLOW_TEST_API_PORT` | `18080` | `tests/docker-compose.test.yml` & runners |
 | `INFOFLOW_TEST_WEB_PORT` | `13000` | `tests/docker-compose.test.yml` & runners |
 | `INFOFLOW_TEST_PROJECT` | `infoflow-test` | `tests/run-all.sh` Compose project name |
+| `INFOFLOW_TEST_PARALLEL` | `4` (`run-all.ps1`) / unset (`run-all.sh`) | Bounds Go (`-p`) and Cargo (`-j`) test workers (overridden by `-Parallel` / `--parallel`) |
 
 ---
 
 ## GitHub Actions CI Pipeline
 
-`.github/workflows/ci-tests.yml` runs 6 parallel jobs on pushes to `main`, pull requests, and manual dispatch:
+`.github/workflows/ci-tests.yml` runs 6 parallel jobs on pushes to `master` / `main`, pull requests, and manual dispatch:
 
 1. **`deploy-config-guard`**: Static guard suite + Docker Compose config validation across all profiles + shell syntax checks (`bash -n` / `sh -n`).
 2. **`backend-unit`**: `go vet` + `go test -race -count=1` with coverage profile upload.

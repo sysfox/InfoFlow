@@ -25,9 +25,14 @@
 .PARAMETER ProjectName
     Docker Compose project name (default: infoflow-test).
 
+.PARAMETER Parallel
+    Maximum parallel workers for Go (`-p`) and Cargo (`-j`). Defaults to
+    `INFOFLOW_TEST_PARALLEL` env var if set, otherwise `4`.
+
 .EXAMPLE
     .\tests\run-all.ps1
     .\tests\run-all.ps1 -Mode unit -Coverage
+    .\tests\run-all.ps1 -Mode unit -Parallel 2
     .\tests\run-all.ps1 -Mode integration
     .\tests\run-all.ps1 -Mode e2e -SkipBuild
     .\tests\run-all.ps1 -Mode all
@@ -41,11 +46,22 @@ param(
     [switch]$KeepContainers,
     [switch]$SkipBuild,
 
+    [ValidateRange(1, 128)]
+    [int]$Parallel = 4,
+
     [string]$ProjectName = 'infoflow-test'
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if ((-not $PSBoundParameters.ContainsKey('Parallel')) -and $env:INFOFLOW_TEST_PARALLEL) {
+    $parsedParallel = 0
+    if ((-not [int]::TryParse($env:INFOFLOW_TEST_PARALLEL, [ref]$parsedParallel)) -or ($parsedParallel -lt 1)) {
+        throw "Invalid INFOFLOW_TEST_PARALLEL value '$($env:INFOFLOW_TEST_PARALLEL)'. Expected a positive integer."
+    }
+    $Parallel = $parsedParallel
+}
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Split-Path -Parent $ScriptDir
@@ -63,6 +79,7 @@ $WebPort = if ($env:INFOFLOW_TEST_WEB_PORT) { $env:INFOFLOW_TEST_WEB_PORT } else
 $Results = New-Object System.Collections.ArrayList
 $TotalTimer = [System.Diagnostics.Stopwatch]::StartNew()
 $script:ComposeStarted = $false
+$script:LastStepPassed = $false
 
 function Resolve-PythonCommand {
     if (Get-Command 'python' -ErrorAction SilentlyContinue) {
@@ -146,7 +163,7 @@ function Invoke-TestStep {
         Error    = $errMsg
     }
     $Results.Add($entry) | Out-Null
-    return ($status -eq 'PASS')
+    $script:LastStepPassed = ($status -eq 'PASS')
 }
 
 function Stop-TestStack {
@@ -166,9 +183,18 @@ function Stop-TestStack {
         '--profile', 'agent-e2e',
         'down', '-v', '--remove-orphans'
     )
-    & docker @downArgs
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "[WARN] docker compose down exited with code $LASTEXITCODE" -ForegroundColor Yellow
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $global:LASTEXITCODE = 0
+        & docker @downArgs
+        $downCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ($downCode -ne 0) {
+        Write-Host "[WARN] docker compose down exited with code $downCode" -ForegroundColor Yellow
     }
     $script:ComposeStarted = $false
 }
@@ -208,9 +234,10 @@ function Invoke-UnitLayer {
         $pyArgs += $py.Prefix
         $pyArgs += @('-m', 'unittest', 'discover', '-s', 'tests/e2e', '-p', 'deploy_config_suite.py', '-v')
         Invoke-Native -Exe $py.Exe -ArgList $pyArgs
-    } | Out-Null
+    }
 
     Invoke-TestStep -Name 'backend-unit' -WorkDir $BackendDir -Action {
+        Invoke-Native -Exe 'go' -ArgList @('vet', './...')
         $goArgs = @('test')
         if ($useRace) {
             $goArgs += '-race'
@@ -218,22 +245,22 @@ function Invoke-UnitLayer {
         else {
             Write-Host '[WARN] gcc not found in PATH; running Go unit tests without -race.' -ForegroundColor Yellow
         }
-        $goArgs += @('-count=1')
+        $goArgs += @('-p', "$Parallel", '-count=1')
         if ($Coverage) {
             $covOut = Join-Path $ReportsDir 'backend-coverage.out'
             $goArgs += "-coverprofile=$covOut"
         }
         $goArgs += './...'
         Invoke-Native -Exe 'go' -ArgList $goArgs
-    } | Out-Null
+    }
 
     Invoke-TestStep -Name 'agent-unit' -WorkDir $RepoRoot -Action {
-        Invoke-Native -Exe 'cargo' -ArgList @('test', '--manifest-path', $AgentManifest)
-    } | Out-Null
+        Invoke-Native -Exe 'cargo' -ArgList @('test', '-j', "$Parallel", '--manifest-path', $AgentManifest)
+    }
 
     Invoke-TestStep -Name 'frontend-typecheck' -WorkDir $FrontendDir -Action {
         Invoke-Native -Exe 'pnpm' -ArgList @('typecheck')
-    } | Out-Null
+    }
 
     Invoke-TestStep -Name 'frontend-unit' -WorkDir $FrontendDir -Action {
         if ($Coverage) {
@@ -242,20 +269,20 @@ function Invoke-UnitLayer {
         else {
             Invoke-Native -Exe 'pnpm' -ArgList @('test')
         }
-    } | Out-Null
+    }
 
     Invoke-TestStep -Name 'frontend-build' -WorkDir $FrontendDir -Action {
         Invoke-Native -Exe 'pnpm' -ArgList @('build')
-    } | Out-Null
+    }
 }
 
 function Invoke-IntegrationLayer {
     $useRace = Test-HasRaceSupport
 
-    $started = Invoke-TestStep -Name 'docker-up-deps' -WorkDir $RepoRoot -Action {
+    Invoke-TestStep -Name 'docker-up-deps' -WorkDir $RepoRoot -Action {
         Start-TestStack -Profile 'deps'
     }
-    if (-not $started) {
+    if (-not $script:LastStepPassed) {
         return
     }
 
@@ -266,6 +293,7 @@ function Invoke-IntegrationLayer {
         $env:INFOFLOW_TEST_REDIS_URL = "redis://:infoflow_test_redis_pw@127.0.0.1:$RedisPort/0"
 
         Invoke-TestStep -Name 'backend-integration' -WorkDir $BackendDir -Action {
+            Invoke-Native -Exe 'go' -ArgList @('vet', '-tags=integration', './tests/integration/...')
             $goArgs = @('test', '-tags=integration')
             if ($useRace) {
                 $goArgs += '-race'
@@ -273,9 +301,9 @@ function Invoke-IntegrationLayer {
             else {
                 Write-Host '[WARN] gcc not found in PATH; running Go integration tests without -race.' -ForegroundColor Yellow
             }
-            $goArgs += @('-count=1', '-v', './tests/integration/...')
+            $goArgs += @('-p', "$Parallel", '-count=1', '-v', './tests/integration/...')
             Invoke-Native -Exe 'go' -ArgList $goArgs
-        } | Out-Null
+        }
     }
     finally {
         $env:INFOFLOW_TEST_DATABASE_URL = $prevDbUrl
@@ -286,7 +314,7 @@ function Invoke-IntegrationLayer {
 function Invoke-E2ELayer {
     $py = Resolve-PythonCommand
 
-    $started = Invoke-TestStep -Name 'docker-up-fullstack' -WorkDir $RepoRoot -Action {
+    Invoke-TestStep -Name 'docker-up-fullstack' -WorkDir $RepoRoot -Action {
         if ($SkipBuild) {
             Start-TestStack -Profile 'fullstack'
         }
@@ -294,7 +322,7 @@ function Invoke-E2ELayer {
             Start-TestStack -Profile 'fullstack' -Build
         }
     }
-    if (-not $started) {
+    if (-not $script:LastStepPassed) {
         return
     }
 
@@ -306,16 +334,23 @@ function Invoke-E2ELayer {
         $env:INFOFLOW_FRONTEND_URL = "http://127.0.0.1:$WebPort"
         $env:INFOFLOW_REQUIRE_FRONTEND = '1'
 
-        $e2ePassed = Invoke-TestStep -Name 'e2e-api-security' -WorkDir $RepoRoot -Action {
+        Invoke-TestStep -Name 'e2e-api-security' -WorkDir $RepoRoot -Action {
             $pyArgs = @()
             $pyArgs += $py.Prefix
             $pyArgs += @('-m', 'unittest', 'discover', '-s', 'tests/e2e', '-p', 'api_security_suite.py', '-v')
             Invoke-Native -Exe $py.Exe -ArgList $pyArgs
         }
 
-        if (-not $e2ePassed) {
+        if (-not $script:LastStepPassed) {
             Write-Host '[INFO] Dumping tail of backend-test logs for failure diagnosis:' -ForegroundColor Yellow
-            & docker compose -p $ProjectName -f $ComposeFile --profile fullstack logs --tail 80 backend-test
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                & docker compose -p $ProjectName -f $ComposeFile --profile fullstack logs --tail 80 backend-test
+            }
+            finally {
+                $ErrorActionPreference = $prevEap
+            }
         }
     }
     finally {
@@ -326,7 +361,7 @@ function Invoke-E2ELayer {
 }
 
 try {
-    Write-Host "[INFO] InfoFlow Unified Test Runner | Mode=$Mode | Coverage=$Coverage | Project=$ProjectName" -ForegroundColor Cyan
+    Write-Host "[INFO] InfoFlow Unified Test Runner | Mode=$Mode | Coverage=$Coverage | Parallel=$Parallel | Project=$ProjectName" -ForegroundColor Cyan
 
     switch ($Mode) {
         'unit' {

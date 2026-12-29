@@ -4,12 +4,13 @@ set -euo pipefail
 # InfoFlow unified cross-platform test runner (Linux / macOS / POSIX Bash).
 #
 # Usage:
-#   ./tests/run-all.sh [--mode unit|integration|e2e|all] [--coverage] [--keep-containers] [--skip-build] [--project-name NAME]
+#   ./tests/run-all.sh [--mode unit|integration|e2e|all] [--coverage] [--parallel N] [--keep-containers] [--skip-build] [--project-name NAME]
 
 MODE="unit"
 COVERAGE=0
 KEEP_CONTAINERS=0
 SKIP_BUILD=0
+PARALLEL="${INFOFLOW_TEST_PARALLEL:-}"
 PROJECT_NAME="${INFOFLOW_TEST_PROJECT:-infoflow-test}"
 
 usage() {
@@ -22,6 +23,7 @@ Usage:
 Options:
   --mode <MODE>           unit | integration | e2e | all (default: unit)
   --coverage              Collect coverage reports for backend Go and frontend Vitest
+  --parallel <N>          Bound Go (-p) and Cargo (-j) test workers (or set INFOFLOW_TEST_PARALLEL)
   --keep-containers       Keep isolated Docker Compose containers running after tests
   --skip-build            Skip --build when starting fullstack containers
   --project-name <NAME>   Docker Compose project name (default: infoflow-test)
@@ -39,6 +41,11 @@ while [[ $# -gt 0 ]]; do
     --coverage)
       COVERAGE=1
       shift
+      ;;
+    --parallel)
+      [[ $# -ge 2 ]] || { echo "[FAIL] --parallel requires an argument" >&2; exit 2; }
+      PARALLEL="$2"
+      shift 2
       ;;
     --keep-containers)
       KEEP_CONTAINERS=1
@@ -71,6 +78,11 @@ case "$MODE" in
     exit 2
     ;;
 esac
+
+if [[ -n "$PARALLEL" ]] && ! [[ "$PARALLEL" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[FAIL] Invalid parallel value '$PARALLEL'. Expected a positive integer." >&2
+  exit 2
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -178,6 +190,38 @@ run_python_unittest() {
   "$PYTHON_BIN" -m unittest discover -s tests/e2e -p "$pattern" -v
 }
 
+run_backend_unit() {
+  go vet ./...
+  local cmd=(go test -race -count=1)
+  if [[ -n "$PARALLEL" ]]; then
+    cmd+=(-p "$PARALLEL")
+  fi
+  if [[ "$COVERAGE" -eq 1 ]]; then
+    cmd+=("-coverprofile=${REPORTS_DIR}/backend-coverage.out")
+  fi
+  cmd+=(./...)
+  "${cmd[@]}"
+}
+
+run_agent_unit() {
+  local cmd=(cargo test)
+  if [[ -n "$PARALLEL" ]]; then
+    cmd+=(-j "$PARALLEL")
+  fi
+  cmd+=(--manifest-path agent/Cargo.toml)
+  "${cmd[@]}"
+}
+
+run_backend_integration() {
+  go vet -tags=integration ./tests/integration/...
+  local cmd=(go test -tags=integration -race -count=1 -v)
+  if [[ -n "$PARALLEL" ]]; then
+    cmd+=(-p "$PARALLEL")
+  fi
+  cmd+=(./tests/integration/...)
+  "${cmd[@]}"
+}
+
 run_unit_layer() {
   if [[ "$COVERAGE" -eq 1 ]]; then
     mkdir -p "$REPORTS_DIR"
@@ -186,16 +230,11 @@ run_unit_layer() {
   run_step "deploy-config-guard" "$REPO_ROOT" \
     run_python_unittest "deploy_config_suite.py" || true
 
-  if [[ "$COVERAGE" -eq 1 ]]; then
-    run_step "backend-unit" "${REPO_ROOT}/backend" \
-      go test -race -count=1 "-coverprofile=${REPORTS_DIR}/backend-coverage.out" ./... || true
-  else
-    run_step "backend-unit" "${REPO_ROOT}/backend" \
-      go test -race -count=1 ./... || true
-  fi
+  run_step "backend-unit" "${REPO_ROOT}/backend" \
+    run_backend_unit || true
 
   run_step "agent-unit" "$REPO_ROOT" \
-    cargo test --manifest-path agent/Cargo.toml || true
+    run_agent_unit || true
 
   run_step "frontend-typecheck" "${REPO_ROOT}/frontend" \
     pnpm typecheck || true
@@ -217,11 +256,9 @@ run_integration_layer() {
     return 0
   fi
 
-  run_step "backend-integration" "${REPO_ROOT}/backend" \
-    env \
-      "INFOFLOW_TEST_DATABASE_URL=postgres://infoflow_test:infoflow_test_pw@127.0.0.1:${PG_PORT}/infoflow_test?sslmode=disable" \
-      "INFOFLOW_TEST_REDIS_URL=redis://:infoflow_test_redis_pw@127.0.0.1:${REDIS_PORT}/0" \
-      go test -tags=integration -race -count=1 -v ./tests/integration/... || true
+  INFOFLOW_TEST_DATABASE_URL="postgres://infoflow_test:infoflow_test_pw@127.0.0.1:${PG_PORT}/infoflow_test?sslmode=disable" \
+  INFOFLOW_TEST_REDIS_URL="redis://:infoflow_test_redis_pw@127.0.0.1:${REDIS_PORT}/0" \
+    run_step "backend-integration" "${REPO_ROOT}/backend" run_backend_integration || true
 }
 
 run_e2e_layer() {
@@ -242,7 +279,7 @@ run_e2e_layer() {
   fi
 }
 
-echo "[INFO] InfoFlow Unified Test Runner | Mode=${MODE} | Coverage=${COVERAGE} | Project=${PROJECT_NAME}"
+echo "[INFO] InfoFlow Unified Test Runner | Mode=${MODE} | Coverage=${COVERAGE} | Parallel=${PARALLEL:-auto} | Project=${PROJECT_NAME}"
 
 case "$MODE" in
   unit)
