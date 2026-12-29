@@ -98,7 +98,7 @@ pub fn validate_download_origin(download_url: &str, master_url: &str) -> Result<
     Ok(())
 }
 
-pub(crate) fn validate_expected_size(
+pub fn validate_expected_size(
     size_bytes: i64,
     content_length: Option<u64>,
 ) -> Result<Option<u64>, String> {
@@ -135,7 +135,7 @@ pub(crate) fn validate_expected_size(
     }
 }
 
-pub(crate) fn verify_smoke_version_output(
+pub fn verify_smoke_version_output(
     stdout: &str,
     expected_version: &str,
 ) -> Result<(), String> {

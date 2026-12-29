@@ -13,7 +13,7 @@ use crate::telemetry::{collect_host_info, TelemetryCollector};
 use crate::updater;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -39,9 +39,10 @@ enum SessionOutcome {
     Revoked,
 }
 
-struct SessionReport {
-    result: Result<(), String>,
-    was_healthy: bool,
+#[derive(Debug)]
+pub struct SessionReport {
+    pub result: Result<(), String>,
+    pub was_healthy: bool,
 }
 
 /// Computes `(sleep_secs, next_backoff_secs)` given the current backoff and session outcome.
@@ -118,10 +119,10 @@ pub async fn run_agent_loop(initial_cfg: AgentConfig, config_path: PathBuf) {
     }
 }
 
-async fn connect_and_serve(
+pub async fn connect_and_serve(
     cfg_lock: Arc<RwLock<AgentConfig>>,
     local_policy: &AgentConfig,
-    config_path: &PathBuf,
+    config_path: &Path,
     cfg: &AgentConfig,
 ) -> SessionReport {
     let ws_url = match cfg.ws_url() {
@@ -277,7 +278,7 @@ async fn connect_and_serve(
 
     let update_task = {
         let c_lock = cfg_lock.clone();
-        let c_path = config_path.clone();
+        let c_path = config_path.to_path_buf();
         let tx = out_tx.clone();
         tokio::spawn(async move {
             let check_sec = { c_lock.read().await.auto_update_check_sec.max(60) };
@@ -357,7 +358,7 @@ async fn connect_and_serve(
                             Ok(rpc_req) => {
                                 let tx = out_tx.clone();
                                 let c_lock = cfg_lock.clone();
-                                let c_path = config_path.clone();
+                                let c_path = config_path.to_path_buf();
                                 tokio::spawn(async move {
                                     let resp = handle_rpc(rpc_req, c_lock, c_path).await;
                                     let reply = Envelope {
@@ -461,7 +462,7 @@ async fn connect_and_serve(
                                         .await;
                                     continue;
                                 }
-                                let cp = config_path.clone();
+                                let cp = config_path.to_path_buf();
                                 let tx = out_tx.clone();
                                 tokio::spawn(async move {
                                     if let Err(e) = updater::perform_update(&c, &cp, cmd, &tx).await {
@@ -504,7 +505,7 @@ async fn connect_and_serve(
     }
 }
 
-async fn handle_rpc(
+pub async fn handle_rpc(
     req: RpcRequest,
     cfg_lock: Arc<RwLock<AgentConfig>>,
     config_path: PathBuf,
@@ -656,7 +657,7 @@ where
     }
 }
 
-async fn apply_welcome_policy(
+pub async fn apply_welcome_policy(
     cfg_lock: &RwLock<AgentConfig>,
     local_policy: &AgentConfig,
     w: &WelcomePayload,
@@ -674,7 +675,7 @@ async fn apply_welcome_policy(
     g.allow_terminal
 }
 
-async fn apply_config_sync(
+pub async fn apply_config_sync(
     cfg_lock: &RwLock<AgentConfig>,
     local_policy: &AgentConfig,
     cs: &ConfigSyncPayload,

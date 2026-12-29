@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-const DEFAULT_MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
+pub const DEFAULT_MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]
 pub struct FileEntry {

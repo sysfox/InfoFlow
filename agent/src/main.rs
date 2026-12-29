@@ -1,18 +1,7 @@
-mod config;
-mod enroll;
-mod exec;
-mod files;
-mod monitor;
-mod process;
-mod protocol;
-mod pty;
-mod telemetry;
-mod updater;
-mod ws_client;
-
 use clap::{Parser, Subcommand};
-use config::{AgentConfig, AGENT_VERSION, DEFAULT_CONFIG_PATH};
-use enroll::{run_enroll, EnrollOptions};
+use infoflow_agent::config::{AgentConfig, AGENT_VERSION, DEFAULT_CONFIG_PATH};
+use infoflow_agent::enroll::{run_enroll, EnrollOptions};
+use infoflow_agent::ws_client;
 use std::path::PathBuf;
 use tracing_subscriber::EnvFilter;
 
