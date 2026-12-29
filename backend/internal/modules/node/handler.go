@@ -13,6 +13,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
+	"github.com/infoflow/infoflow/backend/internal/ota"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/jackc/pgx/v5"
@@ -30,6 +31,7 @@ type Handler struct {
 	publicURL      string
 	allowedOrigins []string
 	requireHTTPS   bool
+	otaSvc         *ota.Service
 
 	// Alert engine state and hooks wired by alerts.go / monitors.go
 	alertStateMu sync.Mutex
@@ -79,6 +81,12 @@ func NewHandler(dbMgr *db.Manager, rdb *redisx.Client, broker *realtime.Broker, 
 
 func (h *Handler) Hub() *Hub {
 	return h.hub
+}
+
+// WithOTA attaches the sub-node agent OTA service to the handler.
+func (h *Handler) WithOTA(svc *ota.Service) *Handler {
+	h.otaSvc = svc
+	return h
 }
 
 func (h *Handler) publishEvent(ctx context.Context, wsID uuid.UUID, evType string, nodeID uuid.UUID) {

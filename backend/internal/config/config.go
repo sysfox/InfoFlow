@@ -57,9 +57,12 @@ type Config struct {
 	ReportWebhookURL     string
 	ReportWebhookSecret  string
 	RateLimitPerMin      int64
-	AgentReleasesDir     string
-	AgentMaxBinaryMB     int64
-	PublicURL            string
+	AgentReleasesDir           string
+	AgentMaxBinaryMB           int64
+	PublicURL                  string
+	UpdateBaseURL           string
+	UpdateAllowInsecureHTTP bool
+	UpdateCheckInterval     time.Duration
 }
 
 func Load() (*Config, error) {
@@ -130,9 +133,12 @@ func Load() (*Config, error) {
 		ReportWebhookURL:     strings.TrimSpace(os.Getenv("INFOFLOW_REPORT_WEBHOOK_URL")),
 		ReportWebhookSecret:  strings.TrimSpace(os.Getenv("INFOFLOW_REPORT_WEBHOOK_SECRET")),
 		RateLimitPerMin:      envInt64("INFOFLOW_RATE_LIMIT_PER_MIN", 300),
-		AgentReleasesDir:     envOr("INFOFLOW_AGENT_RELEASES_DIR", filepath.Join(defaultDataDir, "agent-releases")),
-		AgentMaxBinaryMB:     envInt64("INFOFLOW_AGENT_MAX_BINARY_MB", 64),
-		PublicURL:            strings.TrimRight(envOr("INFOFLOW_PUBLIC_URL", defaultPublicURL), "/"),
+		AgentReleasesDir:           envOr("INFOFLOW_AGENT_RELEASES_DIR", filepath.Join(defaultDataDir, "agent-releases")),
+		AgentMaxBinaryMB:           envInt64("INFOFLOW_AGENT_MAX_BINARY_MB", 64),
+		PublicURL:                  strings.TrimRight(envOr("INFOFLOW_PUBLIC_URL", defaultPublicURL), "/"),
+		UpdateBaseURL:           strings.TrimRight(envOr("INFOFLOW_UPDATE_BASE_URL", "https://github.com/sysfox/InfoFlow/releases/latest/download"), "/"),
+		UpdateAllowInsecureHTTP: envBool("INFOFLOW_UPDATE_ALLOW_INSECURE_HTTP", false),
+		UpdateCheckInterval:     envDuration("INFOFLOW_UPDATE_CHECK_INTERVAL", 6*time.Hour),
 	}
 
 	if rawOrigins := strings.TrimSpace(os.Getenv("INFOFLOW_CORS_ORIGINS")); rawOrigins != "" {

@@ -23,6 +23,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/ota"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -657,4 +658,377 @@ func (h *Handler) resolveReleaseForNode(r *http.Request, dto NodeDTO, releaseID 
 		return rel, err
 	}
 	return rel, nil
+}
+
+// ImportAgentRelease verifies and persists a binary fetched by the OTA service into node_releases.
+func (h *Handler) ImportAgentRelease(ctx context.Context, in ota.ImportAgentReleaseInput) (ota.ImportAgentReleaseResult, error) {
+	version := strings.TrimSpace(in.Version)
+	osName := strings.ToLower(strings.TrimSpace(in.OS))
+	if osName == "" {
+		osName = "linux"
+	}
+	arch := strings.ToLower(strings.TrimSpace(in.Arch))
+
+	if !isValidReleaseVersion(version) {
+		return ota.ImportAgentReleaseResult{}, fmt.Errorf("invalid agent version %q", version)
+	}
+	if osName != "linux" {
+		return ota.ImportAgentReleaseResult{}, fmt.Errorf("unsupported agent OS %q", osName)
+	}
+	if arch != "amd64" && arch != "arm64" {
+		return ota.ImportAgentReleaseResult{}, fmt.Errorf("unsupported agent arch %q", arch)
+	}
+	if len(in.Data) == 0 {
+		return ota.ImportAgentReleaseResult{}, errors.New("agent binary is empty")
+	}
+	if int64(len(in.Data)) > h.maxBinaryBytes {
+		return ota.ImportAgentReleaseResult{}, fmt.Errorf("agent binary exceeds maximum allowed size (%d bytes)", h.maxBinaryBytes)
+	}
+
+	sum := sha256.Sum256(in.Data)
+	actualSHA := hex.EncodeToString(sum[:])
+	expectedSHA := strings.ToLower(strings.TrimSpace(in.SHA256))
+	if expectedSHA == "" || subtle.ConstantTimeCompare([]byte(actualSHA), []byte(expectedSHA)) != 1 {
+		return ota.ImportAgentReleaseResult{}, fmt.Errorf("agent binary SHA-256 mismatch: expected %s, got %s", expectedSHA, actualSHA)
+	}
+
+	// Idempotency check if (version, os, arch) already exists.
+	var existingID uuid.UUID
+	var existingSHA string
+	err := h.db.QueryRow(ctx, `
+		SELECT id, sha256 FROM node_releases WHERE version = $1 AND os = $2 AND arch = $3
+	`, version, osName, arch).Scan(&existingID, &existingSHA)
+	if err == nil {
+		if !strings.EqualFold(existingSHA, actualSHA) {
+			return ota.ImportAgentReleaseResult{}, fmt.Errorf("release %s (%s/%s) already exists with a different SHA-256", version, osName, arch)
+		}
+		if in.IsLatest {
+			tx, txErr := h.db.Begin(ctx)
+			if txErr != nil {
+				return ota.ImportAgentReleaseResult{}, txErr
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, txErr = tx.Exec(ctx, `UPDATE node_releases SET is_latest = FALSE WHERE os = $1 AND arch = $2`, osName, arch); txErr != nil {
+				return ota.ImportAgentReleaseResult{}, txErr
+			}
+			if _, txErr = tx.Exec(ctx, `UPDATE node_releases SET is_latest = TRUE WHERE id = $1`, existingID); txErr != nil {
+				return ota.ImportAgentReleaseResult{}, txErr
+			}
+			if txErr = tx.Commit(ctx); txErr != nil {
+				return ota.ImportAgentReleaseResult{}, txErr
+			}
+		}
+		return ota.ImportAgentReleaseResult{
+			ReleaseID: existingID,
+			Version:   version,
+			OS:        osName,
+			Arch:      arch,
+			SHA256:    actualSHA,
+			Skipped:   true,
+		}, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return ota.ImportAgentReleaseResult{}, err
+	}
+
+	if err := os.MkdirAll(h.releasesDir, 0o750); err != nil {
+		return ota.ImportAgentReleaseResult{}, err
+	}
+
+	releaseID := id.New()
+	storedName := fmt.Sprintf("infoflow-agent-%s-%s-%s-%s", version, osName, arch, releaseID.String()[:8])
+	tmpPath := filepath.Join(h.releasesDir, ".tmp-"+storedName)
+	finalPath := filepath.Join(h.releasesDir, storedName)
+
+	if err := os.WriteFile(tmpPath, in.Data, 0o640); err != nil {
+		return ota.ImportAgentReleaseResult{}, err
+	}
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return ota.ImportAgentReleaseResult{}, err
+	}
+
+	sigHex := h.signRelease(version, osName, arch, actualSHA)
+	origName := filepath.Base(strings.TrimSpace(in.Filename))
+	if origName == "." || origName == "" {
+		origName = fmt.Sprintf("infoflow-agent-v%s-%s-%s", version, osName, arch)
+	}
+
+	tx, err := h.db.Begin(ctx)
+	if err != nil {
+		_ = os.Remove(finalPath)
+		return ota.ImportAgentReleaseResult{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if in.IsLatest {
+		if _, err := tx.Exec(ctx, `UPDATE node_releases SET is_latest = FALSE WHERE os = $1 AND arch = $2`, osName, arch); err != nil {
+			_ = os.Remove(finalPath)
+			return ota.ImportAgentReleaseResult{}, err
+		}
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO node_releases (id, version, os, arch, filename, storage_path, sha256, signature, size_bytes, release_notes, is_latest, uploaded_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+	`, releaseID, version, osName, arch, origName, finalPath, actualSHA, sigHex, int64(len(in.Data)), strings.TrimSpace(in.ReleaseNotes), in.IsLatest, in.ActorUserID)
+	if err != nil {
+		_ = os.Remove(finalPath)
+		return ota.ImportAgentReleaseResult{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		_ = os.Remove(finalPath)
+		return ota.ImportAgentReleaseResult{}, err
+	}
+
+	return ota.ImportAgentReleaseResult{
+		ReleaseID: releaseID,
+		Version:   version,
+		OS:        osName,
+		Arch:      arch,
+		SHA256:    actualSHA,
+		Imported:  true,
+	}, nil
+}
+
+func (h *Handler) latestReleaseForArch(ctx context.Context, arch string) (NodeReleaseDTO, error) {
+	normArch := normalizeNodeArch(arch)
+	var rel NodeReleaseDTO
+	err := h.db.QueryRow(ctx, `
+		SELECT id, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, created_at
+		FROM node_releases
+		WHERE os = 'linux' AND arch = $1
+		ORDER BY is_latest DESC, created_at DESC
+		LIMIT 1
+	`, normArch).Scan(
+		&rel.ID, &rel.Version, &rel.OS, &rel.Arch, &rel.Filename,
+		&rel.SHA256, &rel.Signature, &rel.SizeBytes, &rel.ReleaseNotes,
+		&rel.IsLatest, &rel.CreatedAt,
+	)
+	return rel, err
+}
+
+func (h *Handler) buildUpdateCommand(rel NodeReleaseDTO, masterURL string) UpdateCommandPayload {
+	expUnix := time.Now().Add(15 * time.Minute).Unix()
+	sig := h.signInstallerDownload(rel.ID, expUnix)
+	return UpdateCommandPayload{
+		ReleaseID:   rel.ID,
+		Version:     rel.Version,
+		DownloadURL: fmt.Sprintf("%s/api/v1/agent/releases/%s/download?exp=%d&sig=%s", strings.TrimRight(masterURL, "/"), rel.ID.String(), expUnix, sig),
+		SHA256:      rel.SHA256,
+		Signature:   rel.Signature,
+		SizeBytes:   rel.SizeBytes,
+	}
+}
+
+// DispatchLatestUpdateAll sends update commands to all online nodes with auto_update=true
+// whose current agent_version is strictly older than the latest release for their arch.
+func (h *Handler) DispatchLatestUpdateAll(ctx context.Context) ([]ota.AgentAutoDispatchResult, error) {
+	if h.publicURL == "" {
+		return nil, errors.New("INFOFLOW_PUBLIC_URL must be configured for automatic agent OTA dispatch")
+	}
+
+	rows, err := h.db.Query(ctx, `
+		SELECT id, workspace_id, name, arch, agent_version
+		FROM nodes
+		WHERE status = 'online' AND auto_update = TRUE
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	type candidate struct {
+		id      uuid.UUID
+		wsID    uuid.UUID
+		name    string
+		arch    string
+		version string
+	}
+	var candidates []candidate
+	for rows.Next() {
+		var c candidate
+		if scanErr := rows.Scan(&c.id, &c.wsID, &c.name, &c.arch, &c.version); scanErr != nil {
+			return nil, scanErr
+		}
+		candidates = append(candidates, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	results := make([]ota.AgentAutoDispatchResult, 0, len(candidates))
+	for _, c := range candidates {
+		if !h.hub.IsOnline(c.id) {
+			results = append(results, ota.AgentAutoDispatchResult{NodeID: c.id, Name: c.name, Status: "offline"})
+			continue
+		}
+		rel, relErr := h.latestReleaseForArch(ctx, c.arch)
+		if relErr != nil {
+			results = append(results, ota.AgentAutoDispatchResult{NodeID: c.id, Name: c.name, Status: "no_release", Error: relErr.Error()})
+			continue
+		}
+		if !ota.IsNewer(rel.Version, c.version) {
+			results = append(results, ota.AgentAutoDispatchResult{NodeID: c.id, Name: c.name, Status: "up_to_date", Version: c.version})
+			continue
+		}
+		cmd := h.buildUpdateCommand(rel, h.publicURL)
+		if sendErr := h.hub.SendEnvelope(c.id, "update", cmd); sendErr != nil {
+			results = append(results, ota.AgentAutoDispatchResult{NodeID: c.id, Name: c.name, Status: "error", Error: sendErr.Error()})
+			continue
+		}
+		h.recordAudit(ctx, c.wsID, &c.id, nil, "node.update_auto_trigger", rel.Version, map[string]any{
+			"release_id": rel.ID.String(),
+			"from":       c.version,
+			"to":         rel.Version,
+		}, "")
+		results = append(results, ota.AgentAutoDispatchResult{NodeID: c.id, Name: c.name, Status: "dispatched", Version: rel.Version})
+	}
+	return results, nil
+}
+
+// DispatchLatestUpdateForNode dispatches the latest release to a single reconnecting node
+// if and only if the release version is strictly newer than currentVersion.
+func (h *Handler) DispatchLatestUpdateForNode(ctx context.Context, wsID, nodeID uuid.UUID, arch, currentVersion string) (bool, error) {
+	if h.publicURL == "" {
+		return false, errors.New("INFOFLOW_PUBLIC_URL is not configured")
+	}
+	if !h.hub.IsOnline(nodeID) {
+		return false, nil
+	}
+	rel, err := h.latestReleaseForArch(ctx, arch)
+	if err != nil {
+		return false, err
+	}
+	if !ota.IsNewer(rel.Version, currentVersion) {
+		return false, nil
+	}
+	cmd := h.buildUpdateCommand(rel, h.publicURL)
+	if err := h.hub.SendEnvelope(nodeID, "update", cmd); err != nil {
+		return false, err
+	}
+	h.recordAudit(ctx, wsID, &nodeID, nil, "node.update_auto_trigger", rel.Version, map[string]any{
+		"release_id": rel.ID.String(),
+		"from":       currentVersion,
+		"to":         rel.Version,
+		"reason":     "reconnect",
+	}, "")
+	return true, nil
+}
+
+// GetAgentOTAStatus returns agent OTA settings, cached remote manifest, and sync status.
+func (h *Handler) GetAgentOTAStatus(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+	if err := h.requireReleaseAdmin(r.Context(), wsID, p.UserID); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if h.otaSvc == nil {
+		httpx.WriteError(w, httpx.ServiceUnavailable("agent OTA service unavailable"))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, h.otaSvc.Status(r.Context()))
+}
+
+// UpdateAgentOTASettings updates singleton agent OTA policy and mirror settings.
+func (h *Handler) UpdateAgentOTASettings(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+	if err := h.requireReleaseAdmin(r.Context(), wsID, p.UserID); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if h.otaSvc == nil {
+		httpx.WriteError(w, httpx.ServiceUnavailable("agent OTA service unavailable"))
+		return
+	}
+	var patch ota.SettingsPatch
+	if err := httpx.DecodeJSON(r, &patch); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	updated, err := h.otaSvc.SaveSettings(r.Context(), &p.UserID, patch)
+	if err != nil {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_OTA_SETTINGS", err.Error()))
+		return
+	}
+	h.recordAudit(r.Context(), wsID, nil, &p.UserID, "release.ota_settings_update", updated.EffectiveBaseURL, map[string]any{
+		"auto_check_enabled":     updated.AutoCheckEnabled,
+		"check_interval_minutes": updated.CheckIntervalMinutes,
+		"auto_sync_releases":     updated.AutoSyncReleases,
+		"auto_update_nodes":      updated.AutoUpdateNodes,
+	}, httpx.ClientIP(r))
+	httpx.WriteJSON(w, http.StatusOK, updated)
+}
+
+// CheckAgentOTA triggers an immediate remote agent-manifest.json check.
+func (h *Handler) CheckAgentOTA(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+	if err := h.requireReleaseAdmin(r.Context(), wsID, p.UserID); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if h.otaSvc == nil {
+		httpx.WriteError(w, httpx.ServiceUnavailable("agent OTA service unavailable"))
+		return
+	}
+	snap, err := h.otaSvc.CheckNow(r.Context())
+	if err != nil {
+		httpx.WriteError(w, httpx.Conflict("OTA_CHECK_FAILED", err.Error()))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, snap)
+}
+
+type syncAgentReleasesRequest struct {
+	DispatchOnline bool `json:"dispatch_online"`
+}
+
+// SyncAgentReleases downloads verified linux/amd64 and linux/arm64 binaries from the release source.
+func (h *Handler) SyncAgentReleases(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+	if err := h.requireReleaseAdmin(r.Context(), wsID, p.UserID); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if h.otaSvc == nil {
+		httpx.WriteError(w, httpx.ServiceUnavailable("agent OTA service unavailable"))
+		return
+	}
+	var req syncAgentReleasesRequest
+	if r.ContentLength > 0 {
+		if err := httpx.DecodeJSON(r, &req); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+	}
+	res, syncErr := h.otaSvc.SyncAgents(r.Context(), req.DispatchOnline, &p.UserID)
+	h.recordAudit(r.Context(), wsID, nil, &p.UserID, "release.sync", res.Version, map[string]any{
+		"dispatch_online": req.DispatchOnline,
+		"items":           len(res.Items),
+		"had_error":       syncErr != nil,
+	}, httpx.ClientIP(r))
+	if syncErr != nil {
+		httpx.WriteError(w, httpx.Conflict("OTA_SYNC_FAILED", syncErr.Error()))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
 }

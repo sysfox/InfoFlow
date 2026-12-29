@@ -163,6 +163,25 @@ pub fn verify_sha256(bytes: &[u8], expected_hex: &str) -> Result<String, String>
     Ok(actual)
 }
 
+pub fn parse_semver_triplet(raw: &str) -> Option<(u64, u64, u64)> {
+    let s = raw.trim().strip_prefix('v').or_else(|| raw.trim().strip_prefix('V')).unwrap_or(raw.trim());
+    let mut parts = s.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+pub fn is_semver_newer(candidate: &str, current: &str) -> bool {
+    match (parse_semver_triplet(candidate), parse_semver_triplet(current)) {
+        (Some(cand), Some(cur)) => cand > cur,
+        _ => false,
+    }
+}
+
 pub async fn check_and_apply_latest(
     cfg: &AgentConfig,
     config_path: &Path,
@@ -190,7 +209,7 @@ pub async fn check_and_apply_latest(
         return Ok(());
     }
     let body: LatestReleaseEnvelope = resp.json().await.map_err(|e| e.to_string())?;
-    if body.data.release.version == AGENT_VERSION {
+    if !is_semver_newer(&body.data.release.version, AGENT_VERSION) {
         return Ok(());
     }
     info!(
@@ -688,6 +707,16 @@ mod tests {
         assert_eq!(validate_expected_size(1024, Some(1024)).unwrap(), Some(1024));
         assert_eq!(validate_expected_size(0, Some(4096)).unwrap(), None);
         assert_eq!(validate_expected_size(0, None).unwrap(), None);
+    }
+
+    #[test]
+    fn test_is_semver_newer() {
+        assert!(is_semver_newer("0.2.0", "0.1.9"));
+        assert!(is_semver_newer("v1.0.0", "0.9.9"));
+        assert!(!is_semver_newer("0.1.0", "0.2.0"));
+        assert!(!is_semver_newer("0.2.0", "0.2.0"));
+        assert!(!is_semver_newer("0.2.0-rc1", "0.1.0"));
+        assert!(!is_semver_newer("invalid", "0.1.0"));
     }
 
     #[test]

@@ -16,10 +16,12 @@ import (
 
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/backup"
+	"github.com/infoflow/infoflow/backend/internal/buildinfo"
 	"github.com/infoflow/infoflow/backend/internal/config"
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/modules/node"
+	"github.com/infoflow/infoflow/backend/internal/ota"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/infoflow/infoflow/backend/internal/router"
@@ -31,6 +33,9 @@ import (
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "version", "--version", "-v":
+			fmt.Println(buildinfo.String())
+			return
 		case "serve":
 			runServe()
 			return
@@ -59,7 +64,7 @@ func main() {
 			}
 			return
 		default:
-			fmt.Fprintf(os.Stderr, "unknown command: %s (expected serve|migrate|db|backup|report)\n", os.Args[1])
+			fmt.Fprintf(os.Stderr, "unknown command: %s (expected serve|version|migrate|db|backup|report)\n", os.Args[1])
 			os.Exit(1)
 		}
 	}
@@ -232,8 +237,16 @@ func runServe() {
 		AllowedOrigins: cfg.CORSOrigins,
 		RequireHTTPS:   cfg.CookieSecure,
 	})
+	otaSvc := ota.NewService(dbMgr, nodeH, ota.Options{
+		DefaultBaseURL:    cfg.UpdateBaseURL,
+		AllowInsecureHTTP: cfg.UpdateAllowInsecureHTTP,
+		DefaultInterval:   cfg.UpdateCheckInterval,
+		MaxBinaryBytes:    cfg.AgentMaxBinaryMB * 1024 * 1024,
+	})
+	nodeH.WithOTA(otaSvc)
 	startWorker(nodeH.StartSweeper)
 	startWorker(nodeH.StartTaskScheduler)
+	startWorker(otaSvc.StartScheduler)
 
 	handler := router.NewWithRuntime(cfg, dbMgr, rdb, store, router.RuntimeDeps{
 		Sessions:      sessions,
@@ -242,6 +255,7 @@ func runServe() {
 		HTTPCollector: httpCollector,
 		Reporter:      reporter,
 		Nodes:         nodeH,
+		OTA:           otaSvc,
 	})
 	srv := &http.Server{
 		Addr:              cfg.Addr,
@@ -255,6 +269,8 @@ func runServe() {
 	go func() {
 		st := dbMgr.Status()
 		slog.Info("infoflow server starting",
+			"version", buildinfo.Version,
+			"commit", buildinfo.Commit,
 			"addr", cfg.Addr,
 			"ui_embedded", webui.Embedded && cfg.ServeUI,
 			"db_state", st.State,

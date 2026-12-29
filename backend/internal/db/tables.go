@@ -64,6 +64,7 @@ var ApplicationTables = append(
 	TableSpec{Name: "node_monitor_results"},
 	TableSpec{Name: "backup_records"},
 	TableSpec{Name: "system_reports"},
+	TableSpec{Name: "agent_ota_settings"},
 )
 
 // QuoteIdent quotes a PostgreSQL identifier safely.

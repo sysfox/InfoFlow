@@ -13,9 +13,11 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/backup"
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
+	"github.com/infoflow/infoflow/backend/internal/ota"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/infoflow/infoflow/backend/internal/telemetry"
 	"github.com/jackc/pgx/v5"
@@ -27,6 +29,7 @@ type Handler struct {
 	redis    *redisx.Client
 	backup   *backup.Service
 	reporter *telemetry.Reporter
+	ota      *ota.Service
 }
 
 // NewHandler constructs an admin operations Handler.
@@ -37,6 +40,12 @@ func NewHandler(dbMgr *db.Manager, rdb *redisx.Client, backupSvc *backup.Service
 		backup:   backupSvc,
 		reporter: reporter,
 	}
+}
+
+// WithOTA attaches the sub-node agent OTA service.
+func (h *Handler) WithOTA(svc *ota.Service) *Handler {
+	h.ota = svc
+	return h
 }
 
 // Overview returns a consolidated health and ops snapshot.
@@ -326,4 +335,71 @@ func (h *Handler) GenerateReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusCreated, rep)
+}
+
+// AgentOTAStatus returns sub-node agent OTA status and settings.
+func (h *Handler) AgentOTAStatus(w http.ResponseWriter, r *http.Request) {
+	if h.ota == nil {
+		httpx.WriteError(w, httpx.ServiceUnavailable("agent OTA service unavailable"))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, h.ota.Status(r.Context()))
+}
+
+// UpdateAgentOTASettings persists sub-node agent OTA settings.
+func (h *Handler) UpdateAgentOTASettings(w http.ResponseWriter, r *http.Request) {
+	if h.ota == nil {
+		httpx.WriteError(w, httpx.ServiceUnavailable("agent OTA service unavailable"))
+		return
+	}
+	var patch ota.SettingsPatch
+	if err := httpx.DecodeJSON(r, &patch); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+	updated, err := h.ota.SaveSettings(r.Context(), &p.UserID, patch)
+	if err != nil {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_OTA_SETTINGS", err.Error()))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, updated)
+}
+
+// CheckAgentOTA triggers an immediate check against the configured release source.
+func (h *Handler) CheckAgentOTA(w http.ResponseWriter, r *http.Request) {
+	if h.ota == nil {
+		httpx.WriteError(w, httpx.ServiceUnavailable("agent OTA service unavailable"))
+		return
+	}
+	snap, err := h.ota.CheckNow(r.Context())
+	if err != nil {
+		httpx.WriteError(w, httpx.Conflict("OTA_CHECK_FAILED", err.Error()))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, snap)
+}
+
+type adminSyncAgentRequest struct {
+	DispatchOnline bool `json:"dispatch_online"`
+}
+
+// SyncAgentReleases downloads verified linux agent binaries and imports them into node_releases.
+func (h *Handler) SyncAgentReleases(w http.ResponseWriter, r *http.Request) {
+	if h.ota == nil {
+		httpx.WriteError(w, httpx.ServiceUnavailable("agent OTA service unavailable"))
+		return
+	}
+	var req adminSyncAgentRequest
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+	res, err := h.ota.SyncAgents(r.Context(), req.DispatchOnline, &p.UserID)
+	if err != nil {
+		httpx.WriteError(w, httpx.Conflict("OTA_SYNC_FAILED", err.Error()))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
 }

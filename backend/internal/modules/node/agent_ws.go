@@ -208,6 +208,13 @@ func (h *Handler) handleAgentHello(ctx context.Context, a nodeRowAuth, raw json.
 	)
 	if err != nil {
 		slog.Warn("failed to update node hello info", "node_id", a.ID, "err", err)
+		return
+	}
+
+	if a.AutoUpdate && h.otaSvc != nil && strings.TrimSpace(info.AgentVersion) != "" {
+		arch := normalizeNodeArch(info.Arch)
+		ver := strings.TrimSpace(info.AgentVersion)
+		go h.otaSvc.HandleNodeConnected(context.Background(), a.WorkspaceID, a.ID, arch, ver)
 	}
 }
 

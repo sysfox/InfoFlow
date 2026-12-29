@@ -26,6 +26,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/modules/system"
 	"github.com/infoflow/infoflow/backend/internal/modules/token"
 	"github.com/infoflow/infoflow/backend/internal/modules/workspace"
+	"github.com/infoflow/infoflow/backend/internal/ota"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/infoflow/infoflow/backend/internal/storage"
@@ -41,6 +42,7 @@ type RuntimeDeps struct {
 	HTTPCollector *telemetry.HTTPCollector
 	Reporter      *telemetry.Reporter
 	Nodes         *node.Handler
+	OTA           *ota.Service
 }
 
 func New(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, store storage.ObjectStore) http.Handler {
@@ -83,7 +85,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 		TTL:    cfg.SessionTTL,
 	}
 	authenticator := auth.NewAuthenticator(sessions, pool, cfg.CORSOrigins).WithCookieSecure(cfg.CookieSecure)
-	adminH := admin.NewHandler(pool, rdb, deps.Backup, deps.Reporter)
+	adminH := admin.NewHandler(pool, rdb, deps.Backup, deps.Reporter).WithOTA(deps.OTA)
 
 	sysH := system.NewHandler(pool, rdb, cfg.AllowRegistration, cfg.ServeUI, cfg.ReadyRequireRedis)
 	authH := authmod.NewHandler(pool, rdb, sessions, cookieCfg, cfg.AllowRegistration)
@@ -106,6 +108,9 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			AllowedOrigins: cfg.CORSOrigins,
 			RequireHTTPS:   cfg.CookieSecure,
 		})
+	}
+	if deps.OTA != nil {
+		nodeH.WithOTA(deps.OTA)
 	}
 
 	// Health checks
@@ -273,6 +278,10 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 
 			pr.Get("/workspaces/{wsId}/nodes/releases", nodeH.ListReleases)
 			pr.With(auth.RequireSessionOnly, auth.RequireSystemOwner(pool)).Post("/workspaces/{wsId}/nodes/releases", nodeH.UploadRelease)
+			pr.With(auth.RequireSystemOwner(pool)).Get("/workspaces/{wsId}/nodes/releases/ota", nodeH.GetAgentOTAStatus)
+			pr.With(auth.RequireSessionOnly, auth.RequireSystemOwner(pool)).Patch("/workspaces/{wsId}/nodes/releases/ota/settings", nodeH.UpdateAgentOTASettings)
+			pr.With(auth.RequireSessionOnly, auth.RequireSystemOwner(pool)).Post("/workspaces/{wsId}/nodes/releases/ota/check", nodeH.CheckAgentOTA)
+			pr.With(auth.RequireSessionOnly, auth.RequireSystemOwner(pool)).Post("/workspaces/{wsId}/nodes/releases/sync", nodeH.SyncAgentReleases)
 			pr.With(auth.RequireSessionOnly, auth.RequireSystemOwner(pool)).Delete("/workspaces/{wsId}/nodes/releases/{releaseId}", nodeH.DeleteRelease)
 			pr.With(auth.RequireSessionOnly, auth.RequireSystemOwner(pool)).Post("/workspaces/{wsId}/nodes/releases/{releaseId}/latest", nodeH.SetLatestRelease)
 
@@ -319,6 +328,10 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 				adm.Get("/reports", adminH.ListReports)
 				adm.Get("/reports/{reportId}", adminH.GetReport)
 				adm.With(auth.RequireSessionOnly).Post("/reports/generate", adminH.GenerateReport)
+				adm.Get("/agent-ota/status", adminH.AgentOTAStatus)
+				adm.With(auth.RequireSessionOnly).Patch("/agent-ota/settings", adminH.UpdateAgentOTASettings)
+				adm.With(auth.RequireSessionOnly).Post("/agent-ota/check", adminH.CheckAgentOTA)
+				adm.With(auth.RequireSessionOnly).Post("/agent-ota/sync", adminH.SyncAgentReleases)
 			})
 		})
 	})
