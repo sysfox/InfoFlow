@@ -174,6 +174,7 @@ export function ComputePage() {
       condaEnvMode: job.conda_env_mode === "per_task" ? "per_task" : "existing",
       condaPythonVersion: job.conda_python_version || undefined,
       condaPackages: job.conda_packages,
+      condaTorchGpu: job.conda_torch_gpu || undefined,
       timeoutSec: job.timeout_sec,
     });
     setSubmitOpen(true);

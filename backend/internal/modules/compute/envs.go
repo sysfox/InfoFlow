@@ -476,6 +476,7 @@ type createCondaEnvRequest struct {
 	PythonVersion string   `json:"python_version"`
 	CondaPackages []string `json:"conda_packages"`
 	PipPackages   []string `json:"pip_packages"`
+	TorchGPU      string   `json:"torch_gpu,omitempty"`
 	ReadOnly      bool     `json:"read_only"`
 }
 
@@ -568,6 +569,11 @@ func (h *Handler) CreateNodeCondaEnv(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	torchGPU, err := validateTorchGPUTag(req.TorchGPU)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 
 	opID := id.New()
 	var name, taskDir, targetDir string
@@ -613,6 +619,7 @@ func (h *Handler) CreateNodeCondaEnv(w http.ResponseWriter, r *http.Request) {
 		"python_version": pyVer,
 		"conda_packages": condaPkgs,
 		"pip_packages":   pipPkgs,
+		"torch_gpu":      torchGPU,
 		"read_only":      req.ReadOnly,
 	}, envRPCTimeout)
 	if rpcErr != nil || !resp.OK {
@@ -625,12 +632,16 @@ func (h *Handler) CreateNodeCondaEnv(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.recordAudit(r.Context(), wsID, &nodeID, &p.UserID, "compute.env.conda_create", name, map[string]any{
+	auditDetails := map[string]any{
 		"operation_id":   opID.String(),
 		"mode":           mode,
 		"python_version": pyVer,
 		"target_dir":     targetDir,
-	}, httpx.ClientIP(r))
+	}
+	if torchGPU != "" {
+		auditDetails["torch_gpu"] = torchGPU
+	}
+	h.recordAudit(r.Context(), wsID, &nodeID, &p.UserID, "compute.env.conda_create", name, auditDetails, httpx.ClientIP(r))
 
 	httpx.WriteJSON(w, http.StatusAccepted, st)
 }

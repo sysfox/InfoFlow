@@ -17,6 +17,8 @@ import {
   MAX_JOB_TIMEOUT_SEC,
   MIN_JOB_TIMEOUT_SEC,
   previewTaskDir,
+  resolveAutoTorchCudaTag,
+  TORCH_GPU_TAGS,
   wrapWindowsCommand,
   type BundleDTO,
   type ComputeEnvPreset,
@@ -35,6 +37,7 @@ export interface SubmitJobPrefill {
   condaEnvMode?: "existing" | "per_task";
   condaPythonVersion?: string;
   condaPackages?: string[];
+  condaTorchGpu?: string;
   timeoutSec?: number;
 }
 
@@ -104,6 +107,8 @@ export function SubmitJobModal({
   const [condaEnvMode, setCondaEnvMode] = useState<"existing" | "per_task">("existing");
   const [condaPythonVersion, setCondaPythonVersion] = useState("3.11");
   const [condaPackages, setCondaPackages] = useState("");
+  const [condaTorchGpuEnabled, setCondaTorchGpuEnabled] = useState(false);
+  const [condaTorchCudaTag, setCondaTorchCudaTag] = useState<string>("auto");
   const [condaModalOpen, setCondaModalOpen] = useState(false);
   const [command, setCommand] = useState("");
   const [workingSubdir, setWorkingSubdir] = useState("");
@@ -146,12 +151,25 @@ export function SubmitJobModal({
       (desiredNode && submittableNodes.find((n) => n.id === desiredNode)?.id) ||
       submittableNodes[0]?.id ||
       "";
+    const targetNodeObj = submittableNodes.find((n) => n.id === target) ?? null;
+    const targetHasGpu = Boolean(
+      (targetNodeObj?.compute_capabilities?.gpus?.length ?? 0) > 0 ||
+        (targetNodeObj?.latest_metrics?.gpus?.length ?? 0) > 0 ||
+        targetNodeObj?.compute_capabilities?.cuda_version
+    );
     setNodeId(target);
     setName(prefill?.name || "");
     setEnvPreset(prefill?.envPreset || "");
     setCondaEnvMode(prefill?.condaEnvMode === "per_task" ? "per_task" : "existing");
     setCondaPythonVersion(prefill?.condaPythonVersion || "3.11");
     setCondaPackages((prefill?.condaPackages ?? []).join(" "));
+    if (prefill?.condaTorchGpu) {
+      setCondaTorchGpuEnabled(true);
+      setCondaTorchCudaTag(prefill.condaTorchGpu);
+    } else {
+      setCondaTorchGpuEnabled(false);
+      setCondaTorchCudaTag(targetHasGpu ? "auto" : "cu124");
+    }
     setCondaModalOpen(false);
     setCommand(prefill?.command || "");
     setWorkingSubdir(prefill?.workingSubdir || "");
@@ -383,6 +401,8 @@ export function SubmitJobModal({
           condaEnvMode === "per_task" ? condaPythonVersion.trim() || "3.11" : undefined,
         conda_packages:
           condaEnvMode === "per_task" && parsedCondaPkgs.length > 0 ? parsedCondaPkgs : undefined,
+        conda_torch_gpu:
+          condaEnvMode === "per_task" && condaTorchGpuEnabled ? condaTorchCudaTag : undefined,
         auto_install_requirements: autoInstallAllowed ? autoInstall : false,
         extra_env: Object.keys(extraEnv).length > 0 ? extraEnv : undefined,
         bundle_id: bundleId,
@@ -748,6 +768,49 @@ export function SubmitJobModal({
                 value={condaPackages}
                 onChange={(e) => setCondaPackages(e.target.value)}
               />
+              <div className="space-y-1.5">
+                <label className="inline-flex flex-wrap items-center gap-2 text-12 text-primary cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={condaTorchGpuEnabled}
+                    onChange={(e) => setCondaTorchGpuEnabled(e.target.checked)}
+                  />
+                  <span>{t("conda.torchGpuLabel")}</span>
+                  {selectedNode?.compute_capabilities?.cuda_version && (
+                    <Badge variant="info">
+                      CUDA {selectedNode.compute_capabilities.cuda_version}
+                    </Badge>
+                  )}
+                </label>
+                {condaTorchGpuEnabled && (
+                  <div className="flex flex-wrap items-center gap-1.5 pl-5">
+                    {TORCH_GPU_TAGS.map((tag) => {
+                      const autoTag = resolveAutoTorchCudaTag(
+                        selectedNode?.compute_capabilities?.cuda_version
+                      );
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => setCondaTorchCudaTag(tag)}
+                          className={cn(
+                            "rounded border px-2 py-0.5 text-11 font-code transition-colors",
+                            condaTorchCudaTag === tag
+                              ? "border-accent-primary bg-accent-subtle text-accent-primary"
+                              : "border-subtle bg-surface-1 text-secondary hover:text-primary"
+                          )}
+                        >
+                          {tag === "auto"
+                            ? autoTag
+                              ? t("conda.torchGpuAutoDetected", { tag: autoTag })
+                              : t("conda.torchGpuAuto")
+                            : tag}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
               <div className="text-11 font-code text-tertiary truncate" title={previewTaskDir(selectedNode?.compute_config?.data_root, name || "task")}>
                 {previewTaskDir(selectedNode?.compute_config?.data_root, name || "task")}
               </div>

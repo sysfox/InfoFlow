@@ -46,6 +46,7 @@ export interface ComputeCapabilities {
   slicer?: ComputeSlicerInfo;
   conda_available?: boolean;
   conda_bin?: string;
+  cuda_version?: string;
 }
 
 export interface ComputeConfig {
@@ -179,6 +180,7 @@ export interface LocalQueueEntry {
   conda_env_mode?: "existing" | "per_task" | string;
   conda_python_version?: string;
   conda_packages?: string[];
+  conda_torch_gpu?: string;
   status: ComputeJobStatus | string;
   priority: number;
   timeout_sec: number;
@@ -224,6 +226,7 @@ export interface JobDTO {
   conda_env_mode?: "existing" | "per_task" | string;
   conda_python_version?: string;
   conda_packages?: string[];
+  conda_torch_gpu?: string;
   status: ComputeJobStatus | string;
   priority: number;
   timeout_sec: number;
@@ -255,6 +258,7 @@ export interface SubmitJobRequest {
   conda_env_mode?: "existing" | "per_task";
   conda_python_version?: string;
   conda_packages?: string[];
+  conda_torch_gpu?: string;
   priority?: number;
   timeout_sec?: number;
 }
@@ -322,6 +326,7 @@ export interface CreateCondaEnvRequest {
   python_version?: string;
   conda_packages?: string[];
   pip_packages?: string[];
+  torch_gpu?: string;
   read_only?: boolean;
 }
 
@@ -506,6 +511,24 @@ export function formatDurationSec(sec: number | undefined | null): string {
   if (m > 0 && d === 0) parts.push(`${m}m`);
   if (s > 0 && d === 0 && h === 0) parts.push(`${s}s`);
   return parts.join(" ") || "0s";
+}
+
+export const TORCH_GPU_TAGS = ["auto", "cu128", "cu126", "cu124", "cu121", "cu118"] as const;
+
+export function resolveAutoTorchCudaTag(cudaVersion?: string): string | null {
+  if (!cudaVersion) return null;
+  const parts = cudaVersion.trim().split(".");
+  if (parts.length < 2) return null;
+  const major = Number(parts[0]);
+  const minor = Number(parts[1]);
+  if (!Number.isFinite(major) || !Number.isFinite(minor)) return null;
+  const score = major * 100 + minor;
+  if (score >= 1208) return "cu128";
+  if (score >= 1206) return "cu126";
+  if (score >= 1204) return "cu124";
+  if (score >= 1201) return "cu121";
+  if (score >= 1108) return "cu118";
+  return null;
 }
 
 export function jobStatusBadgeVariant(

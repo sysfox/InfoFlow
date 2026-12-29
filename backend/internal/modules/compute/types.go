@@ -124,6 +124,7 @@ type QueueJobRow struct {
 	CondaEnvMode            string
 	CondaPythonVersion      string
 	CondaPackages           []string
+	CondaTorchGPU           string
 	Status                  string
 	Priority                int
 	TimeoutSec              int
@@ -164,6 +165,7 @@ type LocalQueueEntry struct {
 	CondaEnvMode            string            `json:"conda_env_mode,omitempty"`
 	CondaPythonVersion      string            `json:"conda_python_version,omitempty"`
 	CondaPackages           []string          `json:"conda_packages,omitempty"`
+	CondaTorchGPU           string            `json:"conda_torch_gpu,omitempty"`
 	Status                  string            `json:"status"`
 	Priority                int               `json:"priority"`
 	TimeoutSec              int               `json:"timeout_sec"`
@@ -195,6 +197,7 @@ func BuildQueueEntry(row QueueJobRow, viewerWSID, viewerUserID uuid.UUID, isAdmi
 	condaEnvMode := row.CondaEnvMode
 	condaPyVer := row.CondaPythonVersion
 	condaPkgs := row.CondaPackages
+	condaTorchGPU := row.CondaTorchGPU
 	autoInstall := row.AutoInstallRequirements
 
 	if !isAdmin && !isMine {
@@ -206,6 +209,7 @@ func BuildQueueEntry(row QueueJobRow, viewerWSID, viewerUserID uuid.UUID, isAdmi
 		taskDir = ""
 		condaPyVer = ""
 		condaPkgs = nil
+		condaTorchGPU = ""
 		autoInstall = false
 	} else {
 		if extraEnv == nil {
@@ -244,6 +248,7 @@ func BuildQueueEntry(row QueueJobRow, viewerWSID, viewerUserID uuid.UUID, isAdmi
 		CondaEnvMode:            condaEnvMode,
 		CondaPythonVersion:      condaPyVer,
 		CondaPackages:           condaPkgs,
+		CondaTorchGPU:           condaTorchGPU,
 		Status:                  row.Status,
 		Priority:                row.Priority,
 		TimeoutSec:              row.TimeoutSec,
@@ -290,6 +295,7 @@ type JobDTO struct {
 	CondaEnvMode            string            `json:"conda_env_mode,omitempty"`
 	CondaPythonVersion      string            `json:"conda_python_version,omitempty"`
 	CondaPackages           []string          `json:"conda_packages,omitempty"`
+	CondaTorchGPU           string            `json:"conda_torch_gpu,omitempty"`
 	Status                  string            `json:"status"`
 	Priority                int               `json:"priority"`
 	TimeoutSec              int               `json:"timeout_sec"`

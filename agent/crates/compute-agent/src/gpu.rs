@@ -88,9 +88,92 @@ pub fn probe_nvidia_gpus() -> Vec<GpuMetric> {
     parse_nvidia_smi_csv(&stdout)
 }
 
+pub fn parse_nvidia_smi_cuda_version(output: &str) -> Option<String> {
+    let lower = output.to_ascii_lowercase();
+    let idx = lower.find("cuda version:")?;
+    let rest = &output[idx + "cuda version:".len()..];
+    let token = rest
+        .split(|c: char| c.is_whitespace() || c == '|')
+        .find(|s| !s.is_empty())?;
+    let (major, minor) = token.split_once('.')?;
+    if major.is_empty()
+        || minor.is_empty()
+        || major.len() > 2
+        || minor.len() > 2
+        || !major.chars().all(|c| c.is_ascii_digit())
+        || !minor.chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(format!("{}.{}", major, minor))
+}
+
+pub fn probe_nvidia_cuda_version() -> Option<String> {
+    let mut cmd = Command::new("nvidia-smi");
+    cmd.stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_nvidia_smi_cuda_version(&stdout)
+}
+
+pub fn resolve_auto_torch_cuda_tag(cuda_version: &str) -> Option<&'static str> {
+    let (major_s, minor_s) = cuda_version.trim().split_once('.')?;
+    let major: u32 = major_s.parse().ok()?;
+    let minor: u32 = minor_s.parse().ok()?;
+    let pair = (major, minor);
+    if pair >= (12, 8) {
+        Some("cu128")
+    } else if pair >= (12, 6) {
+        Some("cu126")
+    } else if pair >= (12, 4) {
+        Some("cu124")
+    } else if pair >= (12, 1) {
+        Some("cu121")
+    } else if pair >= (11, 8) {
+        Some("cu118")
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_nvidia_smi_cuda_version_and_maps_tag() {
+        let win_header = "\
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 566.36                 Driver Version: 566.36         CUDA Version: 12.7     |
+|-----------------------------------------+------------------------+----------------------+
+";
+        assert_eq!(parse_nvidia_smi_cuda_version(win_header).as_deref(), Some("12.7"));
+
+        let linux_header = "| NVIDIA-SMI 535.183.01  Driver Version: 535.183.01  CUDA Version: 12.2 |";
+        assert_eq!(parse_nvidia_smi_cuda_version(linux_header).as_deref(), Some("12.2"));
+
+        assert_eq!(parse_nvidia_smi_cuda_version("| CUDA Version: N/A |"), None);
+        assert_eq!(parse_nvidia_smi_cuda_version("nvidia-smi: command not found"), None);
+        assert_eq!(parse_nvidia_smi_cuda_version("CUDA Version: 12.6.1"), None);
+
+        assert_eq!(resolve_auto_torch_cuda_tag("11.7"), None);
+        assert_eq!(resolve_auto_torch_cuda_tag("11.8"), Some("cu118"));
+        assert_eq!(resolve_auto_torch_cuda_tag("12.0"), Some("cu118"));
+        assert_eq!(resolve_auto_torch_cuda_tag("12.1"), Some("cu121"));
+        assert_eq!(resolve_auto_torch_cuda_tag("12.4"), Some("cu124"));
+        assert_eq!(resolve_auto_torch_cuda_tag("12.6"), Some("cu126"));
+        assert_eq!(resolve_auto_torch_cuda_tag("12.8"), Some("cu128"));
+        assert_eq!(resolve_auto_torch_cuda_tag("13.0"), Some("cu128"));
+    }
 
     #[test]
     fn parses_nvidia_smi_csv_and_handles_missing() {

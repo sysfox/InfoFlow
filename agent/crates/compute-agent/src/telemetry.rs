@@ -227,6 +227,7 @@ pub fn collect_capabilities(
         conda_bin: conda_exe
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default(),
+        cuda_version: gpu::probe_nvidia_cuda_version().unwrap_or_default(),
     }
 }
 

@@ -57,8 +57,37 @@ func TestValidateJobSubmissionPerTaskConda(t *testing.T) {
 		CondaEnvMode:       "per_task",
 		CondaPythonVersion: "3.12",
 		CondaPackages:      []string{"numpy>=1.26", "pytorch"},
+		CondaTorchGPU:      "auto",
 	}); err != nil {
-		t.Fatalf("expected valid per_task submission, got %v", err)
+		t.Fatalf("expected valid per_task submission with auto GPU torch, got %v", err)
+	}
+
+	if err := h.ValidateJobSubmission(SubmitJobRequest{
+		Name:               "ppo-task-cu124",
+		Command:            "python train.py",
+		CondaEnvMode:       "per_task",
+		CondaPythonVersion: "3.11",
+		CondaTorchGPU:      "CU124",
+	}); err != nil {
+		t.Fatalf("expected valid per_task submission with CU124 GPU torch, got %v", err)
+	}
+
+	if err := h.ValidateJobSubmission(SubmitJobRequest{
+		Name:          "bad-torch-url",
+		Command:       "python train.py",
+		CondaEnvMode:  "per_task",
+		CondaTorchGPU: "https://evil.com",
+	}); err == nil {
+		t.Fatal("expected error for URL injection in conda_torch_gpu")
+	}
+
+	if err := h.ValidateJobSubmission(SubmitJobRequest{
+		Name:          "bad-torch-tag",
+		Command:       "python train.py",
+		CondaEnvMode:  "per_task",
+		CondaTorchGPU: "cu999",
+	}); err == nil {
+		t.Fatal("expected error for unsupported CUDA tag")
 	}
 
 	if err := h.ValidateJobSubmission(SubmitJobRequest{
@@ -172,12 +201,18 @@ func TestSetNodeEnvsReadOnlyAndCreateCondaRBAC(t *testing.T) {
 		return true, nil
 	}
 	nodeIsOnlineFn = func(_ *Handler, _ uuid.UUID) bool { return true }
-	callNodeRPCFn = func(_ *Handler, _ context.Context, _ uuid.UUID, op string, _ any, _ time.Duration) (node.RPCResponse, error) {
+	var lastCreatePayload map[string]any
+	callNodeRPCFn = func(_ *Handler, _ context.Context, _ uuid.UUID, op string, payload any, _ time.Duration) (node.RPCResponse, error) {
 		if op == "compute.env_set_readonly" {
 			return node.RPCResponse{
 				OK:      true,
 				Payload: json.RawMessage(`{"envs":[{"id":"conda:rl","kind":"conda","name":"Conda (rl)","read_only":false}],"env_read_only_overrides":{"conda:rl":false}}`),
 			}, nil
+		}
+		if op == "compute.env_conda_create" {
+			if m, ok := payload.(map[string]any); ok {
+				lastCreatePayload = m
+			}
 		}
 		return node.RPCResponse{OK: true, Payload: json.RawMessage(`{}`)}, nil
 	}
@@ -221,10 +256,20 @@ func TestSetNodeEnvsReadOnlyAndCreateCondaRBAC(t *testing.T) {
 		t.Fatalf("expected 403 when allow_task_conda_env=false, got %d: %s", rec4.Code, rec4.Body.String())
 	}
 
-	// 5. Admin can create shared Conda env
+	// 5. Admin can create shared Conda env and torch_gpu is forwarded normalized
 	rec5 := httptest.NewRecorder()
-	h.CreateNodeCondaEnv(rec5, makeReq(http.MethodPost, `{"mode":"shared","name":"team","python_version":"3.11"}`, adminID, auth.AuthCookie))
+	h.CreateNodeCondaEnv(rec5, makeReq(http.MethodPost, `{"mode":"shared","name":"team","python_version":"3.11","torch_gpu":"CU124"}`, adminID, auth.AuthCookie))
 	if rec5.Code != http.StatusAccepted {
 		t.Fatalf("expected 202 for shared conda create, got %d: %s", rec5.Code, rec5.Body.String())
+	}
+	if lastCreatePayload["torch_gpu"] != "cu124" {
+		t.Fatalf("expected torch_gpu='cu124' forwarded in RPC, got %#v", lastCreatePayload["torch_gpu"])
+	}
+
+	// 6. Invalid torch_gpu rejected with 400
+	rec6 := httptest.NewRecorder()
+	h.CreateNodeCondaEnv(rec6, makeReq(http.MethodPost, `{"mode":"shared","name":"team-bad","python_version":"3.11","torch_gpu":"https://evil.example"}`, adminID, auth.AuthCookie))
+	if rec6.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid torch_gpu, got %d: %s", rec6.Code, rec6.Body.String())
 	}
 }

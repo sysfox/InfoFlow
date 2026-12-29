@@ -13,6 +13,7 @@ import { ArtifactBrowser } from "./ArtifactBrowser";
 import { ComputeNodeCard } from "./ComputeNodeCard";
 import { ComputeNodeSettingsDrawer } from "./ComputeNodeSettingsDrawer";
 import { ComputePage } from "./ComputePage";
+import { CondaEnvModal } from "./CondaEnvModal";
 import { SubmitJobModal } from "./SubmitJobModal";
 import {
   canAutoInstallRequirements,
@@ -1032,6 +1033,8 @@ describe("Compute Center", () => {
     expect(screen.getByText(/\/data\/task\/\d{4}-\d{2}-\d{2}\/ppo-iso-<uuid>/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "3.12" }));
     await user.type(screen.getByLabelText(/Conda packages/i), "numpy torch");
+    await user.click(screen.getByLabelText(/Replace torch with GPU version/i));
+    await user.click(screen.getByRole("button", { name: "cu124" }));
     await user.type(screen.getByLabelText("Command"), "python train.py");
     await user.click(screen.getByRole("button", { name: "Submit" }));
 
@@ -1040,6 +1043,65 @@ describe("Compute Center", () => {
       expect(submitBody?.conda_env_mode).toBe("per_task");
       expect(submitBody?.conda_python_version).toBe("3.12");
       expect(submitBody?.conda_packages).toEqual(["numpy", "torch"]);
+      expect(submitBody?.conda_torch_gpu).toBe("cu124");
+    });
+  });
+
+  it("shows detected CUDA tag and submits torch_gpu in CondaEnvModal", async () => {
+    const createSpy = vi.spyOn(computeApi, "createCondaEnv").mockResolvedValue({
+      operation_id: "op-1",
+      workspace_id: "ws-1",
+      node_id: "node-1",
+      created_by: "user-1",
+      mode: "shared",
+      name: "rl-gpu",
+      python_version: "3.11",
+      target_dir: "envs/conda/rl-gpu",
+      stage: "validating",
+      progress_pct: 5,
+      done: false,
+      updated_at: "2026-12-30T00:00:00Z",
+    });
+    vi.spyOn(computeApi, "subscribeEnvOp").mockReturnValue(() => {});
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <CondaEnvModal
+          open={true}
+          onClose={vi.fn()}
+          wsId="ws-1"
+          node={{
+            ...SAMPLE_NODE,
+            compute_capabilities: {
+              ...SAMPLE_NODE.compute_capabilities,
+              conda_available: true,
+              cuda_version: "12.6",
+            },
+          }}
+        />
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByText("CUDA 12.6")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Environment name"), "rl-gpu");
+    await user.type(screen.getByLabelText(/Conda packages/i), "pytorch numpy");
+    await user.click(screen.getByLabelText(/Replace torch with GPU version/i));
+    expect(screen.getByRole("button", { name: "Auto (cu126)" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledWith(
+        "ws-1",
+        "node-1",
+        expect.objectContaining({
+          mode: "shared",
+          name: "rl-gpu",
+          python_version: "3.11",
+          conda_packages: ["pytorch", "numpy"],
+          torch_gpu: "auto",
+        })
+      );
     });
   });
 });

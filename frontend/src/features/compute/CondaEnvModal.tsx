@@ -5,7 +5,13 @@ import { CheckCircle2, Square, XCircle } from "lucide-react";
 import { ApiError } from "../../api/client";
 import { Badge, Button, cn, Input, Modal } from "../../components/ui";
 import { computeApi } from "./api";
-import { previewTaskDir, type ComputeNodeDTO, type EnvOpState } from "./types";
+import {
+  previewTaskDir,
+  resolveAutoTorchCudaTag,
+  TORCH_GPU_TAGS,
+  type ComputeNodeDTO,
+  type EnvOpState,
+} from "./types";
 
 const PYTHON_VERSIONS = ["3.10", "3.11", "3.12", "3.13"];
 const CONDA_STAGES = [
@@ -38,6 +44,7 @@ function parsePackages(raw: string): string[] {
 function stageIndex(stage: string): number {
   const s = stage.toLowerCase();
   if (s === "extracting" || s === "linking") return 3;
+  if (s === "torch_gpu") return 4;
   if (s === "succeeded") return CONDA_STAGES.length;
   const idx = CONDA_STAGES.indexOf(s as (typeof CONDA_STAGES)[number]);
   return idx >= 0 ? idx : 0;
@@ -61,6 +68,8 @@ export function CondaEnvModal({
   const [pythonVersion, setPythonVersion] = useState("3.11");
   const [condaPackages, setCondaPackages] = useState("");
   const [pipPackages, setPipPackages] = useState("");
+  const [torchGpuEnabled, setTorchGpuEnabled] = useState(false);
+  const [torchCudaTag, setTorchCudaTag] = useState<string>("auto");
   const [readOnly, setReadOnly] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
@@ -87,12 +96,20 @@ export function CondaEnvModal({
     setPythonVersion("3.11");
     setCondaPackages("");
     setPipPackages("");
+    const detected = node?.compute_capabilities?.cuda_version;
+    const nodeHasGpu = Boolean(
+      (node?.compute_capabilities?.gpus?.length ?? 0) > 0 ||
+        (node?.latest_metrics?.gpus?.length ?? 0) > 0 ||
+        detected
+    );
+    setTorchGpuEnabled(false);
+    setTorchCudaTag(nodeHasGpu ? "auto" : "cu124");
     setReadOnly(false);
     setSubmitting(false);
     setError("");
     setOpState(null);
     setLogs("");
-  }, [open, defaultMode, allowSharedMode, allowTaskMode]);
+  }, [open, defaultMode, allowSharedMode, allowTaskMode, node]);
 
   useEffect(() => {
     if (logEndRef.current?.scrollIntoView) {
@@ -105,6 +122,8 @@ export function CondaEnvModal({
   const isRunning = Boolean(opState && !opState.done);
   const isDone = Boolean(opState?.done);
   const isSucceeded = opState?.stage === "succeeded";
+  const detectedCuda = node.compute_capabilities?.cuda_version;
+  const autoTag = resolveAutoTorchCudaTag(detectedCuda);
   const dataRoot = node.compute_config?.data_root || "/root";
   const previewPath =
     mode === "shared"
@@ -127,6 +146,7 @@ export function CondaEnvModal({
         python_version: pythonVersion.trim() || "3.11",
         conda_packages: parsePackages(condaPackages),
         pip_packages: parsePackages(pipPackages),
+        torch_gpu: torchGpuEnabled ? torchCudaTag : undefined,
         read_only: mode === "shared" ? readOnly : false,
       });
       setOpState(initial);
@@ -317,6 +337,41 @@ export function CondaEnvModal({
                 value={pipPackages}
                 onChange={(e) => setPipPackages(e.target.value)}
               />
+            </div>
+
+            <div className="space-y-2">
+              <label className="inline-flex flex-wrap items-center gap-2 text-12 text-primary cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={torchGpuEnabled}
+                  onChange={(e) => setTorchGpuEnabled(e.target.checked)}
+                />
+                <span>{t("conda.torchGpuLabel")}</span>
+                {detectedCuda && <Badge variant="info">CUDA {detectedCuda}</Badge>}
+              </label>
+              {torchGpuEnabled && (
+                <div className="flex flex-wrap items-center gap-1.5 pl-5">
+                  {TORCH_GPU_TAGS.map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setTorchCudaTag(tag)}
+                      className={cn(
+                        "rounded-md border px-2 py-0.5 text-11 font-code transition-colors",
+                        torchCudaTag === tag
+                          ? "border-accent-primary bg-accent-subtle text-accent-primary"
+                          : "border-subtle bg-surface-1 text-secondary hover:text-primary"
+                      )}
+                    >
+                      {tag === "auto"
+                        ? autoTag
+                          ? t("conda.torchGpuAutoDetected", { tag: autoTag })
+                          : t("conda.torchGpuAuto")
+                        : tag}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             {mode === "shared" && (

@@ -35,6 +35,8 @@ pub struct CondaCreateRequest {
     #[serde(default)]
     pub pip_packages: Vec<String>,
     #[serde(default)]
+    pub torch_gpu: String,
+    #[serde(default)]
     pub read_only: bool,
 }
 
@@ -44,6 +46,8 @@ struct ManagedEnvMeta {
     python_version: String,
     conda_packages: Vec<String>,
     pip_packages: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    torch_gpu: String,
     created_at: String,
 }
 
@@ -180,8 +184,265 @@ pub fn is_safe_shared_env_id(env_id: &str) -> Option<String> {
     validate_conda_env_name(rest).ok()
 }
 
+pub fn validate_torch_gpu_tag(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    match trimmed.as_str() {
+        "" | "auto" | "cu118" | "cu121" | "cu124" | "cu126" | "cu128" => Ok(trimmed),
+        _ => Err(format!(
+            "invalid torch_gpu value '{}': expected '', 'auto', 'cu118', 'cu121', 'cu124', 'cu126', or 'cu128'",
+            raw.trim()
+        )),
+    }
+}
+
+pub fn torch_cuda_tag_expected_version(tag: &str) -> Option<&'static str> {
+    match tag {
+        "cu128" => Some("12.8"),
+        "cu126" => Some("12.6"),
+        "cu124" => Some("12.4"),
+        "cu121" => Some("12.1"),
+        "cu118" => Some("11.8"),
+        _ => None,
+    }
+}
+
+pub fn torch_wheel_index_url(tag: &str) -> Option<String> {
+    match tag {
+        "cu118" | "cu121" | "cu124" | "cu126" | "cu128" => {
+            Some(format!("https://download.pytorch.org/whl/{}", tag))
+        }
+        _ => None,
+    }
+}
+
+pub fn resolve_torch_gpu_tag(requested: &str) -> Result<Option<String>, String> {
+    let validated = validate_torch_gpu_tag(requested)?;
+    if validated.is_empty() {
+        return Ok(None);
+    }
+    if validated == "auto" {
+        let detected = crate::gpu::probe_nvidia_cuda_version()
+            .and_then(|v| crate::gpu::resolve_auto_torch_cuda_tag(&v));
+        return match detected {
+            Some(tag) => Ok(Some(tag.to_string())),
+            None => Err(
+                "no compatible NVIDIA CUDA driver (>= 11.8) detected on this compute node; select a CUDA tag explicitly or disable GPU torch"
+                    .to_string(),
+            ),
+        };
+    }
+    Ok(Some(validated))
+}
+
+fn extract_spec_pkg_name(spec: &str) -> String {
+    let end = spec
+        .find(|c: char| matches!(c, '=' | '<' | '>' | '!' | '~' | '[' | '@' | ','))
+        .unwrap_or(spec.len());
+    spec[..end].trim().to_ascii_lowercase()
+}
+
+fn strip_torch_local_suffix(s: &str) -> String {
+    let Some((prefix, rest)) = s.split_once('+') else {
+        return s.to_string();
+    };
+    let lower_rest = rest.to_ascii_lowercase();
+    if lower_rest == "cpu"
+        || lower_rest
+            .strip_prefix("cu")
+            .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+    {
+        prefix.to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+fn normalize_conda_torch_spec(canonical: &str, raw_spec: &str) -> String {
+    let s = raw_spec.trim();
+    if s.contains('@') {
+        return canonical.to_string();
+    }
+    let name_end = s
+        .find(|c: char| matches!(c, '=' | '<' | '>' | '!' | '~' | '[' | ','))
+        .unwrap_or(s.len());
+    let constraint = s[name_end..].trim();
+    if constraint.is_empty() {
+        return canonical.to_string();
+    }
+    // Conda single-equals syntax: =2.4.1, =2.4, or =2.4.1=py3.11_cpu_0
+    if let Some(after_eq) = constraint.strip_prefix('=') {
+        if !after_eq.starts_with('=') {
+            let ver = after_eq.split('=').next().unwrap_or("").trim();
+            let ver = strip_torch_local_suffix(ver);
+            if ver.is_empty() || ver == "*" {
+                return canonical.to_string();
+            }
+            if ver.split('.').count() == 2 && !ver.contains('*') {
+                return format!("{}=={}.*", canonical, ver);
+            }
+            return format!("{}=={}", canonical, ver);
+        }
+    }
+    format!("{}{}", canonical, strip_torch_local_suffix(constraint))
+}
+
+fn normalize_pip_torch_spec(canonical: &str, raw_spec: &str) -> String {
+    let s = raw_spec.trim();
+    if s.contains('@') {
+        return canonical.to_string();
+    }
+    let name_end = s
+        .find(|c: char| matches!(c, '=' | '<' | '>' | '!' | '~' | '[' | ','))
+        .unwrap_or(s.len());
+    let constraint = s[name_end..].trim();
+    if constraint.is_empty() {
+        return canonical.to_string();
+    }
+    format!("{}{}", canonical, strip_torch_local_suffix(constraint))
+}
+
+pub fn split_torch_packages(
+    conda_packages: &[String],
+    pip_packages: &[String],
+) -> (Vec<String>, Vec<String>, Vec<(String, String)>) {
+    let mut remaining_conda = Vec::new();
+    let mut remaining_pip = Vec::new();
+    let mut extracted: HashMap<&'static str, String> = HashMap::new();
+
+    for raw in conda_packages {
+        let s = raw.trim();
+        if s.is_empty() {
+            continue;
+        }
+        let name = extract_spec_pkg_name(s);
+        match name.as_str() {
+            "pytorch-cuda" | "pytorch_cuda" | "cpuonly" => {
+                continue;
+            }
+            "pytorch" | "torch" => {
+                let spec = normalize_conda_torch_spec("torch", s);
+                extracted.insert("torch", spec);
+            }
+            "torchvision" => {
+                let spec = normalize_conda_torch_spec("torchvision", s);
+                extracted.insert("torchvision", spec);
+            }
+            "torchaudio" => {
+                let spec = normalize_conda_torch_spec("torchaudio", s);
+                extracted.insert("torchaudio", spec);
+            }
+            _ => {
+                remaining_conda.push(s.to_string());
+            }
+        }
+    }
+
+    for raw in pip_packages {
+        let s = raw.trim();
+        if s.is_empty() {
+            continue;
+        }
+        let name = extract_spec_pkg_name(s);
+        match name.as_str() {
+            "torch" => {
+                let spec = normalize_pip_torch_spec("torch", s);
+                extracted.insert("torch", spec);
+            }
+            "torchvision" => {
+                let spec = normalize_pip_torch_spec("torchvision", s);
+                extracted.insert("torchvision", spec);
+            }
+            "torchaudio" => {
+                let spec = normalize_pip_torch_spec("torchaudio", s);
+                extracted.insert("torchaudio", spec);
+            }
+            _ => {
+                remaining_pip.push(s.to_string());
+            }
+        }
+    }
+
+    let mut ordered = Vec::new();
+    for pkg in ["torch", "torchvision", "torchaudio"] {
+        if let Some(spec) = extracted.remove(pkg) {
+            ordered.push((pkg.to_string(), spec));
+        }
+    }
+    (remaining_conda, remaining_pip, ordered)
+}
+
+const TORCH_PROBE_SCRIPT: &str = r#"import json, importlib.metadata as m
+pkgs = {}
+for name in ("torch", "torchvision", "torchaudio"):
+    try:
+        pkgs[name] = m.version(name)
+    except m.PackageNotFoundError:
+        pass
+cuda = None
+if "torch" in pkgs:
+    try:
+        import torch
+        cuda = torch.version.cuda
+    except Exception:
+        cuda = None
+print(json.dumps({"packages": pkgs, "cuda": cuda}))
+"#;
+
+const TORCH_VERIFY_SCRIPT: &str = r#"import json, torch
+cuda_ver = getattr(torch.version, "cuda", None)
+avail = bool(torch.cuda.is_available())
+count = int(torch.cuda.device_count()) if avail else 0
+print(json.dumps({"version": str(torch.__version__), "cuda": cuda_ver, "cuda_available": avail, "device_count": count}))
+"#;
+
+#[derive(Debug, Deserialize)]
+struct TorchProbeResult {
+    packages: HashMap<String, String>,
+    cuda: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TorchVerifyResult {
+    version: String,
+    cuda: Option<String>,
+    cuda_available: bool,
+    device_count: i64,
+}
+
+fn new_silent_python_cmd(py: &Path) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(py);
+    cmd.stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
+async fn probe_installed_torch(py: &Path) -> TorchProbeResult {
+    let out = new_silent_python_cmd(py)
+        .args(["-c", TORCH_PROBE_SCRIPT])
+        .output()
+        .await;
+    if let Ok(o) = out {
+        if o.status.success() {
+            let stdout = String::from_utf8_lossy(&o.stdout);
+            if let Some(last) = stdout.lines().rev().find(|l| !l.trim().is_empty()) {
+                if let Ok(parsed) = serde_json::from_str::<TorchProbeResult>(last.trim()) {
+                    return parsed;
+                }
+            }
+        }
+    }
+    TorchProbeResult {
+        packages: HashMap::new(),
+        cuda: None,
+    }
+}
+
 /// Runs `conda/mamba create -y -p <prefix> python=<ver> <pkgs...>`, optionally installs
-/// pip packages or `requirements.txt`, and verifies the resulting Python interpreter.
+/// pip packages or `requirements.txt`, optionally replaces/installs GPU PyTorch wheels
+/// from the official PyTorch CUDA index, and verifies the resulting Python interpreter.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_conda_create<F, T>(
     conda_bin: &Path,
@@ -190,14 +451,23 @@ pub async fn run_conda_create<F, T>(
     conda_packages: &[String],
     pip_packages: &[String],
     requirements_file: Option<&Path>,
+    torch_gpu: &str,
     mut on_progress: F,
     mut on_spawn: T,
     mut is_cancelled: impl FnMut() -> bool,
-) -> Result<(), String>
+) -> Result<Option<String>, String>
 where
     F: FnMut(&str, u8, &str, &str) + Send,
     T: FnMut(Arc<ProcessTreeHandle>) + Send,
 {
+    let resolved_cuda_tag = resolve_torch_gpu_tag(torch_gpu)?;
+    let (effective_conda_pkgs, effective_pip_pkgs, extracted_torch_specs) =
+        if resolved_cuda_tag.is_some() {
+            split_torch_packages(conda_packages, pip_packages)
+        } else {
+            (conda_packages.to_vec(), pip_packages.to_vec(), Vec::new())
+        };
+
     if let Some(parent) = prefix.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create parent directory: {}", e))?;
@@ -210,7 +480,7 @@ where
         prefix.to_string_lossy().into_owned(),
         format!("python={}", python_version),
     ];
-    for pkg in conda_packages {
+    for pkg in &effective_conda_pkgs {
         args.push(pkg.clone());
     }
 
@@ -246,17 +516,17 @@ where
         return Err("conda finished but python executable was not found in target env".to_string());
     }
 
-    if !pip_packages.is_empty() {
+    if !effective_pip_pkgs.is_empty() {
         on_progress(
             "pip_install",
             84,
             "Installing pip packages...",
-            &format!("[pip] installing {} package(s)...\n", pip_packages.len()),
+            &format!("[pip] installing {} package(s)...\n", effective_pip_pkgs.len()),
         );
         let mut pip_cmd = tokio::process::Command::new(&py);
         pip_cmd
             .args(["-m", "pip", "install", "--no-input"])
-            .args(pip_packages)
+            .args(&effective_pip_pkgs)
             .stdin(std::process::Stdio::null());
         if let Err(e) = run_tracked_streaming(
             &mut pip_cmd,
@@ -305,13 +575,146 @@ where
         }
     }
 
+    if let Some(ref cuda_tag) = resolved_cuda_tag {
+        if is_cancelled() {
+            let _ = fs::remove_dir_all(prefix);
+            return Err("cancelled".to_string());
+        }
+        let Some(index_url) = torch_wheel_index_url(cuda_tag) else {
+            let _ = fs::remove_dir_all(prefix);
+            return Err(format!("unsupported CUDA wheel tag: {}", cuda_tag));
+        };
+
+        on_progress(
+            "torch_gpu",
+            91,
+            "Checking PyTorch GPU installation...",
+            &format!("[torch-gpu] target CUDA tag: {} ({})\n", cuda_tag, index_url),
+        );
+
+        let probed = probe_installed_torch(&py).await;
+        let expected_cuda = torch_cuda_tag_expected_version(cuda_tag);
+        let already_matches = extracted_torch_specs.is_empty()
+            && probed.packages.contains_key("torch")
+            && probed.cuda.as_deref().is_some()
+            && probed.cuda.as_deref() == expected_cuda;
+
+        if already_matches {
+            on_progress(
+                "torch_gpu",
+                94,
+                &format!("PyTorch CUDA {} already installed", expected_cuda.unwrap_or("")),
+                &format!(
+                    "[torch-gpu] torch already built for CUDA {}; skipping reinstall\n",
+                    expected_cuda.unwrap_or("")
+                ),
+            );
+        } else {
+            let extracted_map: HashMap<String, String> = extracted_torch_specs.into_iter().collect();
+            let mut final_specs = Vec::new();
+            for pkg in ["torch", "torchvision", "torchaudio"] {
+                if let Some(spec) = extracted_map.get(pkg) {
+                    final_specs.push(spec.clone());
+                } else if probed.packages.contains_key(pkg) {
+                    final_specs.push(pkg.to_string());
+                }
+            }
+            if final_specs.is_empty() {
+                final_specs.push("torch".to_string());
+            }
+
+            let installed_torch_pkgs: Vec<String> = ["torch", "torchvision", "torchaudio"]
+                .into_iter()
+                .filter(|p| probed.packages.contains_key(*p))
+                .map(str::to_string)
+                .collect();
+
+            let mut force_reinstall = false;
+            if !installed_torch_pkgs.is_empty() {
+                on_progress(
+                    "torch_gpu",
+                    91,
+                    "Removing existing torch packages...",
+                    &format!(
+                        "[torch-gpu] uninstalling existing {}\n",
+                        installed_torch_pkgs.join(" ")
+                    ),
+                );
+                let mut uninst_cmd = tokio::process::Command::new(&py);
+                uninst_cmd
+                    .args(["-m", "pip", "uninstall", "-y"])
+                    .args(&installed_torch_pkgs)
+                    .stdin(std::process::Stdio::null());
+                if let Err(e) = run_tracked_streaming(
+                    &mut uninst_cmd,
+                    &mut on_progress,
+                    &mut on_spawn,
+                    &mut is_cancelled,
+                    ("torch_gpu", 91),
+                )
+                .await
+                {
+                    if is_cancelled() {
+                        let _ = fs::remove_dir_all(prefix);
+                        return Err("cancelled".to_string());
+                    }
+                    on_progress(
+                        "torch_gpu",
+                        92,
+                        "Forcing GPU torch reinstall...",
+                        &format!(
+                            "[torch-gpu] warning: pip uninstall returned error ({}); retrying with --force-reinstall\n",
+                            e
+                        ),
+                    );
+                    force_reinstall = true;
+                }
+            }
+
+            on_progress(
+                "torch_gpu",
+                92,
+                &format!("Installing GPU PyTorch ({})...", cuda_tag),
+                &format!(
+                    "[torch-gpu] pip install {}--index-url {} {}\n",
+                    if force_reinstall { "--force-reinstall " } else { "" },
+                    index_url,
+                    final_specs.join(" ")
+                ),
+            );
+            let mut gpu_cmd = tokio::process::Command::new(&py);
+            gpu_cmd
+                .args(["-m", "pip", "install", "--no-input"])
+                .stdin(std::process::Stdio::null());
+            if force_reinstall {
+                gpu_cmd.arg("--force-reinstall");
+            }
+            gpu_cmd
+                .args(["--index-url", &index_url])
+                .args(&final_specs);
+
+            if let Err(e) = run_tracked_streaming(
+                &mut gpu_cmd,
+                &mut on_progress,
+                &mut on_spawn,
+                &mut is_cancelled,
+                ("torch_gpu", 92),
+            )
+            .await
+            {
+                let _ = fs::remove_dir_all(prefix);
+                return Err(e);
+            }
+        }
+    }
+
     if is_cancelled() {
         let _ = fs::remove_dir_all(prefix);
         return Err("cancelled".to_string());
     }
 
     on_progress("verifying", 96, "Verifying Python interpreter...", "");
-    let ver_out = tokio::process::Command::new(&py)
+    let ver_out = new_silent_python_cmd(&py)
         .args(["--version"])
         .output()
         .await
@@ -325,11 +728,63 @@ where
         .to_string();
     on_progress(
         "verifying",
-        98,
+        97,
         &format!("Verified {}", ver_text),
         &format!("[conda] verified {}\n", ver_text),
     );
-    Ok(())
+
+    if resolved_cuda_tag.is_some() {
+        let verify_out = new_silent_python_cmd(&py)
+            .args(["-c", TORCH_VERIFY_SCRIPT])
+            .output()
+            .await
+            .map_err(|e| {
+                let _ = fs::remove_dir_all(prefix);
+                format!("failed to verify GPU PyTorch: {}", e)
+            })?;
+        if !verify_out.status.success() {
+            let stderr = String::from_utf8_lossy(&verify_out.stderr);
+            let _ = fs::remove_dir_all(prefix);
+            return Err(format!(
+                "GPU PyTorch verification failed: {}",
+                truncate_msg(stderr.trim())
+            ));
+        }
+        let stdout = String::from_utf8_lossy(&verify_out.stdout);
+        let parsed = stdout
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .and_then(|l| serde_json::from_str::<TorchVerifyResult>(l.trim()).ok());
+        let Some(info) = parsed else {
+            let _ = fs::remove_dir_all(prefix);
+            return Err("failed to parse GPU PyTorch verification output".to_string());
+        };
+        let Some(cuda_ver) = info.cuda.filter(|s| !s.trim().is_empty()) else {
+            let _ = fs::remove_dir_all(prefix);
+            return Err(format!(
+                "installed torch {} does not include CUDA support (torch.version.cuda is None)",
+                info.version
+            ));
+        };
+        let mut msg = format!(
+            "[torch-gpu] verified torch={} cuda={} cuda_available={} devices={}\n",
+            info.version, cuda_ver, info.cuda_available, info.device_count
+        );
+        if !info.cuda_available {
+            msg.push_str("[torch-gpu] warning: torch.cuda.is_available() returned False on this host\n");
+        }
+        on_progress(
+            "verifying",
+            98,
+            &format!("Verified torch {} (CUDA {})", info.version, cuda_ver),
+            &msg,
+        );
+    } else {
+        on_progress("verifying", 98, &format!("Verified {}", ver_text), "");
+    }
+
+    Ok(resolved_cuda_tag)
 }
 
 async fn run_tracked_streaming<F, T>(
@@ -392,7 +847,9 @@ where
                         let text = executor::decode_process_output(&bytes);
                         for line in text.lines() {
                             if let Some((st, pct, msg)) = parse_conda_progress(line) {
-                                cur_stage = st;
+                                if default_stage.0 != "torch_gpu" {
+                                    cur_stage = st;
+                                }
                                 if pct >= cur_pct {
                                     cur_pct = pct;
                                 }
@@ -474,6 +931,7 @@ impl CondaOpManager {
         let py_ver = validate_python_version(&req.python_version)?;
         let conda_pkgs = validate_package_specs(&req.conda_packages)?;
         let pip_pkgs = validate_package_specs(&req.pip_packages)?;
+        let torch_gpu = validate_torch_gpu_tag(&req.torch_gpu)?;
 
         let data_root = cfg.data_root_path();
         let (target_dir, prefix, env_name) = if mode == "shared" {
@@ -529,6 +987,7 @@ impl CondaOpManager {
         let env_name_bg = env_name.clone();
         let mode_bg = mode.clone();
         let py_ver_bg = py_ver.clone();
+        let torch_gpu_bg = torch_gpu.clone();
         let read_only = req.read_only;
 
         tokio::spawn(async move {
@@ -598,6 +1057,7 @@ impl CondaOpManager {
                 &conda_pkgs,
                 &pip_pkgs,
                 None,
+                &torch_gpu_bg,
                 |stage, pct, msg, chunk| {
                     let _ = prog_tx.try_send((
                         stage.to_string(),
@@ -641,7 +1101,7 @@ impl CondaOpManager {
                 .unwrap_or(false);
 
             match res {
-                Ok(()) => {
+                Ok(resolved_tag) => {
                     let mut created_preset_json = Value::Null;
                     if mode_bg == "shared" {
                         let meta = ManagedEnvMeta {
@@ -649,6 +1109,7 @@ impl CondaOpManager {
                             python_version: py_ver_bg.clone(),
                             conda_packages: conda_pkgs,
                             pip_packages: pip_pkgs,
+                            torch_gpu: resolved_tag.unwrap_or_default(),
                             created_at: Utc::now().to_rfc3339(),
                         };
                         if let Ok(raw) = serde_json::to_vec_pretty(&meta) {
@@ -824,5 +1285,61 @@ mod tests {
         assert_eq!(is_safe_shared_env_id("conda:base"), None);
         assert_eq!(is_safe_shared_env_id("conda:shared:../escape"), None);
         assert_eq!(is_safe_shared_env_id("venv"), None);
+    }
+
+    #[test]
+    fn validates_torch_gpu_tags_and_index_url() {
+        assert_eq!(validate_torch_gpu_tag("").unwrap(), "");
+        assert_eq!(validate_torch_gpu_tag("AUTO").unwrap(), "auto");
+        assert_eq!(validate_torch_gpu_tag(" cu124 ").unwrap(), "cu124");
+        assert!(validate_torch_gpu_tag("cu999").is_err());
+        assert!(validate_torch_gpu_tag("https://evil.example").is_err());
+
+        assert_eq!(
+            torch_wheel_index_url("cu126").as_deref(),
+            Some("https://download.pytorch.org/whl/cu126")
+        );
+        assert_eq!(torch_wheel_index_url("auto"), None);
+        assert_eq!(torch_wheel_index_url("evil"), None);
+    }
+
+    #[test]
+    fn splits_and_normalizes_torch_packages() {
+        let conda = vec![
+            "numpy>=1.26".to_string(),
+            "pytorch=2.4.1=py3.11_cpu_0".to_string(),
+            "pytorch-cuda=12.1".to_string(),
+            "cpuonly".to_string(),
+            "pytorch-lightning".to_string(),
+            "torchmetrics".to_string(),
+            "torchvision=0.19".to_string(),
+        ];
+        let pip = vec![
+            "tqdm".to_string(),
+            "torch==2.5.1+cpu".to_string(),
+            "torchaudio>=2.4.0+cu121".to_string(),
+        ];
+        let (rem_conda, rem_pip, torch_specs) = split_torch_packages(&conda, &pip);
+        assert_eq!(rem_conda, vec!["numpy>=1.26", "pytorch-lightning", "torchmetrics"]);
+        assert_eq!(rem_pip, vec!["tqdm"]);
+        assert_eq!(
+            torch_specs,
+            vec![
+                ("torch".to_string(), "torch==2.5.1".to_string()),
+                ("torchvision".to_string(), "torchvision==0.19.*".to_string()),
+                ("torchaudio".to_string(), "torchaudio>=2.4.0".to_string()),
+            ]
+        );
+
+        let (rem_conda2, rem_pip2, torch_specs2) = split_torch_packages(
+            &["pytorch".to_string(), "pytorch=2.4.1".to_string()],
+            &[],
+        );
+        assert!(rem_conda2.is_empty());
+        assert!(rem_pip2.is_empty());
+        assert_eq!(
+            torch_specs2,
+            vec![("torch".to_string(), "torch==2.4.1".to_string())]
+        );
     }
 }

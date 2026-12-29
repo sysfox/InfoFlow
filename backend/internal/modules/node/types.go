@@ -70,6 +70,7 @@ type ComputeCapabilities struct {
 	Slicer         *ComputeSlicerInfo `json:"slicer,omitempty"`
 	CondaAvailable bool               `json:"conda_available,omitempty"`
 	CondaBin       string             `json:"conda_bin,omitempty"`
+	CUDAVersion    string             `json:"cuda_version,omitempty"`
 }
 
 // ComputeConfig mirrors the node-local compute configuration reported by the agent.

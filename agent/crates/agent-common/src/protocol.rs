@@ -136,6 +136,8 @@ pub struct ComputeCapabilities {
     pub conda_available: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub conda_bin: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cuda_version: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

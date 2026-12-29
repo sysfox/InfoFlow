@@ -80,6 +80,7 @@ type SubmitJobRequest struct {
 	CondaEnvMode            string            `json:"conda_env_mode,omitempty"`
 	CondaPythonVersion      string            `json:"conda_python_version,omitempty"`
 	CondaPackages           []string          `json:"conda_packages,omitempty"`
+	CondaTorchGPU           string            `json:"conda_torch_gpu,omitempty"`
 	Priority                int               `json:"priority"`
 	TimeoutSec              *int              `json:"timeout_sec"`
 }
@@ -96,6 +97,7 @@ type validatedJobSubmission struct {
 	CondaEnvMode            string
 	CondaPythonVersion      string
 	CondaPackages           []string
+	CondaTorchGPU           string
 	Priority                int
 	TimeoutSec              int
 }
@@ -155,6 +157,16 @@ func validatePythonVersion(raw string) (string, error) {
 		return "", httpx.BadRequest("INVALID_PYTHON_VERSION", "conda_python_version must match 3.X or 3.X.Y")
 	}
 	return v, nil
+}
+
+func validateTorchGPUTag(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", "auto", "cu118", "cu121", "cu124", "cu126", "cu128":
+		return v, nil
+	default:
+		return "", httpx.BadRequest("INVALID_TORCH_GPU", "torch_gpu must be one of '', 'auto', 'cu118', 'cu121', 'cu124', 'cu126', 'cu128'")
+	}
 }
 
 func validatePackageSpecs(raw []string) ([]string, error) {
@@ -291,12 +303,17 @@ func validateJobSubmission(req SubmitJobRequest) (validatedJobSubmission, error)
 	}
 	var condaPyVer string
 	var condaPkgs []string
+	var condaTorchGPU string
 	if condaMode == "per_task" {
 		condaPyVer, err = validatePythonVersion(req.CondaPythonVersion)
 		if err != nil {
 			return validatedJobSubmission{}, err
 		}
 		condaPkgs, err = validatePackageSpecs(req.CondaPackages)
+		if err != nil {
+			return validatedJobSubmission{}, err
+		}
+		condaTorchGPU, err = validateTorchGPUTag(req.CondaTorchGPU)
 		if err != nil {
 			return validatedJobSubmission{}, err
 		}
@@ -316,6 +333,7 @@ func validateJobSubmission(req SubmitJobRequest) (validatedJobSubmission, error)
 		CondaEnvMode:            condaMode,
 		CondaPythonVersion:      condaPyVer,
 		CondaPackages:           condaPkgs,
+		CondaTorchGPU:           condaTorchGPU,
 		Priority:                req.Priority,
 		TimeoutSec:              timeoutSec,
 	}, nil
@@ -325,7 +343,7 @@ const jobSelectCols = `
 	j.id, j.workspace_id, j.node_id, n.name, j.submitted_by, COALESCE(u.name, ''),
 	j.source, j.name, j.command, j.env_preset, j.auto_install_requirements,
 	j.extra_env, j.bundle_id, j.working_subdir, j.output_subdir,
-	j.task_dir, j.conda_env_mode, j.conda_python_version, j.conda_packages,
+	j.task_dir, j.conda_env_mode, j.conda_python_version, j.conda_packages, j.conda_torch_gpu,
 	j.status, j.priority, j.timeout_sec, j.exit_code, j.error_message,
 	j.log_tail, j.artifacts_purged, j.artifacts_summary,
 	j.gpu_peak_util, j.gpu_peak_mem_mb,
@@ -337,13 +355,13 @@ const insertJobSQL = `
 		INSERT INTO compute_jobs (
 			id, workspace_id, node_id, submitted_by, source, name, command,
 			env_preset, auto_install_requirements, extra_env, bundle_id,
-			working_subdir, output_subdir, task_dir, conda_env_mode, conda_python_version, conda_packages,
+			working_subdir, output_subdir, task_dir, conda_env_mode, conda_python_version, conda_packages, conda_torch_gpu,
 			status, priority, timeout_sec
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7,
 			$8, $9, $10::jsonb, $11,
-			$12, $13, $14, $15, $16, $17::jsonb,
-			'queued', $18, $19
+			$12, $13, $14, $15, $16, $17::jsonb, $18,
+			'queued', $19, $20
 		)
 		RETURNING *
 	)
@@ -399,7 +417,7 @@ func scanJobDTO(row interface{ Scan(dest ...any) error }) (JobDTO, error) {
 		&dto.ID, &dto.WorkspaceID, &dto.NodeID, &dto.NodeName, &dto.SubmittedBy, &dto.SubmitterName,
 		&dto.Source, &dto.Name, &dto.Command, &dto.EnvPreset, &dto.AutoInstallRequirements,
 		&envRaw, &dto.BundleID, &dto.WorkingSubdir, &dto.OutputSubdir,
-		&dto.TaskDir, &dto.CondaEnvMode, &dto.CondaPythonVersion, &condaPkgsRaw,
+		&dto.TaskDir, &dto.CondaEnvMode, &dto.CondaPythonVersion, &condaPkgsRaw, &dto.CondaTorchGPU,
 		&dto.Status, &dto.Priority, &dto.TimeoutSec, &dto.ExitCode, &dto.ErrorMessage,
 		&dto.LogTail, &dto.ArtifactsPurged, &summaryRaw,
 		&dto.GPUPeakUtil, &dto.GPUPeakMemMB,
@@ -438,6 +456,7 @@ func redactJobForViewer(dto JobDTO, viewerUserID uuid.UUID, isAdmin bool) JobDTO
 		dto.TaskDir = ""
 		dto.CondaPythonVersion = ""
 		dto.CondaPackages = nil
+		dto.CondaTorchGPU = ""
 		dto.ErrorMessage = ""
 		dto.LogTail = ""
 		dto.ArtifactsSummary = map[string]any{}
@@ -583,7 +602,7 @@ func (h *Handler) CreateJob(ctx context.Context, wsID, nodeID, userID uuid.UUID,
 	dto, err := scanJobDTO(h.db.QueryRow(ctx, insertJobSQL,
 		jobID, wsID, nodeID, userID, normalizeJobSource(source), valid.Name, valid.Command,
 		valid.EnvPreset, valid.AutoInstallRequirements, envJSON, valid.BundleID,
-		valid.WorkingSubdir, valid.OutputSubdir, taskDir, valid.CondaEnvMode, valid.CondaPythonVersion, pkgsJSON,
+		valid.WorkingSubdir, valid.OutputSubdir, taskDir, valid.CondaEnvMode, valid.CondaPythonVersion, pkgsJSON, valid.CondaTorchGPU,
 		valid.Priority, valid.TimeoutSec,
 	))
 	if err != nil {
