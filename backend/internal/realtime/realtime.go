@@ -32,6 +32,7 @@ type Event struct {
 	WorkspaceID    uuid.UUID  `json:"workspace_id"`
 	ProjectID      *uuid.UUID `json:"project_id,omitempty"`
 	EntityID       *uuid.UUID `json:"entity_id,omitempty"`
+	TargetUserID   *uuid.UUID `json:"target_user_id,omitempty"`
 	Timestamp      time.Time  `json:"ts"`
 	OriginInstance string     `json:"origin,omitempty"`
 }
@@ -41,8 +42,9 @@ func ChannelForWorkspace(wsID uuid.UUID) string {
 }
 
 type subscriber struct {
-	ch    chan Event
-	dirty atomic.Bool
+	userID uuid.UUID
+	ch     chan Event
+	dirty  atomic.Bool
 }
 
 // Broker provides hybrid realtime SSE delivery:
@@ -158,8 +160,11 @@ func (b *Broker) Start(ctx context.Context) {
 	}
 }
 
-func (b *Broker) subscribe(wsID uuid.UUID) (*subscriber, func()) {
-	sub := &subscriber{ch: make(chan Event, subChannelBuf)}
+func (b *Broker) subscribe(wsID, userID uuid.UUID) (*subscriber, func()) {
+	sub := &subscriber{
+		userID: userID,
+		ch:     make(chan Event, subChannelBuf),
+	}
 	b.mu.Lock()
 	set, ok := b.subs[wsID]
 	if !ok {
@@ -201,6 +206,9 @@ func (b *Broker) fanOutLocal(ev Event) {
 	b.mu.RUnlock()
 
 	for _, sub := range targets {
+		if ev.TargetUserID != nil && *ev.TargetUserID != sub.userID {
+			continue
+		}
 		select {
 		case sub.ch <- ev:
 		default:
@@ -253,6 +261,10 @@ func (b *Broker) Publish(ctx context.Context, ev Event) {
 }
 
 func shouldDeliverEvent(ev Event, wsRole string, userID uuid.UUID, allowedIDs map[uuid.UUID]struct{}, allProjects bool) bool {
+	if ev.TargetUserID != nil && *ev.TargetUserID != userID {
+		return false
+	}
+
 	// Project-scoped events require access to the specific project.
 	if ev.ProjectID != nil {
 		if allProjects {
@@ -348,7 +360,7 @@ func (b *Broker) ServeSSE(w http.ResponseWriter, r *http.Request) {
 	emitResync()
 
 	ctx := r.Context()
-	sub, unsubscribe := b.subscribe(wsID)
+	sub, unsubscribe := b.subscribe(wsID, principal.UserID)
 	defer unsubscribe()
 
 	interval := b.keepaliveInterval

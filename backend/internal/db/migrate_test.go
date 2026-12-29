@@ -288,3 +288,95 @@ func TestGetMigrationStatusAndDryRunAreStrictlyReadOnly(t *testing.T) {
 		}
 	})
 }
+
+func TestMigration0010ComputeNodesSchema(t *testing.T) {
+	migrations, err := LoadMigrations()
+	if err != nil {
+		t.Fatalf("LoadMigrations failed: %v", err)
+	}
+
+	var m0010 *Migration
+	for i := range migrations {
+		if migrations[i].Version == "0010_compute_nodes" {
+			m0010 = &migrations[i]
+			break
+		}
+	}
+	if m0010 == nil {
+		t.Fatal("expected embedded migration 0010_compute_nodes")
+	}
+
+	up := m0010.UpSQL
+	requiredUp := []string{
+		"node_kind",
+		"compute_config",
+		"compute_capabilities",
+		"agent_kind",
+		"node_releases_os_check",
+		"UNIQUE (agent_kind, version, os, arch)",
+		"idx_node_releases_latest",
+		"gpu_percent",
+		"gpu_mem_percent",
+		"CREATE TABLE IF NOT EXISTS node_workspace_bindings",
+		"CREATE TABLE IF NOT EXISTS compute_node_members",
+		"CREATE TABLE IF NOT EXISTS compute_bundles",
+		"CREATE TABLE IF NOT EXISTS compute_jobs",
+		"idx_compute_jobs_node_queue",
+		"idx_compute_jobs_node_status",
+		"idx_compute_jobs_ws_time",
+		"idx_compute_jobs_submitter",
+	}
+	for _, needle := range requiredUp {
+		if !strings.Contains(up, needle) {
+			t.Errorf("0010_compute_nodes.up.sql missing %q", needle)
+		}
+	}
+	if strings.Contains(up, "staging_path") {
+		t.Errorf("0010_compute_nodes.up.sql must not contain staging_path")
+	}
+
+	down := m0010.DownSQL
+	requiredDown := []string{
+		"DROP TABLE IF EXISTS compute_jobs",
+		"DROP TABLE IF EXISTS compute_bundles",
+		"DROP TABLE IF EXISTS compute_node_members",
+		"DROP TABLE IF EXISTS node_workspace_bindings",
+		"DROP COLUMN IF EXISTS gpu_mem_percent",
+		"DROP COLUMN IF EXISTS gpu_percent",
+		"DROP COLUMN IF EXISTS agent_kind",
+		"DROP COLUMN IF EXISTS node_kind",
+		"DROP COLUMN IF EXISTS compute_capabilities",
+		"DROP COLUMN IF EXISTS compute_config",
+	}
+	for _, needle := range requiredDown {
+		if !strings.Contains(down, needle) {
+			t.Errorf("0010_compute_nodes.down.sql missing %q", needle)
+		}
+	}
+
+	indexOf := make(map[string]int, len(BusinessTables))
+	for i, spec := range BusinessTables {
+		indexOf[spec.Name] = i
+	}
+	nodesIdx, ok := indexOf["nodes"]
+	if !ok {
+		t.Fatal("BusinessTables missing nodes")
+	}
+	for _, tbl := range []string{
+		"node_workspace_bindings",
+		"compute_node_members",
+		"compute_bundles",
+		"compute_jobs",
+	} {
+		idx, exists := indexOf[tbl]
+		if !exists {
+			t.Fatalf("BusinessTables missing %s", tbl)
+		}
+		if idx <= nodesIdx {
+			t.Errorf("BusinessTables %s (idx %d) must appear strictly after nodes (idx %d)", tbl, idx, nodesIdx)
+		}
+	}
+	if indexOf["compute_jobs"] <= indexOf["compute_bundles"] {
+		t.Errorf("BusinessTables compute_jobs must appear after compute_bundles")
+	}
+}

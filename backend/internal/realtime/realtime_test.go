@@ -21,11 +21,11 @@ func TestBrokerLocalFanOutWithoutRedis(t *testing.T) {
 	wsID := uuid.New()
 	otherWS := uuid.New()
 
-	sub1, unsub1 := broker.subscribe(wsID)
+	sub1, unsub1 := broker.subscribe(wsID, uuid.New())
 	defer unsub1()
-	sub2, unsub2 := broker.subscribe(wsID)
+	sub2, unsub2 := broker.subscribe(wsID, uuid.New())
 	defer unsub2()
-	subOther, unsubOther := broker.subscribe(otherWS)
+	subOther, unsubOther := broker.subscribe(otherWS, uuid.New())
 	defer unsubOther()
 
 	if got := broker.ActiveConnections(); got != 3 {
@@ -71,7 +71,7 @@ func TestBrokerLocalFanOutWithoutRedis(t *testing.T) {
 func TestBrokerNonBlockingSlowSubscriberMarksDirty(t *testing.T) {
 	broker := NewBroker(nil, nil)
 	wsID := uuid.New()
-	sub, unsub := broker.subscribe(wsID)
+	sub, unsub := broker.subscribe(wsID, uuid.New())
 	defer unsub()
 
 	done := make(chan struct{})
@@ -289,5 +289,105 @@ func TestServeSSEWorkspaceDeletedClosesStreamAndDropTriggersResync(t *testing.T)
 	}
 	if aclReloads.Load() < 2 {
 		t.Fatalf("expected ACL reload on dirty drop, reloads=%d", aclReloads.Load())
+	}
+}
+
+func TestBrokerTargetUserIDFilter(t *testing.T) {
+	broker := NewBroker(nil, nil)
+	wsID := uuid.New()
+	userA := uuid.New()
+	userB := uuid.New()
+
+	subA, unsubA := broker.subscribe(wsID, userA)
+	defer unsubA()
+	subB, unsubB := broker.subscribe(wsID, userB)
+	defer unsubB()
+
+	broker.Publish(context.Background(), Event{
+		Type:         "compute.job.finished",
+		WorkspaceID:  wsID,
+		TargetUserID: &userA,
+	})
+
+	select {
+	case ev := <-subA.ch:
+		if ev.Type != "compute.job.finished" || ev.TargetUserID == nil || *ev.TargetUserID != userA {
+			t.Fatalf("userA got unexpected event: %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("userA timed out waiting for targeted event")
+	}
+
+	select {
+	case ev := <-subB.ch:
+		t.Fatalf("userB must not receive event targeted at userA, got %+v", ev)
+	default:
+	}
+
+	// Verify shouldDeliverEvent also enforces TargetUserID.
+	if !shouldDeliverEvent(Event{Type: "compute.job.finished", TargetUserID: &userA}, auth.RoleMember, userA, nil, false) {
+		t.Fatal("expected shouldDeliverEvent true for target user")
+	}
+	if shouldDeliverEvent(Event{Type: "compute.job.finished", TargetUserID: &userA}, auth.RoleOwner, userB, nil, true) {
+		t.Fatal("expected shouldDeliverEvent false for non-target owner")
+	}
+
+	// Verify ServeSSE end-to-end delivery filters out non-target subscribers.
+	sseBroker := NewBroker(nil, nil)
+	sseBroker.keepaliveInterval = time.Hour
+	sseBroker.verifyPrincipalFn = func(_ context.Context, _ auth.Principal) (bool, error) {
+		return true, nil
+	}
+	sseBroker.loadACLFn = func(_ context.Context, _, _ uuid.UUID) (map[uuid.UUID]struct{}, bool, string, error) {
+		return map[uuid.UUID]struct{}{}, true, auth.RoleMember, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	recA := newSyncRecorder()
+	recB := newSyncRecorder()
+	doneA := make(chan struct{})
+	doneB := make(chan struct{})
+	go func() {
+		sseBroker.ServeSSE(recA, newSSERequest(ctx, wsID, userA))
+		close(doneA)
+	}()
+	go func() {
+		sseBroker.ServeSSE(recB, newSSERequest(ctx, wsID, userB))
+		close(doneB)
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	for sseBroker.ActiveConnections() < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	sseBroker.Publish(context.Background(), Event{
+		Type:         "compute.job.finished",
+		WorkspaceID:  wsID,
+		TargetUserID: &userA,
+	})
+	sseBroker.Publish(context.Background(), Event{
+		Type:        "workspace.deleted",
+		WorkspaceID: wsID,
+		EntityID:    &wsID,
+	})
+
+	select {
+	case <-doneA:
+	case <-time.After(time.Second):
+		t.Fatal("ServeSSE for userA did not close after workspace.deleted")
+	}
+	select {
+	case <-doneB:
+	case <-time.After(time.Second):
+		t.Fatal("ServeSSE for userB did not close after workspace.deleted")
+	}
+
+	if !strings.Contains(recA.String(), `"type":"compute.job.finished"`) {
+		t.Fatalf("userA SSE stream missing compute.job.finished:\n%s", recA.String())
+	}
+	if strings.Contains(recB.String(), `"type":"compute.job.finished"`) {
+		t.Fatalf("userB SSE stream must not receive userA targeted event:\n%s", recB.String())
 	}
 }
