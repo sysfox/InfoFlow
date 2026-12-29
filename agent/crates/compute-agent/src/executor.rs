@@ -580,9 +580,9 @@ impl JobExecutor {
                 maybe_chunk = chunk_rx.recv(), if !chunks_done => {
                     match maybe_chunk {
                         Some((stream, data)) => {
-                            let _ = log_file.write_all(&data);
-                            log_offset = log_offset.saturating_add(data.len() as u64);
-                            let s = String::from_utf8_lossy(&data);
+                            let s = decode_process_output(&data);
+                            let _ = log_file.write_all(s.as_bytes());
+                            log_offset = log_offset.saturating_add(s.len() as u64);
                             if stream == "stderr" {
                                 pending_stderr.push_str(&s);
                             } else {
@@ -865,6 +865,8 @@ pub fn build_job_env_vars(
     extra_env: &HashMap<String, String>,
 ) -> Vec<(String, String)> {
     let mut vars = Vec::new();
+    let mut has_python_utf8 = false;
+    let mut has_python_io_encoding = false;
     for (k, v) in extra_env {
         let upper = k.to_ascii_uppercase();
         if upper.starts_with("INFOFLOW_")
@@ -873,7 +875,18 @@ pub fn build_job_env_vars(
         {
             continue;
         }
+        if upper == "PYTHONUTF8" {
+            has_python_utf8 = true;
+        } else if upper == "PYTHONIOENCODING" {
+            has_python_io_encoding = true;
+        }
         vars.push((k.clone(), v.clone()));
+    }
+    if !has_python_utf8 {
+        vars.push(("PYTHONUTF8".into(), "1".into()));
+    }
+    if !has_python_io_encoding {
+        vars.push(("PYTHONIOENCODING".into(), "utf-8".into()));
     }
     vars.push(("INFOFLOW_JOB_ID".into(), job_id.to_string()));
     vars.push(("INFOFLOW_WORKSPACE_ID".into(), workspace_id.to_string()));
@@ -896,20 +909,69 @@ pub fn build_job_env_vars(
     vars
 }
 
+pub fn decode_process_output(bytes: &[u8]) -> String {
+    let raw = if let Ok(utf8) = std::str::from_utf8(bytes) {
+        utf8.to_string()
+    } else {
+        #[cfg(windows)]
+        {
+            decode_windows_acp(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
+        }
+        #[cfg(not(windows))]
+        {
+            String::from_utf8_lossy(bytes).into_owned()
+        }
+    };
+    raw.replace('\x08', "")
+}
+
+#[cfg(windows)]
+fn decode_windows_acp(bytes: &[u8]) -> Option<String> {
+    use windows_sys::Win32::Globalization::{MultiByteToWideChar, CP_ACP};
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    let src_len = i32::try_from(bytes.len()).ok()?;
+    // SAFETY: MultiByteToWideChar with null output buffer computes the required UTF-16 code unit count.
+    let needed = unsafe { MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), src_len, std::ptr::null_mut(), 0) };
+    if needed <= 0 {
+        return None;
+    }
+    let mut wide = vec![0u16; needed as usize];
+    // SAFETY: `wide` has exactly `needed` writable u16 slots matching the first call.
+    let written = unsafe {
+        MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), src_len, wide.as_mut_ptr(), needed)
+    };
+    if written <= 0 {
+        return None;
+    }
+    wide.truncate(written as usize);
+    Some(String::from_utf16_lossy(&wide))
+}
+
 pub fn build_shell_command_args(command: &str, shell_hint: Option<&str>) -> (String, Vec<String>) {
     let hint = shell_hint.unwrap_or("").trim().to_ascii_lowercase();
     #[cfg(windows)]
     {
         if hint == "cmd" || hint == "cmd.exe" {
-            ("cmd.exe".into(), vec!["/C".into(), command.to_string()])
+            let cmd_str = if command.trim_start().to_ascii_lowercase().starts_with("chcp ") {
+                command.to_string()
+            } else {
+                format!("chcp 65001 >nul & {}", command)
+            };
+            ("cmd.exe".into(), vec!["/C".into(), cmd_str])
         } else {
+            let ps_cmd = format!(
+                "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false); {}",
+                command
+            );
             (
                 "powershell.exe".into(),
                 vec![
                     "-NoProfile".into(),
                     "-NonInteractive".into(),
                     "-Command".into(),
-                    command.to_string(),
+                    ps_cmd,
                 ],
             )
         }
@@ -993,6 +1055,8 @@ mod tests {
         assert_eq!(map.get("LR").map(String::as_str), Some("3e-4"));
         assert_eq!(map.get("INFOFLOW_JOB_ID").map(String::as_str), Some("job-1"));
         assert_eq!(map.get("INFOFLOW_WORKSPACE_ID").map(String::as_str), Some("ws-1"));
+        assert_eq!(map.get("PYTHONUTF8").map(String::as_str), Some("1"));
+        assert_eq!(map.get("PYTHONIOENCODING").map(String::as_str), Some("utf-8"));
         assert!(!map.contains_key("PATH"));
         assert_eq!(
             map.get("INFOFLOW_SHARED_RL_DATASETS").map(String::as_str),
@@ -1003,10 +1067,14 @@ mod tests {
         {
             let (p, args) = build_shell_command_args("echo hi", Some("cmd"));
             assert_eq!(p, "cmd.exe");
-            assert_eq!(args, vec!["/C", "echo hi"]);
+            assert_eq!(args, vec!["/C", "chcp 65001 >nul & echo hi"]);
+            let (_, args_chcp) = build_shell_command_args("chcp 65001 >nul & echo hi", Some("cmd"));
+            assert_eq!(args_chcp, vec!["/C", "chcp 65001 >nul & echo hi"]);
             let (p2, args2) = build_shell_command_args("Write-Host hi", None);
             assert_eq!(p2, "powershell.exe");
             assert_eq!(args2[0], "-NoProfile");
+            assert!(args2[3].contains("UTF8Encoding"));
+            assert!(args2[3].ends_with("Write-Host hi"));
         }
         #[cfg(not(windows))]
         {
@@ -1014,6 +1082,15 @@ mod tests {
             assert!(p == "bash" || p == "sh");
             assert_eq!(args.last().map(String::as_str), Some("echo hi"));
         }
+    }
+
+    #[test]
+    fn decodes_utf8_and_strips_matlab_backspace() {
+        assert_eq!(
+            decode_process_output("{\x08函数或变量 'run_matlab_demo' 无法识别。\n}\x08".as_bytes()),
+            "{函数或变量 'run_matlab_demo' 无法识别。\n}"
+        );
+        assert_eq!(decode_process_output(b"plain ascii\r\n"), "plain ascii\r\n");
     }
 
     #[tokio::test]
