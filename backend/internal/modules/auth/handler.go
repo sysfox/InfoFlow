@@ -97,13 +97,14 @@ func NewHandler(db *db.Manager, redis *redisx.Client, sessions *auth.SessionStor
 
 // User is the public representation of an InfoFlow user account.
 type User struct {
-	ID          uuid.UUID `json:"id"`
-	Email       string    `json:"email"`
-	Name        string    `json:"name"`
-	AvatarColor string    `json:"avatar_color"`
-	IsActive    bool      `json:"is_active"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID            uuid.UUID `json:"id"`
+	Email         string    `json:"email"`
+	Name          string    `json:"name"`
+	AvatarColor   string    `json:"avatar_color"`
+	IsActive      bool      `json:"is_active"`
+	IsSystemAdmin bool      `json:"is_system_admin"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 // Workspace is the summary representation of a workspace returned by Setup.
@@ -234,12 +235,12 @@ func (h *Handler) Setup(w http.ResponseWriter, r *http.Request) {
 
 	var user User
 	err = tx.QueryRow(ctx, `
-		INSERT INTO users (id, email, name, password_hash, avatar_color)
-		VALUES ($1, $2, $3, $4, $5)
-		RETURNING id, email, name, avatar_color, is_active, created_at, updated_at
+		INSERT INTO users (id, email, name, password_hash, avatar_color, is_system_admin)
+		VALUES ($1, $2, $3, $4, $5, TRUE)
+		RETURNING id, email, name, avatar_color, is_active, is_system_admin, created_at, updated_at
 	`, id.New(), email, name, passwordHash, avatarColor).Scan(
 		&user.ID, &user.Email, &user.Name, &user.AvatarColor,
-		&user.IsActive, &user.CreatedAt, &user.UpdatedAt,
+		&user.IsActive, &user.IsSystemAdmin, &user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
 		httpx.WriteError(w, mapUniqueError(err))
@@ -352,10 +353,10 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 	err = h.db.QueryRow(r.Context(), `
 		INSERT INTO users (id, email, name, password_hash, avatar_color)
 		VALUES ($1, $2, $3, $4, $5)
-		RETURNING id, email, name, avatar_color, is_active, created_at, updated_at
+		RETURNING id, email, name, avatar_color, is_active, is_system_admin, created_at, updated_at
 	`, id.New(), email, name, passwordHash, randomAvatarColor()).Scan(
 		&user.ID, &user.Email, &user.Name, &user.AvatarColor,
-		&user.IsActive, &user.CreatedAt, &user.UpdatedAt,
+		&user.IsActive, &user.IsSystemAdmin, &user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
 		httpx.WriteError(w, mapUniqueError(err))
@@ -398,12 +399,12 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	var user User
 	var passwordHash string
 	err := h.db.QueryRow(r.Context(), `
-		SELECT id, email, name, password_hash, avatar_color, is_active, created_at, updated_at
+		SELECT id, email, name, password_hash, avatar_color, is_active, is_system_admin, created_at, updated_at
 		FROM users
 		WHERE LOWER(email) = $1
 	`, email).Scan(
 		&user.ID, &user.Email, &user.Name, &passwordHash,
-		&user.AvatarColor, &user.IsActive, &user.CreatedAt, &user.UpdatedAt,
+		&user.AvatarColor, &user.IsActive, &user.IsSystemAdmin, &user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -463,12 +464,12 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 
 	var user User
 	err := h.db.QueryRow(r.Context(), `
-		SELECT id, email, name, avatar_color, is_active, created_at, updated_at
+		SELECT id, email, name, avatar_color, is_active, is_system_admin, created_at, updated_at
 		FROM users
 		WHERE id = $1
 	`, p.UserID).Scan(
 		&user.ID, &user.Email, &user.Name, &user.AvatarColor,
-		&user.IsActive, &user.CreatedAt, &user.UpdatedAt,
+		&user.IsActive, &user.IsSystemAdmin, &user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -526,10 +527,10 @@ func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 		    avatar_color = COALESCE($3, avatar_color),
 		    updated_at = NOW()
 		WHERE id = $1
-		RETURNING id, email, name, avatar_color, is_active, created_at, updated_at
+		RETURNING id, email, name, avatar_color, is_active, is_system_admin, created_at, updated_at
 	`, p.UserID, name, avatarColor).Scan(
 		&user.ID, &user.Email, &user.Name, &user.AvatarColor,
-		&user.IsActive, &user.CreatedAt, &user.UpdatedAt,
+		&user.IsActive, &user.IsSystemAdmin, &user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

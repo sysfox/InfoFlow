@@ -167,20 +167,41 @@ func AccessibleProjectIDs(ctx context.Context, db *db.Manager, wsID, userID uuid
 	return ids, false, wsRole, rows.Err()
 }
 
-// IsInstanceOwner reports whether userID holds the owner role in at least one workspace.
-func IsInstanceOwner(ctx context.Context, db *db.Manager, userID uuid.UUID) (bool, error) {
-	var ok bool
-	err := db.QueryRow(ctx, `
-		SELECT EXISTS(
-			SELECT 1 FROM workspace_members
-			WHERE user_id = $1 AND role = 'owner'
-		)
-	`, userID).Scan(&ok)
-	return ok, err
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// RequireSystemOwner restricts operational admin routes to authenticated workspace owners.
+// IsInstanceOwner reports whether userID is an active instance-level system administrator.
+func IsInstanceOwner(ctx context.Context, db *db.Manager, userID uuid.UUID) (bool, error) {
+	if db == nil {
+		return false, errors.New("database manager is not configured")
+	}
+	return isInstanceOwner(ctx, db, userID)
+}
+
+func isInstanceOwner(ctx context.Context, q rowQuerier, userID uuid.UUID) (bool, error) {
+	var isAdmin bool
+	err := q.QueryRow(ctx, `
+		SELECT is_system_admin FROM users
+		WHERE id = $1 AND is_active = TRUE
+	`, userID).Scan(&isAdmin)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	return isAdmin, nil
+}
+
+// RequireSystemOwner restricts operational admin routes to active instance-level system administrators.
 func RequireSystemOwner(db *db.Manager) func(http.Handler) http.Handler {
+	return requireSystemOwnerFunc(func(ctx context.Context, userID uuid.UUID) (bool, error) {
+		return IsInstanceOwner(ctx, db, userID)
+	})
+}
+
+func requireSystemOwnerFunc(check func(ctx context.Context, userID uuid.UUID) (bool, error)) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			p, ok := PrincipalFromContext(r.Context())
@@ -188,13 +209,13 @@ func RequireSystemOwner(db *db.Manager) func(http.Handler) http.Handler {
 				httpx.WriteError(w, httpx.Unauthorized("authentication required"))
 				return
 			}
-			isOwner, err := IsInstanceOwner(r.Context(), db, p.UserID)
+			isOwner, err := check(r.Context(), p.UserID)
 			if err != nil {
 				httpx.WriteError(w, err)
 				return
 			}
 			if !isOwner {
-				httpx.WriteError(w, httpx.Forbidden("ADMIN_REQUIRED", "system owner privileges are required"))
+				httpx.WriteError(w, httpx.Forbidden("ADMIN_REQUIRED", "system admin privileges are required"))
 				return
 			}
 			next.ServeHTTP(w, r)

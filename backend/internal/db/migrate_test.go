@@ -17,6 +17,7 @@ func TestLoadMigrationsEmbedded(t *testing.T) {
 	if migrations[0].Version != "0001_init" {
 		t.Fatalf("expected first migration 0001_init, got %q", migrations[0].Version)
 	}
+	foundSystemAdmin := false
 	for i, m := range migrations {
 		if m.UpSQL == "" || m.DownSQL == "" {
 			t.Fatalf("migration %s missing up or down SQL", m.Version)
@@ -27,6 +28,15 @@ func TestLoadMigrationsEmbedded(t *testing.T) {
 		if i > 0 && migrations[i-1].Version >= m.Version {
 			t.Fatalf("migrations not sorted: %s before %s", migrations[i-1].Version, m.Version)
 		}
+		if m.Version == "0006_system_admin" {
+			foundSystemAdmin = true
+			if !strings.Contains(m.UpSQL, "is_system_admin") || !strings.Contains(m.DownSQL, "is_system_admin") {
+				t.Fatalf("0006_system_admin must add and drop is_system_admin")
+			}
+		}
+	}
+	if !foundSystemAdmin {
+		t.Fatal("expected embedded migration 0006_system_admin")
 	}
 }
 

@@ -7,8 +7,22 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/backup"
 )
+
+func TestAdminOverviewRequiresPrincipalViaRequireSystemOwner(t *testing.T) {
+	h := NewHandler(nil, nil, nil, nil)
+	r := chi.NewRouter()
+	r.With(auth.RequireSystemOwner(nil)).Get("/api/v1/admin/overview", h.Overview)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/overview", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without principal, got %d", rec.Code)
+	}
+}
 
 func TestDBFailoverRejectsInvalidTarget(t *testing.T) {
 	h := NewHandler(nil, nil, nil, nil)

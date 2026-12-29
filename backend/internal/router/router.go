@@ -264,9 +264,9 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			pr.Post("/workspaces/{wsId}/nodes/alerts/events/{eventId}/resolve", nodeH.ResolveAlertEvent)
 
 			pr.Get("/workspaces/{wsId}/nodes/releases", nodeH.ListReleases)
-			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/nodes/releases", nodeH.UploadRelease)
-			pr.With(auth.RequireSessionOnly).Delete("/workspaces/{wsId}/nodes/releases/{releaseId}", nodeH.DeleteRelease)
-			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/nodes/releases/{releaseId}/latest", nodeH.SetLatestRelease)
+			pr.With(auth.RequireSessionOnly, auth.RequireSystemOwner(pool)).Post("/workspaces/{wsId}/nodes/releases", nodeH.UploadRelease)
+			pr.With(auth.RequireSessionOnly, auth.RequireSystemOwner(pool)).Delete("/workspaces/{wsId}/nodes/releases/{releaseId}", nodeH.DeleteRelease)
+			pr.With(auth.RequireSessionOnly, auth.RequireSystemOwner(pool)).Post("/workspaces/{wsId}/nodes/releases/{releaseId}/latest", nodeH.SetLatestRelease)
 
 			pr.Get("/workspaces/{wsId}/nodes/audit-logs", nodeH.ListAuditLogs)
 
