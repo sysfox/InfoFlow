@@ -11,7 +11,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, watch, RwLock};
+use tokio::sync::{mpsc, watch, Notify, RwLock};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
@@ -61,6 +61,7 @@ pub struct ComputeRuntime {
     pub envs: Arc<RwLock<Vec<agent_common::protocol::ComputeEnvPreset>>>,
     pub connected: Arc<RwLock<bool>>,
     pub out_tx: Arc<RwLock<Option<mpsc::Sender<Envelope>>>>,
+    pub config_changed: Arc<Notify>,
 }
 
 impl ComputeRuntime {
@@ -75,7 +76,12 @@ impl ComputeRuntime {
             envs,
             connected: Arc::new(RwLock::new(false)),
             out_tx: Arc::new(RwLock::new(None)),
+            config_changed: Arc::new(Notify::new()),
         }
+    }
+
+    pub fn notify_config_changed(&self) {
+        self.config_changed.notify_waiters();
     }
 
     pub async fn rescan_envs(&self) -> Vec<agent_common::protocol::ComputeEnvPreset> {
@@ -160,7 +166,10 @@ pub async fn run_agent_loop(rt: Arc<ComputeRuntime>) {
         let cfg = rt.cfg.read().await.clone();
         if !cfg.is_enrolled() {
             *rt.connected.write().await = false;
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+                _ = rt.config_changed.notified() => {}
+            }
             continue;
         }
 
@@ -172,6 +181,7 @@ pub async fn run_agent_loop(rt: Arc<ComputeRuntime>) {
             Ok(()) => {
                 backoff_secs = 1;
                 info!("compute agent session closed cleanly; reconnecting");
+                continue;
             }
             Err(e) => {
                 if e.contains("NODE_REVOKED") || e.contains("403") {
@@ -186,7 +196,12 @@ pub async fn run_agent_loop(rt: Arc<ComputeRuntime>) {
             }
         }
         let jitter = (uuid::Uuid::new_v4().as_bytes()[0] as u64 * 1000) / 1024;
-        tokio::time::sleep(Duration::from_secs(backoff_secs) + Duration::from_millis(jitter)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(backoff_secs) + Duration::from_millis(jitter)) => {}
+            _ = rt.config_changed.notified() => {
+                backoff_secs = 1;
+            }
+        }
     }
 }
 
@@ -346,9 +361,17 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
     };
 
     let result = loop {
-        let next_msg = match tokio::time::timeout(WS_IDLE_READ_TIMEOUT, ws_read.next()).await {
-            Ok(m) => m,
-            Err(_) => break Err("WebSocket idle read timeout".to_string()),
+        let next_msg = tokio::select! {
+            _ = rt.config_changed.notified() => {
+                info!("compute agent config changed; reconnecting WS session");
+                break Ok(());
+            }
+            res = tokio::time::timeout(WS_IDLE_READ_TIMEOUT, ws_read.next()) => {
+                match res {
+                    Ok(m) => m,
+                    Err(_) => break Err("WebSocket idle read timeout".to_string()),
+                }
+            }
         };
         match next_msg {
             Some(Ok(Message::Text(text))) => {

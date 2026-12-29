@@ -17,7 +17,7 @@ use tracing_subscriber::EnvFilter;
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
@@ -90,7 +90,18 @@ async fn main() {
     }
 
     let cli = Cli::parse();
-    match cli.command {
+    let (command, auto_open_gui) = match cli.command {
+        Some(cmd) => (cmd, false),
+        None => (
+            Commands::Run {
+                config: None,
+                no_tray: false,
+                no_gui: false,
+            },
+            true,
+        ),
+    };
+    match command {
         Commands::Version => {
             println!("infoflow-compute-agent {}", AGENT_VERSION);
         }
@@ -158,6 +169,12 @@ async fn main() {
                 let _ = tray::maybe_start_tray(rt.clone(), bound_port);
             }
 
+            if auto_open_gui && !no_gui && tray::should_start_tray() {
+                let tok = rt.cfg.read().await.gui_token.clone();
+                let url = format!("http://127.0.0.1:{}/?token={}", bound_port, tok);
+                open_browser_url(&url);
+            }
+
             ws_client::run_agent_loop(rt).await;
         }
         Commands::Status { config } => {
@@ -220,5 +237,20 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+    }
+}
+
+fn open_browser_url(url: &str) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .creation_flags(0x0800_0000)
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     }
 }

@@ -194,9 +194,11 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                 200,
                 json!({
                     "version": AGENT_VERSION,
+                    "enrolled": cfg.is_enrolled(),
                     "connected": connected,
                     "master_url": cfg.master_url,
                     "node_id": cfg.node_id,
+                    "data_root": cfg.data_root,
                     "paused": cfg.paused,
                     "hostname": host.hostname,
                     "mem_used_bytes": snap.as_ref().map(|s| s.mem_used_bytes).unwrap_or(0),
@@ -352,6 +354,7 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
             {
                 Ok(new_cfg) => {
                     *rt.cfg.write().await = new_cfg.clone();
+                    rt.notify_config_changed();
                     LocalHttpResponse::json(
                         200,
                         json!({ "node_id": new_cfg.node_id, "master_url": new_cfg.master_url }),
@@ -360,11 +363,186 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                 Err(e) => LocalHttpResponse::json(400, json!({ "error": e })),
             }
         }
+        ("POST", "/api/setup/install") => {
+            #[derive(Deserialize)]
+            struct Body {
+                master_url: String,
+                auth_code: String,
+                name: Option<String>,
+                data_root: Option<String>,
+                #[serde(default)]
+                install_to_standard_dir: bool,
+                #[serde(default)]
+                register_autostart: bool,
+            }
+            let Ok(b) = serde_json::from_slice::<Body>(&req.body) else {
+                return LocalHttpResponse::json(400, json!({ "error": "invalid JSON" }));
+            };
+            let master_url = b.master_url.trim().to_string();
+            let auth_code = b.auth_code.trim().to_string();
+            if master_url.is_empty() {
+                return LocalHttpResponse::json(400, json!({ "error": "master_url is required" }));
+            }
+            if auth_code.is_empty() {
+                return LocalHttpResponse::json(400, json!({ "error": "auth_code is required" }));
+            }
+            let data_root = b
+                .data_root
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from);
+            let new_cfg = match run_enroll(EnrollOptions {
+                master_url,
+                auth_code,
+                name: b.name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                config_path: rt.config_path.clone(),
+                data_root,
+            })
+            .await
+            {
+                Ok(c) => c,
+                Err(e) => return LocalHttpResponse::json(400, json!({ "error": e })),
+            };
+
+            let mut installed_path = std::env::current_exe()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if b.install_to_standard_dir {
+                match install_self_to_standard_dir() {
+                    Ok(p) => installed_path = p.to_string_lossy().into_owned(),
+                    Err(e) => {
+                        return LocalHttpResponse::json(
+                            500,
+                            json!({ "error": format!("failed to install binary: {}", e) }),
+                        );
+                    }
+                }
+            }
+
+            let mut autostart_registered = false;
+            if b.register_autostart {
+                if let Err(e) =
+                    register_login_autostart(std::path::Path::new(&installed_path), &rt.config_path)
+                {
+                    return LocalHttpResponse::json(
+                        500,
+                        json!({ "error": format!("failed to register autostart: {}", e) }),
+                    );
+                }
+                autostart_registered = true;
+            }
+
+            *rt.cfg.write().await = new_cfg.clone();
+            rt.notify_config_changed();
+            LocalHttpResponse::json(
+                200,
+                json!({
+                    "ok": true,
+                    "node_id": new_cfg.node_id,
+                    "master_url": new_cfg.master_url,
+                    "installed_path": installed_path,
+                    "autostart_registered": autostart_registered,
+                }),
+            )
+        }
         ("GET", "/api/logs") => {
             let lines = rt.executor.recent_agent_logs().await;
             LocalHttpResponse::json(200, json!({ "lines": lines }))
         }
         _ => LocalHttpResponse::json(404, json!({ "error": "not found" })),
+    }
+}
+
+fn standard_install_binary_path() -> Result<std::path::PathBuf, String> {
+    #[cfg(windows)]
+    {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| "LOCALAPPDATA not set".to_string())?;
+        Ok(base.join("InfoFlowCompute").join("infoflow-compute-agent.exe"))
+    }
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| "HOME not set".to_string())?;
+        Ok(home.join(".local").join("bin").join("infoflow-compute-agent"))
+    }
+}
+
+fn install_self_to_standard_dir() -> Result<std::path::PathBuf, String> {
+    let current = std::env::current_exe().map_err(|e| format!("cannot locate current executable: {}", e))?;
+    let target = standard_install_binary_path()?;
+    if current
+        .canonicalize()
+        .ok()
+        .zip(target.canonicalize().ok())
+        .is_some_and(|(a, b)| a == b)
+    {
+        return Ok(target);
+    }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
+    }
+    let tmp = target.with_extension("installing");
+    std::fs::copy(&current, &tmp)
+        .map_err(|e| format!("cannot copy to {}: {}", tmp.display(), e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
+    }
+    if target.exists() {
+        let _ = std::fs::remove_file(&target);
+    }
+    std::fs::rename(&tmp, &target).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("cannot replace {}: {}", target.display(), e)
+    })?;
+    Ok(target)
+}
+
+fn register_login_autostart(exe: &std::path::Path, cfg_path: &std::path::Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let val = format!("\"{}\" run --config \"{}\"", exe.display(), cfg_path.display());
+        let out = std::process::Command::new("reg")
+            .args([
+                "add",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "InfoFlowComputeAgent",
+                "/t",
+                "REG_SZ",
+                "/d",
+                &val,
+                "/f",
+            ])
+            .creation_flags(0x0800_0000)
+            .output()
+            .map_err(|e| format!("reg command failed: {}", e))?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| "HOME not set".to_string())?;
+        let dir = home.join(".config").join("autostart");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
+        let desktop = format!(
+            "[Desktop Entry]\nType=Application\nName=InfoFlow Compute Node\nExec=\"{}\" run --config \"{}\"\nX-GNOME-Autostart-enabled=true\n",
+            exe.display(),
+            cfg_path.display()
+        );
+        std::fs::write(dir.join("infoflow-compute-agent.desktop"), desktop)
+            .map_err(|e| format!("cannot write autostart file: {}", e))
     }
 }
 
@@ -652,6 +830,92 @@ mod tests {
         .await;
         assert_eq!(r5.status, 200);
         assert!(r5.set_cookie.unwrap_or_default().contains("SameSite=Strict"));
+    }
+
+    #[tokio::test]
+    async fn setup_install_validates_token_origin_and_required_fields() {
+        let rt = test_runtime();
+
+        // Missing token -> 401
+        let mut h = HashMap::new();
+        h.insert("host".into(), "127.0.0.1:19820".into());
+        let r1 = route_request(
+            rt.clone(),
+            LocalHttpRequest {
+                method: "POST".into(),
+                path: "/api/setup/install".into(),
+                query: HashMap::new(),
+                headers: h,
+                body: br#"{"master_url":"http://127.0.0.1:8080","auth_code":"ifac_test"}"#.to_vec(),
+            },
+        )
+        .await;
+        assert_eq!(r1.status, 401);
+
+        // Foreign Origin -> 403
+        let mut h2 = HashMap::new();
+        h2.insert("host".into(), "127.0.0.1:19820".into());
+        h2.insert("origin".into(), "https://evil.example".into());
+        h2.insert(TOKEN_HEADER.into(), "a".repeat(64));
+        let r2 = route_request(
+            rt.clone(),
+            LocalHttpRequest {
+                method: "POST".into(),
+                path: "/api/setup/install".into(),
+                query: HashMap::new(),
+                headers: h2,
+                body: br#"{"master_url":"http://127.0.0.1:8080","auth_code":"ifac_test"}"#.to_vec(),
+            },
+        )
+        .await;
+        assert_eq!(r2.status, 403);
+
+        // Empty master_url -> 400
+        let mut h3 = HashMap::new();
+        h3.insert("host".into(), "127.0.0.1:19820".into());
+        h3.insert(TOKEN_HEADER.into(), "a".repeat(64));
+        let r3 = route_request(
+            rt.clone(),
+            LocalHttpRequest {
+                method: "POST".into(),
+                path: "/api/setup/install".into(),
+                query: HashMap::new(),
+                headers: h3.clone(),
+                body: br#"{"master_url":"","auth_code":"ifac_test"}"#.to_vec(),
+            },
+        )
+        .await;
+        assert_eq!(r3.status, 400);
+
+        // Empty auth_code -> 400
+        let r4 = route_request(
+            rt.clone(),
+            LocalHttpRequest {
+                method: "POST".into(),
+                path: "/api/setup/install".into(),
+                query: HashMap::new(),
+                headers: h3.clone(),
+                body: br#"{"master_url":"http://127.0.0.1:8080","auth_code":"  "}"#.to_vec(),
+            },
+        )
+        .await;
+        assert_eq!(r4.status, 400);
+
+        // /api/status reports enrolled=false before setup
+        let r5 = route_request(
+            rt,
+            LocalHttpRequest {
+                method: "GET".into(),
+                path: "/api/status".into(),
+                query: HashMap::new(),
+                headers: h3,
+                body: Vec::new(),
+            },
+        )
+        .await;
+        assert_eq!(r5.status, 200);
+        let v: serde_json::Value = serde_json::from_slice(&r5.body).unwrap();
+        assert_eq!(v.get("enrolled").and_then(|x| x.as_bool()), Some(false));
     }
 
     #[test]
