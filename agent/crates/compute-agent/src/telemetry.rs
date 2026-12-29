@@ -87,33 +87,75 @@ pub fn sample_cpu_percent() -> f64 {
     0.0
 }
 
-fn read_cpu_model() -> String {
-    #[cfg(windows)]
-    {
-        if let Ok(s) = std::env::var("PROCESSOR_IDENTIFIER") {
-            let trimmed = s.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
+fn normalize_cpu_brand_name(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(any(windows, test))]
+fn parse_reg_cpu_name(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(idx) = trimmed.find("REG_SZ") {
+            let val = trimmed[idx + "REG_SZ".len()..].trim();
+            let normalized = normalize_cpu_brand_name(val);
+            if !normalized.is_empty() {
+                return Some(normalized);
             }
         }
-        String::new()
     }
-    #[cfg(not(windows))]
-    {
-        if let Ok(s) = std::fs::read_to_string("/proc/cpuinfo") {
-            for line in s.lines() {
-                if let Some(rest) = line.strip_prefix("model name") {
-                    if let Some((_, val)) = rest.split_once(':') {
-                        let t = val.trim();
-                        if !t.is_empty() {
-                            return t.to_string();
+    None
+}
+
+fn read_cpu_model() -> String {
+    static MODEL: OnceLock<String> = OnceLock::new();
+    MODEL
+        .get_or_init(|| {
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                if let Ok(out) = std::process::Command::new("reg")
+                    .args([
+                        "query",
+                        r"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+                        "/v",
+                        "ProcessorNameString",
+                    ])
+                    .creation_flags(0x0800_0000)
+                    .output()
+                {
+                    if out.status.success() {
+                        let text = String::from_utf8_lossy(&out.stdout);
+                        if let Some(name) = parse_reg_cpu_name(&text) {
+                            return name;
                         }
                     }
                 }
+                if let Ok(s) = std::env::var("PROCESSOR_IDENTIFIER") {
+                    let normalized = normalize_cpu_brand_name(&s);
+                    if !normalized.is_empty() {
+                        return normalized;
+                    }
+                }
+                String::new()
             }
-        }
-        String::new()
-    }
+            #[cfg(not(windows))]
+            {
+                if let Ok(s) = std::fs::read_to_string("/proc/cpuinfo") {
+                    for line in s.lines() {
+                        if let Some(rest) = line.strip_prefix("model name") {
+                            if let Some((_, val)) = rest.split_once(':') {
+                                let normalized = normalize_cpu_brand_name(val);
+                                if !normalized.is_empty() {
+                                    return normalized;
+                                }
+                            }
+                        }
+                    }
+                }
+                String::new()
+            }
+        })
+        .clone()
 }
 
 pub fn has_desktop_session() -> bool {
@@ -420,4 +462,23 @@ fn pct(used: u64, total: u64) -> f64 {
         return 0.0;
     }
     ((used as f64 / total as f64) * 10000.0).round() / 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_windows_registry_cpu_brand_name() {
+        let sample = "\r\nHKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0\r\n    ProcessorNameString    REG_SZ    Intel(R) Core(TM) Ultra 9 275HX   \r\n";
+        assert_eq!(
+            parse_reg_cpu_name(sample).as_deref(),
+            Some("Intel(R) Core(TM) Ultra 9 275HX")
+        );
+        assert_eq!(parse_reg_cpu_name("ProcessorNameString REG_SZ    "), None);
+        assert_eq!(
+            normalize_cpu_brand_name("  AMD   Ryzen 9  7950X  "),
+            "AMD Ryzen 9 7950X"
+        );
+    }
 }

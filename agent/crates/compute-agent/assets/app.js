@@ -15,10 +15,13 @@
   let envKindFilter = 'all';
   let logLevelFilter = 'all';
   let currentMasterUrl = '';
+  let currentNodeId = '';
+  let currentDataRoot = '';
   let selectedUploadFile = null;
   let updatePollingTimer = null;
   let wasRestarting = false;
   let confirmCallback = null;
+  let chartSeq = 0;
 
   const history = {
     cpu: [],
@@ -42,8 +45,11 @@
       'wizard.autostartDesc': '登录桌面后自动在后台启动节点守护进程与托盘图标。',
       'wizard.next': '下一步', 'wizard.prev': '上一步', 'wizard.submit': '安装并接入 InfoFlow',
       'overview.gpus': 'GPU 监控', 'overview.activeJobs': '活动任务',
+      'overview.runtimeSummary': '环境与版本', 'overview.viewAll': '查看全部 →', 'overview.manageUpdates': '检查更新 →',
+      'overview.idleTitle': '当前空闲', 'overview.idleSub': '等待主控调度计算任务',
       'labels.cpu': 'CPU', 'labels.memory': '内存', 'labels.storage': '存储', 'labels.disk': '可用磁盘',
-      'labels.host': '主机', 'labels.gpu': 'GPU', 'labels.vram': '显存', 'labels.master': '主控',
+      'labels.host': '主机', 'labels.gpu': 'GPU 算力', 'labels.vram': '显存占用',
+      'labels.master': '主控', 'labels.nodeId': '节点', 'labels.scheduler': '任务调度',
       'labels.activeJobs': '运行中任务',
       'actions.rescan': '重新扫描', 'actions.kill': '终止活动任务', 'actions.refresh': '刷新',
       'actions.copy': '复制', 'actions.remove': '移除', 'actions.cancel': '取消', 'actions.confirm': '确认',
@@ -93,6 +99,8 @@
       gcDone: '清理完成，已移除任务数：', statusErr: '状态读取失败：',
       defaultName: '主机名（默认）', cores: '核', maxConcPrefix: '并发上限 ',
       uptimePrefix: '运行 ', shaPrefix: 'SHA-256: ',
+      freeSuffix: ' 可用', usedPrefix: '已用 ', totalPrefix: '共 ',
+      autoUpdateOn: '自动更新开', autoUpdateOff: '自动更新关',
     },
     en: {
       'tabs.overview': 'Overview', 'tabs.envs': 'Environments', 'tabs.policy': 'Storage & Policy',
@@ -108,8 +116,11 @@
       'wizard.autostartDesc': 'Launch the daemon and tray icon automatically when you sign in.',
       'wizard.next': 'Next', 'wizard.prev': 'Back', 'wizard.submit': 'Install & Connect',
       'overview.gpus': 'GPUs', 'overview.activeJobs': 'Active Jobs',
+      'overview.runtimeSummary': 'Runtimes & Version', 'overview.viewAll': 'View all →', 'overview.manageUpdates': 'Check updates →',
+      'overview.idleTitle': 'Idle', 'overview.idleSub': 'Waiting for scheduled compute jobs',
       'labels.cpu': 'CPU', 'labels.memory': 'Memory', 'labels.storage': 'Storage', 'labels.disk': 'Disk Free',
-      'labels.host': 'Host', 'labels.gpu': 'GPU', 'labels.vram': 'VRAM', 'labels.master': 'Master',
+      'labels.host': 'Host', 'labels.gpu': 'GPU Compute', 'labels.vram': 'VRAM Usage',
+      'labels.master': 'Master', 'labels.nodeId': 'Node', 'labels.scheduler': 'Scheduler',
       'labels.activeJobs': 'Active Jobs',
       'actions.rescan': 'Rescan', 'actions.kill': 'Kill Active', 'actions.refresh': 'Refresh',
       'actions.copy': 'Copy', 'actions.remove': 'Remove', 'actions.cancel': 'Cancel', 'actions.confirm': 'Confirm',
@@ -159,6 +170,8 @@
       gcDone: 'GC complete, purged jobs: ', statusErr: 'Status error: ',
       defaultName: 'Hostname (default)', cores: 'cores', maxConcPrefix: 'Max conc ',
       uptimePrefix: 'Up ', shaPrefix: 'SHA-256: ',
+      freeSuffix: ' free', usedPrefix: '', totalPrefix: 'Total ',
+      autoUpdateOn: 'Auto-update on', autoUpdateOff: 'Auto-update off',
     },
   };
 
@@ -193,6 +206,12 @@
     return 'meter ' + tone + (extra ? ' ' + extra : '');
   }
 
+  function badgeToneByPct(pct) {
+    if (pct >= 90) return 'badge danger mono tabular';
+    if (pct >= 75) return 'badge warning mono tabular';
+    return 'badge neutral mono tabular';
+  }
+
   function tempBadgeClass(tempC) {
     if (tempC >= 82) return 'badge danger mono tabular';
     if (tempC >= 68) return 'badge warning mono tabular';
@@ -223,6 +242,13 @@
     return String(ver).replace(/\s*\([^)]*\)\s*/g, '').replace(/^uv\s+/i, '').replace(/^Python\s+/i, '').trim();
   }
 
+  function envLabel(env) {
+    const sv = shortVersion(env.version);
+    if (!sv) return env.name;
+    if (String(env.name || '').toLowerCase().includes(sv.toLowerCase())) return env.name;
+    return env.name + ' ' + sv;
+  }
+
   function envBadgeClass(env) {
     const k = String(env.kind || '').toLowerCase();
     if (k === 'matlab') return 'warning';
@@ -244,25 +270,60 @@
     if (arr.length > SPARK_MAX) arr.shift();
   }
 
-  function buildSparklineSvg(samples, toneClass) {
-    const w = 180;
-    const h = 28;
+  function buildAreaSvg(samples, toneClass, width, height, showGrid, colorHex) {
+    const gradId = 'g-' + toneClass + '-' + (++chartSeq);
     const svg = document.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+    svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
     svg.setAttribute('preserveAspectRatio', 'none');
-    svg.setAttribute('class', 'spark-svg ' + toneClass);
+    svg.setAttribute('class', (showGrid ? 'chart-svg ' : 'spark-svg ') + toneClass);
+
+    const defs = document.createElementNS(SVG_NS, 'defs');
+    const lg = document.createElementNS(SVG_NS, 'linearGradient');
+    lg.setAttribute('id', gradId);
+    lg.setAttribute('x1', '0');
+    lg.setAttribute('y1', '0');
+    lg.setAttribute('x2', '0');
+    lg.setAttribute('y2', '1');
+    const stop1 = document.createElementNS(SVG_NS, 'stop');
+    stop1.setAttribute('offset', '0%');
+    stop1.setAttribute('stop-color', colorHex);
+    stop1.setAttribute('stop-opacity', '0.28');
+    const stop2 = document.createElementNS(SVG_NS, 'stop');
+    stop2.setAttribute('offset', '100%');
+    stop2.setAttribute('stop-color', colorHex);
+    stop2.setAttribute('stop-opacity', '0.02');
+    lg.append(stop1, stop2);
+    defs.appendChild(lg);
+    svg.appendChild(defs);
+
+    if (showGrid) {
+      [0.25, 0.5, 0.75].forEach((ratio) => {
+        const y = (height * ratio).toFixed(1);
+        const gl = document.createElementNS(SVG_NS, 'line');
+        gl.setAttribute('x1', '0');
+        gl.setAttribute('y1', y);
+        gl.setAttribute('x2', String(width));
+        gl.setAttribute('y2', y);
+        gl.setAttribute('class', 'chart-grid-line');
+        svg.appendChild(gl);
+      });
+    }
 
     const pts = samples.length >= 2 ? samples : [samples[0] || 0, samples[0] || 0];
-    const step = w / Math.max(1, pts.length - 1);
+    const step = width / Math.max(1, pts.length - 1);
+    const padTop = 3;
+    const padBot = 3;
+    const usable = height - padTop - padBot;
     const coords = pts.map((v, i) => {
       const x = (i * step).toFixed(1);
-      const y = (h - 2 - ((v / 100) * (h - 4))).toFixed(1);
+      const y = (height - padBot - ((v / 100) * usable)).toFixed(1);
       return x + ',' + y;
     });
 
     const area = document.createElementNS(SVG_NS, 'polygon');
     area.setAttribute('class', 'spark-area');
-    area.setAttribute('points', '0,' + h + ' ' + coords.join(' ') + ' ' + w + ',' + h);
+    area.setAttribute('fill', 'url(#' + gradId + ')');
+    area.setAttribute('points', '0,' + height + ' ' + coords.join(' ') + ' ' + width + ',' + height);
 
     const line = document.createElementNS(SVG_NS, 'polyline');
     line.setAttribute('class', 'spark-line');
@@ -270,6 +331,11 @@
 
     svg.append(area, line);
     return svg;
+  }
+
+  function themeColor(varName, fallback) {
+    const val = getComputedStyle(document.documentElement).getPropertyValue(varName).trim();
+    return val || fallback;
   }
 
   function toast(msg, isErr) {
@@ -341,6 +407,12 @@
     if (tab === 'logs') loadLogs();
   }
 
+  function historyPushHash(tab) {
+    if (window.history && window.history.replaceState) {
+      window.history.replaceState(null, '', '#' + tab);
+    }
+  }
+
   function applyHashRoute() {
     const h = (window.location.hash || '').replace(/^#/, '').trim().toLowerCase();
     if (h && qs('#tab-' + h)) selectTab(h);
@@ -351,18 +423,19 @@
   qsa('.nav-item').forEach((btn) => {
     btn.addEventListener('click', () => {
       const tab = btn.dataset.tab;
-      if (window.location.hash !== '#' + tab) {
-        historyPushHash(tab);
-      }
+      if (window.location.hash !== '#' + tab) historyPushHash(tab);
       selectTab(tab);
     });
   });
 
-  function historyPushHash(tab) {
-    if (window.history && window.history.replaceState) {
-      window.history.replaceState(null, '', '#' + tab);
-    }
-  }
+  qs('#btn-goto-envs').addEventListener('click', () => {
+    historyPushHash('envs');
+    selectTab('envs');
+  });
+  qs('#btn-goto-updates').addEventListener('click', () => {
+    historyPushHash('updates');
+    selectTab('updates');
+  });
 
   function setWizardStep(step) {
     qsa('.wizard-pane').forEach((p) => p.classList.toggle('active', Number(p.dataset.pane) === step));
@@ -397,20 +470,44 @@
     inp.type = inp.type === 'password' ? 'text' : 'password';
   });
   qs('#btn-copy-master').addEventListener('click', () => copyText(currentMasterUrl));
+  qs('#btn-copy-node-id').addEventListener('click', () => copyText(currentNodeId));
+  qs('#btn-copy-data-root').addEventListener('click', () => copyText(currentDataRoot));
+
+  function renderEnvChipList(container, envs, limit) {
+    container.textContent = '';
+    const slice = limit ? envs.slice(0, limit) : envs;
+    slice.forEach((env) => {
+      const chip = document.createElement('span');
+      chip.className = 'chip ' + envBadgeClass(env);
+      chip.textContent = envLabel(env);
+      if (env.path) chip.title = env.path;
+      container.appendChild(chip);
+    });
+    if (limit && envs.length > limit) {
+      const more = document.createElement('span');
+      more.className = 'chip neutral mono';
+      more.textContent = '+' + (envs.length - limit);
+      container.appendChild(more);
+    }
+  }
+
+  async function loadOverviewEnvs() {
+    try {
+      const data = await api('/api/envs');
+      cachedEnvs = data.envs || [];
+      renderEnvChipList(qs('#overview-envs'), cachedEnvs, 6);
+      const envsCountBadge = qs('#nav-envs-count');
+      envsCountBadge.textContent = String(cachedEnvs.length);
+      envsCountBadge.hidden = cachedEnvs.length === 0;
+    } catch {
+      // silent fallback
+    }
+  }
 
   async function loadWizardEnvs() {
     try {
       const data = await api('/api/envs');
-      const wrap = qs('#wiz-envs');
-      wrap.textContent = '';
-      (data.envs || []).forEach((env) => {
-        const chip = document.createElement('span');
-        chip.className = 'chip ' + envBadgeClass(env);
-        const sv = shortVersion(env.version);
-        chip.textContent = sv ? (env.name + ' ' + sv) : env.name;
-        if (env.path) chip.title = env.path;
-        wrap.appendChild(chip);
-      });
+      renderEnvChipList(qs('#wiz-envs'), data.envs || [], 0);
     } catch (e) {
       toast(e.message, true);
     }
@@ -418,18 +515,25 @@
 
   function renderGpus(gpus) {
     const gpuEl = qs('#gpu-list');
-    qs('#gpu-count').textContent = gpus.length ? String(gpus.length) : '';
+    qs('#gpu-count').textContent = gpus.length ? (gpus.length + ' GPU') : '0';
     gpuEl.textContent = '';
     if (!gpus.length) {
       const empty = document.createElement('div');
-      empty.className = 'empty-inline muted';
-      empty.textContent = tr('noGpu');
+      empty.className = 'idle-box';
+      const title = document.createElement('div');
+      title.className = 'idle-title';
+      title.textContent = tr('noGpu');
+      empty.appendChild(title);
       gpuEl.appendChild(empty);
       return;
     }
+
+    const gpuColor = themeColor('--spark-gpu', '#a78bfa');
+    const vramColor = themeColor('--spark-vram', '#22d3ee');
+
     gpus.forEach((g) => {
       const key = String(g.index);
-      const memPct = g.mem_total_mb > 0 ? Math.round((g.mem_used_mb / g.mem_total_mb) * 100) : 0;
+      const memPct = g.mem_total_mb > 0 ? Math.round((g.mem_used_mb / g.mem_total_mb) * 1000) / 10 : 0;
       const utilPct = Math.round(Math.min(100, Math.max(0, g.util_percent || 0)));
 
       if (!history.gpuUtil[key]) history.gpuUtil[key] = [];
@@ -463,39 +567,50 @@
       const grid = document.createElement('div');
       grid.className = 'gpu-metrics-grid';
 
+      // GPU Compute block
       const m1 = document.createElement('div');
       m1.className = 'gpu-metric';
-      const m1r = document.createElement('div');
-      m1r.className = 'gpu-metric-row';
+      const m1h = document.createElement('div');
+      m1h.className = 'gpu-metric-head';
       const m1l = document.createElement('span');
+      m1l.className = 'gpu-metric-label';
       m1l.textContent = tr('labels.gpu');
       const m1v = document.createElement('span');
-      m1v.className = 'mono tabular';
+      m1v.className = 'gpu-metric-val mono tabular';
       m1v.textContent = utilPct + '%';
-      m1r.append(m1l, m1v);
+      m1h.append(m1l, m1v);
       const p1 = document.createElement('progress');
       p1.className = meterClass(utilPct);
       p1.max = 100;
       p1.value = utilPct;
-      const s1 = buildSparklineSvg(history.gpuUtil[key], 'spark-gpu');
-      m1.append(m1r, p1, s1);
+      const c1 = document.createElement('div');
+      c1.className = 'chart-slot';
+      c1.appendChild(buildAreaSvg(history.gpuUtil[key], 'spark-gpu', 280, 62, true, gpuColor));
+      m1.append(m1h, p1, c1);
 
+      // VRAM block
       const m2 = document.createElement('div');
       m2.className = 'gpu-metric';
-      const m2r = document.createElement('div');
-      m2r.className = 'gpu-metric-row';
+      const m2h = document.createElement('div');
+      m2h.className = 'gpu-metric-head';
       const m2l = document.createElement('span');
+      m2l.className = 'gpu-metric-label';
       m2l.textContent = tr('labels.vram');
       const m2v = document.createElement('span');
-      m2v.className = 'mono tabular';
-      m2v.textContent = g.mem_used_mb + '/' + g.mem_total_mb + ' MiB';
-      m2r.append(m2l, m2v);
+      m2v.className = 'gpu-metric-val mono tabular';
+      m2v.textContent = memPct.toFixed(1) + '%';
+      m2h.append(m2l, m2v);
       const p2 = document.createElement('progress');
       p2.className = meterClass(memPct);
       p2.max = 100;
-      p2.value = memPct;
-      const s2 = buildSparklineSvg(history.gpuVram[key], 'spark-vram');
-      m2.append(m2r, p2, s2);
+      p2.value = Math.min(100, memPct);
+      const c2 = document.createElement('div');
+      c2.className = 'chart-slot';
+      c2.appendChild(buildAreaSvg(history.gpuVram[key], 'spark-vram', 280, 62, true, vramColor));
+      const m2sub = document.createElement('div');
+      m2sub.className = 'gpu-metric-sub mono tabular';
+      m2sub.textContent = g.mem_used_mb + ' / ' + g.mem_total_mb + ' MiB';
+      m2.append(m2h, p2, c2, m2sub);
 
       grid.append(m1, m2);
       card.append(head, grid);
@@ -504,19 +619,52 @@
   }
 
   function renderUpdateBadge(state) {
+    const stage = (state && state.stage) || 'idle';
     const dot = qs('#nav-update-dot');
-    if (dot) dot.hidden = !(state && state.stage === 'available');
+    if (dot) dot.hidden = stage !== 'available';
+    const ovBadge = qs('#overview-upd-badge');
+    if (ovBadge) {
+      ovBadge.className = stageBadgeClass(stage);
+      ovBadge.textContent = tr('updates.stage.' + stage);
+    }
   }
 
   function renderActiveJobs(jobs) {
     const jobsEl = qs('#active-jobs');
+    qs('#jobs-badge').textContent = String(jobs.length);
+    qs('#btn-kill').disabled = jobs.length === 0;
     jobsEl.textContent = '';
+
     if (!jobs.length) {
-      jobsEl.className = 'empty-inline muted';
-      jobsEl.textContent = tr('noJobs');
+      const box = document.createElement('div');
+      box.className = 'idle-box';
+      const iconWrap = document.createElement('div');
+      iconWrap.className = 'idle-icon';
+      const svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('width', '16');
+      svg.setAttribute('height', '16');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '2');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+      const poly = document.createElementNS(SVG_NS, 'polyline');
+      poly.setAttribute('points', '20 6 9 17 4 12');
+      svg.appendChild(poly);
+      iconWrap.appendChild(svg);
+
+      const title = document.createElement('div');
+      title.className = 'idle-title';
+      title.textContent = tr('overview.idleTitle');
+      const sub = document.createElement('div');
+      sub.className = 'idle-sub';
+      sub.textContent = tr('overview.idleSub');
+      box.append(iconWrap, title, sub);
+      jobsEl.appendChild(box);
       return;
     }
-    jobsEl.className = '';
+
     jobs.forEach((j) => {
       const row = document.createElement('div');
       row.className = 'job-row';
@@ -563,6 +711,8 @@
       lastEnrolled = enrolled;
       paused = !!s.paused;
       currentMasterUrl = s.master_url || '';
+      currentNodeId = s.node_id || '';
+      currentDataRoot = s.data_root || '';
 
       if (wasRestarting) {
         wasRestarting = false;
@@ -577,6 +727,7 @@
       const verText = 'v' + (s.version || '');
       qs('#agent-version').textContent = verText;
       qs('#wiz-version').textContent = verText;
+      qs('#overview-ver').textContent = verText;
 
       const envsCountBadge = qs('#nav-envs-count');
       if (typeof s.envs_count === 'number' && s.envs_count > 0) {
@@ -589,18 +740,24 @@
       const jobs = s.active_jobs || [];
       const dot = qs('#conn-dot');
       const stateClass = paused ? 'paused' : (jobs.length > 0 ? 'busy' : (s.connected ? 'online' : ''));
-      dot.className = 'dot ' + stateClass;
-      qs('#sidebar-status-text').textContent = paused
+      const stateText = paused
         ? tr('paused')
         : (jobs.length > 0 ? (tr('busy') + ' (' + jobs.length + ')') : (s.connected ? tr('online') : tr('offline')));
+      dot.className = 'dot ' + stateClass;
+      qs('#sidebar-status-text').textContent = stateText;
+      qs('#sidebar-uptime').textContent = fmtUptime(s.uptime_sec);
+
+      const heroState = qs('#st-hero-state');
+      heroState.textContent = stateText;
+      heroState.className = paused ? 'badge warning' : (jobs.length > 0 ? 'badge info' : (s.connected ? 'badge success' : 'badge neutral'));
 
       qs('#st-host').textContent = s.hostname || '—';
       qs('#st-platform').textContent = (s.os_name || '') + (s.arch ? ('/' + s.arch) : '');
       qs('#st-cpu-model').textContent = s.cpu_model || (s.os_version || '—');
       qs('#st-uptime').textContent = fmtUptime(s.uptime_sec);
       qs('#st-master').textContent = s.master_url || tr('notEnrolled');
-      qs('#st-node-id').textContent = s.node_id ? (s.node_id.slice(0, 14) + '…') : '—';
-      qs('#st-node-id').title = s.node_id || '';
+      qs('#st-node-id').textContent = s.node_id ? s.node_id.slice(0, 8) : '—';
+      qs('#btn-copy-node-id').title = s.node_id || '';
       qs('#st-paused').textContent = paused ? tr('paused') : tr('accepting');
       qs('#st-paused').className = paused ? 'badge warning' : 'badge success';
       qs('#btn-pause').textContent = paused ? tr('resume') : tr('pause');
@@ -614,7 +771,7 @@
       cpuBar.value = Math.min(100, cpuPct);
       const cpuSpark = qs('#spark-cpu');
       cpuSpark.textContent = '';
-      cpuSpark.appendChild(buildSparklineSvg(history.cpu, 'spark-cpu'));
+      cpuSpark.appendChild(buildAreaSvg(history.cpu, 'spark-cpu', 220, 34, false, themeColor('--spark-cpu', '#60a5fa')));
 
       const memPct = s.mem_total_bytes > 0 ? Math.min(100, Math.round((s.mem_used_bytes / s.mem_total_bytes) * 100)) : 0;
       pushSample(history.mem, memPct);
@@ -625,19 +782,22 @@
       memBar.value = memPct;
       const memSpark = qs('#spark-mem');
       memSpark.textContent = '';
-      memSpark.appendChild(buildSparklineSvg(history.mem, 'spark-mem'));
+      memSpark.appendChild(buildAreaSvg(history.mem, 'spark-mem', 220, 34, false, themeColor('--spark-mem', '#4ade80')));
 
       const diskTotal = s.disk_total_bytes || 0;
       const diskFree = s.disk_free_bytes || 0;
       const diskUsed = Math.max(0, diskTotal - diskFree);
       const diskPct = diskTotal > 0 ? Math.min(100, Math.round((diskUsed / diskTotal) * 100)) : 0;
-      qs('#st-disk').textContent = fmtBytes(diskFree);
-      qs('#st-disk-pct').textContent = diskTotal > 0 ? (diskPct + '%') : '—';
+      qs('#st-disk').textContent = fmtBytes(diskFree) + tr('freeSuffix');
+      const diskBadge = qs('#st-disk-pct');
+      diskBadge.textContent = diskTotal > 0 ? (tr('usedPrefix') + diskPct + '%') : '—';
+      diskBadge.className = badgeToneByPct(diskPct);
       const diskBar = qs('#st-disk-bar');
       diskBar.className = meterClass(diskPct);
       diskBar.value = diskPct;
+      qs('#st-disk-total').textContent = tr('totalPrefix') + fmtBytes(diskTotal);
       qs('#st-data-root').textContent = s.data_root || '—';
-      qs('#st-data-root').title = s.data_root || '';
+      qs('#btn-copy-data-root').title = s.data_root || '';
 
       const pDiskSummary = qs('#policy-disk-summary');
       const pDiskBar = qs('#policy-disk-bar');
@@ -647,8 +807,14 @@
         pDiskBar.value = diskPct;
       }
 
-      qs('#st-active-count').textContent = String(jobs.length);
-      qs('#st-conc-info').textContent = tr('maxConcPrefix') + (s.global_max_concurrency || 1);
+      const maxConc = Math.max(1, s.global_max_concurrency || 1);
+      qs('#st-active-ratio').textContent = jobs.length + ' / ' + maxConc;
+      const concBar = qs('#st-conc-bar');
+      concBar.value = Math.min(100, Math.round((jobs.length / maxConc) * 100));
+      qs('#st-conc-info').textContent = tr('maxConcPrefix') + maxConc;
+      const auPill = qs('#st-auto-update-pill');
+      auPill.textContent = s.auto_update ? tr('autoUpdateOn') : tr('autoUpdateOff');
+      auPill.className = s.auto_update ? 'badge success' : 'badge neutral';
 
       const gpus = s.gpus || [];
       if (!enrolled) {
@@ -661,6 +827,9 @@
         return;
       }
 
+      if (!cachedEnvs.length && !qs('#overview-envs').childElementCount) {
+        loadOverviewEnvs();
+      }
       renderGpus(gpus);
       renderActiveJobs(jobs);
     } catch (e) {
@@ -809,6 +978,7 @@
       const envsCountBadge = qs('#nav-envs-count');
       envsCountBadge.textContent = String(cachedEnvs.length);
       envsCountBadge.hidden = cachedEnvs.length === 0;
+      renderEnvChipList(qs('#overview-envs'), cachedEnvs, 6);
       renderEnvsTable();
     } catch (e) { toast(e.message, true); }
   }
@@ -829,6 +999,7 @@
     try {
       const data = await api('/api/envs/rescan', { method: 'POST', body: '{}' });
       cachedEnvs = data.envs || [];
+      renderEnvChipList(qs('#overview-envs'), cachedEnvs, 6);
       renderEnvsTable();
       toast(tr('rescanned'));
     } catch (e) { toast(e.message, true); }
@@ -1096,7 +1267,7 @@
     try {
       const data = await api('/api/update/status');
       renderUpdateState(data);
-    } catch (e) {
+    } catch {
       if (wasRestarting) {
         qs('#upd-restart-notice').hidden = false;
       }
@@ -1148,6 +1319,7 @@
       });
       qs('#cfg-auto-update').checked = next;
       toast(tr('saved'));
+      loadStatus();
     } catch (e) {
       ev.target.checked = !next;
       toast(e.message, true);
