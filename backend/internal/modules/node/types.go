@@ -50,6 +50,14 @@ type ComputeEnvPreset struct {
 	IsDefault bool   `json:"is_default,omitempty"`
 }
 
+// ComputeSlicerInfo describes an optional host OrcaSlicer CLI installation on a compute node.
+type ComputeSlicerInfo struct {
+	Available bool   `json:"available"`
+	Engine    string `json:"engine,omitempty"`
+	Version   string `json:"version,omitempty"`
+	Path      string `json:"path,omitempty"`
+}
+
 // ComputeCapabilities holds the latest hardware/software probe snapshot for a compute node.
 type ComputeCapabilities struct {
 	GPUs          []GPUMetric        `json:"gpus,omitempty"`
@@ -58,6 +66,7 @@ type ComputeCapabilities struct {
 	HasDesktop    bool               `json:"has_desktop,omitempty"`
 	DiskFreeBytes int64              `json:"disk_free_bytes,omitempty"`
 	AgentPlatform string             `json:"agent_platform,omitempty"`
+	Slicer        *ComputeSlicerInfo `json:"slicer,omitempty"`
 }
 
 // ComputeConfig mirrors the node-local compute configuration reported by the agent.
@@ -69,6 +78,8 @@ type ComputeConfig struct {
 	Paused                 bool   `json:"paused,omitempty"`
 	DefaultTimeoutSec      int    `json:"default_timeout_sec,omitempty"`
 	MaxBundleMB            int64  `json:"max_bundle_mb,omitempty"`
+	AllowSlicer            *bool  `json:"allow_slicer,omitempty"`
+	OrcaSlicerBin          string `json:"orca_slicer_bin,omitempty"`
 }
 
 // Envelope is the unified JSON frame exchanged over /api/v1/agent/ws.

@@ -1,0 +1,2 @@
+ALTER TABLE node_workspace_bindings
+    ADD COLUMN IF NOT EXISTS allow_slicer BOOLEAN NOT NULL DEFAULT FALSE;

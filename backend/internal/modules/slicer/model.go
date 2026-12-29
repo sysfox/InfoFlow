@@ -89,13 +89,38 @@ type UpdateWorkerRequest struct {
 	Enabled        *bool   `json:"enabled"`
 }
 
+type SlicerInstallState struct {
+	Stage       string `json:"stage"`
+	ProgressPct int    `json:"progress_pct"`
+	Version     string `json:"version,omitempty"`
+	Message     string `json:"message,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
 type WorkerHealthResponse struct {
-	OK        bool      `json:"ok"`
-	Engine    string    `json:"engine"`
-	Version   string    `json:"version"`
-	Status    string    `json:"status"`
-	CheckedAt time.Time `json:"checked_at"`
-	Error     string    `json:"error,omitempty"`
+	OK           bool                `json:"ok"`
+	Engine       string              `json:"engine"`
+	Version      string              `json:"version"`
+	Status       string              `json:"status"`
+	CheckedAt    time.Time           `json:"checked_at"`
+	Error        string              `json:"error,omitempty"`
+	InstallState *SlicerInstallState `json:"install_state,omitempty"`
+}
+
+type ComputeSlicerNodeDTO struct {
+	ID              uuid.UUID `json:"id"`
+	Name            string    `json:"name"`
+	DisplayName     string    `json:"display_name"`
+	Status          string    `json:"status"`
+	Connected       bool      `json:"connected"`
+	OSName          string    `json:"os_name"`
+	Arch            string    `json:"arch"`
+	Platform        string    `json:"platform"`
+	Paused          bool      `json:"paused"`
+	HostAllowSlicer bool      `json:"host_allow_slicer"`
+	SlicerAvailable bool      `json:"slicer_available"`
+	SlicerEngine    string    `json:"slicer_engine"`
+	SlicerVersion   string    `json:"slicer_version"`
 }
 
 type workerRecord struct {

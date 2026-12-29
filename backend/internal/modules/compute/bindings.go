@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
@@ -33,6 +34,7 @@ type upsertNodeBindingRequest struct {
 	Enabled        *bool      `json:"enabled"`
 	AllowMCP       *bool      `json:"allow_mcp"`
 	AllowMCPSubmit *bool      `json:"allow_mcp_submit"`
+	AllowSlicer    *bool      `json:"allow_slicer"`
 	MaxConcurrency *int       `json:"max_concurrency"`
 	StorageQuotaGB *int       `json:"storage_quota_gb"`
 	IsolateStorage *bool      `json:"isolate_storage"`
@@ -44,6 +46,7 @@ type updateWorkspaceBindingRequest struct {
 	Enabled        *bool   `json:"enabled"`
 	AllowMCP       *bool   `json:"allow_mcp"`
 	AllowMCPSubmit *bool   `json:"allow_mcp_submit"`
+	AllowSlicer    *bool   `json:"allow_slicer"`
 	MaxConcurrency *int    `json:"max_concurrency"`
 	StorageQuotaGB *int    `json:"storage_quota_gb"`
 	IsolateStorage *bool   `json:"isolate_storage"`
@@ -120,7 +123,7 @@ func unmarshalSharedDataDirs(raw []byte) []SharedDataDirDTO {
 
 const bindingSelectCols = `
 	b.id, b.node_id, b.workspace_id, w.name, w.slug, n.name,
-	b.display_name, b.enabled, b.allow_mcp, b.allow_mcp_submit,
+	b.display_name, b.enabled, b.allow_mcp, b.allow_mcp_submit, b.allow_slicer,
 	b.max_concurrency, b.storage_quota_gb, b.isolate_storage, b.isolate_python,
 	b.shared_data_dirs, b.created_by, b.created_at, b.updated_at
 `
@@ -130,7 +133,7 @@ func scanBindingDTO(row interface{ Scan(dest ...any) error }) (WorkspaceBindingD
 	var dirsRaw []byte
 	err := row.Scan(
 		&dto.ID, &dto.NodeID, &dto.WorkspaceID, &dto.WorkspaceName, &dto.WorkspaceSlug, &dto.NodeName,
-		&dto.DisplayName, &dto.Enabled, &dto.AllowMCP, &dto.AllowMCPSubmit,
+		&dto.DisplayName, &dto.Enabled, &dto.AllowMCP, &dto.AllowMCPSubmit, &dto.AllowSlicer,
 		&dto.MaxConcurrency, &dto.StorageQuotaGB, &dto.IsolateStorage, &dto.IsolatePython,
 		&dirsRaw, &dto.CreatedBy, &dto.CreatedAt, &dto.UpdatedAt,
 	)
@@ -246,22 +249,23 @@ const upsertNodeBindingSQL = `
 	WITH upserted AS (
 		INSERT INTO node_workspace_bindings (
 			id, node_id, workspace_id, display_name, enabled,
-			allow_mcp, allow_mcp_submit, max_concurrency, storage_quota_gb,
+			allow_mcp, allow_mcp_submit, allow_slicer, max_concurrency, storage_quota_gb,
 			isolate_storage, isolate_python, created_by
 		) VALUES (
 			$1, $2, $3, $4, $5,
-			$6, $7, $8, $9,
-			$10, $11, $12
+			$6, $7, $8, $9, $10,
+			$11, $12, $13
 		)
 		ON CONFLICT (node_id, workspace_id) DO UPDATE SET
-			display_name     = CASE WHEN $13::boolean THEN $4 ELSE node_workspace_bindings.display_name END,
-			enabled          = COALESCE($14::boolean, node_workspace_bindings.enabled),
-			allow_mcp        = COALESCE($15::boolean, node_workspace_bindings.allow_mcp),
-			allow_mcp_submit = COALESCE($16::boolean, node_workspace_bindings.allow_mcp_submit),
-			max_concurrency  = COALESCE($17::int, node_workspace_bindings.max_concurrency),
-			storage_quota_gb = COALESCE($18::int, node_workspace_bindings.storage_quota_gb),
-			isolate_storage  = COALESCE($19::boolean, node_workspace_bindings.isolate_storage),
-			isolate_python   = COALESCE($20::boolean, node_workspace_bindings.isolate_python),
+			display_name     = CASE WHEN $14::boolean THEN $4 ELSE node_workspace_bindings.display_name END,
+			enabled          = COALESCE($15::boolean, node_workspace_bindings.enabled),
+			allow_mcp        = COALESCE($16::boolean, node_workspace_bindings.allow_mcp),
+			allow_mcp_submit = COALESCE($17::boolean, node_workspace_bindings.allow_mcp_submit),
+			allow_slicer     = COALESCE($18::boolean, node_workspace_bindings.allow_slicer),
+			max_concurrency  = COALESCE($19::int, node_workspace_bindings.max_concurrency),
+			storage_quota_gb = COALESCE($20::int, node_workspace_bindings.storage_quota_gb),
+			isolate_storage  = COALESCE($21::boolean, node_workspace_bindings.isolate_storage),
+			isolate_python   = COALESCE($22::boolean, node_workspace_bindings.isolate_python),
 			updated_at       = NOW()
 		RETURNING *
 	)
@@ -278,10 +282,11 @@ const updateWorkspaceBindingSQL = `
 			enabled          = COALESCE($5::boolean, b.enabled),
 			allow_mcp        = COALESCE($6::boolean, b.allow_mcp),
 			allow_mcp_submit = COALESCE($7::boolean, b.allow_mcp_submit),
-			max_concurrency  = COALESCE($8::int, b.max_concurrency),
-			storage_quota_gb = COALESCE($9::int, b.storage_quota_gb),
-			isolate_storage  = COALESCE($10::boolean, b.isolate_storage),
-			isolate_python   = COALESCE($11::boolean, b.isolate_python),
+			allow_slicer     = COALESCE($8::boolean, b.allow_slicer),
+			max_concurrency  = COALESCE($9::int, b.max_concurrency),
+			storage_quota_gb = COALESCE($10::int, b.storage_quota_gb),
+			isolate_storage  = COALESCE($11::boolean, b.isolate_storage),
+			isolate_python   = COALESCE($12::boolean, b.isolate_python),
 			updated_at       = NOW()
 		FROM nodes n
 		WHERE b.workspace_id = $1
@@ -362,13 +367,14 @@ func (h *Handler) UpsertNodeBinding(w http.ResponseWriter, r *http.Request) {
 		boolOrDefault(req.Enabled, true),
 		boolOrDefault(req.AllowMCP, true),
 		boolOrDefault(req.AllowMCPSubmit, true),
+		boolOrDefault(req.AllowSlicer, false),
 		intOrDefault(req.MaxConcurrency, 1),
 		intOrDefault(req.StorageQuotaGB, 100),
 		boolOrDefault(req.IsolateStorage, true),
 		boolOrDefault(req.IsolatePython, true),
 		p.UserID,
 		displayName != nil,
-		req.Enabled, req.AllowMCP, req.AllowMCPSubmit,
+		req.Enabled, req.AllowMCP, req.AllowMCPSubmit, req.AllowSlicer,
 		req.MaxConcurrency, req.StorageQuotaGB,
 		req.IsolateStorage, req.IsolatePython,
 	))
@@ -383,6 +389,7 @@ func (h *Handler) UpsertNodeBinding(w http.ResponseWriter, r *http.Request) {
 		"enabled":          dto.Enabled,
 		"allow_mcp":        dto.AllowMCP,
 		"allow_mcp_submit": dto.AllowMCPSubmit,
+		"allow_slicer":     dto.AllowSlicer,
 		"max_concurrency":  dto.MaxConcurrency,
 		"storage_quota_gb": dto.StorageQuotaGB,
 		"isolate_storage":  dto.IsolateStorage,
@@ -514,7 +521,7 @@ func (h *Handler) UpdateWorkspaceBinding(w http.ResponseWriter, r *http.Request)
 	dto, err := scanBindingDTO(h.db.QueryRow(r.Context(), updateWorkspaceBindingSQL,
 		wsID, nodeID,
 		displayName != nil, strOrDefault(displayName, ""),
-		req.Enabled, req.AllowMCP, req.AllowMCPSubmit,
+		req.Enabled, req.AllowMCP, req.AllowMCPSubmit, req.AllowSlicer,
 		req.MaxConcurrency, req.StorageQuotaGB,
 		req.IsolateStorage, req.IsolatePython,
 	))
@@ -532,12 +539,32 @@ func (h *Handler) UpdateWorkspaceBinding(w http.ResponseWriter, r *http.Request)
 		"enabled":          dto.Enabled,
 		"allow_mcp":        dto.AllowMCP,
 		"allow_mcp_submit": dto.AllowMCPSubmit,
+		"allow_slicer":     dto.AllowSlicer,
 		"max_concurrency":  dto.MaxConcurrency,
 		"storage_quota_gb": dto.StorageQuotaGB,
 		"isolate_storage":  dto.IsolateStorage,
 		"isolate_python":   dto.IsolatePython,
 	}, httpx.ClientIP(r))
 	h.publishEvent(r.Context(), wsID, "compute.binding.updated", nodeID, nil)
+
+	if req.AllowSlicer != nil && *req.AllowSlicer && dto.Enabled && h.hub != nil && h.hub.IsOnline(nodeID) {
+		go func(targetNodeID uuid.UUID) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			var slicerAvail bool
+			var hostAllow bool
+			if err := h.db.QueryRow(ctx, `
+				SELECT COALESCE((compute_capabilities->'slicer'->>'available')::boolean, FALSE),
+				       COALESCE((compute_config->>'allow_slicer')::boolean, TRUE)
+				FROM nodes WHERE id = $1
+			`, targetNodeID).Scan(&slicerAvail, &hostAllow); err != nil {
+				return
+			}
+			if !slicerAvail && hostAllow {
+				_, _ = h.hub.SendRequest(ctx, targetNodeID, "compute.slicer_install", map[string]any{"force": false}, 15*time.Second)
+			}
+		}(nodeID)
+	}
 
 	httpx.WriteJSON(w, http.StatusOK, dto)
 }

@@ -177,7 +177,20 @@ func (r *TransferRegistry) collectExpiredLocked(now time.Time) []*transferEntry 
 	return expired
 }
 
-func (r *TransferRegistry) register(meta TransferMeta, reader io.ReadCloser, writer io.WriteCloser) (string, time.Time, error) {
+func clampTransferTTL(ttl time.Duration, fallback time.Duration) time.Duration {
+	if ttl <= 0 {
+		return fallback
+	}
+	if ttl < 10*time.Second {
+		return 10 * time.Second
+	}
+	if ttl > 15*time.Minute {
+		return 15 * time.Minute
+	}
+	return ttl
+}
+
+func (r *TransferRegistry) registerWithTTL(meta TransferMeta, reader io.ReadCloser, writer io.WriteCloser, ttl time.Duration) (string, time.Time, error) {
 	tokenID, err := randomTokenID()
 	if err != nil {
 		return "", time.Time{}, err
@@ -187,7 +200,10 @@ func (r *TransferRegistry) register(meta TransferMeta, reader io.ReadCloser, wri
 	}
 
 	now := r.now()
-	expiresAt := now.Add(r.ttl)
+	if ttl <= 0 {
+		ttl = r.ttl
+	}
+	expiresAt := now.Add(ttl)
 
 	r.mu.Lock()
 	expired := r.collectExpiredLocked(now)
@@ -215,6 +231,10 @@ func (r *TransferRegistry) register(meta TransferMeta, reader io.ReadCloser, wri
 	return payload + "." + r.sign(payload), expiresAt, nil
 }
 
+func (r *TransferRegistry) register(meta TransferMeta, reader io.ReadCloser, writer io.WriteCloser) (string, time.Time, error) {
+	return r.registerWithTTL(meta, reader, writer, r.ttl)
+}
+
 // CreatePullTicket registers a server->agent stream (GET) and returns its single-use HMAC ticket.
 func (r *TransferRegistry) CreatePullTicket(meta TransferMeta, reader io.ReadCloser) (string, time.Time, error) {
 	if reader == nil {
@@ -224,6 +244,15 @@ func (r *TransferRegistry) CreatePullTicket(meta TransferMeta, reader io.ReadClo
 	return r.register(meta, reader, nil)
 }
 
+// CreatePullTicketWithTTL registers a server->agent stream (GET) with a bounded TTL (10s..15m).
+func (r *TransferRegistry) CreatePullTicketWithTTL(meta TransferMeta, reader io.ReadCloser, ttl time.Duration) (string, time.Time, error) {
+	if reader == nil {
+		return "", time.Time{}, errors.New("pull transfer reader must not be nil")
+	}
+	meta.Direction = TransferPull
+	return r.registerWithTTL(meta, reader, nil, clampTransferTTL(ttl, r.ttl))
+}
+
 // CreatePushTicket registers an agent->server stream (PUT) and returns its single-use HMAC ticket.
 func (r *TransferRegistry) CreatePushTicket(meta TransferMeta, writer io.WriteCloser) (string, time.Time, error) {
 	if writer == nil {
@@ -231,6 +260,15 @@ func (r *TransferRegistry) CreatePushTicket(meta TransferMeta, writer io.WriteCl
 	}
 	meta.Direction = TransferPush
 	return r.register(meta, nil, writer)
+}
+
+// CreatePushTicketWithTTL registers an agent->server stream (PUT) with a bounded TTL (10s..15m).
+func (r *TransferRegistry) CreatePushTicketWithTTL(meta TransferMeta, writer io.WriteCloser, ttl time.Duration) (string, time.Time, error) {
+	if writer == nil {
+		return "", time.Time{}, errors.New("push transfer writer must not be nil")
+	}
+	meta.Direction = TransferPush
+	return r.registerWithTTL(meta, nil, writer, clampTransferTTL(ttl, r.ttl))
 }
 
 // Len returns the number of unclaimed tickets currently held in memory.

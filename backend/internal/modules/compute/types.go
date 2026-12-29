@@ -33,6 +33,7 @@ type WorkspaceBindingDTO struct {
 	Enabled        bool               `json:"enabled"`
 	AllowMCP       bool               `json:"allow_mcp"`
 	AllowMCPSubmit bool               `json:"allow_mcp_submit"`
+	AllowSlicer    bool               `json:"allow_slicer"`
 	MaxConcurrency int                `json:"max_concurrency"`
 	StorageQuotaGB int                `json:"storage_quota_gb"`
 	IsolateStorage bool               `json:"isolate_storage"`

@@ -124,6 +124,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			SigningSecret: cfg.SigningSecret,
 		})
 	}
+	slicerH.WithCompute(nodeH.Hub(), computeH.Transfers())
 
 	// Health checks
 	r.Get("/healthz", sysH.Healthz)
@@ -404,6 +405,10 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			pr.With(auth.RequireSessionOnly).Delete("/workspaces/{wsId}/slicer/workers/{workerId}", slicerH.DeleteWorker)
 			pr.Post("/workspaces/{wsId}/slicer/workers/{workerId}/health", slicerH.CheckWorkerHealth)
 			pr.Post("/workspaces/{wsId}/slicer/workers/{workerId}/slice", slicerH.ProxyWorkerSlice)
+			pr.Get("/workspaces/{wsId}/slicer/compute-nodes", slicerH.ListComputeSlicerNodes)
+			pr.Post("/workspaces/{wsId}/slicer/compute-nodes/{nodeId}/health", slicerH.CheckComputeSlicerHealth)
+			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/slicer/compute-nodes/{nodeId}/install", slicerH.InstallComputeSlicer)
+			pr.Post("/workspaces/{wsId}/slicer/compute-nodes/{nodeId}/slice", slicerH.SliceWithComputeNode)
 
 			// Admin Ops (strictly restricted to instance owners; mutations require interactive session)
 			pr.Route("/admin", func(adm chi.Router) {

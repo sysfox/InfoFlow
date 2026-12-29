@@ -16,6 +16,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/modules/compute"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -23,6 +24,16 @@ type Handler struct {
 	db                *db.Manager
 	signingSecret     string
 	httpClientFactory func(timeout time.Duration) *http.Client
+	computeHub        ComputeHub
+	computeTransfers  *compute.TransferRegistry
+}
+
+// WithCompute wires the shared sub-node WebSocket hub and streaming transfer registry
+// so enabled compute nodes can act as remote OrcaSlicer engines.
+func (h *Handler) WithCompute(hub ComputeHub, transfers *compute.TransferRegistry) *Handler {
+	h.computeHub = hub
+	h.computeTransfers = transfers
+	return h
 }
 
 func NewHandler(pool *db.Manager, signingSecret string) *Handler {

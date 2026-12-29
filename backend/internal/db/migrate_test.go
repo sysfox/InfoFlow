@@ -380,3 +380,26 @@ func TestMigration0010ComputeNodesSchema(t *testing.T) {
 		t.Errorf("BusinessTables compute_jobs must appear after compute_bundles")
 	}
 }
+
+func TestMigration0011ComputeSlicerSchema(t *testing.T) {
+	migrations, err := LoadMigrations()
+	if err != nil {
+		t.Fatalf("LoadMigrations failed: %v", err)
+	}
+	var m0011 *Migration
+	for i := range migrations {
+		if migrations[i].Version == "0011_compute_slicer" {
+			m0011 = &migrations[i]
+			break
+		}
+	}
+	if m0011 == nil {
+		t.Fatal("expected embedded migration 0011_compute_slicer")
+	}
+	if !strings.Contains(m0011.UpSQL, "allow_slicer") || !strings.Contains(m0011.UpSQL, "node_workspace_bindings") {
+		t.Errorf("0011_compute_slicer.up.sql missing allow_slicer on node_workspace_bindings")
+	}
+	if !strings.Contains(m0011.DownSQL, "DROP COLUMN IF EXISTS allow_slicer") {
+		t.Errorf("0011_compute_slicer.down.sql missing DROP COLUMN IF EXISTS allow_slicer")
+	}
+}
