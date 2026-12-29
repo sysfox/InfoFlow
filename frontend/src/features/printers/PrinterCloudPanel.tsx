@@ -52,6 +52,10 @@ export function PrinterCloudPanel({
   const [deviceName, setDeviceName] = useState("");
   const [bindCode, setBindCode] = useState("");
 
+  // Custom JSON action runner
+  const [customAction, setCustomAction] = useState("cloud_mqtt_config");
+  const [customParams, setCustomParams] = useState("{}");
+
   const activeNodeId = nodeId || onlineNodes[0]?.id || "";
 
   async function runBambu(action: string, params: Record<string, unknown> = {}) {
@@ -357,6 +361,45 @@ export function PrinterCloudPanel({
           </div>
         </div>
       )}
+
+      <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
+        <h3 className="text-14 font-semibold text-primary">{t("cloud.customTitle")}</h3>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2 items-end">
+          <Input
+            label={t("cloud.customAction")}
+            value={customAction}
+            onChange={(e) => setCustomAction(e.target.value)}
+            placeholder={brand === "bambulab" ? "create_project / cloud_mqtt_config" : "create_command / start_local_job / batch_timelapse / create_cloud_slicer_job"}
+          />
+          <div className="md:col-span-2">
+            <Input
+              label={t("cloud.customParams")}
+              value={customParams}
+              onChange={(e) => setCustomParams(e.target.value)}
+              placeholder='{"key":"value"}'
+            />
+          </div>
+        </div>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={busy || !customAction.trim()}
+          onClick={() => {
+            try {
+              const parsed = JSON.parse(customParams || "{}") as Record<string, unknown>;
+              if (brand === "bambulab") {
+                void runBambu(customAction.trim(), parsed);
+              } else {
+                void runFF(customAction.trim(), parsed);
+              }
+            } catch {
+              setError("Invalid JSON params");
+            }
+          }}
+        >
+          {t("cloud.customRunBtn")}
+        </Button>
+      </div>
 
       {output !== null && (
         <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-2">

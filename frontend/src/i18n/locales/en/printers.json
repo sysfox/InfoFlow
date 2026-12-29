@@ -364,6 +364,10 @@
     "renameBtn": "Rename",
     "ttcodeBtn": "Get ttcode",
     "importToLan": "Import",
+    "customTitle": "Custom Action & JSON Params",
+    "customAction": "Action",
+    "customParams": "Params JSON",
+    "customRunBtn": "Execute Action",
     "outputTitle": "Cloud Response"
   }
 }

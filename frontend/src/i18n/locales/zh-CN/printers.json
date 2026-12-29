@@ -364,6 +364,10 @@
     "renameBtn": "重命名",
     "ttcodeBtn": "获取 ttcode",
     "importToLan": "导入",
+    "customTitle": "自定义动作与 JSON 参数",
+    "customAction": "动作名称",
+    "customParams": "参数 JSON",
+    "customRunBtn": "执行动作",
     "outputTitle": "云端返回结果"
   }
 }
