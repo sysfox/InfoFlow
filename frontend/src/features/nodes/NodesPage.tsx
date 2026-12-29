@@ -23,6 +23,7 @@ import { useAuth } from "../../hooks/useAuth";
 import { formatDateTime } from "../../i18n/format";
 import { nodesApi } from "./api";
 import { NodeUpdateCenter } from "./NodeUpdateCenter";
+import { NodeUninstallGuide } from "./NodeUninstallGuide";
 import { FleetUpdateBar, NodeUpdateStatusBadge } from "./NodeUpdateFeedback";
 import { useFleetUpdate } from "./useNodeUpdates";
 import { copyText, formatBytes, formatSpeed, formatTimeAgo, formatUptime, formatVersion, usageBarColor } from "./utils";
@@ -614,6 +615,16 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
           </tbody>
         </table>
       </div>
+
+      <details className="rounded-xl border border-subtle bg-surface-1 group">
+        <summary className="px-4 py-3 text-13 font-semibold text-primary cursor-pointer flex items-center gap-2 list-none select-none">
+          <Terminal className="h-3.5 w-3.5 text-icon-tertiary" aria-hidden="true" />
+          <span>{t("uninstall.title")}</span>
+        </summary>
+        <div className="px-4 pb-4 pt-3 border-t border-subtle">
+          <NodeUninstallGuide />
+        </div>
+      </details>
 
       <Modal open={Boolean(created)} onClose={() => setCreated(null)} title={t("authCodes.modalTitle")}>
         {created && (

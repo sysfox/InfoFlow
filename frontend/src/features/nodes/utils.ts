@@ -1,4 +1,5 @@
 import i18n from "../../i18n";
+import { getApiBaseUrl } from "../../api/client";
 import { getActiveLocale } from "../../i18n/format";
 import type { NodeRelease, NodeUpdateStatus } from "../../types/api";
 
@@ -111,4 +112,31 @@ export function copyText(text: string): Promise<void> {
   document.execCommand("copy");
   document.body.removeChild(ta);
   return Promise.resolve();
+}
+
+export type UninstallPlatform = "compute-windows" | "compute-linux" | "gateway-linux";
+
+export interface NodeUninstallCommands {
+  computeWindowsScript: string;
+  computeWindowsPurge: string;
+  computeLinuxUser: string;
+  computeLinuxRoot: string;
+  gatewayLinux: string;
+}
+
+export function getAgentMasterOrigin(): string {
+  const base =
+    getApiBaseUrl() || (typeof window !== "undefined" ? window.location.origin : "");
+  return base.trim().replace(/\/+$/, "");
+}
+
+export function buildNodeUninstallCommands(origin: string): NodeUninstallCommands {
+  const base = origin.trim().replace(/\/+$/, "") || "https://<master>";
+  return {
+    computeWindowsScript: `$s = irm ${base}/api/v1/agent/install-compute.ps1; & ([scriptblock]::Create($s)) -Uninstall`,
+    computeWindowsPurge: `Get-Process infoflow-compute-agent -EA 0 | Stop-Process -Force; Remove-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'InfoFlowComputeAgent' -EA 0; Remove-Item -Recurse -Force -EA 0 (Join-Path $env:LOCALAPPDATA 'InfoFlow\\ComputeAgent'), (Join-Path $env:LOCALAPPDATA 'InfoFlowCompute')`,
+    computeLinuxUser: `curl -fsSL ${base}/api/v1/agent/install-compute.sh | bash -s -- --uninstall`,
+    computeLinuxRoot: `curl -fsSL ${base}/api/v1/agent/install-compute.sh | sudo bash -s -- --uninstall`,
+    gatewayLinux: `curl -fsSL ${base}/api/v1/agent/install.sh | sudo bash -s -- --uninstall`,
+  };
 }

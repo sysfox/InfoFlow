@@ -198,6 +198,7 @@
     "pushRelease": "手动推送版本",
     "push": "推送",
     "noCompatibleReleases": "暂无兼容的已缓存版本",
-    "manageReleases": "版本中心"
+    "manageReleases": "版本中心",
+    "uninstallTitle": "卸载此节点"
   }
 }

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  buildNodeUninstallCommands,
   copyText,
   formatBytes,
   formatSpeed,
@@ -87,5 +88,23 @@ describe("nodes utils", () => {
     expect(normalizeReleaseOs("compute", "darwin", "macOS")).toBe("linux");
     expect(normalizeReleaseOs("compute", "linux", "Ubuntu 24.04")).toBe("linux");
     expect(normalizeReleaseOs("gateway", "windows", "Windows")).toBe("linux");
+  });
+
+  it("builds node uninstall commands for compute Windows/Linux and gateway Linux", () => {
+    const cmds = buildNodeUninstallCommands("https://infoflow.example.com/");
+    expect(cmds.computeWindowsScript).toBe(
+      "$s = irm https://infoflow.example.com/api/v1/agent/install-compute.ps1; & ([scriptblock]::Create($s)) -Uninstall"
+    );
+    expect(cmds.computeWindowsPurge).toContain("InfoFlowComputeAgent");
+    expect(cmds.computeWindowsPurge).toContain("InfoFlowCompute");
+    expect(cmds.computeLinuxUser).toBe(
+      "curl -fsSL https://infoflow.example.com/api/v1/agent/install-compute.sh | bash -s -- --uninstall"
+    );
+    expect(cmds.computeLinuxRoot).toBe(
+      "curl -fsSL https://infoflow.example.com/api/v1/agent/install-compute.sh | sudo bash -s -- --uninstall"
+    );
+    expect(cmds.gatewayLinux).toBe(
+      "curl -fsSL https://infoflow.example.com/api/v1/agent/install.sh | sudo bash -s -- --uninstall"
+    );
   });
 });

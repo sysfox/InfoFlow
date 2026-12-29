@@ -2,11 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { ArrowUpCircle, FolderLock, RefreshCw, X } from "lucide-react";
+import { ArrowUpCircle, FolderLock, RefreshCw, Terminal, X } from "lucide-react";
 import { api, ApiError } from "../../api/client";
 import type { WorkspaceMember } from "../../types/api";
 import { Avatar, Badge, Button, Input, Spinner } from "../../components/ui";
 import { nodesApi } from "../nodes/api";
+import { NodeUninstallGuide } from "../nodes/NodeUninstallGuide";
 import { NodeUpdateProgressBanner } from "../nodes/NodeUpdateFeedback";
 import type { SingleNodeUpdateFeedback } from "../nodes/useNodeUpdates";
 import {
@@ -483,6 +484,20 @@ export function ComputeNodeSettingsDrawer({
               </div>
             )}
           </div>
+
+          {/* Uninstall Guide */}
+          <details className="pt-4 border-t border-subtle group">
+            <summary className="text-12 font-semibold text-primary cursor-pointer flex items-center gap-1.5 list-none select-none">
+              <Terminal className="h-3.5 w-3.5 text-icon-tertiary" aria-hidden="true" />
+              <span>{t("settings.uninstallTitle")}</span>
+            </summary>
+            <div className="pt-3">
+              <NodeUninstallGuide
+                fixedPlatform={nodeOs === "windows" ? "compute-windows" : "compute-linux"}
+                compact
+              />
+            </div>
+          </details>
         </div>
       </aside>
     </div>

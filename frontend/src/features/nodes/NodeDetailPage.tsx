@@ -30,10 +30,11 @@ import { nodesApi } from "./api";
 import { printersApi } from "../printers/api";
 import { brandLabel, normalizePrinterState, stateBadgeVariant } from "../printers/constants";
 import { NodeTerminal } from "./NodeTerminal";
+import { NodeUninstallGuide } from "./NodeUninstallGuide";
 import { MetricChart } from "./MetricChart";
 import { NodeUpdateProgressBanner, useUpdateStageLabel } from "./NodeUpdateFeedback";
 import { useSingleNodeUpdate } from "./useNodeUpdates";
-import { formatBytes, formatSpeed, formatTimeAgo, formatUptime, formatVersion, isReleaseCompatibleWithNode, isUpdateInProgress, usageBarColor } from "./utils";
+import { formatBytes, formatSpeed, formatTimeAgo, formatUptime, formatVersion, isReleaseCompatibleWithNode, isUpdateInProgress, normalizeReleaseOs, usageBarColor } from "./utils";
 import type { ManagedNode, NodeRelease, NodeTaskRun, NodeWorkspaceBinding, RemoteFileEntry, RemoteProcess, RemoteService, Workspace } from "../../types/api";
 import { Badge, Button, cn, Input, Modal, Spinner } from "../../components/ui";
 
@@ -71,6 +72,7 @@ export function NodeDetailPage() {
   const [feedback, setFeedback] = useState<string>("");
   const [pushModalOpen, setPushModalOpen] = useState(false);
   const [pushModalError, setPushModalError] = useState("");
+  const [uninstallModalOpen, setUninstallModalOpen] = useState(false);
 
   const workspaceQuery = useQuery({
     queryKey: ["workspace", wsId],
@@ -325,6 +327,14 @@ export function NodeDetailPage() {
             <Button
               size="sm"
               variant="ghost"
+              onClick={() => setUninstallModalOpen(true)}
+            >
+              <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("detail.uninstall")}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
               disabled={node.status === "revoked"}
               onClick={() => {
                 if (window.confirm(t("detail.confirmRevoke", { name: node.name }))) {
@@ -554,6 +564,43 @@ export function NodeDetailPage() {
       {canManage && tab === "files" && <FilesPanel wsId={wsId} nodeId={nodeId} disabled={node.status !== "online" || !node.allow_file_manage} />}
       {canManage && tab === "processes" && <ProcessesPanel wsId={wsId} nodeId={nodeId} disabled={node.status !== "online"} />}
       {!isCompute && tab === "printers" && <NodePrintersPanel wsId={wsId} nodeId={nodeId} />}
+
+      {canManage && (
+        <Modal
+          open={uninstallModalOpen}
+          onClose={() => setUninstallModalOpen(false)}
+          title={t("detail.uninstallModalTitle", { name: node.name })}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setUninstallModalOpen(false)}>
+                {t("detail.close")}
+              </Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  if (window.confirm(t("detail.confirmDelete", { name: node.name }))) {
+                    deleteMutation.mutate();
+                  }
+                }}
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                {t("detail.delete")}
+              </Button>
+            </>
+          }
+        >
+          <NodeUninstallGuide
+            fixedPlatform={
+              isCompute
+                ? normalizeReleaseOs("compute", node.platform, node.os_name) === "windows"
+                  ? "compute-windows"
+                  : "compute-linux"
+                : "gateway-linux"
+            }
+            compact
+          />
+        </Modal>
+      )}
 
       {isSystemAdmin && (
         <Modal

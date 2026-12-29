@@ -574,6 +574,38 @@ describe("Nodes taxonomy, dual-platform install, releases & bindings", () => {
     );
   });
 
+  it("shows collapsible Uninstall Node guide on Auth Codes tab with platform switching", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) return okJson({ data: SYSTEM_STATUS });
+      if (url.endsWith("/api/v1/auth/me")) return okJson({ data: makeUser(true) });
+      if (url === "/api/v1/workspaces/ws-1") return okJson({ data: WORKSPACE });
+      if (url.startsWith("/api/v1/workspaces/ws-1/nodes/auth-codes")) {
+        return okJson({ data: [], meta: { total: 0, limit: 50, offset: 0 } });
+      }
+      return okJson({ error: { code: "NOT_FOUND", message: url } }, 404);
+    });
+
+    const user = userEvent.setup();
+    renderNodesRoute("/w/ws-1/nodes?tab=auth-codes");
+
+    const summary = await screen.findByText("Uninstall Node");
+    await user.click(summary);
+
+    // Default tab: Compute · Windows
+    expect(await screen.findByText(/install-compute\.ps1/)).toBeInTheDocument();
+    expect(screen.getByText(/InfoFlowComputeAgent/)).toBeInTheDocument();
+
+    // Switch to Compute · Linux
+    await user.click(screen.getByRole("tab", { name: "Compute · Linux" }));
+    expect(screen.getByText(/install-compute\.sh \| bash -s -- --uninstall/)).toBeInTheDocument();
+    expect(screen.getByText(/install-compute\.sh \| sudo bash -s -- --uninstall/)).toBeInTheDocument();
+
+    // Switch to Gateway · Linux
+    await user.click(screen.getByRole("tab", { name: "Gateway · Linux" }));
+    expect(screen.getByText(/install\.sh \| sudo bash -s -- --uninstall/)).toBeInTheDocument();
+  });
+
   it("maintains identical keys, non-empty values, and matching placeholders between en and zh-CN nodes.json", () => {
     const enMap = flattenStrings(enNodes);
     const zhMap = flattenStrings(zhNodes);

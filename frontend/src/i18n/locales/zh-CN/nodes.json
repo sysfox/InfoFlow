@@ -367,6 +367,8 @@
     "pushVersion": "推送指定版本",
     "pushModalTitle": "推送版本至 {{name}}",
     "noCompatibleReleases": "暂无兼容的已缓存版本",
+    "uninstall": "卸载指引",
+    "uninstallModalTitle": "卸载 {{name}}",
     "close": "关闭",
     "restartAgent": "重启 Agent",
     "reboot": "重启主机",
@@ -554,5 +556,20 @@
     "start": "启动",
     "restart": "重启",
     "stop": "停止"
+  },
+  "uninstall": {
+    "title": "卸载节点",
+    "platforms": {
+      "computeWindows": "Compute · Windows",
+      "computeLinux": "Compute · Linux",
+      "gatewayLinux": "Gateway · Linux"
+    },
+    "cmds": {
+      "winScript": "PowerShell 脚本卸载",
+      "winPurge": "彻底清理（含图形向导与数据）",
+      "linuxUser": "当前用户安装",
+      "linuxRoot": "Root / sudo 安装",
+      "gatewayLinux": "Linux 网关卸载"
+    }
   }
 }

@@ -367,6 +367,8 @@
     "pushVersion": "Push Version",
     "pushModalTitle": "Push Version to {{name}}",
     "noCompatibleReleases": "No compatible cached releases",
+    "uninstall": "Uninstall",
+    "uninstallModalTitle": "Uninstall {{name}}",
     "close": "Close",
     "restartAgent": "Restart Agent",
     "reboot": "Reboot",
@@ -554,5 +556,20 @@
     "start": "Start",
     "restart": "Restart",
     "stop": "Stop"
+  },
+  "uninstall": {
+    "title": "Uninstall Node",
+    "platforms": {
+      "computeWindows": "Compute · Windows",
+      "computeLinux": "Compute · Linux",
+      "gatewayLinux": "Gateway · Linux"
+    },
+    "cmds": {
+      "winScript": "PowerShell Uninstall",
+      "winPurge": "Full Cleanup (incl. GUI & Data)",
+      "linuxUser": "User Install",
+      "linuxRoot": "Root / sudo Install",
+      "gatewayLinux": "Linux Gateway Uninstall"
+    }
   }
 }

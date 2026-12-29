@@ -198,6 +198,7 @@
     "pushRelease": "Push release",
     "push": "Push",
     "noCompatibleReleases": "No compatible cached releases",
-    "manageReleases": "Release center"
+    "manageReleases": "Release center",
+    "uninstallTitle": "Uninstall node"
   }
 }

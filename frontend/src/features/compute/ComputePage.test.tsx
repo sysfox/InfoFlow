@@ -825,4 +825,38 @@ describe("Compute Center", () => {
       })
     );
   });
+
+  it("exposes OS-matched uninstall guide in ComputeNodeSettingsDrawer", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      okJson({ data: [], meta: { total: 0, limit: 50, offset: 0 } })
+    );
+
+    const winNode: ComputeNodeDTO = {
+      ...SAMPLE_NODE,
+      id: "node-win-1",
+      platform: "windows",
+      os_name: "Windows 11",
+      arch: "amd64",
+    };
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter>
+          <ComputeNodeSettingsDrawer
+            open={true}
+            onClose={vi.fn()}
+            wsId="ws-1"
+            node={winNode}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    const summary = await screen.findByText("Uninstall node");
+    await user.click(summary);
+
+    expect(await screen.findByText(/install-compute\.ps1/)).toBeInTheDocument();
+    expect(screen.getByText(/InfoFlowComputeAgent/)).toBeInTheDocument();
+  });
 });
