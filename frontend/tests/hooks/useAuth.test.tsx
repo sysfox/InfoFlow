@@ -243,6 +243,57 @@ describe("useAuth & AuthProvider cache isolation", () => {
     expect(getBearerToken()).toBe("invite-token");
     expect(qc.getQueryData(["issues", "ws-temp", "proj-temp"])).toBeUndefined();
   });
+
+  it("immediately marks status initialized=true, sets user, and purges stale cache on setup()", async () => {
+    const qc = createTestQueryClient();
+    let initialized = false;
+    setBearerToken("stale-token");
+    seedUserScopedCache(qc, "stale");
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) {
+        return okJson({ ...STATUS, initialized, registration_open: false });
+      }
+      if (url.endsWith("/api/v1/auth/me")) return errJson("UNAUTHORIZED", "no session", 401);
+      if (url.endsWith("/api/v1/auth/setup") && init?.method === "POST") {
+        initialized = true;
+        const authRes: AuthResponse = { user: USER_A, token: "owner-token" };
+        return okJson(authRes, 201);
+      }
+      return errJson("NOT_FOUND", "unexpected", 404);
+    });
+
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>
+        <AuthProvider>{children}</AuthProvider>
+      </QueryClientProvider>
+    );
+
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.status?.initialized).toBe(false);
+
+    // Seed stale cache again right before setup to verify setup() purges it.
+    seedUserScopedCache(qc, "pre-setup");
+
+    await act(async () => {
+      await result.current.setup({
+        name: "Alice",
+        email: "alice@example.com",
+        password: "strongpassword123",
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.status?.initialized).toBe(true);
+      expect(result.current.user?.id).toBe("user-a");
+    });
+    expect(qc.getQueryData<SystemStatus>(authQueryKeys.status)?.initialized).toBe(true);
+    expect(getBearerToken()).toBe("owner-token");
+    expect(qc.getQueryData(["issues", "ws-pre-setup", "proj-pre-setup"])).toBeUndefined();
+    expect(qc.getQueryData(["nodes", "ws-pre-setup"])).toBeUndefined();
+  });
 });
 
 describe("Login redirect sanitization (isSafeRedirect / getSafeRedirectPath)", () => {

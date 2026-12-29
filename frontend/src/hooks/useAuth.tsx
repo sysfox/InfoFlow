@@ -25,6 +25,7 @@ export interface SetupPayload {
 interface AuthContextValue {
   status: SystemStatus | null;
   statusLoading: boolean;
+  statusError: boolean;
   user: User | null;
   userLoading: boolean;
   isLoading: boolean;
@@ -114,6 +115,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await queryClient.cancelQueries({ predicate: isUserScopedQuery });
       queryClient.removeQueries({ predicate: isUserScopedQuery });
       queryClient.setQueryData(authQueryKeys.me, auth.user);
+      queryClient.setQueryData<SystemStatus>(authQueryKeys.status, (prev) =>
+        prev
+          ? { ...prev, initialized: true }
+          : { name: "InfoFlow", initialized: true, registration_open: false, ui_embedded: false }
+      );
       await queryClient.invalidateQueries({ queryKey: authQueryKeys.status });
       await queryClient.invalidateQueries({ queryKey: ["workspaces"] });
       return auth;
@@ -143,6 +149,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       status: statusQuery.data ?? null,
       statusLoading: statusQuery.isLoading,
+      statusError: statusQuery.isError,
       user: meQuery.data ?? null,
       userLoading: meQuery.isLoading,
       isLoading: statusQuery.isLoading || meQuery.isLoading,
@@ -154,7 +161,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       logout,
       setSessionUser,
     }),
-    [statusQuery.data, statusQuery.isLoading, meQuery.data, meQuery.isLoading, refetchAuth, login, register, setup, logout, setSessionUser]
+    [statusQuery.data, statusQuery.isLoading, statusQuery.isError, meQuery.data, meQuery.isLoading, refetchAuth, login, register, setup, logout, setSessionUser]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
