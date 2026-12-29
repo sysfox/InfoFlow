@@ -1,4 +1,4 @@
-import { api, buildApiUrl, buildAuthHeaders, getApiBaseUrl } from "../../api/client";
+import { api, ApiError, buildApiUrl, buildAuthHeaders, getApiBaseUrl } from "../../api/client";
 import type {
   AgentOTASettings,
   AgentOTAStatus,
@@ -235,10 +235,40 @@ export const nodesApi = {
   // Releases & Auto-Update
   listReleases: (wsId: string, query?: { agent_kind?: NodeKind | string }) =>
     api.getList<NodeRelease>(`/api/v1/workspaces/${enc(wsId)}/nodes/releases`, query),
-  getReleaseDownloadUrl: (wsId: string, releaseId: string) =>
-    api.getData<{ release: NodeRelease; download_url: string }>(
-      `/api/v1/workspaces/${enc(wsId)}/nodes/releases/${enc(releaseId)}/download-url`
-    ),
+  getReleaseDownloadUrl: async (
+    wsId: string,
+    releaseId: string,
+    fallback?: Pick<NodeRelease, "agent_kind" | "os" | "arch">
+  ): Promise<{ release: NodeRelease; download_url: string; download_path?: string }> => {
+    try {
+      return await api.getData<{
+        release: NodeRelease;
+        download_url: string;
+        download_path?: string;
+      }>(`/api/v1/workspaces/${enc(wsId)}/nodes/releases/${enc(releaseId)}/download-url`);
+    } catch (err) {
+      if (
+        fallback &&
+        err instanceof ApiError &&
+        err.status === 404 &&
+        err.code === "HTTP_ERROR"
+      ) {
+        const latest = await api.getData<{
+          release: NodeRelease;
+          download_url: string;
+          download_path?: string;
+        }>("/api/v1/agent/releases/latest", {
+          agent_kind: fallback.agent_kind ?? "gateway",
+          os: fallback.os,
+          arch: fallback.arch,
+        });
+        if (latest.release?.id === releaseId) {
+          return latest;
+        }
+      }
+      throw err;
+    }
+  },
   uploadRelease: (wsId: string, formData: FormData) =>
     api.upload<NodeRelease>(`/api/v1/workspaces/${enc(wsId)}/nodes/releases`, formData),
   deleteRelease: (wsId: string, releaseId: string) =>

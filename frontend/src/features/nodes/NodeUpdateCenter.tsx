@@ -6,7 +6,7 @@ import { formatDateTime } from "../../i18n/format";
 import { nodesApi } from "./api";
 import { UpdateResultStrip } from "./NodeUpdateFeedback";
 import { deriveFleetUpdateState, useFleetUpdate } from "./useNodeUpdates";
-import { formatBytes, formatVersion, isReleaseCompatibleWithNode, triggerSignedDownload } from "./utils";
+import { formatBytes, formatVersion, isReleaseCompatibleWithNode, resolveReleaseDownloadUrl, triggerSignedDownload } from "./utils";
 import type { ManagedNode, NodeKind, NodeRelease } from "../../types/api";
 import { Badge, Button, cn, Input, Modal } from "../../components/ui";
 
@@ -164,8 +164,12 @@ export function NodeUpdateCenter({
     setDownloadErr("");
     setDownloadingId(rel.id);
     try {
-      const res = await nodesApi.getReleaseDownloadUrl(wsId, rel.id);
-      triggerSignedDownload(res.download_url);
+      const res = await nodesApi.getReleaseDownloadUrl(wsId, rel.id, {
+        agent_kind: rel.agent_kind,
+        os: rel.os,
+        arch: rel.arch,
+      });
+      triggerSignedDownload(resolveReleaseDownloadUrl(res));
     } catch (err) {
       setDownloadErr(
         t("releases.downloadFailed", {

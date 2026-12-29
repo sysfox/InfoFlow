@@ -860,12 +860,16 @@ func TestGetWorkspaceReleaseDownloadURL(t *testing.T) {
 		}
 		var env struct {
 			Data struct {
-				Release     NodeReleaseDTO `json:"release"`
-				DownloadURL string         `json:"download_url"`
+				Release      NodeReleaseDTO `json:"release"`
+				DownloadURL  string         `json:"download_url"`
+				DownloadPath string         `json:"download_path"`
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
 			t.Fatalf("invalid json: %v", err)
+		}
+		if !strings.HasPrefix(env.Data.DownloadPath, "/api/v1/agent/releases/"+relID.String()+"/download?") {
+			t.Fatalf("unexpected download_path: %q", env.Data.DownloadPath)
 		}
 		parsed, err := url.Parse(env.Data.DownloadURL)
 		if err != nil {
@@ -875,6 +879,42 @@ func TestGetWorkspaceReleaseDownloadURL(t *testing.T) {
 		sig := parsed.Query().Get("sig")
 		if !h.verifyInstallerDownload(relID, exp, sig) {
 			t.Fatalf("returned signed url failed verification: %s", env.Data.DownloadURL)
+		}
+	})
+
+	t.Run("falls back to releasesDir when stored absolute path moved", func(t *testing.T) {
+		relDir := t.TempDir()
+		fileName := "infoflow-compute-agent-0.4.0-windows-amd64-deadbeef"
+		fallbackPath := filepath.Join(relDir, fileName)
+		if err := os.WriteFile(fallbackPath, []byte("MZfallback"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		hFallback := NewHandler(nil, nil, nil, Options{
+			ReleasesDir:   relDir,
+			PublicURL:     "https://master.example.com",
+			SigningSecret: "test-signing-secret",
+		})
+		rFallback := chi.NewRouter()
+		rFallback.Get("/workspaces/{wsId}/nodes/releases/{releaseId}/download-url", hFallback.GetWorkspaceReleaseDownloadURL)
+
+		requireWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID, _ uuid.UUID, _ ...string) (string, error) {
+			return auth.RoleMember, nil
+		}
+		lookupReleaseByIDFn = func(_ *Handler, _ context.Context, _ uuid.UUID) (NodeReleaseDTO, string, error) {
+			return NodeReleaseDTO{ID: relID, AgentKind: NodeKindCompute, OS: "windows", Arch: "amd64"}, "/old/mount/path/" + fileName, nil
+		}
+		req := httptest.NewRequest(http.MethodGet, "/workspaces/"+wsID.String()+"/nodes/releases/"+relID.String()+"/download-url", nil)
+		req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{UserID: userID}))
+		rec := httptest.NewRecorder()
+		rFallback.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 with releasesDir fallback, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if _, err := hFallback.resolveReleaseFilePath("/old/mount/path/../" + fileName); err != nil {
+			t.Fatalf("expected clean basename fallback to resolve file: %v", err)
+		}
+		if _, err := hFallback.resolveReleaseFilePath(".."); err == nil {
+			t.Fatal("expected '..' path to be rejected")
 		}
 	})
 }

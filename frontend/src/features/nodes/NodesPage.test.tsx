@@ -732,6 +732,57 @@ describe("Nodes taxonomy, dual-platform install, releases & bindings", () => {
     });
   });
 
+  it("falls back to /api/v1/agent/releases/latest on 404 HTTP_ERROR and uses download_path", async () => {
+    const clickedHrefs: string[] = [];
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        clickedHrefs.push(this.getAttribute("href") ?? "");
+      });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) return okJson({ data: SYSTEM_STATUS });
+      if (url.endsWith("/api/v1/auth/me")) return okJson({ data: makeUser(false) });
+      if (url === "/api/v1/workspaces/ws-1") return okJson({ data: WORKSPACE });
+      if (url.startsWith("/api/v1/workspaces/ws-1/nodes/releases/rel-cp-win/download-url")) {
+        return new Response("404 page not found", { status: 404, statusText: "Not Found" });
+      }
+      if (url.startsWith("/api/v1/agent/releases/latest")) {
+        return okJson({
+          data: {
+            release: MIXED_RELEASES[1],
+            download_url: "http://internal-host:8080/api/v1/agent/releases/rel-cp-win/download?exp=9999999999&sig=fallback",
+            download_path: "/api/v1/agent/releases/rel-cp-win/download?exp=9999999999&sig=fallback",
+          },
+        });
+      }
+      if (url.startsWith("/api/v1/workspaces/ws-1/nodes/releases")) {
+        return okJson({ data: MIXED_RELEASES, meta: { total: MIXED_RELEASES.length, limit: 50, offset: 0 } });
+      }
+      if (url.startsWith("/api/v1/workspaces/ws-1/nodes")) {
+        return okJson({
+          data: [GATEWAY_NODE, COMPUTE_NODE],
+          summary: MIXED_SUMMARY,
+          meta: { total: 2, limit: 50, offset: 0 },
+        });
+      }
+      return okJson({ error: { code: "NOT_FOUND", message: url } }, 404);
+    });
+
+    const user = userEvent.setup();
+    renderNodesRoute("/w/ws-1/nodes?tab=releases");
+
+    const table = await screen.findByRole("table");
+    const winRow = within(table).getByText("windows/amd64").closest("tr")!;
+    await user.click(within(winRow).getByRole("button", { name: "Download" }));
+
+    await waitFor(() => {
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(clickedHrefs[0]).toBe("/api/v1/agent/releases/rel-cp-win/download?exp=9999999999&sig=fallback");
+    });
+  });
+
   it("maintains identical keys, non-empty values, and matching placeholders between en and zh-CN nodes.json", () => {
     const enMap = flattenStrings(enNodes);
     const zhMap = flattenStrings(zhNodes);

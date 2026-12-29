@@ -566,7 +566,8 @@ func (h *Handler) GetLatestReleaseForAgent(w http.ResponseWriter, r *http.Reques
 	expUnix := time.Now().Add(15 * time.Minute).Unix()
 	sig := h.signInstallerDownload(dto.ID, expUnix)
 	masterURL := h.resolvePublicURL(r)
-	downloadURL := fmt.Sprintf("%s/api/v1/agent/releases/%s/download?exp=%d&sig=%s", masterURL, dto.ID.String(), expUnix, sig)
+	downloadPath := fmt.Sprintf("/api/v1/agent/releases/%s/download?exp=%d&sig=%s", dto.ID.String(), expUnix, sig)
+	downloadURL := masterURL + downloadPath
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -575,10 +576,36 @@ func (h *Handler) GetLatestReleaseForAgent(w http.ResponseWriter, r *http.Reques
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(map[string]any{
 		"data": map[string]any{
-			"release":      dto,
-			"download_url": downloadURL,
+			"release":       dto,
+			"download_url":  downloadURL,
+			"download_path": downloadPath,
 		},
 	})
+}
+
+func (h *Handler) resolveReleaseFilePath(storagePath string) (string, error) {
+	trimmed := strings.TrimSpace(storagePath)
+	if trimmed != "" {
+		if info, err := os.Stat(trimmed); err == nil && info.Mode().IsRegular() {
+			return trimmed, nil
+		}
+	}
+	if strings.TrimSpace(h.releasesDir) == "" || trimmed == "" {
+		return "", os.ErrNotExist
+	}
+	base := filepath.Base(strings.ReplaceAll(trimmed, "\\", "/"))
+	if base == "" || base == "." || base == ".." || strings.ContainsAny(base, "/\\") {
+		return "", os.ErrNotExist
+	}
+	cleanDir := filepath.Clean(h.releasesDir)
+	candidate := filepath.Clean(filepath.Join(cleanDir, base))
+	if filepath.Dir(candidate) != cleanDir {
+		return "", os.ErrNotExist
+	}
+	if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+		return candidate, nil
+	}
+	return "", os.ErrNotExist
 }
 
 func effectiveReleaseDownloadFilename(filename, osName string) string {
@@ -638,7 +665,7 @@ func (h *Handler) GetWorkspaceReleaseDownloadURL(w http.ResponseWriter, r *http.
 		return
 	}
 
-	if _, statErr := os.Stat(storagePath); statErr != nil {
+	if _, statErr := h.resolveReleaseFilePath(storagePath); statErr != nil {
 		httpx.WriteError(w, httpx.NotFound("release binary missing on disk"))
 		return
 	}
@@ -646,7 +673,8 @@ func (h *Handler) GetWorkspaceReleaseDownloadURL(w http.ResponseWriter, r *http.
 	expUnix := time.Now().Add(15 * time.Minute).Unix()
 	sig := h.signInstallerDownload(dto.ID, expUnix)
 	masterURL := h.resolvePublicURL(r)
-	downloadURL := fmt.Sprintf("%s/api/v1/agent/releases/%s/download?exp=%d&sig=%s", masterURL, dto.ID.String(), expUnix, sig)
+	downloadPath := fmt.Sprintf("/api/v1/agent/releases/%s/download?exp=%d&sig=%s", dto.ID.String(), expUnix, sig)
+	downloadURL := masterURL + downloadPath
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -655,8 +683,9 @@ func (h *Handler) GetWorkspaceReleaseDownloadURL(w http.ResponseWriter, r *http.
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(map[string]any{
 		"data": map[string]any{
-			"release":      dto,
-			"download_url": downloadURL,
+			"release":       dto,
+			"download_url":  downloadURL,
+			"download_path": downloadPath,
 		},
 	})
 }
@@ -700,7 +729,12 @@ func (h *Handler) DownloadRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	f, err := os.Open(storagePath)
+	resolvedPath, err := h.resolveReleaseFilePath(storagePath)
+	if err != nil {
+		httpx.WriteError(w, httpx.NotFound("release binary missing on disk"))
+		return
+	}
+	f, err := os.Open(resolvedPath)
 	if err != nil {
 		httpx.WriteError(w, httpx.NotFound("release binary missing on disk"))
 		return

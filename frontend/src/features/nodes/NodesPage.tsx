@@ -36,6 +36,7 @@ import {
   formatVersion,
   getAgentMasterOrigin,
   pickLatestComputeReleases,
+  resolveReleaseDownloadUrl,
   triggerSignedDownload,
   usageBarColor,
 } from "./utils";
@@ -535,8 +536,12 @@ function AuthCodesTab({
     setDownloadErr("");
     setDownloadingId(rel.id);
     try {
-      const res = await nodesApi.getReleaseDownloadUrl(wsId, rel.id);
-      triggerSignedDownload(res.download_url);
+      const res = await nodesApi.getReleaseDownloadUrl(wsId, rel.id, {
+        agent_kind: rel.agent_kind,
+        os: rel.os,
+        arch: rel.arch,
+      });
+      triggerSignedDownload(resolveReleaseDownloadUrl(res));
     } catch (err) {
       setDownloadErr(errorMessage(err, t("authCodes.downloadFailed")));
     } finally {

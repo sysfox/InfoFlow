@@ -1,5 +1,5 @@
 import i18n from "../../i18n";
-import { getApiBaseUrl } from "../../api/client";
+import { buildApiUrl, getApiBaseUrl } from "../../api/client";
 import { getActiveLocale } from "../../i18n/format";
 import type { NodeRelease, NodeUpdateStatus } from "../../types/api";
 
@@ -112,6 +112,25 @@ export function copyText(text: string): Promise<void> {
   document.execCommand("copy");
   document.body.removeChild(ta);
   return Promise.resolve();
+}
+
+export function resolveReleaseDownloadUrl(res: {
+  download_url: string;
+  download_path?: string;
+}): string {
+  if (res.download_path && res.download_path.startsWith("/")) {
+    return buildApiUrl(res.download_path);
+  }
+  try {
+    const baseOrigin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
+    const parsed = new URL(res.download_url, baseOrigin);
+    if (parsed.pathname.startsWith("/api/v1/agent/releases/")) {
+      return buildApiUrl(`${parsed.pathname}${parsed.search}`);
+    }
+  } catch {
+    // fall through to raw download_url
+  }
+  return res.download_url;
 }
 
 export function triggerSignedDownload(url: string): void {
