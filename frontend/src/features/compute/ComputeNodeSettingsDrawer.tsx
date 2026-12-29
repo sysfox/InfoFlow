@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { ArrowUpCircle, FolderLock, RefreshCw, Terminal, X } from "lucide-react";
+import { ArrowUpCircle, Box, FolderLock, Lock, Plus, RefreshCw, Terminal, Trash2, Unlock, X } from "lucide-react";
 import { api, ApiError } from "../../api/client";
 import type { WorkspaceMember } from "../../types/api";
 import { Avatar, Badge, Button, Input, Spinner } from "../../components/ui";
@@ -18,8 +18,9 @@ import {
   normalizeReleaseOs,
 } from "../nodes/utils";
 import { computeApi } from "./api";
+import { CondaEnvModal } from "./CondaEnvModal";
 import { slicerApi } from "../slicer/api";
-import type { ComputeNodeDTO } from "./types";
+import { isToggleableEnvPreset, type ComputeNodeDTO } from "./types";
 
 export interface ComputeNodeSettingsDrawerProps {
   open: boolean;
@@ -43,10 +44,14 @@ export function ComputeNodeSettingsDrawer({
   const [allowMCP, setAllowMCP] = useState(true);
   const [allowMCPSubmit, setAllowMCPSubmit] = useState(true);
   const [allowSlicer, setAllowSlicer] = useState(false);
+  const [allowTaskCondaEnv, setAllowTaskCondaEnv] = useState(true);
+  const [allowSharedCondaEnv, setAllowSharedCondaEnv] = useState(true);
   const [saveFeedback, setSaveFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(
     null
   );
   const [memberError, setMemberError] = useState("");
+  const [envFeedback, setEnvFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [condaModalOpen, setCondaModalOpen] = useState(false);
   const [selectedReleaseId, setSelectedReleaseId] = useState("");
   const [updateFeedback, setUpdateFeedback] = useState<SingleNodeUpdateFeedback | null>(null);
   const [slicerInstallMsg, setSlicerInstallMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -67,8 +72,12 @@ export function ComputeNodeSettingsDrawer({
     setAllowMCP(Boolean(node.binding.allow_mcp));
     setAllowMCPSubmit(Boolean(node.binding.allow_mcp_submit));
     setAllowSlicer(Boolean(node.binding.allow_slicer));
+    setAllowTaskCondaEnv(node.binding.allow_task_conda_env !== false);
+    setAllowSharedCondaEnv(node.binding.allow_shared_conda_env !== false);
     setSaveFeedback(null);
     setMemberError("");
+    setEnvFeedback(null);
+    setCondaModalOpen(false);
     setUpdateFeedback(null);
     setSelectedReleaseId("");
     setSlicerInstallMsg(null);
@@ -190,6 +199,8 @@ export function ComputeNodeSettingsDrawer({
         allow_mcp: allowMCP,
         allow_mcp_submit: allowMCP ? allowMCPSubmit : false,
         allow_slicer: allowSlicer,
+        allow_task_conda_env: allowTaskCondaEnv,
+        allow_shared_conda_env: allowSharedCondaEnv,
       });
     },
     onSuccess: () => {
@@ -220,6 +231,57 @@ export function ComputeNodeSettingsDrawer({
     },
     onError: (err) => {
       setMemberError(err instanceof ApiError ? err.message : t("settings.memberFailed"));
+    },
+  });
+
+  const setEnvReadOnlyMutation = useMutation({
+    mutationFn: (payload: { overrides?: Record<string, boolean>; set_all_readonly?: boolean }) => {
+      if (!node) throw new Error("No node selected");
+      return computeApi.setNodeEnvsReadOnly(wsId, node.id, payload);
+    },
+    onSuccess: () => {
+      setEnvFeedback({ kind: "ok", text: t("settings.envUpdated") });
+      void queryClient.invalidateQueries({ queryKey: ["compute-nodes", wsId] });
+    },
+    onError: (err) => {
+      setEnvFeedback({
+        kind: "err",
+        text: err instanceof ApiError ? err.message : t("settings.envUpdateFailed"),
+      });
+    },
+  });
+
+  const rescanEnvsMutation = useMutation({
+    mutationFn: () => {
+      if (!node) throw new Error("No node selected");
+      return computeApi.rescanNodeEnvs(wsId, node.id);
+    },
+    onSuccess: () => {
+      setEnvFeedback({ kind: "ok", text: t("settings.envRescanned") });
+      void queryClient.invalidateQueries({ queryKey: ["compute-nodes", wsId] });
+    },
+    onError: (err) => {
+      setEnvFeedback({
+        kind: "err",
+        text: err instanceof ApiError ? err.message : t("settings.envUpdateFailed"),
+      });
+    },
+  });
+
+  const deleteEnvMutation = useMutation({
+    mutationFn: (envId: string) => {
+      if (!node) throw new Error("No node selected");
+      return computeApi.deleteCondaEnv(wsId, node.id, envId);
+    },
+    onSuccess: () => {
+      setEnvFeedback({ kind: "ok", text: t("settings.envDeleted") });
+      void queryClient.invalidateQueries({ queryKey: ["compute-nodes", wsId] });
+    },
+    onError: (err) => {
+      setEnvFeedback({
+        kind: "err",
+        text: err instanceof ApiError ? err.message : t("settings.envUpdateFailed"),
+      });
     },
   });
 
@@ -296,6 +358,22 @@ export function ComputeNodeSettingsDrawer({
                 <span className={!allowMCP ? "text-tertiary" : ""}>
                   {t("settings.allowMcpSubmit")}
                 </span>
+              </label>
+              <label className="flex items-center gap-2 text-13 text-primary cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowTaskCondaEnv}
+                  onChange={(e) => setAllowTaskCondaEnv(e.target.checked)}
+                />
+                <span>{t("settings.allowTaskConda")}</span>
+              </label>
+              <label className="flex items-center gap-2 text-13 text-primary cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowSharedCondaEnv}
+                  onChange={(e) => setAllowSharedCondaEnv(e.target.checked)}
+                />
+                <span>{t("settings.allowSharedConda")}</span>
               </label>
               <label className="flex flex-wrap items-center gap-2 text-13 text-primary cursor-pointer">
                 <input
@@ -475,6 +553,154 @@ export function ComputeNodeSettingsDrawer({
             )}
           </div>
 
+          {/* Environments Management */}
+          <div className="space-y-2.5 pt-4 border-t border-subtle">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-12 font-semibold text-primary">
+                <Box className="h-3.5 w-3.5 text-icon-tertiary" aria-hidden="true" />
+                <span>{t("settings.envsTitle")}</span>
+              </div>
+              <div className="flex items-center gap-1">
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  disabled={!node.connected || rescanEnvsMutation.isPending}
+                  aria-label={t("actions.refresh")}
+                  onClick={() => {
+                    setEnvFeedback(null);
+                    rescanEnvsMutation.mutate();
+                  }}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={
+                    !node.connected ||
+                    node.compute_config?.allow_remote_env_manage === false ||
+                    !node.compute_capabilities?.conda_available ||
+                    node.binding.allow_shared_conda_env === false
+                  }
+                  onClick={() => setCondaModalOpen(true)}
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  {t("settings.newCondaEnv")}
+                </Button>
+              </div>
+            </div>
+
+            {node.compute_config?.allow_remote_env_manage === false && (
+              <Badge variant="warning">{t("settings.envHostDisabled")}</Badge>
+            )}
+
+            {node.connected && node.compute_config?.allow_remote_env_manage !== false && (
+              <div className="flex items-center gap-2">
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  loading={setEnvReadOnlyMutation.isPending}
+                  onClick={() => setEnvReadOnlyMutation.mutate({ set_all_readonly: true })}
+                >
+                  <Lock className="h-3 w-3" aria-hidden="true" />
+                  {t("settings.setAllReadOnly")}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  loading={setEnvReadOnlyMutation.isPending}
+                  onClick={() => setEnvReadOnlyMutation.mutate({ set_all_readonly: false })}
+                >
+                  <Unlock className="h-3 w-3" aria-hidden="true" />
+                  {t("settings.setAllWritable")}
+                </Button>
+              </div>
+            )}
+
+            {envFeedback && (
+              <p
+                className={
+                  envFeedback.kind === "ok"
+                    ? "text-11 text-success-primary"
+                    : "text-11 text-danger-primary"
+                }
+              >
+                {envFeedback.text}
+              </p>
+            )}
+
+            {(node.compute_capabilities?.envs ?? []).length === 0 ? (
+              <p className="text-12 text-tertiary">{t("settings.noEnvs")}</p>
+            ) : (
+              <div className="space-y-1.5">
+                {(node.compute_capabilities?.envs ?? []).map((env) => {
+                  const toggleable = isToggleableEnvPreset(env);
+                  const canManage =
+                    node.connected && node.compute_config?.allow_remote_env_manage !== false;
+                  return (
+                    <div
+                      key={env.id}
+                      className="rounded-lg border border-subtle bg-layer-1 px-3 py-2 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-12 font-medium text-primary truncate">
+                            {env.name}
+                          </span>
+                          {env.managed && (
+                            <Badge variant="accent">{t("settings.envSharedBadge")}</Badge>
+                          )}
+                        </div>
+                        <div className="text-10 font-code text-tertiary truncate" title={env.path || env.id}>
+                          {env.version || env.kind}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {toggleable ? (
+                          <Button
+                            size="xs"
+                            variant={env.read_only ? "secondary" : "ghost"}
+                            disabled={!canManage || setEnvReadOnlyMutation.isPending}
+                            aria-label={`${env.name} ${env.read_only ? t("nodeCard.readOnly") : t("nodeCard.writable")}`}
+                            onClick={() => {
+                              setEnvFeedback(null);
+                              setEnvReadOnlyMutation.mutate({
+                                overrides: { [env.id]: !env.read_only },
+                              });
+                            }}
+                          >
+                            {env.read_only ? (
+                              <Lock className="h-3 w-3" aria-hidden="true" />
+                            ) : (
+                              <Unlock className="h-3 w-3" aria-hidden="true" />
+                            )}
+                            {env.read_only ? t("nodeCard.readOnly") : t("nodeCard.writable")}
+                          </Button>
+                        ) : (
+                          <Badge variant="neutral">{t("nodeCard.readOnly")}</Badge>
+                        )}
+                        {env.managed && (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            disabled={!canManage || deleteEnvMutation.isPending || node.binding.allow_shared_conda_env === false}
+                            aria-label={t("actions.remove")}
+                            onClick={() => {
+                              setEnvFeedback(null);
+                              deleteEnvMutation.mutate(env.id);
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-danger-primary" aria-hidden="true" />
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           {/* Read-only shared_data_dirs */}
           <div className="space-y-2 pt-4 border-t border-subtle">
             <div className="flex items-center gap-1.5 text-12 font-semibold text-primary">
@@ -571,6 +797,16 @@ export function ComputeNodeSettingsDrawer({
           </details>
         </div>
       </aside>
+
+      <CondaEnvModal
+        open={condaModalOpen}
+        onClose={() => setCondaModalOpen(false)}
+        wsId={wsId}
+        node={node}
+        defaultMode="shared"
+        allowSharedMode={node.binding.allow_shared_conda_env !== false}
+        allowTaskMode={node.binding.allow_task_conda_env !== false}
+      />
     </div>
   );
 }

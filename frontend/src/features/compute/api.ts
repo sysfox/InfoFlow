@@ -3,9 +3,13 @@ import type { ApiErrorPayload, DataResponse } from "../../types/api";
 import type {
   ArtifactListDTO,
   BundleDTO,
+  ComputeEnvPreset,
   ComputeMetricPoint,
   ComputeNodeDTO,
   ComputeNodeMemberDTO,
+  CreateCondaEnvRequest,
+  EnvOpProgressEvent,
+  EnvOpState,
   JobDTO,
   JobLogsDTO,
   LogChunk,
@@ -81,6 +85,15 @@ export interface JobLogStreamOptions {
   onChunk: (chunk: LogChunk) => void;
   onDone?: (payload: { job_id?: string; status?: string }) => void;
   onStateChange?: (state: "connecting" | "connected" | "disconnected" | "error") => void;
+  onError?: (err: Error) => void;
+}
+
+export interface EnvOpStreamOptions {
+  wsId: string;
+  nodeId: string;
+  opId: string;
+  onEvent: (ev: EnvOpProgressEvent) => void;
+  onDone?: (ev: EnvOpProgressEvent) => void;
   onError?: (err: Error) => void;
 }
 
@@ -471,4 +484,137 @@ export const computeApi = {
       `/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/metrics`,
       { range }
     ),
+
+  setNodeEnvsReadOnly: (
+    wsId: string,
+    nodeId: string,
+    payload: { overrides?: Record<string, boolean>; set_all_readonly?: boolean }
+  ) =>
+    api.patchData<{ envs: ComputeEnvPreset[]; env_read_only_overrides: Record<string, boolean> }>(
+      `/api/v1/workspaces/${enc(wsId)}/compute/nodes/${enc(nodeId)}/envs/read-only`,
+      payload
+    ),
+
+  rescanNodeEnvs: (wsId: string, nodeId: string) =>
+    api.postData<{ envs: ComputeEnvPreset[]; conda_available: boolean; conda_bin: string }>(
+      `/api/v1/workspaces/${enc(wsId)}/compute/nodes/${enc(nodeId)}/envs/rescan`
+    ),
+
+  createCondaEnv: (wsId: string, nodeId: string, payload: CreateCondaEnvRequest) =>
+    api.postData<EnvOpState>(
+      `/api/v1/workspaces/${enc(wsId)}/compute/nodes/${enc(nodeId)}/envs/conda`,
+      payload
+    ),
+
+  deleteCondaEnv: (wsId: string, nodeId: string, envId: string) =>
+    api.delete(
+      `/api/v1/workspaces/${enc(wsId)}/compute/nodes/${enc(nodeId)}/envs/conda/${enc(envId)}`
+    ),
+
+  getEnvOp: (wsId: string, nodeId: string, opId: string) =>
+    api.getData<EnvOpState>(
+      `/api/v1/workspaces/${enc(wsId)}/compute/nodes/${enc(nodeId)}/envs/operations/${enc(opId)}`
+    ),
+
+  cancelEnvOp: (wsId: string, nodeId: string, opId: string) =>
+    api.postData<{ ok?: boolean; cancelled?: boolean }>(
+      `/api/v1/workspaces/${enc(wsId)}/compute/nodes/${enc(nodeId)}/envs/operations/${enc(opId)}/cancel`
+    ),
+
+  subscribeEnvOp: (options: EnvOpStreamOptions): (() => void) => {
+    const { wsId, nodeId, opId, onEvent, onDone, onError } = options;
+    let disposed = false;
+    let finished = false;
+    const controller = new AbortController();
+
+    const connect = async () => {
+      try {
+        const res = await fetch(
+          buildApiUrl(
+            `/api/v1/workspaces/${enc(wsId)}/compute/nodes/${enc(nodeId)}/envs/operations/${enc(opId)}/stream`
+          ),
+          {
+            method: "GET",
+            headers: buildAuthHeaders({
+              Accept: "text/event-stream",
+              "Cache-Control": "no-cache",
+            }),
+            credentials: "include",
+            signal: controller.signal,
+          }
+        );
+        if (!res.ok || !res.body) {
+          onError?.(await parseFetchApiError(res));
+          return;
+        }
+        const contentType = (res.headers.get("content-type") || "").toLowerCase();
+        if (!contentType.includes("text/event-stream")) {
+          void res.body.cancel().catch(() => {});
+          onError?.(
+            new ApiError(502, {
+              code: "INVALID_STREAM_TYPE",
+              message: `Expected text/event-stream, got ${contentType || "unknown"}`,
+            })
+          );
+          return;
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let eventName = "";
+        let dataLines: string[] = [];
+
+        const dispatch = (name: string, data: string) => {
+          if (!data) return;
+          try {
+            const parsed = JSON.parse(data) as EnvOpProgressEvent;
+            if (name === "done") {
+              finished = true;
+              onDone?.(parsed);
+            } else {
+              onEvent(parsed);
+            }
+          } catch {
+            // ignore malformed event
+          }
+        };
+
+        while (!disposed && !finished) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            if (line === "") {
+              if (dataLines.length > 0 || eventName) {
+                dispatch(eventName, dataLines.join("\n"));
+              }
+              eventName = "";
+              dataLines = [];
+              continue;
+            }
+            if (line.startsWith(":")) continue;
+            const idx = line.indexOf(":");
+            const field = idx === -1 ? line : line.slice(0, idx);
+            let val = idx === -1 ? "" : line.slice(idx + 1);
+            if (val.startsWith(" ")) val = val.slice(1);
+            if (field === "event") eventName = val;
+            else if (field === "data") dataLines.push(val);
+          }
+        }
+      } catch (err) {
+        if (disposed || finished || (err instanceof DOMException && err.name === "AbortError")) {
+          return;
+        }
+        onError?.(err instanceof Error ? err : new Error("stream error"));
+      }
+    };
+
+    void connect();
+    return () => {
+      disposed = true;
+      controller.abort();
+    };
+  },
 };

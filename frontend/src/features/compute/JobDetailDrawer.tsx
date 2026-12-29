@@ -51,6 +51,7 @@ export function JobDetailDrawer({
     "idle" | "connecting" | "connected" | "disconnected" | "error"
   >("idle");
   const [logError, setLogError] = useState("");
+  const [prepProgress, setPrepProgress] = useState<{ stage: string; pct: number } | null>(null);
   const [cancelError, setCancelError] = useState("");
   const [copiedLogs, setCopiedLogs] = useState(false);
   const logEndRef = useRef<HTMLDivElement>(null);
@@ -61,6 +62,7 @@ export function JobDetailDrawer({
     setLogChunks([]);
     setLogStreamState("idle");
     setLogError("");
+    setPrepProgress(null);
     setCancelError("");
   }, [open, jobId]);
 
@@ -116,6 +118,9 @@ export function JobDetailDrawer({
       jobId: job.id,
       onStateChange: setLogStreamState,
       onChunk: (chunk) => {
+        if (chunk.stage && typeof chunk.progress_pct === "number") {
+          setPrepProgress({ stage: chunk.stage, pct: chunk.progress_pct });
+        }
         setLogChunks((prev) => {
           const next = prev.length >= 2000 ? prev.slice(prev.length - 1999) : prev;
           return [...next, chunk];
@@ -267,7 +272,11 @@ export function JobDetailDrawer({
             <div className="px-4 sm:px-5 py-3 border-b border-subtle bg-layer-1/50 grid grid-cols-2 sm:grid-cols-4 gap-3 text-11 shrink-0">
               <div>
                 <div className="text-tertiary">{t("detail.envPreset")}</div>
-                <div className="font-code text-primary truncate">{job.env_preset || "-"}</div>
+                <div className="font-code text-primary truncate">
+                  {job.conda_env_mode === "per_task"
+                    ? `Conda Py ${job.conda_python_version || "3.11"}`
+                    : job.env_preset || "-"}
+                </div>
               </div>
               <div>
                 <div className="text-tertiary">{t("detail.timeout")}</div>
@@ -311,6 +320,14 @@ export function JobDetailDrawer({
                   {durationSec !== null ? formatDurationSec(durationSec) : "-"}
                 </div>
               </div>
+              {job.task_dir && (
+                <div className="col-span-2 sm:col-span-4">
+                  <div className="text-tertiary">{t("detail.taskDir")}</div>
+                  <div className="font-code text-primary truncate" title={job.task_dir}>
+                    {job.task_dir}
+                  </div>
+                </div>
+              )}
             </div>
 
             {!canInspect ? (
@@ -412,6 +429,24 @@ export function JobDetailDrawer({
                 <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain scrollbar-sm p-4 sm:p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
                   {tab === "logs" && (
                     <div className="space-y-2">
+                      {job.status === "preparing" && prepProgress && (
+                        <div className="rounded-lg border border-subtle bg-layer-1 px-3 py-2 space-y-1.5">
+                          <div className="flex items-center justify-between text-11">
+                            <span className="font-medium text-primary">
+                              {t(`conda.stage.${prepProgress.stage}`, {
+                                defaultValue: prepProgress.stage,
+                              })}
+                            </span>
+                            <span className="font-code text-secondary">{prepProgress.pct}%</span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-layer-2 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-accent-primary transition-all"
+                              style={{ width: `${Math.max(2, Math.min(100, prepProgress.pct))}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
                       {logError && (
                         <div role="alert" className="text-12 text-danger-primary">
                           {logError}

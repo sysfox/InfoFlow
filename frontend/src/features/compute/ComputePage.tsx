@@ -145,6 +145,9 @@ export function ComputePage() {
       bundleId: job.bundle_id || undefined,
       workingSubdir: job.working_subdir || "",
       outputSubdir: job.output_subdir || "outputs",
+      condaEnvMode: job.conda_env_mode === "per_task" ? "per_task" : "existing",
+      condaPythonVersion: job.conda_python_version || undefined,
+      condaPackages: job.conda_packages,
       timeoutSec: job.timeout_sec,
     });
     setSubmitOpen(true);

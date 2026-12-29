@@ -364,7 +364,7 @@ describe("Compute Center", () => {
     expect(within(svgRow).getByRole("button", { name: "Download" })).toBeInTheDocument();
   });
 
-  it("allows auto-install requirements only for isolated venv presets", () => {
+  it("allows auto-install requirements only for writable venv/python/conda presets", () => {
     expect(canAutoInstallRequirements(null)).toBe(false);
     expect(canAutoInstallRequirements(undefined)).toBe(false);
     expect(
@@ -374,14 +374,20 @@ describe("Compute Center", () => {
       canAutoInstallRequirements({ id: "venv-ro", kind: "venv", name: "venv", read_only: true })
     ).toBe(false);
     expect(
-      canAutoInstallRequirements({ id: "py", kind: "python", name: "System Python", read_only: false })
+      canAutoInstallRequirements({ id: "py", kind: "python", name: "System Python", read_only: true })
     ).toBe(false);
+    expect(
+      canAutoInstallRequirements({ id: "py-rw", kind: "python", name: "System Python", read_only: false })
+    ).toBe(true);
     expect(
       canAutoInstallRequirements({ id: "uv", kind: "uv", name: "uv", read_only: false })
     ).toBe(false);
     expect(
-      canAutoInstallRequirements({ id: "conda", kind: "conda", name: "Conda", read_only: false })
+      canAutoInstallRequirements({ id: "conda", kind: "conda", name: "Conda", read_only: true })
     ).toBe(false);
+    expect(
+      canAutoInstallRequirements({ id: "conda-rw", kind: "conda", name: "Conda", read_only: false })
+    ).toBe(true);
   });
 
   it("surfaces real bundle upload error on submit instead of stale uploadError state", async () => {
@@ -898,6 +904,142 @@ describe("Compute Center", () => {
     await waitFor(() => {
       expect(savedBody).not.toBeNull();
       expect(savedBody?.allow_slicer).toBe(true);
+    });
+  });
+
+  it("allows auto-install on writable conda and blocks read-only conda", () => {
+    expect(
+      canAutoInstallRequirements({
+        id: "conda:shared:rl",
+        kind: "conda",
+        name: "Conda (rl)",
+        read_only: false,
+        managed: true,
+      })
+    ).toBe(true);
+    expect(
+      canAutoInstallRequirements({
+        id: "conda:rl",
+        kind: "conda",
+        name: "Conda (rl)",
+        read_only: true,
+      })
+    ).toBe(false);
+  });
+
+  it("toggles environment read-only state remotely in ComputeNodeSettingsDrawer", async () => {
+    let roBody: Record<string, unknown> | null = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/envs/read-only") && method === "PATCH") {
+        roBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return okJson({ data: { envs: [], env_read_only_overrides: { "conda-rl": false } } });
+      }
+      return okJson({ data: [], meta: { total: 0, limit: 50, offset: 0 } });
+    });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter>
+          <ComputeNodeSettingsDrawer
+            open={true}
+            onClose={vi.fn()}
+            wsId="ws-1"
+            node={{
+              ...SAMPLE_NODE,
+              compute_capabilities: {
+                ...SAMPLE_NODE.compute_capabilities,
+                conda_available: true,
+              },
+            }}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    const toggleBtn = await screen.findByRole("button", { name: "host-rl-torch Read-only" });
+    await user.click(toggleBtn);
+    await waitFor(() => {
+      expect(roBody).toEqual({ overrides: { "conda-rl": false } });
+    });
+  });
+
+  it("submits a job in per_task Conda mode with task dir preview", async () => {
+    let submitBody: Record<string, unknown> | null = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/jobs") && method === "POST") {
+        submitBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return okJson({
+          data: {
+            id: "job-new-1",
+            workspace_id: "ws-1",
+            node_id: "node-1",
+            source: "web",
+            name: "ppo-iso",
+            command: "python train.py",
+            env_preset: "",
+            auto_install_requirements: false,
+            extra_env: {},
+            working_subdir: "",
+            output_subdir: "outputs",
+            task_dir: "task/2026-12-30/ppo-iso-job-new-1",
+            conda_env_mode: "per_task",
+            conda_python_version: "3.12",
+            status: "queued",
+            priority: 0,
+            timeout_sec: 86400,
+            error_message: "",
+            log_tail: "",
+            artifacts_purged: false,
+            artifacts_summary: {},
+            queued_at: "2026-12-30T00:00:00Z",
+            created_at: "2026-12-30T00:00:00Z",
+            updated_at: "2026-12-30T00:00:00Z",
+            is_mine: true,
+          },
+        });
+      }
+      return okJson({ data: [], meta: { total: 0, limit: 50, offset: 0 } });
+    });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <SubmitJobModal
+          open={true}
+          onClose={vi.fn()}
+          wsId="ws-1"
+          nodes={[
+            {
+              ...SAMPLE_NODE,
+              compute_config: { ...SAMPLE_NODE.compute_config, data_root: "/data" },
+              compute_capabilities: {
+                ...SAMPLE_NODE.compute_capabilities,
+                conda_available: true,
+              },
+            },
+          ]}
+        />
+      </QueryClientProvider>
+    );
+
+    await user.type(screen.getByLabelText("Job name"), "ppo-iso");
+    await user.click(screen.getByRole("button", { name: "Per-task Conda env" }));
+    expect(screen.getByText(/\/data\/task\/\d{4}-\d{2}-\d{2}\/ppo-iso-<uuid>/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "3.12" }));
+    await user.type(screen.getByLabelText(/Conda packages/i), "numpy torch");
+    await user.type(screen.getByLabelText("Command"), "python train.py");
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+
+    await waitFor(() => {
+      expect(submitBody).not.toBeNull();
+      expect(submitBody?.conda_env_mode).toBe("per_task");
+      expect(submitBody?.conda_python_version).toBe("3.12");
+      expect(submitBody?.conda_packages).toEqual(["numpy", "torch"]);
     });
   });
 });

@@ -6,6 +6,7 @@ import { ApiError } from "../../api/client";
 import { Badge, Button, cn, Input, Modal } from "../../components/ui";
 import { formatBytes } from "../nodes/utils";
 import { computeApi } from "./api";
+import { CondaEnvModal } from "./CondaEnvModal";
 import {
   canAutoInstallRequirements,
   DEFAULT_JOB_TIMEOUT_SEC,
@@ -15,6 +16,7 @@ import {
   isWindowsComputeNode,
   MAX_JOB_TIMEOUT_SEC,
   MIN_JOB_TIMEOUT_SEC,
+  previewTaskDir,
   wrapWindowsCommand,
   type BundleDTO,
   type ComputeEnvPreset,
@@ -30,6 +32,9 @@ export interface SubmitJobPrefill {
   bundleId?: string;
   workingSubdir?: string;
   outputSubdir?: string;
+  condaEnvMode?: "existing" | "per_task";
+  condaPythonVersion?: string;
+  condaPackages?: string[];
   timeoutSec?: number;
 }
 
@@ -96,6 +101,10 @@ export function SubmitJobModal({
   const [nodeId, setNodeId] = useState("");
   const [name, setName] = useState("");
   const [envPreset, setEnvPreset] = useState("");
+  const [condaEnvMode, setCondaEnvMode] = useState<"existing" | "per_task">("existing");
+  const [condaPythonVersion, setCondaPythonVersion] = useState("3.11");
+  const [condaPackages, setCondaPackages] = useState("");
+  const [condaModalOpen, setCondaModalOpen] = useState(false);
   const [command, setCommand] = useState("");
   const [workingSubdir, setWorkingSubdir] = useState("");
   const [outputSubdir, setOutputSubdir] = useState("outputs");
@@ -140,6 +149,10 @@ export function SubmitJobModal({
     setNodeId(target);
     setName(prefill?.name || "");
     setEnvPreset(prefill?.envPreset || "");
+    setCondaEnvMode(prefill?.condaEnvMode === "per_task" ? "per_task" : "existing");
+    setCondaPythonVersion(prefill?.condaPythonVersion || "3.11");
+    setCondaPackages((prefill?.condaPackages ?? []).join(" "));
+    setCondaModalOpen(false);
     setCommand(prefill?.command || "");
     setWorkingSubdir(prefill?.workingSubdir || "");
     setOutputSubdir(prefill?.outputSubdir || "outputs");
@@ -198,8 +211,31 @@ export function SubmitJobModal({
   );
 
   const isCondaReadOnly = isReadOnlyHostCondaPreset(selectedPreset);
-  const autoInstallAllowed = canAutoInstallRequirements(selectedPreset);
+  const hasConda = Boolean(
+    selectedNode?.compute_capabilities?.conda_available ||
+      envPresets.some((p) => ["conda", "mamba", "micromamba"].includes(p.kind.toLowerCase()))
+  );
+  const canPerTaskConda = Boolean(
+    hasConda &&
+      selectedNode?.binding.allow_task_conda_env !== false &&
+      selectedNode?.compute_config?.allow_remote_env_manage !== false
+  );
+  const canCreateSharedConda = Boolean(
+    selectedNode?.is_admin &&
+      selectedNode?.connected &&
+      hasConda &&
+      selectedNode?.binding.allow_shared_conda_env !== false &&
+      selectedNode?.compute_config?.allow_remote_env_manage !== false
+  );
+  const autoInstallAllowed =
+    condaEnvMode === "per_task" ? canPerTaskConda : canAutoInstallRequirements(selectedPreset);
   const isWin = isWindowsComputeNode(selectedNode);
+
+  useEffect(() => {
+    if (!canPerTaskConda && condaEnvMode === "per_task") {
+      setCondaEnvMode("existing");
+    }
+  }, [canPerTaskConda, condaEnvMode]);
 
   useEffect(() => {
     if (!autoInstallAllowed && autoInstall) {
@@ -333,11 +369,20 @@ export function SubmitJobModal({
 
       const finalCommand = isWin ? wrapWindowsCommand(trimmedCmd, windowsShell) : trimmedCmd;
       const parsedPriority = Number(priority);
+      const parsedCondaPkgs = condaPackages
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
 
       return computeApi.submitJob(wsId, nodeId, {
         name: trimmedName,
         command: finalCommand,
-        env_preset: envPreset || undefined,
+        env_preset: condaEnvMode === "existing" ? envPreset || undefined : undefined,
+        conda_env_mode: condaEnvMode === "per_task" ? "per_task" : "existing",
+        conda_python_version:
+          condaEnvMode === "per_task" ? condaPythonVersion.trim() || "3.11" : undefined,
+        conda_packages:
+          condaEnvMode === "per_task" && parsedCondaPkgs.length > 0 ? parsedCondaPkgs : undefined,
         auto_install_requirements: autoInstallAllowed ? autoInstall : false,
         extra_env: Object.keys(extraEnv).length > 0 ? extraEnv : undefined,
         bundle_id: bundleId,
@@ -364,8 +409,14 @@ export function SubmitJobModal({
   const getPresetTag = (preset: ComputeEnvPreset): string => {
     if (preset.kind.toLowerCase() === "matlab") return t("submit.envBadgeMatlab");
     if (isIsolatedVenvPreset(preset)) return t("submit.envBadgeIsolated");
+    if (preset.managed) {
+      return preset.read_only
+        ? t("submit.envBadgeSharedReadOnly")
+        : t("submit.envBadgeSharedWritable");
+    }
     if (isReadOnlyHostCondaPreset(preset)) return t("submit.envBadgeReadOnly");
-    return preset.kind;
+    if (preset.read_only) return t("submit.envBadgeReadOnly");
+    return t("submit.envBadgeWritable");
   };
 
   const selectClass =
@@ -581,46 +632,127 @@ export function SubmitJobModal({
           )}
         </div>
 
-        {/* 3. Environment preset */}
-        <div className="space-y-1.5">
-          <label htmlFor="compute-submit-env" className="block text-12 font-medium text-secondary">
-            {t("submit.envLabel")}
-          </label>
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              id="compute-submit-env"
-              value={envPreset}
-              onChange={(e) => setEnvPreset(e.target.value)}
-              className={cn(selectClass, "flex-1 min-w-[200px]")}
-            >
-              {envPresets.length === 0 && <option value="">{t("submit.envDefault")}</option>}
-              {envPresets.map((preset) => {
-                const sv = formatShortEnvVersion(preset.version);
-                const showVer = Boolean(sv) && !preset.name.toLowerCase().includes(sv.toLowerCase());
-                return (
-                  <option key={preset.id} value={preset.id}>
-                    {preset.name}
-                    {showVer ? ` ${sv}` : ""} — {getPresetTag(preset)}
-                  </option>
-                );
-              })}
-            </select>
-            {selectedPreset && (
-              <Badge
-                variant={
-                  isIsolatedVenvPreset(selectedPreset)
-                    ? "success"
-                    : isReadOnlyHostCondaPreset(selectedPreset)
-                      ? "info"
-                      : selectedPreset.kind.toLowerCase() === "matlab"
-                        ? "warning"
-                        : "neutral"
-                }
-              >
-                {getPresetTag(selectedPreset)}
-              </Badge>
+        {/* 3. Environment mode & preset */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor="compute-submit-env" className="block text-12 font-medium text-secondary">
+              {t("submit.envLabel")}
+            </label>
+            {canPerTaskConda && (
+              <div className="inline-flex rounded-md border border-subtle bg-layer-1 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setCondaEnvMode("existing")}
+                  className={cn(
+                    "rounded px-2 py-0.5 text-11 font-medium transition-colors",
+                    condaEnvMode === "existing"
+                      ? "bg-surface-1 text-primary shadow-raised-100"
+                      : "text-secondary hover:text-primary"
+                  )}
+                >
+                  {t("submit.envModeExisting")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCondaEnvMode("per_task")}
+                  className={cn(
+                    "rounded px-2 py-0.5 text-11 font-medium transition-colors",
+                    condaEnvMode === "per_task"
+                      ? "bg-surface-1 text-primary shadow-raised-100"
+                      : "text-secondary hover:text-primary"
+                  )}
+                >
+                  {t("submit.envModePerTask")}
+                </button>
+              </div>
             )}
           </div>
+
+          {condaEnvMode === "existing" ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                id="compute-submit-env"
+                value={envPreset}
+                onChange={(e) => setEnvPreset(e.target.value)}
+                className={cn(selectClass, "flex-1 min-w-[200px]")}
+              >
+                {envPresets.length === 0 && <option value="">{t("submit.envDefault")}</option>}
+                {envPresets.map((preset) => {
+                  const sv = formatShortEnvVersion(preset.version);
+                  const showVer = Boolean(sv) && !preset.name.toLowerCase().includes(sv.toLowerCase());
+                  return (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.name}
+                      {showVer ? ` ${sv}` : ""} — {getPresetTag(preset)}
+                    </option>
+                  );
+                })}
+              </select>
+              {selectedPreset && (
+                <Badge
+                  variant={
+                    isIsolatedVenvPreset(selectedPreset) || !selectedPreset.read_only
+                      ? "success"
+                      : isReadOnlyHostCondaPreset(selectedPreset)
+                        ? "info"
+                        : selectedPreset.kind.toLowerCase() === "matlab"
+                          ? "warning"
+                          : "neutral"
+                  }
+                >
+                  {getPresetTag(selectedPreset)}
+                </Badge>
+              )}
+              {canCreateSharedConda && (
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  onClick={() => setCondaModalOpen(true)}
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  {t("submit.newSharedConda")}
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="rounded-lg border border-subtle bg-layer-1/70 p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-12 text-secondary">{t("conda.pythonVersion")}</span>
+                {["3.10", "3.11", "3.12", "3.13"].map((ver) => (
+                  <button
+                    key={ver}
+                    type="button"
+                    onClick={() => setCondaPythonVersion(ver)}
+                    className={cn(
+                      "rounded border px-2 py-0.5 text-11 font-code transition-colors",
+                      condaPythonVersion === ver
+                        ? "border-accent-primary bg-accent-subtle text-accent-primary"
+                        : "border-subtle bg-surface-1 text-secondary hover:text-primary"
+                    )}
+                  >
+                    {ver}
+                  </button>
+                ))}
+                <input
+                  aria-label={t("conda.pythonVersion")}
+                  type="text"
+                  value={condaPythonVersion}
+                  onChange={(e) => setCondaPythonVersion(e.target.value)}
+                  className="h-7 w-20 rounded-md border border-subtle bg-surface-1 px-2 text-11 font-code text-primary outline-none focus:border-accent-strong"
+                />
+              </div>
+              <Input
+                id="compute-submit-conda-pkgs"
+                label={t("conda.condaPackages")}
+                placeholder="numpy pytorch"
+                value={condaPackages}
+                onChange={(e) => setCondaPackages(e.target.value)}
+              />
+              <div className="text-11 font-code text-tertiary truncate" title={previewTaskDir(selectedNode?.compute_config?.data_root, name || "task")}>
+                {previewTaskDir(selectedNode?.compute_config?.data_root, name || "task")}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* 4. Command + quick snippets */}
@@ -836,6 +968,22 @@ export function SubmitJobModal({
           </p>
         )}
       </div>
+
+      <CondaEnvModal
+        open={condaModalOpen}
+        onClose={() => setCondaModalOpen(false)}
+        wsId={wsId}
+        node={selectedNode}
+        defaultMode="shared"
+        allowSharedMode={canCreateSharedConda}
+        allowTaskMode={false}
+        onCreated={(st) => {
+          if (st.env_preset?.id) {
+            setEnvPreset(st.env_preset.id);
+            setCondaEnvMode("existing");
+          }
+        }}
+      />
     </Modal>
   );
 }

@@ -26,6 +26,7 @@ export interface ComputeEnvPreset {
   path?: string;
   read_only?: boolean;
   is_default?: boolean;
+  managed?: boolean;
 }
 
 export interface ComputeSlicerInfo {
@@ -43,6 +44,8 @@ export interface ComputeCapabilities {
   disk_free_bytes?: number;
   agent_platform?: string;
   slicer?: ComputeSlicerInfo;
+  conda_available?: boolean;
+  conda_bin?: string;
 }
 
 export interface ComputeConfig {
@@ -55,6 +58,8 @@ export interface ComputeConfig {
   max_bundle_mb?: number;
   allow_slicer?: boolean;
   orca_slicer_bin?: string;
+  allow_remote_env_manage?: boolean;
+  env_read_only_overrides?: Record<string, boolean>;
 }
 
 export interface ComputeTelemetrySnapshot extends TelemetrySnapshot {
@@ -78,6 +83,8 @@ export interface WorkspaceBindingDTO {
   allow_mcp: boolean;
   allow_mcp_submit: boolean;
   allow_slicer?: boolean;
+  allow_task_conda_env?: boolean;
+  allow_shared_conda_env?: boolean;
   max_concurrency: number;
   storage_quota_gb: number;
   isolate_storage: boolean;
@@ -168,6 +175,10 @@ export interface LocalQueueEntry {
   bundle_id?: string | null;
   working_subdir: string;
   output_subdir: string;
+  task_dir?: string;
+  conda_env_mode?: "existing" | "per_task" | string;
+  conda_python_version?: string;
+  conda_packages?: string[];
   status: ComputeJobStatus | string;
   priority: number;
   timeout_sec: number;
@@ -209,6 +220,10 @@ export interface JobDTO {
   bundle_id?: string | null;
   working_subdir: string;
   output_subdir: string;
+  task_dir?: string;
+  conda_env_mode?: "existing" | "per_task" | string;
+  conda_python_version?: string;
+  conda_packages?: string[];
   status: ComputeJobStatus | string;
   priority: number;
   timeout_sec: number;
@@ -237,6 +252,9 @@ export interface SubmitJobRequest {
   bundle_id?: string;
   working_subdir?: string;
   output_subdir?: string;
+  conda_env_mode?: "existing" | "per_task";
+  conda_python_version?: string;
+  conda_packages?: string[];
   priority?: number;
   timeout_sec?: number;
 }
@@ -247,6 +265,8 @@ export interface UpdateWorkspaceBindingRequest {
   allow_mcp?: boolean;
   allow_mcp_submit?: boolean;
   allow_slicer?: boolean;
+  allow_task_conda_env?: boolean;
+  allow_shared_conda_env?: boolean;
   max_concurrency?: number;
   storage_quota_gb?: number;
   isolate_storage?: boolean;
@@ -259,8 +279,50 @@ export interface LogChunk {
   data: string;
   offset?: number;
   ts?: string;
+  stage?: string;
+  progress_pct?: number;
   eof?: boolean;
   overflow?: boolean;
+}
+
+export interface EnvOpState {
+  operation_id: string;
+  workspace_id: string;
+  node_id: string;
+  created_by: string;
+  mode: "shared" | "task" | string;
+  name: string;
+  python_version: string;
+  target_dir: string;
+  stage: string;
+  progress_pct: number;
+  message?: string;
+  error?: string;
+  env_preset?: ComputeEnvPreset | null;
+  done: boolean;
+  updated_at: string;
+}
+
+export interface EnvOpProgressEvent {
+  operation_id: string;
+  stage: string;
+  progress_pct: number;
+  message?: string;
+  log_chunk?: string;
+  target_dir?: string;
+  env_preset?: ComputeEnvPreset | null;
+  error?: string;
+  done: boolean;
+  ts: string;
+}
+
+export interface CreateCondaEnvRequest {
+  mode: "shared" | "task";
+  name: string;
+  python_version?: string;
+  conda_packages?: string[];
+  pip_packages?: string[];
+  read_only?: boolean;
 }
 
 export interface JobLogsDTO {
@@ -349,15 +411,17 @@ export function isWindowsComputeNode(node?: ComputeNodeDTO | null): boolean {
 export function isReadOnlyHostCondaPreset(preset?: ComputeEnvPreset | null): boolean {
   if (!preset) return false;
   const kind = preset.kind.toLowerCase();
-  if (preset.read_only) return true;
-  return (kind === "conda" || kind === "mamba") && preset.read_only !== false;
+  if (kind === "conda" || kind === "mamba" || kind === "micromamba") {
+    return preset.read_only !== false;
+  }
+  return Boolean(preset.read_only);
 }
 
 export function isReadOnlyPreset(preset?: ComputeEnvPreset | null): boolean {
   if (!preset) return false;
   if (preset.read_only) return true;
   const kind = preset.kind.toLowerCase();
-  return kind === "conda" || kind === "mamba" || kind === "matlab";
+  return kind === "matlab";
 }
 
 export function isIsolatedVenvPreset(preset?: ComputeEnvPreset | null): boolean {
@@ -365,11 +429,49 @@ export function isIsolatedVenvPreset(preset?: ComputeEnvPreset | null): boolean 
   return preset.kind.toLowerCase() === "venv" && !preset.read_only;
 }
 
+export function isToggleableEnvPreset(preset?: ComputeEnvPreset | null): boolean {
+  if (!preset) return false;
+  const kind = preset.kind.toLowerCase();
+  return (
+    kind === "conda" ||
+    kind === "mamba" ||
+    kind === "micromamba" ||
+    kind === "python" ||
+    kind === "venv"
+  );
+}
+
 export function canAutoInstallRequirements(preset?: ComputeEnvPreset | null): boolean {
   if (!preset) return false;
-  if (isReadOnlyHostCondaPreset(preset)) return false;
   if (preset.read_only) return false;
-  return preset.kind.toLowerCase() === "venv";
+  const kind = preset.kind.toLowerCase();
+  return (
+    kind === "venv" ||
+    kind === "conda" ||
+    kind === "mamba" ||
+    kind === "micromamba" ||
+    kind === "python"
+  );
+}
+
+export function sanitizeTaskDirName(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/[\x00-\x1f\x7f]/g, "")
+    .replace(/[^\p{L}\p{N}_]+/gu, "-")
+    .replace(/^-+|-+$|^\.+|\.+$/g, "");
+  if (!cleaned) return "task";
+  const chars = Array.from(cleaned);
+  return chars.length > 48
+    ? chars.slice(0, 48).join("").replace(/[-.]+$/, "") || "task"
+    : cleaned;
+}
+
+export function previewTaskDir(dataRoot: string | undefined, jobName: string): string {
+  const root = (dataRoot || "/root").replace(/[\\/]+$/, "");
+  const date = new Date().toISOString().slice(0, 10);
+  const slug = sanitizeTaskDirName(jobName);
+  return `${root}/task/${date}/${slug}-<uuid>`;
 }
 
 export function getFileExtension(name: string): string {
