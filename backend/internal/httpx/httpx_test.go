@@ -253,3 +253,61 @@ func TestIsSameOriginOrAllowedRequestSchemeEnforcement(t *testing.T) {
 		t.Fatal("expected explicitly allowed CORS origin to pass")
 	}
 }
+
+func TestCORSMiddlewareAllowsComputeBundleHeader(t *testing.T) {
+	h := CORSMiddleware([]string{"http://127.0.0.1:5173"})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodOptions, "/api/v1/workspaces/ws/compute/nodes/n/bundles", nil)
+	req.Header.Set("Origin", "http://127.0.0.1:5173")
+	req.Header.Set("Access-Control-Request-Method", "POST")
+	req.Header.Set("Access-Control-Request-Headers", "authorization, x-bundle-size, x-requested-with")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 for preflight, got %d", rec.Code)
+	}
+	allowHeaders := rec.Header().Get("Access-Control-Allow-Headers")
+	if allowHeaders == "" || !containsHeaderToken(allowHeaders, "X-Bundle-Size") {
+		t.Fatalf("expected Access-Control-Allow-Headers to include X-Bundle-Size, got %q", allowHeaders)
+	}
+}
+
+func containsHeaderToken(headerList, target string) bool {
+	for start := 0; start < len(headerList); {
+		end := start
+		for end < len(headerList) && headerList[end] != ',' {
+			end++
+		}
+		tok := headerList[start:end]
+		for len(tok) > 0 && (tok[0] == ' ' || tok[0] == '\t') {
+			tok = tok[1:]
+		}
+		for len(tok) > 0 && (tok[len(tok)-1] == ' ' || tok[len(tok)-1] == '\t') {
+			tok = tok[:len(tok)-1]
+		}
+		if len(tok) == len(target) {
+			eq := true
+			for i := 0; i < len(tok); i++ {
+				a, b := tok[i], target[i]
+				if a >= 'A' && a <= 'Z' {
+					a += 'a' - 'A'
+				}
+				if b >= 'A' && b <= 'Z' {
+					b += 'a' - 'A'
+				}
+				if a != b {
+					eq = false
+					break
+				}
+			}
+			if eq {
+				return true
+			}
+		}
+		start = end + 1
+	}
+	return false
+}
