@@ -277,6 +277,7 @@ func (h *Handler) ListArtifactsData(ctx context.Context, wsID, jobID, userID uui
 		"workspace_id":  wsID.String(),
 		"path":          relPath,
 		"output_subdir": outputSubdir,
+		"task_dir":      job.TaskDir,
 	}, artifactListRPCTimeout)
 	if err != nil {
 		if errors.Is(err, node.ErrNodeOffline) {
@@ -361,6 +362,7 @@ func (h *Handler) openArtifactStream(ctx context.Context, job JobDTO, relPath, m
 		"workspace_id":  job.WorkspaceID.String(),
 		"path":          relPath,
 		"output_subdir": outputSubdir,
+		"task_dir":      job.TaskDir,
 		"mode":          mode,
 		"max_bytes":     maxBytes,
 		"ticket":        ticket,

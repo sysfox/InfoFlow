@@ -31,10 +31,12 @@ type WorkspaceBindingDTO struct {
 	NodeName       string             `json:"node_name,omitempty"`
 	DisplayName    string             `json:"display_name"`
 	Enabled        bool               `json:"enabled"`
-	AllowMCP       bool               `json:"allow_mcp"`
-	AllowMCPSubmit bool               `json:"allow_mcp_submit"`
-	AllowSlicer    bool               `json:"allow_slicer"`
-	MaxConcurrency int                `json:"max_concurrency"`
+	AllowMCP            bool               `json:"allow_mcp"`
+	AllowMCPSubmit      bool               `json:"allow_mcp_submit"`
+	AllowSlicer         bool               `json:"allow_slicer"`
+	AllowTaskCondaEnv   bool               `json:"allow_task_conda_env"`
+	AllowSharedCondaEnv bool               `json:"allow_shared_conda_env"`
+	MaxConcurrency      int                `json:"max_concurrency"`
 	StorageQuotaGB int                `json:"storage_quota_gb"`
 	IsolateStorage bool               `json:"isolate_storage"`
 	IsolatePython  bool               `json:"isolate_python"`
@@ -118,6 +120,10 @@ type QueueJobRow struct {
 	BundleID                *uuid.UUID
 	WorkingSubdir           string
 	OutputSubdir            string
+	TaskDir                 string
+	CondaEnvMode            string
+	CondaPythonVersion      string
+	CondaPackages           []string
 	Status                  string
 	Priority                int
 	TimeoutSec              int
@@ -154,6 +160,10 @@ type LocalQueueEntry struct {
 	BundleID                *uuid.UUID        `json:"bundle_id,omitempty"`
 	WorkingSubdir           string            `json:"working_subdir"`
 	OutputSubdir            string            `json:"output_subdir"`
+	TaskDir                 string            `json:"task_dir,omitempty"`
+	CondaEnvMode            string            `json:"conda_env_mode,omitempty"`
+	CondaPythonVersion      string            `json:"conda_python_version,omitempty"`
+	CondaPackages           []string          `json:"conda_packages,omitempty"`
 	Status                  string            `json:"status"`
 	Priority                int               `json:"priority"`
 	TimeoutSec              int               `json:"timeout_sec"`
@@ -181,6 +191,10 @@ func BuildQueueEntry(row QueueJobRow, viewerWSID, viewerUserID uuid.UUID, isAdmi
 	bundleID := row.BundleID
 	workingSubdir := row.WorkingSubdir
 	outputSubdir := row.OutputSubdir
+	taskDir := row.TaskDir
+	condaEnvMode := row.CondaEnvMode
+	condaPyVer := row.CondaPythonVersion
+	condaPkgs := row.CondaPackages
 	autoInstall := row.AutoInstallRequirements
 
 	if !isAdmin && !isMine {
@@ -189,6 +203,9 @@ func BuildQueueEntry(row QueueJobRow, viewerWSID, viewerUserID uuid.UUID, isAdmi
 		bundleID = nil
 		workingSubdir = ""
 		outputSubdir = ""
+		taskDir = ""
+		condaPyVer = ""
+		condaPkgs = nil
 		autoInstall = false
 	} else {
 		if extraEnv == nil {
@@ -199,6 +216,11 @@ func BuildQueueEntry(row QueueJobRow, viewerWSID, viewerUserID uuid.UUID, isAdmi
 				copied[k] = v
 			}
 			extraEnv = copied
+		}
+		if condaPkgs != nil {
+			cp := make([]string, len(condaPkgs))
+			copy(cp, condaPkgs)
+			condaPkgs = cp
 		}
 	}
 
@@ -218,6 +240,10 @@ func BuildQueueEntry(row QueueJobRow, viewerWSID, viewerUserID uuid.UUID, isAdmi
 		BundleID:                bundleID,
 		WorkingSubdir:           workingSubdir,
 		OutputSubdir:            outputSubdir,
+		TaskDir:                 taskDir,
+		CondaEnvMode:            condaEnvMode,
+		CondaPythonVersion:      condaPyVer,
+		CondaPackages:           condaPkgs,
 		Status:                  row.Status,
 		Priority:                row.Priority,
 		TimeoutSec:              row.TimeoutSec,
@@ -260,6 +286,10 @@ type JobDTO struct {
 	BundleID                *uuid.UUID        `json:"bundle_id,omitempty"`
 	WorkingSubdir           string            `json:"working_subdir"`
 	OutputSubdir            string            `json:"output_subdir"`
+	TaskDir                 string            `json:"task_dir,omitempty"`
+	CondaEnvMode            string            `json:"conda_env_mode,omitempty"`
+	CondaPythonVersion      string            `json:"conda_python_version,omitempty"`
+	CondaPackages           []string          `json:"conda_packages,omitempty"`
 	Status                  string            `json:"status"`
 	Priority                int               `json:"priority"`
 	TimeoutSec              int               `json:"timeout_sec"`
@@ -280,13 +310,15 @@ type JobDTO struct {
 
 // LogChunk represents a streaming stdout/stderr/system log chunk from a compute agent.
 type LogChunk struct {
-	JobID     uuid.UUID `json:"job_id"`
-	Stream    string    `json:"stream"`
-	Data      string    `json:"data"`
-	Offset    int64     `json:"offset,omitempty"`
-	Timestamp time.Time `json:"ts,omitempty"`
-	EOF       bool      `json:"eof,omitempty"`
-	Overflow  bool      `json:"overflow,omitempty"`
+	JobID       uuid.UUID `json:"job_id"`
+	Stream      string    `json:"stream"`
+	Data        string    `json:"data"`
+	Offset      int64     `json:"offset,omitempty"`
+	Timestamp   time.Time `json:"ts,omitempty"`
+	Stage       string    `json:"stage,omitempty"`
+	ProgressPct *int      `json:"progress_pct,omitempty"`
+	EOF         bool      `json:"eof,omitempty"`
+	Overflow    bool      `json:"overflow,omitempty"`
 }
 
 // LogSink receives live compute job log chunks forwarded by HandleAgentMessage.

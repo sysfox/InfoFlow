@@ -88,9 +88,12 @@ func toolDefinitions() []toolDefinition {
 							"additionalProperties": false,
 						},
 					},
-					"working_subdir": map[string]any{"type": "string"},
-					"output_subdir":  map[string]any{"type": "string"},
-					"timeout_sec":    map[string]any{"type": "integer", "minimum": 60, "maximum": 604800},
+					"working_subdir":       map[string]any{"type": "string"},
+					"output_subdir":        map[string]any{"type": "string"},
+					"conda_env_mode":       map[string]any{"type": "string", "enum": []string{"existing", "per_task"}},
+					"conda_python_version": map[string]any{"type": "string"},
+					"conda_packages":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"timeout_sec":          map[string]any{"type": "integer", "minimum": 60, "maximum": 604800},
 					"extra_env": map[string]any{
 						"type":                 "object",
 						"additionalProperties": map[string]any{"type": "string"},
@@ -501,6 +504,9 @@ func (h *Handler) toolSubmitComputeJob(ctx context.Context, p auth.Principal, so
 		InlineFiles             []inlineFileInput `json:"inline_files"`
 		WorkingSubdir           string            `json:"working_subdir"`
 		OutputSubdir            string            `json:"output_subdir"`
+		CondaEnvMode            string            `json:"conda_env_mode"`
+		CondaPythonVersion      string            `json:"conda_python_version"`
+		CondaPackages           []string          `json:"conda_packages"`
 		TimeoutSec              *int              `json:"timeout_sec"`
 		ExtraEnv                map[string]string `json:"extra_env"`
 	}
@@ -538,6 +544,9 @@ func (h *Handler) toolSubmitComputeJob(ctx context.Context, p auth.Principal, so
 		BundleID:                bundleID,
 		WorkingSubdir:           args.WorkingSubdir,
 		OutputSubdir:            args.OutputSubdir,
+		CondaEnvMode:            args.CondaEnvMode,
+		CondaPythonVersion:      args.CondaPythonVersion,
+		CondaPackages:           args.CondaPackages,
 		TimeoutSec:              args.TimeoutSec,
 	}
 	if err := h.svc.ValidateJobSubmission(req); err != nil {

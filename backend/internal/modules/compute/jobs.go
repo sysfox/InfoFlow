@@ -77,6 +77,9 @@ type SubmitJobRequest struct {
 	BundleID                *uuid.UUID        `json:"bundle_id"`
 	WorkingSubdir           string            `json:"working_subdir"`
 	OutputSubdir            string            `json:"output_subdir"`
+	CondaEnvMode            string            `json:"conda_env_mode,omitempty"`
+	CondaPythonVersion      string            `json:"conda_python_version,omitempty"`
+	CondaPackages           []string          `json:"conda_packages,omitempty"`
 	Priority                int               `json:"priority"`
 	TimeoutSec              *int              `json:"timeout_sec"`
 }
@@ -90,8 +93,86 @@ type validatedJobSubmission struct {
 	BundleID                *uuid.UUID
 	WorkingSubdir           string
 	OutputSubdir            string
+	CondaEnvMode            string
+	CondaPythonVersion      string
+	CondaPackages           []string
 	Priority                int
 	TimeoutSec              int
+}
+
+var (
+	pythonVersionPattern = regexp.MustCompile(`^3\.[0-9]{1,2}(\.[0-9]{1,2})?$`)
+	packageSpecPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._\-=<>!~,\[\]:/+@]{0,127}$`)
+)
+
+// SanitizeTaskDirName converts a task name into a safe filesystem folder prefix.
+// Preserves Unicode letters/digits (e.g. Chinese), strips path separators and control chars,
+// replaces whitespace/punctuation with '-', collapses hyphens, and caps length at 48 runes.
+func SanitizeTaskDirName(name string) string {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.TrimSpace(name) {
+		if unicode.IsControl(r) {
+			continue
+		}
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
+			b.WriteRune(r)
+			lastDash = false
+			continue
+		}
+		if !lastDash {
+			b.WriteByte('-')
+			lastDash = true
+		}
+	}
+	cleaned := strings.Trim(b.String(), "-.")
+	if cleaned == "" {
+		return "task"
+	}
+	runes := []rune(cleaned)
+	if len(runes) > 48 {
+		cleaned = strings.Trim(string(runes[:48]), "-.")
+	}
+	if cleaned == "" {
+		return "task"
+	}
+	return cleaned
+}
+
+// BuildTaskDir returns the normalized relative task directory: task/YYYY-MM-DD/<name>-<uuid>.
+func BuildTaskDir(now time.Time, name string, jobID uuid.UUID) string {
+	date := now.UTC().Format("2006-01-02")
+	slug := SanitizeTaskDirName(name)
+	return fmt.Sprintf("task/%s/%s-%s", date, slug, jobID.String())
+}
+
+func validatePythonVersion(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "3.11", nil
+	}
+	if !pythonVersionPattern.MatchString(v) {
+		return "", httpx.BadRequest("INVALID_PYTHON_VERSION", "conda_python_version must match 3.X or 3.X.Y")
+	}
+	return v, nil
+}
+
+func validatePackageSpecs(raw []string) ([]string, error) {
+	if len(raw) > 64 {
+		return nil, httpx.BadRequest("INVALID_PACKAGES", "at most 64 packages are allowed")
+	}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		s := strings.TrimSpace(item)
+		if s == "" {
+			continue
+		}
+		if !packageSpecPattern.MatchString(s) {
+			return nil, httpx.BadRequest("INVALID_PACKAGES", fmt.Sprintf("invalid package specification %q", s))
+		}
+		out = append(out, s)
+	}
+	return out, nil
 }
 
 func validateSafeRelSubdir(raw string) (string, error) {
@@ -201,6 +282,28 @@ func validateJobSubmission(req SubmitJobRequest) (validatedJobSubmission, error)
 		outputSubdir = "outputs"
 	}
 
+	condaMode := strings.ToLower(strings.TrimSpace(req.CondaEnvMode))
+	if condaMode == "" {
+		condaMode = "existing"
+	}
+	if condaMode != "existing" && condaMode != "per_task" {
+		return validatedJobSubmission{}, httpx.BadRequest("INVALID_CONDA_MODE", "conda_env_mode must be 'existing' or 'per_task'")
+	}
+	var condaPyVer string
+	var condaPkgs []string
+	if condaMode == "per_task" {
+		condaPyVer, err = validatePythonVersion(req.CondaPythonVersion)
+		if err != nil {
+			return validatedJobSubmission{}, err
+		}
+		condaPkgs, err = validatePackageSpecs(req.CondaPackages)
+		if err != nil {
+			return validatedJobSubmission{}, err
+		}
+	} else {
+		condaPkgs = []string{}
+	}
+
 	return validatedJobSubmission{
 		Name:                    name,
 		Command:                 cmd,
@@ -210,6 +313,9 @@ func validateJobSubmission(req SubmitJobRequest) (validatedJobSubmission, error)
 		BundleID:                req.BundleID,
 		WorkingSubdir:           workingSubdir,
 		OutputSubdir:            outputSubdir,
+		CondaEnvMode:            condaMode,
+		CondaPythonVersion:      condaPyVer,
+		CondaPackages:           condaPkgs,
 		Priority:                req.Priority,
 		TimeoutSec:              timeoutSec,
 	}, nil
@@ -219,6 +325,7 @@ const jobSelectCols = `
 	j.id, j.workspace_id, j.node_id, n.name, j.submitted_by, COALESCE(u.name, ''),
 	j.source, j.name, j.command, j.env_preset, j.auto_install_requirements,
 	j.extra_env, j.bundle_id, j.working_subdir, j.output_subdir,
+	j.task_dir, j.conda_env_mode, j.conda_python_version, j.conda_packages,
 	j.status, j.priority, j.timeout_sec, j.exit_code, j.error_message,
 	j.log_tail, j.artifacts_purged, j.artifacts_summary,
 	j.gpu_peak_util, j.gpu_peak_mem_mb,
@@ -230,11 +337,13 @@ const insertJobSQL = `
 		INSERT INTO compute_jobs (
 			id, workspace_id, node_id, submitted_by, source, name, command,
 			env_preset, auto_install_requirements, extra_env, bundle_id,
-			working_subdir, output_subdir, status, priority, timeout_sec
+			working_subdir, output_subdir, task_dir, conda_env_mode, conda_python_version, conda_packages,
+			status, priority, timeout_sec
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7,
 			$8, $9, $10::jsonb, $11,
-			$12, $13, 'queued', $14, $15
+			$12, $13, $14, $15, $16, $17::jsonb,
+			'queued', $18, $19
 		)
 		RETURNING *
 	)
@@ -285,11 +394,12 @@ const updateJobPrioritySQL = `
 
 func scanJobDTO(row interface{ Scan(dest ...any) error }) (JobDTO, error) {
 	var dto JobDTO
-	var envRaw, summaryRaw []byte
+	var envRaw, condaPkgsRaw, summaryRaw []byte
 	err := row.Scan(
 		&dto.ID, &dto.WorkspaceID, &dto.NodeID, &dto.NodeName, &dto.SubmittedBy, &dto.SubmitterName,
 		&dto.Source, &dto.Name, &dto.Command, &dto.EnvPreset, &dto.AutoInstallRequirements,
 		&envRaw, &dto.BundleID, &dto.WorkingSubdir, &dto.OutputSubdir,
+		&dto.TaskDir, &dto.CondaEnvMode, &dto.CondaPythonVersion, &condaPkgsRaw,
 		&dto.Status, &dto.Priority, &dto.TimeoutSec, &dto.ExitCode, &dto.ErrorMessage,
 		&dto.LogTail, &dto.ArtifactsPurged, &summaryRaw,
 		&dto.GPUPeakUtil, &dto.GPUPeakMemMB,
@@ -303,6 +413,9 @@ func scanJobDTO(row interface{ Scan(dest ...any) error }) (JobDTO, error) {
 	}
 	if dto.ExtraEnv == nil {
 		dto.ExtraEnv = map[string]string{}
+	}
+	if len(condaPkgsRaw) > 0 {
+		_ = json.Unmarshal(condaPkgsRaw, &dto.CondaPackages)
 	}
 	if len(summaryRaw) > 0 {
 		_ = json.Unmarshal(summaryRaw, &dto.ArtifactsSummary)
@@ -322,6 +435,9 @@ func redactJobForViewer(dto JobDTO, viewerUserID uuid.UUID, isAdmin bool) JobDTO
 		dto.BundleID = nil
 		dto.WorkingSubdir = ""
 		dto.OutputSubdir = ""
+		dto.TaskDir = ""
+		dto.CondaPythonVersion = ""
+		dto.CondaPackages = nil
 		dto.ErrorMessage = ""
 		dto.LogTail = ""
 		dto.ArtifactsSummary = map[string]any{}
@@ -436,16 +552,39 @@ func (h *Handler) CreateJob(ctx context.Context, wsID, nodeID, userID uuid.UUID,
 		}
 	}
 
+	if valid.CondaEnvMode == "per_task" {
+		binding, bErr := loadBindingFn(ctx, h.db, wsID, nodeID)
+		if bErr != nil {
+			return JobDTO{}, bErr
+		}
+		if !binding.AllowTaskCondaEnv {
+			return JobDTO{}, httpx.Forbidden("TASK_CONDA_DISABLED", "per-task Conda environment creation is disabled for this workspace")
+		}
+		var cfgRaw []byte
+		if qErr := h.db.QueryRow(ctx, `SELECT compute_config FROM nodes WHERE id = $1`, nodeID).Scan(&cfgRaw); qErr == nil && len(cfgRaw) > 2 {
+			var cc node.ComputeConfig
+			if json.Unmarshal(cfgRaw, &cc) == nil && cc.AllowRemoteEnvManage != nil && !*cc.AllowRemoteEnvManage {
+				return JobDTO{}, httpx.Forbidden("ENV_MANAGE_HOST_DISABLED", "remote environment management is disabled on this compute node")
+			}
+		}
+	}
+
 	envJSON, err := json.Marshal(valid.ExtraEnv)
+	if err != nil {
+		return JobDTO{}, err
+	}
+	pkgsJSON, err := json.Marshal(valid.CondaPackages)
 	if err != nil {
 		return JobDTO{}, err
 	}
 
 	jobID := id.New()
+	taskDir := BuildTaskDir(time.Now().UTC(), valid.Name, jobID)
 	dto, err := scanJobDTO(h.db.QueryRow(ctx, insertJobSQL,
 		jobID, wsID, nodeID, userID, normalizeJobSource(source), valid.Name, valid.Command,
 		valid.EnvPreset, valid.AutoInstallRequirements, envJSON, valid.BundleID,
-		valid.WorkingSubdir, valid.OutputSubdir, valid.Priority, valid.TimeoutSec,
+		valid.WorkingSubdir, valid.OutputSubdir, taskDir, valid.CondaEnvMode, valid.CondaPythonVersion, pkgsJSON,
+		valid.Priority, valid.TimeoutSec,
 	))
 	if err != nil {
 		return JobDTO{}, err

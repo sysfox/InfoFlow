@@ -474,6 +474,7 @@ func (h *Handler) GetJobLogsData(ctx context.Context, wsID, jobID, userID uuid.U
 		resp, rpcErr := callNodeRPCFn(h, ctx, job.NodeID, "compute.job_log_tail", map[string]any{
 			"job_id":       job.ID.String(),
 			"workspace_id": wsID.String(),
+			"task_dir":     job.TaskDir,
 			"tail_lines":   tailLines,
 			"max_bytes":    maxBytes,
 		}, logTailRPCTimeout)

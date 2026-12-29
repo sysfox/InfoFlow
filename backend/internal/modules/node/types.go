@@ -48,6 +48,7 @@ type ComputeEnvPreset struct {
 	Path      string `json:"path,omitempty"`
 	ReadOnly  bool   `json:"read_only,omitempty"`
 	IsDefault bool   `json:"is_default,omitempty"`
+	Managed   bool   `json:"managed,omitempty"`
 }
 
 // ComputeSlicerInfo describes an optional host OrcaSlicer CLI installation on a compute node.
@@ -60,26 +61,30 @@ type ComputeSlicerInfo struct {
 
 // ComputeCapabilities holds the latest hardware/software probe snapshot for a compute node.
 type ComputeCapabilities struct {
-	GPUs          []GPUMetric        `json:"gpus,omitempty"`
-	Envs          []ComputeEnvPreset `json:"envs,omitempty"`
-	OSFamily      string             `json:"os_family,omitempty"`
-	HasDesktop    bool               `json:"has_desktop,omitempty"`
-	DiskFreeBytes int64              `json:"disk_free_bytes,omitempty"`
-	AgentPlatform string             `json:"agent_platform,omitempty"`
-	Slicer        *ComputeSlicerInfo `json:"slicer,omitempty"`
+	GPUs           []GPUMetric        `json:"gpus,omitempty"`
+	Envs           []ComputeEnvPreset `json:"envs,omitempty"`
+	OSFamily       string             `json:"os_family,omitempty"`
+	HasDesktop     bool               `json:"has_desktop,omitempty"`
+	DiskFreeBytes  int64              `json:"disk_free_bytes,omitempty"`
+	AgentPlatform  string             `json:"agent_platform,omitempty"`
+	Slicer         *ComputeSlicerInfo `json:"slicer,omitempty"`
+	CondaAvailable bool               `json:"conda_available,omitempty"`
+	CondaBin       string             `json:"conda_bin,omitempty"`
 }
 
 // ComputeConfig mirrors the node-local compute configuration reported by the agent.
 type ComputeConfig struct {
-	GlobalMaxConcurrency   int    `json:"global_max_concurrency,omitempty"`
-	GCRetentionDays        int    `json:"gc_retention_days,omitempty"`
-	GCDiskHighWatermarkPct int    `json:"gc_disk_high_watermark_pct,omitempty"`
-	DataRoot               string `json:"data_root,omitempty"`
-	Paused                 bool   `json:"paused,omitempty"`
-	DefaultTimeoutSec      int    `json:"default_timeout_sec,omitempty"`
-	MaxBundleMB            int64  `json:"max_bundle_mb,omitempty"`
-	AllowSlicer            *bool  `json:"allow_slicer,omitempty"`
-	OrcaSlicerBin          string `json:"orca_slicer_bin,omitempty"`
+	GlobalMaxConcurrency   int             `json:"global_max_concurrency,omitempty"`
+	GCRetentionDays        int             `json:"gc_retention_days,omitempty"`
+	GCDiskHighWatermarkPct int             `json:"gc_disk_high_watermark_pct,omitempty"`
+	DataRoot               string          `json:"data_root,omitempty"`
+	Paused                 bool            `json:"paused,omitempty"`
+	DefaultTimeoutSec      int             `json:"default_timeout_sec,omitempty"`
+	MaxBundleMB            int64           `json:"max_bundle_mb,omitempty"`
+	AllowSlicer            *bool           `json:"allow_slicer,omitempty"`
+	OrcaSlicerBin          string          `json:"orca_slicer_bin,omitempty"`
+	AllowRemoteEnvManage   *bool           `json:"allow_remote_env_manage,omitempty"`
+	EnvReadOnlyOverrides   map[string]bool `json:"env_read_only_overrides,omitempty"`
 }
 
 // Envelope is the unified JSON frame exchanged over /api/v1/agent/ws.

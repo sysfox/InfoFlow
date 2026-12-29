@@ -1,0 +1,230 @@
+package compute
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/db"
+	"github.com/infoflow/infoflow/backend/internal/modules/node"
+)
+
+func TestSanitizeAndBuildTaskDir(t *testing.T) {
+	id := uuid.MustParse("12345678-1234-1234-1234-1234567890ab")
+	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+
+	got := BuildTaskDir(now, "RL Training Run #1", id)
+	want := "task/2026-12-30/RL-Training-Run-1-12345678-1234-1234-1234-1234567890ab"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+
+	gotCN := BuildTaskDir(now, "强化学习测试/实验:v2", id)
+	if !strings.HasPrefix(gotCN, "task/2026-12-30/强化学习测试-实验-v2-") || !strings.HasSuffix(gotCN, id.String()) {
+		t.Fatalf("unexpected Chinese task dir: %q", gotCN)
+	}
+
+	gotTraversal := BuildTaskDir(now, "../../../etc/passwd", id)
+	if strings.Contains(gotTraversal, "..") {
+		t.Fatalf("traversal leaked into task dir: %q", gotTraversal)
+	}
+
+	gotEmpty := SanitizeTaskDirName("///   ...")
+	if gotEmpty != "task" {
+		t.Fatalf("expected fallback 'task', got %q", gotEmpty)
+	}
+
+	longName := strings.Repeat("a", 80)
+	sanitizedLong := SanitizeTaskDirName(longName)
+	if len([]rune(sanitizedLong)) != 48 {
+		t.Fatalf("expected length cap 48, got %d", len([]rune(sanitizedLong)))
+	}
+}
+
+func TestValidateJobSubmissionPerTaskConda(t *testing.T) {
+	h := NewHandler(nil, nil, nil, Options{})
+	if err := h.ValidateJobSubmission(SubmitJobRequest{
+		Name:               "ppo-task",
+		Command:            "python train.py",
+		CondaEnvMode:       "per_task",
+		CondaPythonVersion: "3.12",
+		CondaPackages:      []string{"numpy>=1.26", "pytorch"},
+	}); err != nil {
+		t.Fatalf("expected valid per_task submission, got %v", err)
+	}
+
+	if err := h.ValidateJobSubmission(SubmitJobRequest{
+		Name:               "bad-py",
+		Command:            "python train.py",
+		CondaEnvMode:       "per_task",
+		CondaPythonVersion: "2.7",
+	}); err == nil {
+		t.Fatal("expected error for invalid python version")
+	}
+
+	if err := h.ValidateJobSubmission(SubmitJobRequest{
+		Name:          "bad-pkg",
+		Command:       "python train.py",
+		CondaEnvMode:  "per_task",
+		CondaPackages: []string{"--evil-flag"},
+	}); err == nil {
+		t.Fatal("expected error for option-injection package spec")
+	}
+}
+
+func TestEnvOpHubRejectsSpoofedNodeAndReplaysEvents(t *testing.T) {
+	hub := NewEnvOpHub()
+	opID := uuid.New()
+	nodeID := uuid.New()
+	otherNode := uuid.New()
+
+	if err := hub.Register(EnvOpState{
+		OperationID: opID,
+		WorkspaceID: uuid.New(),
+		NodeID:      nodeID,
+		CreatedBy:   uuid.New(),
+		Mode:        "shared",
+		Name:        "rl",
+		Stage:       "validating",
+	}); err != nil {
+		t.Fatalf("register failed: %v", err)
+	}
+
+	if _, ok := hub.Publish(otherNode, EnvOpProgressEvent{
+		OperationID: opID,
+		Stage:       "failed",
+		Done:        true,
+	}); ok {
+		t.Fatal("expected spoofed node update to be rejected")
+	}
+
+	hub.Publish(nodeID, EnvOpProgressEvent{
+		OperationID: opID,
+		Stage:       "solving",
+		ProgressPct: 30,
+		LogChunk:    "Solving...\n",
+	})
+	hub.Publish(nodeID, EnvOpProgressEvent{
+		OperationID: opID,
+		Stage:       "succeeded",
+		ProgressPct: 100,
+		Done:        true,
+	})
+
+	st, replay, _, unsub, ok := hub.Subscribe(opID)
+	defer unsub()
+	if !ok {
+		t.Fatal("expected subscribe to succeed")
+	}
+	if !st.Done || st.Stage != "succeeded" || len(replay) != 2 {
+		t.Fatalf("unexpected state/replay: done=%v stage=%s replay=%d", st.Done, st.Stage, len(replay))
+	}
+}
+
+func TestSetNodeEnvsReadOnlyAndCreateCondaRBAC(t *testing.T) {
+	wsID := uuid.New()
+	nodeID := uuid.New()
+	adminID := uuid.New()
+	memberID := uuid.New()
+
+	origRole := getWorkspaceRoleFn
+	origOwner := isInstanceOwnerFn
+	origBinding := loadBindingFn
+	origMember := isMemberAuthorizedFn
+	origOnline := nodeIsOnlineFn
+	origRPC := callNodeRPCFn
+	defer func() {
+		getWorkspaceRoleFn = origRole
+		isInstanceOwnerFn = origOwner
+		loadBindingFn = origBinding
+		isMemberAuthorizedFn = origMember
+		nodeIsOnlineFn = origOnline
+		callNodeRPCFn = origRPC
+	}()
+
+	getWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID, uid uuid.UUID) (string, error) {
+		if uid == adminID {
+			return auth.RoleAdmin, nil
+		}
+		return auth.RoleMember, nil
+	}
+	isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) {
+		return false, nil
+	}
+	loadBindingFn = func(_ context.Context, _ *db.Manager, w, n uuid.UUID) (WorkspaceBindingDTO, error) {
+		return WorkspaceBindingDTO{
+			NodeID:              n,
+			WorkspaceID:         w,
+			Enabled:             true,
+			AllowTaskCondaEnv:   false,
+			AllowSharedCondaEnv: true,
+		}, nil
+	}
+	isMemberAuthorizedFn = func(_ context.Context, _ *db.Manager, _, _, _ uuid.UUID) (bool, error) {
+		return true, nil
+	}
+	nodeIsOnlineFn = func(_ *Handler, _ uuid.UUID) bool { return true }
+	callNodeRPCFn = func(_ *Handler, _ context.Context, _ uuid.UUID, op string, _ any, _ time.Duration) (node.RPCResponse, error) {
+		if op == "compute.env_set_readonly" {
+			return node.RPCResponse{
+				OK:      true,
+				Payload: json.RawMessage(`{"envs":[{"id":"conda:rl","kind":"conda","name":"Conda (rl)","read_only":false}],"env_read_only_overrides":{"conda:rl":false}}`),
+			}, nil
+		}
+		return node.RPCResponse{OK: true, Payload: json.RawMessage(`{}`)}, nil
+	}
+
+	h := NewHandler(nil, nil, nil, Options{})
+	makeReq := func(method, body string, uid uuid.UUID, kind string) *http.Request {
+		req := httptest.NewRequest(method, "/x", bytes.NewBufferString(body))
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("wsId", wsID.String())
+		rctx.URLParams.Add("nodeId", nodeID.String())
+		ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
+		ctx = auth.ContextWithPrincipal(ctx, auth.Principal{UserID: uid, AuthKind: kind})
+		return req.WithContext(ctx)
+	}
+
+	// 1. PAT rejected on SetNodeEnvsReadOnly
+	rec1 := httptest.NewRecorder()
+	h.SetNodeEnvsReadOnly(rec1, makeReq(http.MethodPatch, `{"overrides":{"conda:rl":false}}`, adminID, auth.AuthPAT))
+	if rec1.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for PAT, got %d: %s", rec1.Code, rec1.Body.String())
+	}
+
+	// 2. Cookie admin succeeds on SetNodeEnvsReadOnly
+	rec2 := httptest.NewRecorder()
+	h.SetNodeEnvsReadOnly(rec2, makeReq(http.MethodPatch, `{"overrides":{"conda:rl":false}}`, adminID, auth.AuthCookie))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 for admin cookie, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+
+	// 3. Non-admin member cannot create shared Conda env
+	rec3 := httptest.NewRecorder()
+	h.CreateNodeCondaEnv(rec3, makeReq(http.MethodPost, `{"mode":"shared","name":"team"}`, memberID, auth.AuthCookie))
+	if rec3.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for member shared create, got %d: %s", rec3.Code, rec3.Body.String())
+	}
+
+	// 4. Disabled allow_task_conda_env blocks task Conda creation
+	rec4 := httptest.NewRecorder()
+	h.CreateNodeCondaEnv(rec4, makeReq(http.MethodPost, `{"mode":"task","name":"exp1"}`, memberID, auth.AuthCookie))
+	if rec4.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when allow_task_conda_env=false, got %d: %s", rec4.Code, rec4.Body.String())
+	}
+
+	// 5. Admin can create shared Conda env
+	rec5 := httptest.NewRecorder()
+	h.CreateNodeCondaEnv(rec5, makeReq(http.MethodPost, `{"mode":"shared","name":"team","python_version":"3.11"}`, adminID, auth.AuthCookie))
+	if rec5.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for shared conda create, got %d: %s", rec5.Code, rec5.Body.String())
+	}
+}

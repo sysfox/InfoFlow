@@ -356,6 +356,13 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			pr.Get("/workspaces/{wsId}/compute/nodes/{nodeId}/bundles", computeH.ListBundles)
 			pr.Post("/workspaces/{wsId}/compute/nodes/{nodeId}/bundles", computeH.UploadBundle)
 			pr.Post("/workspaces/{wsId}/compute/nodes/{nodeId}/jobs", computeH.SubmitJob)
+			pr.With(auth.RequireSessionOnly).Patch("/workspaces/{wsId}/compute/nodes/{nodeId}/envs/read-only", computeH.SetNodeEnvsReadOnly)
+			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/compute/nodes/{nodeId}/envs/rescan", computeH.RescanNodeEnvs)
+			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/compute/nodes/{nodeId}/envs/conda", computeH.CreateNodeCondaEnv)
+			pr.With(auth.RequireSessionOnly).Delete("/workspaces/{wsId}/compute/nodes/{nodeId}/envs/conda/{envId}", computeH.DeleteNodeCondaEnv)
+			pr.Get("/workspaces/{wsId}/compute/nodes/{nodeId}/envs/operations/{opId}", computeH.GetEnvOp)
+			pr.Get("/workspaces/{wsId}/compute/nodes/{nodeId}/envs/operations/{opId}/stream", computeH.StreamEnvOpSSE)
+			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/compute/nodes/{nodeId}/envs/operations/{opId}/cancel", computeH.CancelEnvOp)
 
 			pr.Get("/workspaces/{wsId}/compute/jobs", computeH.ListJobs)
 			pr.Post("/workspaces/{wsId}/compute/jobs", computeH.SubmitJob)

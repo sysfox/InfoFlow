@@ -204,18 +204,24 @@ type dispatchedJob struct {
 	bundleFilename          string
 	workingSubdir           string
 	outputSubdir            string
+	taskDir                 string
+	condaEnvMode            string
+	condaPythonVersion      string
+	condaPackages           []string
 	timeoutSec              int
 	isolateStorage          bool
 	isolatePython           bool
+	allowTaskCondaEnv       bool
 	sharedDataDirs          []SharedDataDirDTO
 }
 
 type bindingPolicyRow struct {
-	enabled        bool
-	maxConcurrency int
-	isolateStorage bool
-	isolatePython  bool
-	sharedDataDirs []SharedDataDirDTO
+	enabled           bool
+	maxConcurrency    int
+	isolateStorage    bool
+	isolatePython     bool
+	allowTaskCondaEnv bool
+	sharedDataDirs    []SharedDataDirDTO
 }
 
 // TryDispatchNode atomically claims eligible queued jobs for a node and sends compute.job_dispatch envelopes.
@@ -299,7 +305,7 @@ func (h *Handler) TryDispatchNode(ctx context.Context, nodeID uuid.UUID) error {
 	// Load binding policies for this node.
 	policies := make(map[uuid.UUID]bindingPolicyRow)
 	bindRows, err := tx.Query(ctx, `
-		SELECT workspace_id, enabled, max_concurrency, isolate_storage, isolate_python, shared_data_dirs
+		SELECT workspace_id, enabled, max_concurrency, isolate_storage, isolate_python, allow_task_conda_env, shared_data_dirs
 		FROM node_workspace_bindings
 		WHERE node_id = $1
 	`, nodeID)
@@ -310,7 +316,7 @@ func (h *Handler) TryDispatchNode(ctx context.Context, nodeID uuid.UUID) error {
 		var wsID uuid.UUID
 		var pol bindingPolicyRow
 		var dirsRaw []byte
-		if scanErr := bindRows.Scan(&wsID, &pol.enabled, &pol.maxConcurrency, &pol.isolateStorage, &pol.isolatePython, &dirsRaw); scanErr != nil {
+		if scanErr := bindRows.Scan(&wsID, &pol.enabled, &pol.maxConcurrency, &pol.isolateStorage, &pol.isolatePython, &pol.allowTaskCondaEnv, &dirsRaw); scanErr != nil {
 			bindRows.Close()
 			return scanErr
 		}
@@ -360,18 +366,20 @@ func (h *Handler) TryDispatchNode(ctx context.Context, nodeID uuid.UUID) error {
 	dispatched := make([]dispatchedJob, 0, len(selected))
 	for _, c := range selected {
 		var dj dispatchedJob
-		var envRaw []byte
+		var envRaw, condaPkgsRaw []byte
 		uErr := tx.QueryRow(ctx, `
 			UPDATE compute_jobs
 			SET status = 'preparing', started_at = COALESCE(started_at, NOW()), updated_at = NOW()
 			WHERE id = $1 AND node_id = $2 AND status = 'queued'
 			RETURNING id, workspace_id, submitted_by, name, command, env_preset,
 			          auto_install_requirements, extra_env, bundle_id,
-			          working_subdir, output_subdir, timeout_sec
+			          working_subdir, output_subdir, task_dir, conda_env_mode, conda_python_version, conda_packages,
+			          timeout_sec
 		`, c.ID, nodeID).Scan(
 			&dj.id, &dj.workspaceID, &dj.submittedBy, &dj.name, &dj.command, &dj.envPreset,
 			&dj.autoInstallRequirements, &envRaw, &dj.bundleID,
-			&dj.workingSubdir, &dj.outputSubdir, &dj.timeoutSec,
+			&dj.workingSubdir, &dj.outputSubdir, &dj.taskDir, &dj.condaEnvMode, &dj.condaPythonVersion, &condaPkgsRaw,
+			&dj.timeoutSec,
 		)
 		if errors.Is(uErr, pgx.ErrNoRows) {
 			continue
@@ -385,6 +393,9 @@ func (h *Handler) TryDispatchNode(ctx context.Context, nodeID uuid.UUID) error {
 		if dj.extraEnv == nil {
 			dj.extraEnv = map[string]string{}
 		}
+		if len(condaPkgsRaw) > 0 {
+			_ = json.Unmarshal(condaPkgsRaw, &dj.condaPackages)
+		}
 		if dj.bundleID != nil {
 			_ = tx.QueryRow(ctx, `
 				SELECT sha256, filename FROM compute_bundles
@@ -394,6 +405,7 @@ func (h *Handler) TryDispatchNode(ctx context.Context, nodeID uuid.UUID) error {
 		pol := policies[dj.workspaceID]
 		dj.isolateStorage = pol.isolateStorage
 		dj.isolatePython = pol.isolatePython
+		dj.allowTaskCondaEnv = pol.allowTaskCondaEnv
 		dj.sharedDataDirs = pol.sharedDataDirs
 		dispatched = append(dispatched, dj)
 	}
@@ -426,6 +438,11 @@ func (h *Handler) TryDispatchNode(ctx context.Context, nodeID uuid.UUID) error {
 			"extra_env":                 dj.extraEnv,
 			"working_subdir":            dj.workingSubdir,
 			"output_subdir":             dj.outputSubdir,
+			"task_dir":                  dj.taskDir,
+			"conda_env_mode":            dj.condaEnvMode,
+			"conda_python_version":      dj.condaPythonVersion,
+			"conda_packages":            dj.condaPackages,
+			"allow_task_conda_env":      dj.allowTaskCondaEnv,
 			"timeout_sec":               dj.timeoutSec,
 			"isolate_storage":           dj.isolateStorage,
 			"isolate_python":            dj.isolatePython,
@@ -483,6 +500,8 @@ func (h *Handler) HandleAgentMessage(ctx context.Context, nodeID, _ uuid.UUID, m
 		h.handleCapabilities(ctx, nodeID, payload)
 	case "compute.config":
 		h.handleComputeConfig(ctx, nodeID, payload)
+	case "compute.env_op_progress":
+		h.handleEnvOpProgress(ctx, nodeID, payload)
 	default:
 		slog.Debug("unhandled compute agent message", "node_id", nodeID, "type", msgType)
 	}
@@ -590,11 +609,13 @@ func (h *Handler) handleJobAck(ctx context.Context, nodeID uuid.UUID, payload js
 }
 
 type jobLogPayload struct {
-	JobID     string     `json:"job_id"`
-	Stream    string     `json:"stream"`
-	Data      string     `json:"data"`
-	Offset    int64      `json:"offset,omitempty"`
-	Timestamp *time.Time `json:"ts,omitempty"`
+	JobID       string     `json:"job_id"`
+	Stream      string     `json:"stream"`
+	Data        string     `json:"data"`
+	Offset      int64      `json:"offset,omitempty"`
+	Stage       string     `json:"stage,omitempty"`
+	ProgressPct *int       `json:"progress_pct,omitempty"`
+	Timestamp   *time.Time `json:"ts,omitempty"`
 }
 
 func (h *Handler) handleJobLog(ctx context.Context, nodeID uuid.UUID, payload json.RawMessage) {
@@ -641,11 +662,13 @@ func (h *Handler) handleJobLog(ctx context.Context, nodeID uuid.UUID, payload js
 		ts = msg.Timestamp.UTC()
 	}
 	h.emitLog(jobID, LogChunk{
-		JobID:     jobID,
-		Stream:    stream,
-		Data:      msg.Data,
-		Offset:    msg.Offset,
-		Timestamp: ts,
+		JobID:       jobID,
+		Stream:      stream,
+		Data:        msg.Data,
+		Offset:      msg.Offset,
+		Stage:       msg.Stage,
+		ProgressPct: msg.ProgressPct,
+		Timestamp:   ts,
 	})
 }
 

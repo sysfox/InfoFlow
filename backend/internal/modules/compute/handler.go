@@ -41,6 +41,7 @@ type Handler struct {
 	transfers   *TransferRegistry
 	logSink                LogSink
 	logHub                 *LogHub
+	envOps                 *EnvOpHub
 	artifactKey            []byte
 	releaseVersionResolver func(ctx context.Context, agentKind, osName, arch string) string
 
@@ -77,6 +78,7 @@ func NewHandler(dbMgr *db.Manager, hub *node.Hub, broker *realtime.Broker, opts 
 		transfers:   NewTransferRegistry(opts.SigningSecret, defaultMaxTransfers),
 		logSink:     lh,
 		logHub:      lh,
+		envOps:      NewEnvOpHub(),
 		artifactKey: deriveArtifactSigningKey(opts.SigningSecret),
 		bundleAcks:  make(map[uuid.UUID]pendingBundleAck),
 		jobOwners:   make(map[uuid.UUID]activeJobRef),
@@ -330,7 +332,7 @@ const computeNodeSelectCols = `
 	n.cpu_model, n.cpu_cores, n.mem_total_bytes, n.disk_total_bytes, n.agent_version, n.auto_update,
 	n.compute_config, n.compute_capabilities, n.latest_metrics, n.last_seen_at,
 	b.id, b.node_id, b.workspace_id, b.display_name, b.enabled,
-	b.allow_mcp, b.allow_mcp_submit, b.allow_slicer, b.max_concurrency, b.storage_quota_gb,
+	b.allow_mcp, b.allow_mcp_submit, b.allow_slicer, b.allow_task_conda_env, b.allow_shared_conda_env, b.max_concurrency, b.storage_quota_gb,
 	b.isolate_storage, b.isolate_python, b.shared_data_dirs,
 	b.created_by, b.created_at, b.updated_at,
 	(SELECT COUNT(*) FROM compute_jobs j WHERE j.node_id = n.id AND j.status IN ('preparing', 'running', 'cancelling'))::int,
@@ -346,7 +348,7 @@ func (h *Handler) scanComputeNode(row interface{ Scan(dest ...any) error }) (Com
 		&dto.CPUModel, &dto.CPUCores, &dto.MemTotalBytes, &dto.DiskTotalBytes, &dto.AgentVersion, &dto.AutoUpdate,
 		&cfgRaw, &capsRaw, &metricsRaw, &dto.LastSeenAt,
 		&dto.Binding.ID, &dto.Binding.NodeID, &dto.Binding.WorkspaceID, &dto.Binding.DisplayName, &dto.Binding.Enabled,
-		&dto.Binding.AllowMCP, &dto.Binding.AllowMCPSubmit, &dto.Binding.AllowSlicer, &dto.Binding.MaxConcurrency, &dto.Binding.StorageQuotaGB,
+		&dto.Binding.AllowMCP, &dto.Binding.AllowMCPSubmit, &dto.Binding.AllowSlicer, &dto.Binding.AllowTaskCondaEnv, &dto.Binding.AllowSharedCondaEnv, &dto.Binding.MaxConcurrency, &dto.Binding.StorageQuotaGB,
 		&dto.Binding.IsolateStorage, &dto.Binding.IsolatePython, &sharedDirsRaw,
 		&dto.Binding.CreatedBy, &dto.Binding.CreatedAt, &dto.Binding.UpdatedAt,
 		&dto.RunningJobs, &dto.QueuedJobs,
@@ -656,6 +658,7 @@ func (h *Handler) queryNodeQueueRows(ctx context.Context, nodeID uuid.UUID) ([]Q
 		SELECT j.id, j.workspace_id, j.node_id, j.submitted_by, COALESCE(u.name, ''),
 		       j.source, j.name, j.command, j.env_preset, j.auto_install_requirements,
 		       j.extra_env, j.bundle_id, j.working_subdir, j.output_subdir,
+		       j.task_dir, j.conda_env_mode, j.conda_python_version, j.conda_packages,
 		       j.status, j.priority, j.timeout_sec, j.queued_at, j.started_at, j.created_at
 		FROM compute_jobs j
 		LEFT JOIN users u ON u.id = j.submitted_by
@@ -681,14 +684,18 @@ func (h *Handler) queryNodeQueueRows(ctx context.Context, nodeID uuid.UUID) ([]Q
 	list := make([]QueueJobRow, 0)
 	for rows.Next() {
 		var row QueueJobRow
-		var envRaw []byte
+		var envRaw, condaPkgsRaw []byte
 		if scanErr := rows.Scan(
 			&row.ID, &row.WorkspaceID, &row.NodeID, &row.SubmittedBy, &row.SubmitterName,
 			&row.Source, &row.Name, &row.Command, &row.EnvPreset, &row.AutoInstallRequirements,
 			&envRaw, &row.BundleID, &row.WorkingSubdir, &row.OutputSubdir,
+			&row.TaskDir, &row.CondaEnvMode, &row.CondaPythonVersion, &condaPkgsRaw,
 			&row.Status, &row.Priority, &row.TimeoutSec, &row.QueuedAt, &row.StartedAt, &row.CreatedAt,
 		); scanErr != nil {
 			return nil, scanErr
+		}
+		if len(condaPkgsRaw) > 0 {
+			_ = json.Unmarshal(condaPkgsRaw, &row.CondaPackages)
 		}
 		if len(envRaw) > 0 {
 			_ = json.Unmarshal(envRaw, &row.ExtraEnv)
