@@ -154,6 +154,7 @@ function FleetTab({ wsId, canManage, onAddNode }: { wsId: string; canManage: boo
   });
 
   const nodes = nodesQuery.data?.data ?? [];
+  const totalNodes = nodesQuery.data?.meta?.total ?? nodes.length;
   const summary = nodesQuery.data?.summary;
 
   return (
@@ -193,6 +194,11 @@ function FleetTab({ wsId, canManage, onAddNode }: { wsId: string; canManage: boo
           </select>
         </div>
         <div className="flex items-center gap-1.5">
+          {totalNodes > nodes.length && (
+            <span className="text-11 text-warning-primary mr-2">
+              Showing {nodes.length} of {totalNodes} nodes
+            </span>
+          )}
           <button
             type="button"
             onClick={() => setViewMode("cards")}
@@ -518,9 +524,16 @@ function TasksTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
   const [command, setCommand] = useState("");
   const [cronExpr, setCronExpr] = useState("@every 1h");
   const [targetGroup, setTargetGroup] = useState("");
+  const [runsOffset, setRunsOffset] = useState(0);
+  const runsPageSize = 25;
 
   const tasksQuery = useQuery({ queryKey: ["node-tasks", wsId], queryFn: () => nodesApi.listTasks(wsId) });
-  const runsQuery = useQuery({ queryKey: ["node-task-runs", wsId], queryFn: () => nodesApi.listTaskRuns(wsId, { limit: 25 }) });
+  const runsQuery = useQuery({
+    queryKey: ["node-task-runs", wsId, runsOffset],
+    queryFn: () => nodesApi.listTaskRuns(wsId, { limit: runsPageSize, offset: runsOffset }),
+  });
+  const runs = runsQuery.data?.data ?? [];
+  const runsTotal = runsQuery.data?.meta?.total ?? runs.length;
 
   const batchMut = useMutation({
     mutationFn: () => nodesApi.batchExec(wsId, { command: batchCmd, node_group: batchGroup || undefined }),
@@ -646,10 +659,35 @@ function TasksTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
       </div>
 
       <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
-        <div className="px-3 py-2 border-b border-subtle text-12 font-semibold text-primary">Recent Task Runs</div>
+        <div className="px-3 py-2 border-b border-subtle flex flex-wrap items-center justify-between gap-2">
+          <span className="text-12 font-semibold text-primary">Recent Task Runs</span>
+          {runsTotal > runsPageSize && (
+            <div className="flex items-center gap-2 text-11 text-secondary">
+              <span>
+                Showing {runs.length === 0 ? 0 : runsOffset + 1}–{runsOffset + runs.length} of {runsTotal}
+              </span>
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={runsOffset === 0}
+                onClick={() => setRunsOffset((o) => Math.max(0, o - runsPageSize))}
+              >
+                Prev
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={runsOffset + runs.length >= runsTotal}
+                onClick={() => setRunsOffset((o) => o + runsPageSize)}
+              >
+                Next
+              </Button>
+            </div>
+          )}
+        </div>
         <table className="w-full text-12">
           <tbody className="divide-y divide-subtle/60">
-            {(runsQuery.data?.data ?? []).map((r) => (
+            {runs.map((r) => (
               <tr key={r.id}>
                 <td className="px-3 py-2 font-medium text-primary">{r.node_name || r.node_id}</td>
                 <td className="px-3 py-2 font-code text-tertiary truncate max-w-xs">{r.command}</td>
@@ -1059,24 +1097,56 @@ function ReleasesTab({
 
 function AuditTab({ wsId }: { wsId: string }) {
   const [action, setAction] = useState("");
+  const [offset, setOffset] = useState(0);
+  const pageSize = 100;
   const logsQuery = useQuery({
-    queryKey: ["node-audit-logs", wsId, action],
-    queryFn: () => nodesApi.listAuditLogs(wsId, { action: action || undefined, limit: 100 }),
+    queryKey: ["node-audit-logs", wsId, action, offset],
+    queryFn: () => nodesApi.listAuditLogs(wsId, { action: action || undefined, limit: pageSize, offset }),
   });
+  const logs = logsQuery.data?.data ?? [];
+  const logsTotal = logsQuery.data?.meta?.total ?? logs.length;
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center gap-2">
-        <input
-          value={action}
-          onChange={(e) => setAction(e.target.value)}
-          placeholder="Filter by action (e.g. enroll, exec, terminal)..."
-          className="h-8 w-72 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 text-primary"
-        />
-        <Button size="sm" variant="secondary" onClick={() => void logsQuery.refetch()}>
-          <RefreshCw className="h-3.5 w-3.5" />
-          Refresh
-        </Button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <input
+            value={action}
+            onChange={(e) => {
+              setAction(e.target.value);
+              setOffset(0);
+            }}
+            placeholder="Filter by action (e.g. enroll, exec, terminal)..."
+            className="h-8 w-72 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 text-primary"
+          />
+          <Button size="sm" variant="secondary" onClick={() => void logsQuery.refetch()}>
+            <RefreshCw className="h-3.5 w-3.5" />
+            Refresh
+          </Button>
+        </div>
+        {logsTotal > pageSize && (
+          <div className="flex items-center gap-2 text-11 text-secondary">
+            <span>
+              Showing {logs.length === 0 ? 0 : offset + 1}–{offset + logs.length} of {logsTotal}
+            </span>
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={offset === 0}
+              onClick={() => setOffset((o) => Math.max(0, o - pageSize))}
+            >
+              Prev
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={offset + logs.length >= logsTotal}
+              onClick={() => setOffset((o) => o + pageSize)}
+            >
+              Next
+            </Button>
+          </div>
+        )}
       </div>
       {logsQuery.isError && (
         <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary">

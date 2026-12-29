@@ -525,7 +525,20 @@ export function KanbanView({
 
     let finalColIds = [...(snapshot[overCol] ?? [])];
 
-    if (currentCol === overCol && !isColumnId(overItemId) && movedId !== overItemId) {
+    if (currentCol !== overCol) {
+      finalColIds = finalColIds.filter((id) => id !== movedId);
+      let insertIndex = finalColIds.length;
+      if (!isColumnId(overItemId)) {
+        const overIndex = finalColIds.indexOf(overItemId);
+        if (overIndex >= 0) {
+          const isBelowOverItem =
+            event.active.rect.current.translated &&
+            event.active.rect.current.translated.top > over.rect.top + over.rect.height / 2;
+          insertIndex = isBelowOverItem ? overIndex + 1 : overIndex;
+        }
+      }
+      finalColIds.splice(insertIndex, 0, movedId);
+    } else if (!isColumnId(overItemId) && movedId !== overItemId) {
       const oldIdx = finalColIds.indexOf(movedId);
       const newIdx = finalColIds.indexOf(overItemId);
       if (oldIdx !== -1 && newIdx !== -1 && oldIdx !== newIdx) {

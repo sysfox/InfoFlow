@@ -190,25 +190,21 @@ export function ModulesPage() {
 
   const moduleIssuesQuery = useQuery({
     queryKey: ["issues", wsId, projId, "module", selectedModuleId],
-    queryFn: async () => {
-      const res = await api.getList<Issue>(
+    queryFn: () =>
+      api.getList<Issue>(
         `/api/v1/workspaces/${wsId}/projects/${projId}/issues`,
         { module_id: selectedModuleId, limit: 200 }
-      );
-      return res.data ?? [];
-    },
+      ),
     enabled: Boolean(wsId && projId && selectedModuleId),
   });
 
   const allIssuesQuery = useQuery({
     queryKey: ["issues", wsId, projId, "picker"],
-    queryFn: async () => {
-      const res = await api.getList<Issue>(
+    queryFn: () =>
+      api.getList<Issue>(
         `/api/v1/workspaces/${wsId}/projects/${projId}/issues`,
         { limit: 200, sort: "updated_desc" }
-      );
-      return res.data ?? [];
-    },
+      ),
     enabled: Boolean(wsId && projId && selectedModuleId && addPickerOpen && canWrite),
   });
 
@@ -371,7 +367,10 @@ export function ModulesPage() {
     }
   };
 
-  const moduleIssues = moduleIssuesQuery.data ?? [];
+  const moduleIssues = moduleIssuesQuery.data?.data ?? [];
+  const moduleIssuesTotal = moduleIssuesQuery.data?.meta?.total ?? moduleIssues.length;
+  const allPickerIssues = allIssuesQuery.data?.data ?? [];
+  const allPickerIssuesTotal = allIssuesQuery.data?.meta?.total ?? allPickerIssues.length;
   const moduleIssueIds = useMemo(
     () => new Set(moduleIssues.map((i) => i.id)),
     [moduleIssues]
@@ -379,7 +378,7 @@ export function ModulesPage() {
 
   const availableIssues = useMemo(() => {
     const q = issueSearch.trim().toLowerCase();
-    return (allIssuesQuery.data ?? []).filter((issue) => {
+    return allPickerIssues.filter((issue) => {
       if (moduleIssueIds.has(issue.id)) return false;
       if (!q) return true;
       return (
@@ -387,7 +386,7 @@ export function ModulesPage() {
         issue.identifier.toLowerCase().includes(q)
       );
     });
-  }, [allIssuesQuery.data, moduleIssueIds, issueSearch]);
+  }, [allPickerIssues, moduleIssueIds, issueSearch]);
 
   if (!wsId || !projId) {
     return (
@@ -831,7 +830,9 @@ export function ModulesPage() {
                   <div className="flex items-center gap-2">
                     <h3 className="text-13 font-semibold text-primary">模块任务</h3>
                     <Badge variant="neutral" size="sm">
-                      {moduleIssues.length}
+                      {moduleIssuesTotal > moduleIssues.length
+                        ? `${moduleIssues.length} / ${moduleIssuesTotal}`
+                        : moduleIssues.length}
                     </Badge>
                   </div>
                   {canWrite && (
@@ -867,6 +868,11 @@ export function ModulesPage() {
                       leftIcon={<Search className="h-3.5 w-3.5" />}
                       autoFocus
                     />
+                    {allPickerIssuesTotal > allPickerIssues.length && (
+                      <p className="text-11 text-warning-primary">
+                        仅展示最近更新的前 {allPickerIssues.length} 条（共 {allPickerIssuesTotal} 条）任务。
+                      </p>
+                    )}
                     <div className="max-h-56 overflow-y-auto scrollbar-sm rounded-md border border-subtle bg-surface-1">
                       {allIssuesQuery.isLoading ? (
                         <div className="flex items-center justify-center py-6">
@@ -918,6 +924,12 @@ export function ModulesPage() {
                       )}
                     </div>
                   </div>
+                )}
+
+                {moduleIssuesTotal > moduleIssues.length && (
+                  <p className="text-11 text-warning-primary">
+                    当前仅展示前 {moduleIssues.length} 条任务（共 {moduleIssuesTotal} 条），其余任务请在任务列表中使用模块筛选查看。
+                  </p>
                 )}
 
                 {moduleIssuesQuery.isLoading ? (

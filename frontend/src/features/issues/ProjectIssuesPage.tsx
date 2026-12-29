@@ -425,6 +425,9 @@ export function ProjectIssuesPage() {
           data: current.data.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
         };
       });
+      void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issuesRoot(wsId, projId) });
+      void queryClient.invalidateQueries({ queryKey: issueQueryKeys.cycles(wsId, projId) });
+      void queryClient.invalidateQueries({ queryKey: issueQueryKeys.modules(wsId, projId) });
       void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issueDetail(wsId, updated.id) });
       void queryClient.invalidateQueries({
         queryKey: issueQueryKeys.issueActivities(wsId, updated.id),
@@ -531,8 +534,13 @@ export function ProjectIssuesPage() {
             </span>
             <h1 className="text-15 font-semibold text-primary truncate">{project.name}</h1>
             <span className="inline-flex h-5 items-center rounded-full bg-layer-1 border border-subtle px-2 text-11 font-medium text-tertiary tabular-nums shrink-0">
-              {totalIssues}
+              {totalIssues > issues.length ? `${issues.length} / ${totalIssues}` : totalIssues}
             </span>
+            {totalIssues > issues.length && (
+              <span className="hidden sm:inline text-11 text-warning-primary shrink-0">
+                Showing first {issues.length} of {totalIssues} — narrow filters to view more
+              </span>
+            )}
             {!canWrite && (
               <Badge variant="neutral" size="sm">
                 Read-only

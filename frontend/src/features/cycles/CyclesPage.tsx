@@ -170,25 +170,21 @@ export function CyclesPage() {
 
   const cycleIssuesQuery = useQuery({
     queryKey: ["issues", wsId, projId, "cycle", selectedCycleId],
-    queryFn: async () => {
-      const res = await api.getList<Issue>(
+    queryFn: () =>
+      api.getList<Issue>(
         `/api/v1/workspaces/${wsId}/projects/${projId}/issues`,
         { cycle_id: selectedCycleId, limit: 200 }
-      );
-      return res.data ?? [];
-    },
+      ),
     enabled: Boolean(wsId && projId && selectedCycleId),
   });
 
   const allIssuesQuery = useQuery({
     queryKey: ["issues", wsId, projId, "picker"],
-    queryFn: async () => {
-      const res = await api.getList<Issue>(
+    queryFn: () =>
+      api.getList<Issue>(
         `/api/v1/workspaces/${wsId}/projects/${projId}/issues`,
         { limit: 200, sort: "updated_desc" }
-      );
-      return res.data ?? [];
-    },
+      ),
     enabled: Boolean(wsId && projId && selectedCycleId && addPickerOpen && canWrite),
   });
 
@@ -348,7 +344,10 @@ export function CyclesPage() {
     }
   };
 
-  const cycleIssues = cycleIssuesQuery.data ?? [];
+  const cycleIssues = cycleIssuesQuery.data?.data ?? [];
+  const cycleIssuesTotal = cycleIssuesQuery.data?.meta?.total ?? cycleIssues.length;
+  const allPickerIssues = allIssuesQuery.data?.data ?? [];
+  const allPickerIssuesTotal = allIssuesQuery.data?.meta?.total ?? allPickerIssues.length;
   const cycleIssueIds = useMemo(
     () => new Set(cycleIssues.map((i) => i.id)),
     [cycleIssues]
@@ -356,7 +355,7 @@ export function CyclesPage() {
 
   const availableIssues = useMemo(() => {
     const q = issueSearch.trim().toLowerCase();
-    return (allIssuesQuery.data ?? []).filter((issue) => {
+    return allPickerIssues.filter((issue) => {
       if (cycleIssueIds.has(issue.id)) return false;
       if (!q) return true;
       return (
@@ -776,7 +775,9 @@ export function CyclesPage() {
                   <div className="flex items-center gap-2">
                     <h3 className="text-13 font-semibold text-primary">迭代任务</h3>
                     <Badge variant="neutral" size="sm">
-                      {cycleIssues.length}
+                      {cycleIssuesTotal > cycleIssues.length
+                        ? `${cycleIssues.length} / ${cycleIssuesTotal}`
+                        : cycleIssues.length}
                     </Badge>
                   </div>
                   {canWrite && (
@@ -813,6 +814,11 @@ export function CyclesPage() {
                       leftIcon={<Search className="h-3.5 w-3.5" />}
                       autoFocus
                     />
+                    {allPickerIssuesTotal > allPickerIssues.length && (
+                      <p className="text-11 text-warning-primary">
+                        仅展示最近更新的前 {allPickerIssues.length} 条（共 {allPickerIssuesTotal} 条）任务。
+                      </p>
+                    )}
                     <div className="max-h-56 overflow-y-auto scrollbar-sm rounded-md border border-subtle bg-surface-1">
                       {allIssuesQuery.isLoading ? (
                         <div className="flex items-center justify-center py-6">
@@ -867,6 +873,11 @@ export function CyclesPage() {
                 )}
 
                 {/* Assigned issues */}
+                {cycleIssuesTotal > cycleIssues.length && (
+                  <p className="text-11 text-warning-primary">
+                    当前仅展示前 {cycleIssues.length} 条任务（共 {cycleIssuesTotal} 条），其余任务请在任务列表中使用迭代筛选查看。
+                  </p>
+                )}
                 {cycleIssuesQuery.isLoading ? (
                   <div className="flex items-center justify-center py-10">
                     <Spinner size="md" label="加载迭代任务..." />

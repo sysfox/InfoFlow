@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -540,6 +540,10 @@ export function ConfirmDeleteModal({
   const target = expectedValue ?? "";
   const needsTyping = Boolean(target);
   const canConfirm = !needsTyping || typed.trim() === target;
+
+  useEffect(() => {
+    setTyped("");
+  }, [open, expectedValue]);
 
   const handleClose = () => {
     setTyped("");

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, NavLink, Outlet, useNavigate, useParams } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
@@ -40,6 +40,7 @@ export interface AppShellProps {
 
 export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
   const { wsId, projId } = useParams<{ wsId: string; projId?: string }>();
+  const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { user, logout } = useAuth();
@@ -62,6 +63,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
 
   const [newProjName, setNewProjName] = useState("");
   const [newProjIdent, setNewProjIdent] = useState("");
+  const [newProjIdentEdited, setNewProjIdentEdited] = useState(false);
   const [newProjError, setNewProjError] = useState("");
 
   const [newWsName, setNewWsName] = useState("");
@@ -93,9 +95,13 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
 
   const workspaces = workspacesQuery.data ?? [];
   const projects = projectsQuery.data ?? [];
-  const activeWorkspace = workspaces.find((w) => w.id === wsId) ?? workspaces[0];
+  const activeWorkspace = wsId ? workspaces.find((w) => w.id === wsId) : workspaces[0];
   const activeProject = projects.find((p) => p.id === projId);
   const canAccessWorkspaceTools = Boolean(activeWorkspace && activeWorkspace.role !== "guest");
+
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [location.pathname, location.search]);
 
   useEffect(() => {
     if (projId) {
@@ -139,15 +145,20 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
     });
   };
 
+  const closeCreateProjectModal = () => {
+    setCreateProjectOpen(false);
+    setNewProjName("");
+    setNewProjIdent("");
+    setNewProjIdentEdited(false);
+    setNewProjError("");
+  };
+
   const createProjectMutation = useMutation({
     mutationFn: (payload: { name: string; identifier: string }) =>
       api.postData<Project>(`/api/v1/workspaces/${wsId}/projects`, payload),
     onSuccess: (project) => {
       void queryClient.invalidateQueries({ queryKey: ["projects", wsId] });
-      setCreateProjectOpen(false);
-      setNewProjName("");
-      setNewProjIdent("");
-      setNewProjError("");
+      closeCreateProjectModal();
       setExpandedProjects((prev) => ({ ...prev, [project.id]: true }));
       navigate(`/w/${wsId}/projects/${project.id}/issues`);
     },
@@ -626,12 +637,12 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
       {/* Create Project Modal */}
       <Modal
         open={createProjectOpen}
-        onClose={() => setCreateProjectOpen(false)}
+        onClose={closeCreateProjectModal}
         title="Create project"
         description="Projects organize issues, cycles, modules, and pages."
         footer={
           <>
-            <Button variant="ghost" onClick={() => setCreateProjectOpen(false)}>
+            <Button variant="ghost" onClick={closeCreateProjectModal}>
               Cancel
             </Button>
             <Button
@@ -664,7 +675,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
             onChange={(e) => {
               const val = e.target.value;
               setNewProjName(val);
-              if (!newProjIdent) {
+              if (!newProjIdentEdited) {
                 const auto = val
                   .replace(/[^a-zA-Z0-9]/g, "")
                   .slice(0, 4)
@@ -680,7 +691,11 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
             hint="2–8 uppercase letters or digits used for issue keys (e.g. INF-12)."
             maxLength={8}
             value={newProjIdent}
-            onChange={(e) => setNewProjIdent(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))}
+            onChange={(e) => {
+              const cleaned = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+              setNewProjIdent(cleaned);
+              setNewProjIdentEdited(cleaned.length > 0);
+            }}
           />
           {newProjError && <p className="text-12 text-danger-primary">{newProjError}</p>}
         </div>
