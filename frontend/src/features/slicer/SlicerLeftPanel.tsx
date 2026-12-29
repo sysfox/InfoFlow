@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Copy, Eye, EyeOff, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
 import { Button, cn, Input } from "../../components/ui";
+import { computeWorldBounds } from "./engine/transformMath";
 import {
   BUILTIN_FILAMENT_PROFILES,
   BUILTIN_PRINTER_PROFILES,
@@ -580,11 +581,7 @@ export function SlicerLeftPanel(props: SlicerLeftPanelProps) {
               ) : (
                 props.plateObjects.map((obj) => {
                   const selected = obj.id === props.selectedObjectId;
-                  const dims = [
-                    (obj.bbox.size[0] * obj.scale[0]).toFixed(1),
-                    (obj.bbox.size[1] * obj.scale[1]).toFixed(1),
-                    (obj.bbox.size[2] * obj.scale[2]).toFixed(1),
-                  ];
+                  const dims = computeWorldBounds(obj).size.map((v) => v.toFixed(1));
                   return (
                     <div
                       key={obj.id}

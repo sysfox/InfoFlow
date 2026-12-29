@@ -34,7 +34,40 @@
     "dropHint": "拖入 STL、OBJ、3MF 或 STEP 文件",
     "emptyTitle": "导入 3D 模型开始切片",
     "emptyHint": "支持 STL、OBJ、3MF（STEP 需连接外部 OrcaSlicer）",
-    "webglUnavailable": "当前环境不支持 WebGL 3D 预览"
+    "webglUnavailable": "当前环境不支持 WebGL 3D 预览",
+    "layOnFaceHint": "点击模型表面将其贴合打印板",
+    "cancel": "取消"
+  },
+  "camera": {
+    "iso": "等轴",
+    "top": "顶视",
+    "front": "前视",
+    "right": "右视",
+    "fit": "居中"
+  },
+  "hud": {
+    "center": "居中",
+    "dropToBed": "落床",
+    "autoFlat": "自动放平",
+    "reset": "重置",
+    "uniformScale": "等比缩放",
+    "resetScale": "100%"
+  },
+  "context": {
+    "center": "居中到打印盘",
+    "dropToBed": "落到打印板",
+    "layOnFace": "贴面放置",
+    "autoFlat": "自动放平",
+    "rotate90": "旋转 +90°",
+    "mirror": "镜像",
+    "filament": "耗材槽位",
+    "clone": "克隆",
+    "resetTransform": "重置变换",
+    "delete": "删除",
+    "arrange": "自动排盘",
+    "fitView": "居中视图",
+    "resetView": "重置视角",
+    "addPlate": "新增打印盘"
   },
   "plates": {
     "label": "盘 {{n}}",

@@ -10,13 +10,16 @@ import { slicerApi } from "./api";
 import { cloneProcess, useSlicerWorkbench } from "./store";
 import { SlicerTopBar } from "./SlicerTopBar";
 import { SlicerLeftPanel } from "./SlicerLeftPanel";
-import { SlicerViewport3D, type SlicerViewportRef } from "./SlicerViewport3D";
+import { SlicerViewport3D, type CameraViewPreset, type SlicerViewportRef } from "./SlicerViewport3D";
+import { SlicerTransformHud } from "./SlicerTransformHud";
+import { SlicerContextMenu } from "./SlicerContextMenu";
 import { SlicerPreviewOverlay } from "./SlicerPreviewOverlay";
 import { SlicerPlateStrip } from "./SlicerPlateStrip";
 import { SlicerSendModal } from "./SlicerSendModal";
 import { SlicerWorkerModal } from "./SlicerWorkerModal";
 import { packagePlateInWorker } from "./engine/workerProvider";
-import type { ProcessProfile, SlicerPresetDTO } from "./engine/types";
+import { computeWorldBounds } from "./engine/transformMath";
+import type { ProcessProfile, SceneObject, SlicerPresetDTO } from "./engine/types";
 
 export function SlicerPage() {
   const { t } = useTranslation("slicer");
@@ -34,6 +37,9 @@ export function SlicerPage() {
   const [previewStepRatio, setPreviewStepRatio] = useState(1);
   const [isPlaying, setIsPlaying] = useState(false);
   const [syncingAms, setSyncingAms] = useState(false);
+  const [uniformScale, setUniformScale] = useState(true);
+  const [liveTransform, setLiveTransform] = useState<{ id: string; patch: Partial<SceneObject> } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; objectId: string | null } | null>(null);
 
   const workspaceQuery = useQuery({
     queryKey: ["workspace", wsId],
@@ -106,22 +112,62 @@ export function SlicerPage() {
         return;
       }
       const k = e.key.toLowerCase();
+      if (e.key === "Escape") {
+        if (contextMenu) {
+          setContextMenu(null);
+        } else if (wb.transformMode === "lay_on_face") {
+          wb.setTransformMode("translate");
+        } else if (wb.selectedObjectId) {
+          wb.setSelectedObjectId(null);
+        }
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && k === "z" && !e.shiftKey) {
         e.preventDefault();
         wb.undo();
       } else if ((e.metaKey || e.ctrlKey) && (k === "y" || (k === "z" && e.shiftKey))) {
         e.preventDefault();
         wb.redo();
+      } else if ((e.metaKey || e.ctrlKey) && k === "d" && wb.selectedObjectId) {
+        e.preventDefault();
+        wb.cloneObject(wb.selectedObjectId);
       } else if (k === "m") wb.setTransformMode("translate");
       else if (k === "r") wb.setTransformMode("rotate");
       else if (k === "s" && !e.metaKey && !e.ctrlKey) wb.setTransformMode("scale");
       else if (k === "f") wb.setTransformMode("lay_on_face");
       else if (k === "a" && !e.metaKey && !e.ctrlKey) wb.arrangeActivePlate();
-      else if ((k === "delete" || k === "backspace") && wb.selectedObjectId) wb.deleteObject(wb.selectedObjectId);
+      else if (k === " " || (k === "c" && !e.metaKey && !e.ctrlKey)) {
+        e.preventDefault();
+        viewportRef.current?.resetCamera("fit");
+      } else if (k === "0") viewportRef.current?.resetCamera("iso");
+      else if (k === "1") viewportRef.current?.resetCamera("top");
+      else if (k === "2") viewportRef.current?.resetCamera("front");
+      else if (k === "3") viewportRef.current?.resetCamera("right");
+      else if (k === "4") viewportRef.current?.resetCamera("left");
+      else if (k === "5") viewportRef.current?.resetCamera("back");
+      else if (k === "6") viewportRef.current?.resetCamera("bottom");
+      else if (
+        wb.mode === "prepare" &&
+        wb.selectedObject &&
+        (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight")
+      ) {
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : e.altKey ? 0.1 : 1;
+        const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+        const dy = e.key === "ArrowUp" ? step : e.key === "ArrowDown" ? -step : 0;
+        const cur = wb.selectedObject.position;
+        wb.updateObject(wb.selectedObject.id, {
+          position: [Number((cur[0] + dx).toFixed(2)), Number((cur[1] + dy).toFixed(2)), cur[2]],
+        });
+      } else if (wb.mode === "preview" && wb.activeSlice && (e.key === "[" || e.key === "]")) {
+        e.preventDefault();
+        const maxL = Math.max(1, wb.activeSlice.stats.layerCount);
+        setPreviewLayer((l) => Math.max(1, Math.min(maxL, l + (e.key === "]" ? 1 : -1))));
+      } else if ((k === "delete" || k === "backspace") && wb.selectedObjectId) wb.deleteObject(wb.selectedObjectId);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [wb]);
+  }, [contextMenu, wb]);
 
   const savePresetMutation = useMutation({
     mutationFn: (name: string) =>
@@ -350,6 +396,7 @@ export function SlicerPage() {
             ref={viewportRef}
             mode={wb.mode}
             transformMode={wb.transformMode}
+            uniformScale={uniformScale}
             printer={wb.printerProfile}
             bedPlateType={wb.bedPlateType}
             objects={wb.plateObjects}
@@ -363,8 +410,71 @@ export function SlicerPage() {
             showOverhangs={wb.showOverhangs}
             onSelectObject={wb.setSelectedObjectId}
             onTransformCommit={(id, patch) => wb.updateObject(id, patch)}
+            onExitLayOnFace={() => wb.setTransformMode("translate")}
             onDropFiles={(files) => void handleImportFiles(files)}
+            onContextMenu={(info) => setContextMenu(info)}
+            onLiveTransform={(id, patch) => {
+              if (!patch) setLiveTransform(null);
+              else setLiveTransform({ id, patch });
+            }}
           />
+
+          {wb.mode === "prepare" && wb.selectedObject && (
+            <SlicerTransformHud
+              object={wb.selectedObject}
+              livePatch={liveTransform?.id === wb.selectedObject.id ? liveTransform.patch : null}
+              transformMode={wb.transformMode}
+              uniformScale={uniformScale}
+              onToggleUniformScale={() => setUniformScale((v) => !v)}
+              onUpdateObject={(id, patch) => wb.updateObject(id, patch)}
+              onCenter={() => wb.selectedObject && wb.centerObject(wb.selectedObject.id)}
+              onDropToBed={() => wb.selectedObject && wb.dropObjectToBed(wb.selectedObject.id)}
+              onAutoOrient={() => wb.selectedObject && wb.autoOrientObject(wb.selectedObject.id)}
+              onResetTransform={() => wb.selectedObject && wb.resetObjectTransform(wb.selectedObject.id)}
+            />
+          )}
+
+          {contextMenu && (() => {
+            const ctxObj = contextMenu.objectId
+              ? wb.plateObjects.find((o) => o.id === contextMenu.objectId) ?? null
+              : null;
+            return (
+              <SlicerContextMenu
+                x={contextMenu.x}
+                y={contextMenu.y}
+                object={ctxObj}
+                filaments={wb.filaments}
+                onClose={() => setContextMenu(null)}
+                onCenter={() => ctxObj && wb.centerObject(ctxObj.id)}
+                onDropToBed={() => ctxObj && wb.dropObjectToBed(ctxObj.id)}
+                onLayOnFace={() => {
+                  if (ctxObj) wb.setSelectedObjectId(ctxObj.id);
+                  wb.setTransformMode("lay_on_face");
+                }}
+                onAutoOrient={() => ctxObj && wb.autoOrientObject(ctxObj.id)}
+                onRotate90={(axisIdx) => {
+                  if (!ctxObj) return;
+                  const nextRot: [number, number, number] = [...ctxObj.rotation] as [number, number, number];
+                  nextRot[axisIdx] = Number((nextRot[axisIdx] + Math.PI / 2).toFixed(4));
+                  wb.updateObject(ctxObj.id, { rotation: nextRot });
+                }}
+                onMirror={(axisIdx) => {
+                  if (!ctxObj) return;
+                  const nextMirror: [boolean, boolean, boolean] = [...ctxObj.mirror] as [boolean, boolean, boolean];
+                  nextMirror[axisIdx] = !nextMirror[axisIdx];
+                  wb.updateObject(ctxObj.id, { mirror: nextMirror });
+                }}
+                onSetFilament={(slotIdx) => ctxObj && wb.updateObject(ctxObj.id, { filamentSlot: slotIdx })}
+                onClone={() => ctxObj && wb.cloneObject(ctxObj.id)}
+                onResetTransform={() => ctxObj && wb.resetObjectTransform(ctxObj.id)}
+                onDelete={() => ctxObj && wb.deleteObject(ctxObj.id)}
+                onArrange={wb.arrangeActivePlate}
+                onFitView={() => viewportRef.current?.resetCamera("fit")}
+                onResetView={() => viewportRef.current?.resetCamera("iso")}
+                onAddPlate={wb.addPlate}
+              />
+            );
+          })()}
 
           {wb.mode === "preview" && wb.activeSlice && (
             <SlicerPreviewOverlay
@@ -381,6 +491,32 @@ export function SlicerPage() {
               onTogglePlay={() => setIsPlaying((v) => !v)}
             />
           )}
+
+          {/* Bottom-left compact camera view pill */}
+          <div
+            className="pointer-events-auto absolute bottom-3 left-3 z-10 inline-flex items-center gap-0.5 rounded-full border border-white/15 bg-surface-1/90 px-1.5 py-1 shadow-overlay-200 backdrop-blur-sm text-11"
+            data-testid="slicer-camera-pill"
+          >
+            {(
+              [
+                ["iso", "0"],
+                ["top", "1"],
+                ["front", "2"],
+                ["right", "3"],
+                ["fit", "Space"],
+              ] as Array<[CameraViewPreset, string]>
+            ).map(([view, shortcut]) => (
+              <button
+                key={view}
+                type="button"
+                title={`${t(`camera.${view}` as "camera.iso")} (${shortcut})`}
+                onClick={() => viewportRef.current?.resetCamera(view)}
+                className="rounded-full px-2 py-0.5 text-secondary hover:bg-layer-transparent-hover hover:text-primary transition-colors"
+              >
+                {t(`camera.${view}` as "camera.iso")}
+              </button>
+            ))}
+          </div>
 
           {/* Bottom-center plate switcher */}
           <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-10">
@@ -410,7 +546,11 @@ export function SlicerPage() {
 
           {/* Error / feedback banner */}
           {(wb.sliceError || feedback) && (
-            <div className="absolute left-3 top-3 z-20 max-w-md rounded-md border border-subtle bg-surface-1/95 px-3 py-1.5 text-12 text-secondary shadow-overlay-200 flex items-center gap-2">
+            <div
+              className={`absolute left-1/2 -translate-x-1/2 z-20 max-w-md rounded-md border border-subtle bg-surface-1/95 px-3 py-1.5 text-12 text-secondary shadow-overlay-200 flex items-center gap-2 ${
+                wb.mode === "prepare" && wb.transformMode === "lay_on_face" ? "top-12" : "top-3"
+              }`}
+            >
               <span className={wb.sliceError ? "text-danger-primary" : "text-primary"}>
                 {wb.sliceError || feedback}
               </span>
@@ -436,7 +576,7 @@ export function SlicerPage() {
         </span>
         <span className="font-code">
           {wb.selectedObject
-            ? `${wb.selectedObject.name} · ${(wb.selectedObject.bbox.size[0] * wb.selectedObject.scale[0]).toFixed(1)}×${(wb.selectedObject.bbox.size[1] * wb.selectedObject.scale[1]).toFixed(1)}×${(wb.selectedObject.bbox.size[2] * wb.selectedObject.scale[2]).toFixed(1)} mm · ${wb.selectedObject.triangleCount} tris`
+            ? `${wb.selectedObject.name} · ${computeWorldBounds(wb.selectedObject).size.map((v) => v.toFixed(1)).join("×")} mm · ${wb.selectedObject.triangleCount} tris`
             : `${wb.plateObjects.length} ${t("objects.count")}`}
         </span>
       </div>

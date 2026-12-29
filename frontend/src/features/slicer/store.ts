@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { autoArrangePlate } from "./engine/arrange";
 import { parseMeshFile } from "./engine/meshLoader";
+import { computeAutoOrientFlatRotation, computeWorldBounds } from "./engine/transformMath";
 import {
   BUILTIN_FILAMENT_PROFILES,
   BUILTIN_PRINTER_PROFILES,
@@ -256,11 +257,14 @@ export function useSlicerWorkbench(opts: {
         const onPlate = merged.filter((o) => o.plateIndex === activePlateIndex);
         if (onPlate.length > 1) {
           const arr = autoArrangePlate(
-            onPlate.map((o) => ({
-              id: o.id,
-              width: o.bbox.size[0] * o.scale[0],
-              depth: o.bbox.size[1] * o.scale[1],
-            })),
+            onPlate.map((o) => {
+              const sz = computeWorldBounds(o).size;
+              return {
+                id: o.id,
+                width: sz[0],
+                depth: sz[1],
+              };
+            }),
             printerProfile.bedWidth,
             printerProfile.bedDepth
           );
@@ -310,12 +314,13 @@ export function useSlicerWorkbench(opts: {
       const target = objects.find((o) => o.id === id);
       if (!target) return;
       pushHistory();
+      const targetSize = computeWorldBounds(target).size;
       const copy: SceneObject = {
         ...target,
         id: nextId(),
         objectNumericId: objIdSeq,
         name: `${target.name} copy`,
-        position: [target.position[0] + target.bbox.size[0] * target.scale[0] + 8, target.position[1], target.position[2]],
+        position: [target.position[0] + targetSize[0] + 8, target.position[1], target.position[2]],
         rotation: [...target.rotation] as [number, number, number],
         scale: [...target.scale] as [number, number, number],
         mirror: [...target.mirror] as [boolean, boolean, boolean],
@@ -340,11 +345,14 @@ export function useSlicerWorkbench(opts: {
     if (onPlate.length === 0) return;
     pushHistory();
     const res = autoArrangePlate(
-      onPlate.map((o) => ({
-        id: o.id,
-        width: o.bbox.size[0] * Math.abs(o.scale[0]),
-        depth: o.bbox.size[1] * Math.abs(o.scale[1]),
-      })),
+      onPlate.map((o) => {
+        const sz = computeWorldBounds(o).size;
+        return {
+          id: o.id,
+          width: sz[0],
+          depth: sz[1],
+        };
+      }),
       printerProfile.bedWidth,
       printerProfile.bedDepth
     );
@@ -355,6 +363,51 @@ export function useSlicerWorkbench(opts: {
     );
     invalidatePlateSlice(activePlateIndex);
   }, [activePlateIndex, invalidatePlateSlice, objects, printerProfile.bedDepth, printerProfile.bedWidth, pushHistory]);
+
+  const centerObject = useCallback(
+    (id: string) => {
+      const target = objects.find((o) => o.id === id);
+      if (!target) return;
+      updateObject(id, { position: [0, 0, target.position[2]] });
+    },
+    [objects, updateObject]
+  );
+
+  const dropObjectToBed = useCallback(
+    (id: string) => {
+      const target = objects.find((o) => o.id === id);
+      if (!target) return;
+      updateObject(id, { position: [target.position[0], target.position[1], 0] });
+    },
+    [objects, updateObject]
+  );
+
+  const resetObjectTransform = useCallback(
+    (id: string) => {
+      const target = objects.find((o) => o.id === id);
+      if (!target) return;
+      updateObject(id, {
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        mirror: [false, false, false],
+      });
+    },
+    [objects, updateObject]
+  );
+
+  const autoOrientObject = useCallback(
+    (id: string) => {
+      const target = objects.find((o) => o.id === id);
+      if (!target) return;
+      const rot = computeAutoOrientFlatRotation(target.triangles, target.normals);
+      updateObject(id, {
+        rotation: rot,
+        position: [target.position[0], target.position[1], 0],
+      });
+    },
+    [objects, updateObject]
+  );
 
   const addPlate = useCallback(() => {
     pushHistory();
@@ -511,6 +564,10 @@ export function useSlicerWorkbench(opts: {
     deleteObject,
     cloneObject,
     arrangeActivePlate,
+    centerObject,
+    dropObjectToBed,
+    resetObjectTransform,
+    autoOrientObject,
     addPlate,
     removePlate,
     runSlice,

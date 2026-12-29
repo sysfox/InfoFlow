@@ -34,7 +34,40 @@
     "dropHint": "Drop STL, OBJ, 3MF, or STEP files",
     "emptyTitle": "Import a 3D model to start",
     "emptyHint": "STL, OBJ, 3MF (STEP via external OrcaSlicer)",
-    "webglUnavailable": "3D preview unavailable in this environment"
+    "webglUnavailable": "3D preview unavailable in this environment",
+    "layOnFaceHint": "Click a flat face to place it on the build plate",
+    "cancel": "Cancel"
+  },
+  "camera": {
+    "iso": "Iso",
+    "top": "Top",
+    "front": "Front",
+    "right": "Right",
+    "fit": "Fit"
+  },
+  "hud": {
+    "center": "Center",
+    "dropToBed": "Drop",
+    "autoFlat": "Auto-Flat",
+    "reset": "Reset",
+    "uniformScale": "Uniform scale",
+    "resetScale": "100%"
+  },
+  "context": {
+    "center": "Center on Plate",
+    "dropToBed": "Drop to Bed",
+    "layOnFace": "Lay on Face",
+    "autoFlat": "Auto-Orient Flat",
+    "rotate90": "Rotate +90°",
+    "mirror": "Mirror",
+    "filament": "Filament",
+    "clone": "Clone",
+    "resetTransform": "Reset Transform",
+    "delete": "Delete",
+    "arrange": "Auto Arrange",
+    "fitView": "Fit View",
+    "resetView": "Reset View",
+    "addPlate": "Add Plate"
   },
   "plates": {
     "label": "Plate {{n}}",

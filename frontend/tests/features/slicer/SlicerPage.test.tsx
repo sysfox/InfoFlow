@@ -106,6 +106,14 @@ describe("SlicerPage", () => {
       expect(screen.getByTestId("slicer-viewport-fallback")).toBeInTheDocument();
     });
 
+    // Camera view pill is visible with accessible view presets
+    expect(screen.getByTestId("slicer-camera-pill")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Iso$/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Top$/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Front$/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Right$/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Fit$/i })).toBeInTheDocument();
+
     // Switch to Objects and back to Global
     await user.click(screen.getByRole("button", { name: /Objects/i }));
     expect(screen.getByText(/No objects on this plate/i)).toBeInTheDocument();
