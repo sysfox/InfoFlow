@@ -6,7 +6,8 @@ set -euo pipefail
 
 DEFAULT_MASTER_URL="__DEFAULT_MASTER_URL__"
 INSTALL_BIN="/usr/local/bin/infoflow-agent"
-CONFIG_DIR="/etc/infoflow-agent"
+DEFAULT_CONFIG_DIR="/etc/infoflow-agent"
+CONFIG_DIR="${DEFAULT_CONFIG_DIR}"
 CONFIG_PATH="${CONFIG_DIR}/config.toml"
 SERVICE_NAME="infoflow-agent"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
@@ -66,13 +67,35 @@ Options:
 EOF
 }
 
+require_arg() {
+  local opt="$1" argc="$2" val="${3:-}"
+  if [[ "$argc" -lt 2 || -z "$val" || "$val" == -* ]]; then
+    fail "Option ${opt} requires a value."
+  fi
+}
+
+validate_config_path() {
+  local p="$1"
+  [[ -n "$p" ]] || fail "--config path cannot be empty."
+  [[ "$p" == /* ]] || fail "--config path must be an absolute path: '${p}'"
+  [[ "$p" != "/" && "$p" != */ ]] || fail "--config path must point to a file, not a directory: '${p}'"
+  case "$p" in
+    *[[:space:]]*|*'%'*|*'"'*|*"'"*|*'\\'*)
+      fail "Invalid --config path '${p}': must not contain whitespace, newlines, quotes, backslashes, or '%'."
+      ;;
+  esac
+  local base
+  base="$(basename "$p")"
+  [[ "$base" != "." && "$base" != ".." ]] || fail "Invalid --config path: '${p}'"
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --master)       MASTER_URL="${2:-}"; shift 2 ;;
-    --auth-code)    AUTH_CODE="${2:-}"; shift 2 ;;
-    --name)         NODE_NAME="${2:-}"; shift 2 ;;
-    --config)       CONFIG_PATH="${2:-}"; CONFIG_DIR="$(dirname "$CONFIG_PATH")"; shift 2 ;;
-    --binary)       LOCAL_BINARY="${2:-}"; shift 2 ;;
+    --master)       require_arg "$1" "$#" "${2:-}"; MASTER_URL="$2"; shift 2 ;;
+    --auth-code)    require_arg "$1" "$#" "${2:-}"; AUTH_CODE="$2"; shift 2 ;;
+    --name)         require_arg "$1" "$#" "${2:-}"; NODE_NAME="$2"; shift 2 ;;
+    --config)       require_arg "$1" "$#" "${2:-}"; CONFIG_PATH="$2"; CONFIG_DIR="$(dirname "$CONFIG_PATH")"; shift 2 ;;
+    --binary)       require_arg "$1" "$#" "${2:-}"; LOCAL_BINARY="$2"; shift 2 ;;
     --no-exec)      ALLOW_EXEC=0; shift ;;
     --no-terminal)  ALLOW_TERMINAL=0; shift ;;
     --no-files)     ALLOW_FILES=0; shift ;;
@@ -85,6 +108,8 @@ while [[ $# -gt 0 ]]; do
     *)              fail "Unknown option: $1 (try --help)" ;;
   esac
 done
+
+validate_config_path "$CONFIG_PATH"
 
 require_root() {
   if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
@@ -123,6 +148,7 @@ stop_daemon() {
 }
 
 start_daemon() {
+  validate_config_path "$CONFIG_PATH"
   if has_systemd; then
     cat > "$SERVICE_FILE" <<EOF
 [Unit]
@@ -132,7 +158,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=${INSTALL_BIN} run --config ${CONFIG_PATH}
+ExecStart=${INSTALL_BIN} run --config "${CONFIG_PATH}"
 Restart=always
 RestartSec=5
 LimitNOFILE=65536
@@ -201,30 +227,83 @@ do_uninstall() {
     systemctl daemon-reload >/dev/null 2>&1 || true
   fi
   rm -f "$INSTALL_BIN" "${INSTALL_BIN}.bak" "$PID_FILE"
-  rm -rf "$CONFIG_DIR"
+  rm -f "$CONFIG_PATH"
+  if [[ "$CONFIG_DIR" == "$DEFAULT_CONFIG_DIR" && -d "$CONFIG_DIR" ]]; then
+    rmdir "$CONFIG_DIR" 2>/dev/null || true
+  elif [[ -d "$CONFIG_DIR" ]]; then
+    case "$CONFIG_DIR" in
+      /|/etc|/tmp|/var|/var/tmp|/root|/home|/opt|/usr|/usr/local|/usr/local/etc)
+        ;;
+      *)
+        rmdir "$CONFIG_DIR" 2>/dev/null || true
+        ;;
+    esac
+  fi
   ok "InfoFlow agent completely uninstalled."
 }
 
 json_get() {
   local json="$1" key="$2"
   if command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import json,sys; d=json.loads(sys.argv[1]); k=sys.argv[2].split("."); 
-for p in k: d=d.get(p, {}) if isinstance(d, dict) else ""
+    python3 -c 'import json,sys
+d=json.loads(sys.argv[1])
+for p in sys.argv[2].split("."):
+    d=d.get(p, {}) if isinstance(d, dict) else ""
 print(d if isinstance(d, str) else "")' "$json" "$key"
   elif command -v jq >/dev/null 2>&1; then
     printf '%s' "$json" | jq -r ".${key} // empty"
   else
-    # Fallback regex extraction for simple flat/nested JSON strings (unescape \u0026)
-    printf '%s' "$json" | tr -d '\n' | sed -n "s/.*\"${key##*.}\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1 | sed 's/\\u0026/\&/g'
+    # Non-greedy first-match extraction for minimal hosts lacking python3/jq (unescapes \u0026)
+    local leaf="${key##*.}"
+    { printf '%s' "$json" | tr -d '\r\n' | grep -oE "\"${leaf}\"[[:space:]]*:[[:space:]]*\"([^\"\\\\]|\\\\.)*\"" | head -n 1 | sed -E 's/^"[^"]*"[[:space:]]*:[[:space:]]*"(.*)"$/\1/; s/\\u0026/\&/g'; } || true
   fi
+}
+
+compute_sha256() {
+  local file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$file" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$file" | awk '{print $1}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$file" | awk '{print $NF}'
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import hashlib,sys
+h=hashlib.sha256()
+with open(sys.argv[1],"rb") as f:
+    for chunk in iter(lambda: f.read(65536), b""):
+        h.update(chunk)
+print(h.hexdigest())' "$file"
+  else
+    return 1
+  fi
+}
+
+install_local_binary() {
+  local src="$1" dest="$2"
+  [[ -f "$src" ]] || fail "Local binary not found: ${src}"
+  local tmp="${dest}.tmp.$$"
+  cp -f "$src" "$tmp" || { rm -f "$tmp"; fail "Failed to copy local binary."; }
+  chmod 0755 "$tmp"
+  if ! "$tmp" --version >/dev/null 2>&1; then
+    rm -f "$tmp"
+    fail "Local binary failed '--version' smoke check: ${src}"
+  fi
+  mv -f "$tmp" "$dest"
+  ok "Installed local binary to ${dest} ($("$dest" --version))."
 }
 
 download_binary() {
   local master="$1" arch="$2" dest="$3"
+  local curl_proto='=https,http'
+  if [[ "$master" == https://* ]]; then
+    curl_proto='=https'
+  fi
+
   local meta_url="${master}/api/v1/agent/releases/latest?os=linux&arch=${arch}"
   info "Querying latest release from ${meta_url}..."
   local resp
-  resp="$(curl -fsSL "$meta_url")" || fail "Failed to fetch release metadata from ${meta_url}"
+  resp="$(curl --proto "$curl_proto" --proto-redir "$curl_proto" -fsSL "$meta_url")" || fail "Failed to fetch release metadata from ${meta_url}"
 
   local dl_url expected_sha version
   dl_url="$(json_get "$resp" "data.download_url")"
@@ -232,23 +311,33 @@ download_binary() {
   version="$(json_get "$resp" "data.release.version")"
 
   [[ -n "$dl_url" ]] || fail "Master returned no download_url for linux/${arch}. Upload a release in Nodes -> Releases first."
-  [[ -n "$expected_sha" ]] || fail "Master returned no SHA-256 checksum for release."
+  local expected_prefix="${master}/api/v1/agent/releases/"
+  if [[ "$dl_url" != "${expected_prefix}"* ]]; then
+    fail "Refusing to download binary from untrusted URL '${dl_url}' (expected prefix '${expected_prefix}')."
+  fi
+  [[ "$expected_sha" =~ ^[0-9a-fA-F]{64}$ ]] || fail "Master returned invalid SHA-256 checksum for release."
 
   info "Downloading infoflow-agent v${version:-unknown} (${arch})..."
   local tmp="${dest}.tmp.$$"
-  curl -fsSL -o "$tmp" "$dl_url" || { rm -f "$tmp"; fail "Binary download failed."; }
+  curl --proto "$curl_proto" --proto-redir "$curl_proto" -fsS -o "$tmp" "$dl_url" || { rm -f "$tmp"; fail "Binary download failed."; }
 
-  if command -v sha256sum >/dev/null 2>&1; then
-    local actual_sha
-    actual_sha="$(sha256sum "$tmp" | awk '{print $1}')"
-    if [[ "${actual_sha,,}" != "${expected_sha,,}" ]]; then
-      rm -f "$tmp"
-      fail "SHA-256 verification failed! expected=${expected_sha} actual=${actual_sha}"
-    fi
-    ok "SHA-256 checksum verified (${actual_sha:0:16}...)."
-  else
-    warn "sha256sum not found; skipping checksum verification."
+  local actual_sha
+  if ! actual_sha="$(compute_sha256 "$tmp")"; then
+    rm -f "$tmp"
+    fail "No SHA-256 verification tool found (tried sha256sum, shasum, openssl, python3). Refusing to install unverified binary."
   fi
+  if [[ ! "$actual_sha" =~ ^[0-9a-fA-F]{64}$ ]]; then
+    rm -f "$tmp"
+    fail "SHA-256 tool produced invalid digest: ${actual_sha}"
+  fi
+  local actual_lc expected_lc
+  actual_lc="$(printf '%s' "$actual_sha" | tr '[:upper:]' '[:lower:]')"
+  expected_lc="$(printf '%s' "$expected_sha" | tr '[:upper:]' '[:lower:]')"
+  if [[ "$actual_lc" != "$expected_lc" ]]; then
+    rm -f "$tmp"
+    fail "SHA-256 verification failed! expected=${expected_sha} actual=${actual_sha}"
+  fi
+  ok "SHA-256 checksum verified (${actual_lc:0:16}...)."
 
   chmod 0755 "$tmp"
   if ! "$tmp" --version >/dev/null 2>&1; then
@@ -274,18 +363,18 @@ ARCH="$(detect_arch)"
 [[ "$(uname -s)" == "Linux" ]] || fail "This installer currently supports Linux only."
 
 if [[ "$ACTION" == "upgrade" ]]; then
-  if [[ -z "$MASTER_URL" && -f "$CONFIG_PATH" ]]; then
-    MASTER_URL="$(grep -E '^master_url[[:space:]]*=' "$CONFIG_PATH" | head -n 1 | sed -E 's/^[^"]*"([^"]*)".*/\1/')"
-  fi
-  [[ -n "$MASTER_URL" ]] || fail "Could not determine master URL. Pass --master <URL>."
-  MASTER_URL="${MASTER_URL%/}"
   if [[ -n "$LOCAL_BINARY" ]]; then
-    cp -f "$LOCAL_BINARY" "${INSTALL_BIN}.tmp.$$"
-    chmod 0755 "${INSTALL_BIN}.tmp.$$"
-    mv -f "${INSTALL_BIN}.tmp.$$" "$INSTALL_BIN"
+    install_local_binary "$LOCAL_BINARY" "$INSTALL_BIN"
   else
+    if [[ -z "$MASTER_URL" && -f "$CONFIG_PATH" ]]; then
+      MASTER_URL="$(grep -E '^master_url[[:space:]]*=' "$CONFIG_PATH" | head -n 1 | sed -E 's/^[^"]*"([^"]*)".*/\1/' || true)"
+    fi
+    [[ -n "$MASTER_URL" ]] || fail "Could not determine master URL. Pass --master <URL>."
+    MASTER_URL="${MASTER_URL%/}"
+    [[ "$MASTER_URL" == http://* || "$MASTER_URL" == https://* ]] || fail "Master URL must start with http:// or https://"
     download_binary "$MASTER_URL" "$ARCH" "$INSTALL_BIN"
   fi
+  stop_daemon
   start_daemon
   ok "Upgrade completed."
   exit 0
@@ -360,15 +449,17 @@ fi
 stop_daemon
 
 if [[ -n "$LOCAL_BINARY" ]]; then
-  [[ -f "$LOCAL_BINARY" ]] || fail "Local binary not found: ${LOCAL_BINARY}"
-  install -m 0755 "$LOCAL_BINARY" "$INSTALL_BIN"
-  ok "Installed local binary to ${INSTALL_BIN} ($("$INSTALL_BIN" --version 2>/dev/null || echo 'unknown'))."
+  install_local_binary "$LOCAL_BINARY" "$INSTALL_BIN"
 else
   download_binary "$MASTER_URL" "$ARCH" "$INSTALL_BIN"
 fi
 
-mkdir -p "$CONFIG_DIR"
-chmod 0700 "$CONFIG_DIR"
+if [[ ! -d "$CONFIG_DIR" ]]; then
+  mkdir -p "$CONFIG_DIR"
+  chmod 0700 "$CONFIG_DIR"
+elif [[ "$CONFIG_DIR" == "$DEFAULT_CONFIG_DIR" ]]; then
+  chmod 0700 "$CONFIG_DIR"
+fi
 
 ENROLL_ARGS=(
   enroll

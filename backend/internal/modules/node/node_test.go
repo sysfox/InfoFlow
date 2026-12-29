@@ -1,10 +1,13 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -149,5 +152,46 @@ func TestSanitizeHost(t *testing.T) {
 	}
 	if got := sanitizeHost("evil.com\r\n;rm -rf /"); strings.ContainsAny(got, "\r\n; /") {
 		t.Fatalf("sanitizeHost leaked unsafe chars: %q", got)
+	}
+}
+
+func TestInstallScriptParityAndHardening(t *testing.T) {
+	embeddedPath := filepath.Join("install_agent.sh")
+	repoScriptPath := filepath.Join("..", "..", "..", "..", "scripts", "install-agent.sh")
+
+	embeddedBytes, err := os.ReadFile(embeddedPath)
+	if err != nil {
+		t.Fatalf("failed to read embedded install_agent.sh: %v", err)
+	}
+	repoBytes, err := os.ReadFile(repoScriptPath)
+	if err != nil {
+		t.Fatalf("failed to read scripts/install-agent.sh: %v", err)
+	}
+
+	if !bytes.Equal(embeddedBytes, repoBytes) {
+		t.Fatalf("install_agent.sh (%d bytes) and scripts/install-agent.sh (%d bytes) diverged; they must be byte-for-byte identical", len(embeddedBytes), len(repoBytes))
+	}
+	if bytes.Contains(embeddedBytes, []byte{'\r'}) {
+		t.Fatal("install_agent.sh contains CR (\\r) bytes; must use Unix LF line endings")
+	}
+	if bytes.Contains(repoBytes, []byte{'\r'}) {
+		t.Fatal("scripts/install-agent.sh contains CR (\\r) bytes; must use Unix LF line endings")
+	}
+
+	content := string(embeddedBytes)
+	if strings.Contains(content, `rm -rf "$CONFIG_DIR"`) {
+		t.Fatal("installer must not run destructive rm -rf \"$CONFIG_DIR\"")
+	}
+	if !strings.Contains(content, `ExecStart=${INSTALL_BIN} run --config "${CONFIG_PATH}"`) {
+		t.Fatal("systemd unit ExecStart must quote CONFIG_PATH")
+	}
+	if !strings.Contains(content, `curl --proto "$curl_proto"`) {
+		t.Fatal("download_binary must enforce curl --proto scheme restriction")
+	}
+	if !strings.Contains(content, `expected_prefix="${master}/api/v1/agent/releases/"`) {
+		t.Fatal("download_binary must enforce master release URL prefix")
+	}
+	if strings.Contains(content, "skipping checksum verification") {
+		t.Fatal("download_binary must fail closed when SHA-256 verification tools are absent")
 	}
 }
