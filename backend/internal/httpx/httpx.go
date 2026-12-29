@@ -10,11 +10,13 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -144,18 +146,121 @@ func ParsePagination(r *http.Request, defaultLimit, maxLimit int) (limit, offset
 	return limit, offset
 }
 
-func ClientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		first := strings.TrimSpace(strings.Split(xff, ",")[0])
-		if first != "" {
-			return first
+var (
+	trustedProxiesMu sync.RWMutex
+	trustedProxies   []netip.Prefix
+)
+
+// ConfigureTrustedProxies sets the IP addresses and CIDRs whose X-Forwarded-For
+// headers are trusted by ClientIP. Passing an empty slice disables X-Forwarded-For trust.
+func ConfigureTrustedProxies(entries []string) error {
+	parsed := make([]netip.Prefix, 0, len(entries))
+	for _, raw := range entries {
+		entry := strings.TrimSpace(raw)
+		if entry == "" {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			p, err := netip.ParsePrefix(entry)
+			if err != nil {
+				return fmt.Errorf("invalid trusted proxy CIDR %q: %w", entry, err)
+			}
+			// Normalize IPv4-mapped IPv6 prefixes if needed, otherwise keep masked prefix.
+			addr := p.Addr().Unmap()
+			if addr.Is4() && p.Addr().Is4In6() {
+				bits := p.Bits() - 96
+				if bits < 0 {
+					bits = 0
+				}
+				p = netip.PrefixFrom(addr, bits).Masked()
+			} else {
+				p = p.Masked()
+			}
+			parsed = append(parsed, p)
+		} else {
+			addr, err := netip.ParseAddr(entry)
+			if err != nil {
+				return fmt.Errorf("invalid trusted proxy IP %q: %w", entry, err)
+			}
+			addr = addr.Unmap()
+			parsed = append(parsed, netip.PrefixFrom(addr, addr.BitLen()))
 		}
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+
+	trustedProxiesMu.Lock()
+	trustedProxies = parsed
+	trustedProxiesMu.Unlock()
+	return nil
+}
+
+func isTrustedProxyAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
 	}
-	return host
+	addr = addr.Unmap()
+	trustedProxiesMu.RLock()
+	proxies := trustedProxies
+	trustedProxiesMu.RUnlock()
+	for _, p := range proxies {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseRemoteAddr(remoteAddr string) (string, netip.Addr) {
+	host := strings.TrimSpace(remoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		return addr.String(), addr
+	}
+	return host, netip.Addr{}
+}
+
+// ClientIP returns the verified client IP address. X-Forwarded-For is consulted ONLY
+// when r.RemoteAddr belongs to a configured trusted proxy CIDR; in that case it walks
+// the header chain right-to-left and returns the rightmost valid untrusted IP.
+func ClientIP(r *http.Request) string {
+	remoteHost, remoteIP := parseRemoteAddr(r.RemoteAddr)
+	if !remoteIP.IsValid() || !isTrustedProxyAddr(remoteIP) {
+		return remoteHost
+	}
+
+	var hops []string
+	for _, header := range r.Header.Values("X-Forwarded-For") {
+		for _, part := range strings.Split(header, ",") {
+			part = strings.TrimSpace(part)
+			if part != "" {
+				hops = append(hops, part)
+			}
+		}
+	}
+	if len(hops) == 0 {
+		return remoteHost
+	}
+
+	var lastValid netip.Addr
+	for i := len(hops) - 1; i >= 0; i-- {
+		addr, err := netip.ParseAddr(hops[i])
+		if err != nil {
+			// Stop trusting further left once a malformed hop is encountered.
+			break
+		}
+		addr = addr.Unmap()
+		lastValid = addr
+		if !isTrustedProxyAddr(addr) {
+			return addr.String()
+		}
+	}
+	if lastValid.IsValid() {
+		return lastValid.String()
+	}
+	return remoteHost
 }
 
 func RequestIDMiddleware(next http.Handler) http.Handler {
@@ -301,7 +406,43 @@ type RateLimiter interface {
 	AllowFixedWindow(ctx context.Context, key string, limit int64, window time.Duration) (bool, error)
 }
 
-// RateLimitMiddleware applies a global per-IP fixed-window rate limit, exempting health probes and SSE streams.
+func isRateLimitExempt(method, p string) bool {
+	if p == "/healthz" || p == "/readyz" {
+		return true
+	}
+	if method != http.MethodGet {
+		return false
+	}
+	if p == "/api/v1/agent/ws" {
+		return true
+	}
+	return isWorkspaceSSEPath(p) || isNodeTerminalWSPath(p)
+}
+
+// isWorkspaceSSEPath matches only /api/v1/workspaces/{wsId}/events (not nested .../alerts/events).
+func isWorkspaceSSEPath(p string) bool {
+	const prefix = "/api/v1/workspaces/"
+	const suffix = "/events"
+	if !strings.HasPrefix(p, prefix) || !strings.HasSuffix(p, suffix) {
+		return false
+	}
+	mid := p[len(prefix) : len(p)-len(suffix)]
+	return mid != "" && !strings.Contains(mid, "/")
+}
+
+// isNodeTerminalWSPath matches only /api/v1/workspaces/{wsId}/nodes/{nodeId}/terminal/ws.
+func isNodeTerminalWSPath(p string) bool {
+	const prefix = "/api/v1/workspaces/"
+	const suffix = "/terminal/ws"
+	if !strings.HasPrefix(p, prefix) || !strings.HasSuffix(p, suffix) {
+		return false
+	}
+	mid := p[len(prefix) : len(p)-len(suffix)]
+	parts := strings.Split(mid, "/")
+	return len(parts) == 3 && parts[0] != "" && parts[1] == "nodes" && parts[2] != ""
+}
+
+// RateLimitMiddleware applies a global per-IP fixed-window rate limit, exempting health probes and SSE/WS streams.
 func RateLimitMiddleware(limiter RateLimiter, limitPerMin int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		if limiter == nil || limitPerMin <= 0 {
@@ -309,8 +450,7 @@ func RateLimitMiddleware(limiter RateLimiter, limitPerMin int64) func(http.Handl
 		}
 		limitHeader := strconv.FormatInt(limitPerMin, 10)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			p := r.URL.Path
-			if p == "/healthz" || p == "/readyz" || strings.HasSuffix(p, "/events") || p == "/api/v1/agent/ws" || strings.HasSuffix(p, "/terminal/ws") {
+			if isRateLimitExempt(r.Method, r.URL.Path) {
 				next.ServeHTTP(w, r)
 				return
 			}

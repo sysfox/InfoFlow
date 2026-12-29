@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -29,6 +30,7 @@ type Config struct {
 	RedisCircuitCooldown time.Duration
 	ReadyRequireRedis    bool
 	CORSOrigins          []string
+	TrustedProxies       []string
 	AllowRegistration bool
 	CookieSecure      bool
 	CookieDomain      string
@@ -142,6 +144,19 @@ func Load() (*Config, error) {
 		}
 	}
 
+	if rawProxies := strings.TrimSpace(os.Getenv("INFOFLOW_TRUSTED_PROXIES")); rawProxies != "" {
+		for _, part := range strings.Split(rawProxies, ",") {
+			entry := strings.TrimSpace(part)
+			if entry == "" {
+				continue
+			}
+			if _, err := parseTrustedProxy(entry); err != nil {
+				return nil, fmt.Errorf("INFOFLOW_TRUSTED_PROXIES contains invalid IP/CIDR %q: %w", entry, err)
+			}
+			cfg.TrustedProxies = append(cfg.TrustedProxies, entry)
+		}
+	}
+
 	if cfg.DatabaseURL == "" {
 		return nil, errors.New("INFOFLOW_DATABASE_URL is required")
 	}
@@ -233,4 +248,20 @@ func parseLogLevel(raw string) slog.Level {
 	default:
 		return slog.LevelInfo
 	}
+}
+
+func parseTrustedProxy(raw string) (netip.Prefix, error) {
+	if strings.Contains(raw, "/") {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return netip.Prefix{}, err
+		}
+		return p.Masked(), nil
+	}
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	addr = addr.Unmap()
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
 }

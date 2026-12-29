@@ -25,6 +25,7 @@ func clearRailwayAndInfoFlowEnv(t *testing.T) {
 		"INFOFLOW_REPORT_DIR",
 		"INFOFLOW_AGENT_RELEASES_DIR",
 		"INFOFLOW_DB_STARTUP_WAIT",
+		"INFOFLOW_TRUSTED_PROXIES",
 	}
 	for _, k := range keys {
 		t.Setenv(k, "")
@@ -155,5 +156,27 @@ func TestLoadLocalDefaultsUnchanged(t *testing.T) {
 	}
 	if cfg.UploadDir != filepath.Join("./data", "uploads") {
 		t.Fatalf("UploadDir = %q, want %q", cfg.UploadDir, filepath.Join("./data", "uploads"))
+	}
+	if len(cfg.TrustedProxies) != 0 {
+		t.Fatalf("TrustedProxies = %v, want empty by default", cfg.TrustedProxies)
+	}
+}
+
+func TestLoadTrustedProxies(t *testing.T) {
+	clearRailwayAndInfoFlowEnv(t)
+	t.Setenv("INFOFLOW_DATABASE_URL", "postgres://local/infoflow")
+	t.Setenv("INFOFLOW_TRUSTED_PROXIES", "127.0.0.1, 10.0.0.0/8, ::1, fc00::/7")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if len(cfg.TrustedProxies) != 4 {
+		t.Fatalf("TrustedProxies len = %d, want 4 (%v)", len(cfg.TrustedProxies), cfg.TrustedProxies)
+	}
+
+	t.Setenv("INFOFLOW_TRUSTED_PROXIES", "not-a-cidr")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected error for invalid INFOFLOW_TRUSTED_PROXIES entry")
 	}
 }

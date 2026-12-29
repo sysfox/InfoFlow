@@ -18,6 +18,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/backup"
 	"github.com/infoflow/infoflow/backend/internal/config"
 	"github.com/infoflow/infoflow/backend/internal/db"
+	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/modules/node"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
@@ -113,6 +114,10 @@ func runServe() {
 	cfg, err := config.Load()
 	if err != nil {
 		slog.Error("invalid configuration", "err", err)
+		os.Exit(1)
+	}
+	if err := httpx.ConfigureTrustedProxies(cfg.TrustedProxies); err != nil {
+		slog.Error("invalid trusted proxies configuration", "err", err)
 		os.Exit(1)
 	}
 

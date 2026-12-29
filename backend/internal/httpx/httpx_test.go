@@ -68,8 +68,14 @@ func TestRateLimitMiddleware(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	// Health & ready endpoints are always exempt.
-	for _, p := range []string{"/healthz", "/readyz", "/api/v1/workspaces/123/events"} {
+	// Health & ready endpoints and exact SSE/WS routes are exempt.
+	for _, p := range []string{
+		"/healthz",
+		"/readyz",
+		"/api/v1/workspaces/123/events",
+		"/api/v1/workspaces/123/nodes/456/terminal/ws",
+		"/api/v1/agent/ws",
+	} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
 		if rec.Code != http.StatusOK {
@@ -87,12 +93,105 @@ func TestRateLimitMiddleware(t *testing.T) {
 		t.Fatalf("expected X-RateLimit-Limit=1, got %q", rec1.Header().Get("X-RateLimit-Limit"))
 	}
 
-	rec2 := httptest.NewRecorder()
-	h.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/v1/workspaces", nil))
-	if rec2.Code != http.StatusTooManyRequests {
-		t.Fatalf("expected 429 on second request, got %d", rec2.Code)
+	// Nested alerts/events and arbitrary /events or /terminal/ws paths MUST be rate-limited (now exhausted -> 429).
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/workspaces"},
+		{http.MethodGet, "/api/v1/workspaces/123/nodes/alerts/events"},
+		{http.MethodGet, "/api/v1/arbitrary/events"},
+		{http.MethodGet, "/api/v1/arbitrary/terminal/ws"},
+		{http.MethodPost, "/api/v1/workspaces/123/events"},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("expected 429 on %s %s, got %d", tc.method, tc.path, rec.Code)
+		}
+		if rec.Header().Get("Retry-After") == "" {
+			t.Fatalf("expected Retry-After header on 429 for %s %s", tc.method, tc.path)
+		}
 	}
-	if rec2.Header().Get("Retry-After") == "" {
-		t.Fatal("expected Retry-After header on 429")
+}
+
+func TestClientIPTrustedProxies(t *testing.T) {
+	t.Cleanup(func() { _ = ConfigureTrustedProxies(nil) })
+
+	// 1. Default (no trusted proxies): ignore X-Forwarded-For completely.
+	if err := ConfigureTrustedProxies(nil); err != nil {
+		t.Fatalf("ConfigureTrustedProxies(nil): %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "198.51.100.10:54321"
+	req.Header.Set("X-Forwarded-For", "1.2.3.4, 5.6.7.8")
+	if got := ClientIP(req); got != "198.51.100.10" {
+		t.Fatalf("expected direct RemoteAddr 198.51.100.10 when no proxies trusted, got %q", got)
+	}
+
+	// 2. Configure trusted proxies: pick rightmost untrusted valid IP.
+	if err := ConfigureTrustedProxies([]string{"127.0.0.1", "10.0.0.0/8"}); err != nil {
+		t.Fatalf("ConfigureTrustedProxies: %v", err)
+	}
+
+	cases := []struct {
+		name       string
+		remoteAddr string
+		xff        []string
+		want       string
+	}{
+		{
+			name:       "untrusted remote ignores spoofed XFF",
+			remoteAddr: "198.51.100.10:1234",
+			xff:        []string{"203.0.113.99"},
+			want:       "198.51.100.10",
+		},
+		{
+			name:       "trusted proxy picks rightmost untrusted IP over spoofed leftmost",
+			remoteAddr: "10.0.0.5:4321",
+			xff:        []string{"1.1.1.1, 203.0.113.5"},
+			want:       "203.0.113.5",
+		},
+		{
+			name:       "multi-hop trusted proxies skip trusted hops right-to-left",
+			remoteAddr: "10.0.0.5:4321",
+			xff:        []string{"9.9.9.9, 203.0.113.5", "10.0.0.2, 127.0.0.1"},
+			want:       "203.0.113.5",
+		},
+		{
+			name:       "malformed XFF falls back to remote addr",
+			remoteAddr: "10.0.0.5:4321",
+			xff:        []string{"not-an-ip"},
+			want:       "10.0.0.5",
+		},
+		{
+			name:       "malformed left hop does not override valid right hop",
+			remoteAddr: "10.0.0.5:4321",
+			xff:        []string{"garbage, 203.0.113.7"},
+			want:       "203.0.113.7",
+		},
+		{
+			name:       "ipv4-mapped ipv6 trusted proxy unmaps cleanly",
+			remoteAddr: "[::ffff:127.0.0.1]:5555",
+			xff:        []string{"::ffff:203.0.113.8"},
+			want:       "203.0.113.8",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			r.RemoteAddr = tc.remoteAddr
+			for _, v := range tc.xff {
+				r.Header.Add("X-Forwarded-For", v)
+			}
+			if got := ClientIP(r); got != tc.want {
+				t.Fatalf("ClientIP() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	if err := ConfigureTrustedProxies([]string{"bad-cidr/999"}); err == nil {
+		t.Fatal("expected error for invalid CIDR")
 	}
 }

@@ -1,10 +1,19 @@
 package redisx
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 func TestConnectOptionalDisabledMode(t *testing.T) {
@@ -186,4 +195,154 @@ func TestRedisOnlySkipsFallbackCacheAndBumpsEpochOnRecovery(t *testing.T) {
 	if e3 <= e2 {
 		t.Fatalf("expected BumpRecoveryEpoch to increment: before=%d after=%d", e2, e3)
 	}
+}
+
+func TestMemLimiterBoundedCapacity(t *testing.T) {
+	now := time.Now()
+	ml := newMemLimiterWithMax(3)
+
+	for i := 0; i < 20; i++ {
+		key := fmt.Sprintf("ip:%d", i)
+		if !ml.allow(key, 5, time.Minute, now.Add(time.Duration(i)*time.Second)) {
+			t.Fatalf("expected first request for %s to be allowed", key)
+		}
+		if ml.size() > 3 {
+			t.Fatalf("memLimiter size %d exceeded maxSize 3", ml.size())
+		}
+	}
+}
+
+func TestAllowFixedWindowUsesRedis6CompatibleScript(t *testing.T) {
+	// Minimal RESP mock server that rejects Redis 7-only EXPIRE ... NX and executes EVALSHA/EVAL.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	var mu sync.Mutex
+	counts := make(map[string]int64)
+	sawEval := false
+	sawExpireNX := false
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				r := bufio.NewReader(c)
+				for {
+					args, err := readRESPArray(r)
+					if err != nil || len(args) == 0 {
+						return
+					}
+					cmd := strings.ToUpper(args[0])
+					switch cmd {
+					case "HELLO":
+						// Tell go-redis to fall back to RESP2 if needed, or respond with minimal error so it uses RESP2.
+						_, _ = c.Write([]byte("-ERR unknown command 'HELLO'\r\n"))
+					case "CLIENT":
+						_, _ = c.Write([]byte("+OK\r\n"))
+					case "PING":
+						_, _ = c.Write([]byte("+PONG\r\n"))
+					case "EXPIRE":
+						if len(args) >= 4 && strings.EqualFold(args[3], "NX") {
+							mu.Lock()
+							sawExpireNX = true
+							mu.Unlock()
+							_, _ = c.Write([]byte("-ERR syntax error\r\n"))
+						} else {
+							_, _ = c.Write([]byte(":1\r\n"))
+						}
+					case "EVALSHA":
+						_, _ = c.Write([]byte("-NOSCRIPT No matching script\r\n"))
+					case "EVAL":
+						mu.Lock()
+						sawEval = true
+						key := ""
+						if len(args) >= 4 {
+							key = args[3]
+						}
+						counts[key]++
+						n := counts[key]
+						mu.Unlock()
+						_, _ = fmt.Fprintf(c, ":%d\r\n", n)
+					default:
+						_, _ = c.Write([]byte("+OK\r\n"))
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	rdb := redis.NewClient(&redis.Options{
+		Addr:     ln.Addr().String(),
+		Protocol: 2,
+	})
+	defer func() { _ = rdb.Close() }()
+
+	client := newHealthyClient(rdb, Options{}.withDefaults())
+	ctx := context.Background()
+
+	for i := 1; i <= 2; i++ {
+		allowed, err := client.AllowFixedWindow(ctx, "rl:k", 2, time.Minute)
+		if err != nil || !allowed {
+			t.Fatalf("call %d expected allowed=true err=nil, got allowed=%v err=%v", i, allowed, err)
+		}
+	}
+	allowed, err := client.AllowFixedWindow(ctx, "rl:k", 2, time.Minute)
+	if err != nil || allowed {
+		t.Fatalf("call 3 expected allowed=false err=nil, got allowed=%v err=%v", allowed, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if sawExpireNX {
+		t.Fatal("AllowFixedWindow must not send Redis 7-only EXPIRE ... NX")
+	}
+	if !sawEval {
+		t.Fatal("expected AllowFixedWindow to execute Redis-6-compatible Lua script")
+	}
+	if client.Stats().CircuitState != CircuitClosed {
+		t.Fatalf("expected circuit closed, got %s", client.Stats().CircuitState)
+	}
+}
+
+func readRESPArray(r *bufio.Reader) ([]string, error) {
+	line, err := r.ReadString('\n')
+	if err != nil {
+		return nil, err
+	}
+	line = strings.TrimRight(line, "\r\n")
+	if !strings.HasPrefix(line, "*") {
+		return strings.Fields(line), nil
+	}
+	n, err := strconv.Atoi(line[1:])
+	if err != nil {
+		return nil, err
+	}
+	args := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		hdr, err := r.ReadString('\n')
+		if err != nil {
+			return nil, err
+		}
+		hdr = strings.TrimRight(hdr, "\r\n")
+		if !strings.HasPrefix(hdr, "$") {
+			return nil, errors.New("expected bulk string")
+		}
+		sz, err := strconv.Atoi(hdr[1:])
+		if err != nil {
+			return nil, err
+		}
+		buf := make([]byte, sz+2)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return nil, err
+		}
+		args = append(args, string(buf[:sz]))
+	}
+	return args, nil
 }

@@ -23,7 +23,21 @@ const (
 	CircuitHalfOpen = "half_open"
 
 	maxFallbackCacheEntries = 4096
+	maxMemLimiterEntries    = 8192
 )
+
+// fixedWindowScript atomically increments a fixed-window counter and sets PEXPIRE
+// on first creation (or if a key has no TTL). Compatible with Redis 6.x and 7.x+
+// (avoids Redis 7-only EXPIRE ... NX).
+var fixedWindowScript = redis.NewScript(`
+local current = redis.call("INCR", KEYS[1])
+if current == 1 then
+	redis.call("PEXPIRE", KEYS[1], ARGV[1])
+elseif redis.call("PTTL", KEYS[1]) < 0 then
+	redis.call("PEXPIRE", KEYS[1], ARGV[1])
+end
+return current
+`)
 
 // Options tunes Redis health checks and circuit-breaker behavior.
 type Options struct {
@@ -160,23 +174,64 @@ type windowBucket struct {
 type memLimiter struct {
 	mu      sync.Mutex
 	buckets map[string]windowBucket
+	maxSize int
 }
 
 func newMemLimiter() *memLimiter {
-	return &memLimiter{buckets: make(map[string]windowBucket)}
+	return newMemLimiterWithMax(maxMemLimiterEntries)
+}
+
+func newMemLimiterWithMax(maxSize int) *memLimiter {
+	return &memLimiter{
+		buckets: make(map[string]windowBucket),
+		maxSize: maxSize,
+	}
 }
 
 func (ml *memLimiter) allow(key string, limit int64, window time.Duration, now time.Time) bool {
 	ml.mu.Lock()
 	defer ml.mu.Unlock()
 	b, ok := ml.buckets[key]
-	if !ok || now.After(b.expiresAt) {
-		ml.buckets[key] = windowBucket{count: 1, expiresAt: now.Add(window)}
-		return 1 <= limit
+	if ok && !now.After(b.expiresAt) {
+		b.count++
+		ml.buckets[key] = b
+		return b.count <= limit
 	}
-	b.count++
-	ml.buckets[key] = b
-	return b.count <= limit
+	if !ok && ml.maxSize > 0 && len(ml.buckets) >= ml.maxSize {
+		// Evict expired buckets first.
+		for k, v := range ml.buckets {
+			if now.After(v.expiresAt) {
+				delete(ml.buckets, k)
+			}
+		}
+		// If still at capacity, evict the soonest-expiring entry from a bounded sample.
+		if len(ml.buckets) >= ml.maxSize {
+			var evictKey string
+			var oldest time.Time
+			checked := 0
+			for k, v := range ml.buckets {
+				if evictKey == "" || v.expiresAt.Before(oldest) {
+					evictKey = k
+					oldest = v.expiresAt
+				}
+				checked++
+				if checked >= 64 {
+					break
+				}
+			}
+			if evictKey != "" {
+				delete(ml.buckets, evictKey)
+			}
+		}
+	}
+	ml.buckets[key] = windowBucket{count: 1, expiresAt: now.Add(window)}
+	return 1 <= limit
+}
+
+func (ml *memLimiter) size() int {
+	ml.mu.Lock()
+	defer ml.mu.Unlock()
+	return len(ml.buckets)
 }
 
 func (ml *memLimiter) gc(now time.Time) {
@@ -623,14 +678,15 @@ func (c *Client) AllowFixedWindow(ctx context.Context, key string, limit int64, 
 	}
 	if c.IsAvailable() {
 		opCtx, cancel := context.WithTimeout(ctx, c.opts.OpTimeout)
-		pipe := c.RDB.TxPipeline()
-		incr := pipe.Incr(opCtx, key)
-		pipe.ExpireNX(opCtx, key, window)
-		_, err := pipe.Exec(opCtx)
+		windowMS := window.Milliseconds()
+		if windowMS < 1 {
+			windowMS = 1
+		}
+		count, err := fixedWindowScript.Run(opCtx, c.RDB, []string{key}, windowMS).Int64()
 		cancel()
 		if err == nil {
 			c.recordSuccess()
-			return incr.Val() <= limit, nil
+			return count <= limit, nil
 		}
 		c.recordFailure(err)
 		slog.Warn("redis rate limiter failed; using in-memory fallback", "key", key, "err", err)

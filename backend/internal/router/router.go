@@ -1,6 +1,7 @@
 package router
 
 import (
+	"log/slog"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -49,6 +50,9 @@ func New(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, store storage
 }
 
 func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, store storage.ObjectStore, deps RuntimeDeps) http.Handler {
+	if err := httpx.ConfigureTrustedProxies(cfg.TrustedProxies); err != nil {
+		slog.Warn("invalid trusted proxies configuration", "err", err)
+	}
 	sessions := deps.Sessions
 	if sessions == nil {
 		sessions = auth.NewSessionStore(pool, rdb, cfg.SessionTTL)
