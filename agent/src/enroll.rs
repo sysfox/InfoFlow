@@ -72,8 +72,10 @@ pub struct EnrollOptions {
 
 pub async fn run_enroll(opts: EnrollOptions) -> Result<AgentConfig, String> {
     let master = opts.master_url.trim().trim_end_matches('/').to_string();
-    if !master.starts_with("http://") && !master.starts_with("https://") {
-        return Err("master URL must start with http:// or https://".to_string());
+    let parsed_master = reqwest::Url::parse(&master)
+        .map_err(|e| format!("invalid master URL '{}': {}", master, e))?;
+    if !matches!(parsed_master.scheme(), "http" | "https") || parsed_master.host().is_none() {
+        return Err("master URL must be a valid http:// or https:// URL".to_string());
     }
     let code = opts.auth_code.trim().to_string();
     if code.is_empty() {
@@ -112,6 +114,7 @@ pub async fn run_enroll(opts: EnrollOptions) -> Result<AgentConfig, String> {
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("failed to build HTTP client: {}", e))?;
 
