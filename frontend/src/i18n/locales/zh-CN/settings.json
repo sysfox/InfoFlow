@@ -56,6 +56,7 @@
   },
   "workspace": {
     "title": "工作区设置",
+    "accountTitle": "账户设置",
     "loading": "加载工作区设置",
     "loadErrorTitle": "无法加载工作区设置",
     "loadErrorFallback": "未找到该工作区，或你没有访问权限。",

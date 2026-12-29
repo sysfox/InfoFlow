@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useRef, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
@@ -36,6 +36,19 @@ import { Badge, Button, cn, Input, Modal, Spinner } from "../../components/ui";
 
 type DetailTab = "overview" | "terminal" | "exec" | "files" | "processes" | "printers";
 
+const VALID_DETAIL_TABS: readonly DetailTab[] = [
+  "overview",
+  "terminal",
+  "exec",
+  "files",
+  "processes",
+  "printers",
+];
+
+function isValidDetailTab(value: string | null): value is DetailTab {
+  return Boolean(value && VALID_DETAIL_TABS.includes(value as DetailTab));
+}
+
 function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
@@ -46,8 +59,10 @@ export function NodeDetailPage() {
   const { wsId = "", nodeId = "" } = useParams<{ wsId: string; nodeId: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [tab, setTab] = useState<DetailTab>("overview");
+  const tabParam = searchParams.get("tab");
+  const rawTab: DetailTab = isValidDetailTab(tabParam) ? tabParam : "overview";
   const [range, setRange] = useState<"15m" | "1h" | "6h" | "24h" | "7d">("1h");
   const [feedback, setFeedback] = useState<string>("");
 
@@ -61,12 +76,14 @@ export function NodeDetailPage() {
   const role = workspaceQuery.data?.role;
   const isGuest = role === "guest";
   const canManage = role === "owner" || role === "admin";
+  const tab: DetailTab = !workspaceQuery.isLoading && !canManage ? "overview" : rawTab;
 
-  useEffect(() => {
-    if (!canManage && tab !== "overview") {
-      setTab("overview");
-    }
-  }, [canManage, tab]);
+  const setTab = (next: DetailTab) => {
+    const params = new URLSearchParams(searchParams);
+    if (next === "overview") params.delete("tab");
+    else params.set("tab", next);
+    setSearchParams(params, { replace: true });
+  };
 
   const nodeQuery = useQuery({
     queryKey: ["node", wsId, nodeId],
@@ -289,7 +306,7 @@ export function NodeDetailPage() {
       )}
 
       {/* Tabs */}
-      <div className="flex items-center gap-1 border-b border-subtle overflow-x-auto">
+      <nav aria-label={node.name} className="flex items-center gap-1 border-b border-subtle overflow-x-auto">
         {(
           [
             { id: "overview", label: t("detail.tabs.overview"), icon: Activity, adminOnly: false },
@@ -300,27 +317,29 @@ export function NodeDetailPage() {
             { id: "printers", label: t("detail.tabs.printers"), icon: Printer, adminOnly: false },
           ] as const
         )
-          .filter((t) => !t.adminOnly || canManage)
-          .map((t) => {
-            const Icon = t.icon;
+          .filter((item) => !item.adminOnly || canManage)
+          .map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
             return (
               <button
-                key={t.id}
+                key={item.id}
                 type="button"
-                onClick={() => setTab(t.id)}
+                aria-current={active ? "page" : undefined}
+                onClick={() => setTab(item.id)}
                 className={cn(
                   "inline-flex items-center gap-1.5 px-3 py-2 text-13 font-medium border-b-2 transition-colors whitespace-nowrap",
-                  tab === t.id
+                  active
                     ? "border-accent-primary text-accent-primary"
                     : "border-transparent text-secondary hover:text-primary"
                 )}
               >
                 <Icon className="h-3.5 w-3.5" />
-                {t.label}
+                {item.label}
               </button>
             );
           })}
-      </div>
+      </nav>
 
       {tab === "overview" && (
         <div className="space-y-5">

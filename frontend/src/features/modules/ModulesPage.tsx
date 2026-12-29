@@ -397,76 +397,73 @@ export function ModulesPage() {
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-subtle bg-surface-1 shrink-0">
+      {/* Unified Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-3.5 border-b border-subtle bg-surface-1 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-subtle text-accent-primary shrink-0">
             <Layers className="h-4 w-4" />
           </span>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="text-16 font-semibold text-primary truncate">{t("modules:title")}</h1>
-              <Badge variant="neutral" size="sm">
-                {modules.length}
-              </Badge>
-            </div>
+          <div className="flex items-center gap-2 min-w-0">
+            <h1 className="text-16 font-semibold text-primary truncate">{t("modules:title")}</h1>
+            <Badge variant="neutral" size="sm">
+              {modules.length}
+            </Badge>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 max-w-full">
+          <div className="overflow-x-auto scrollbar-sm max-w-full">
+            <div
+              role="tablist"
+              aria-label={t("modules:filterAria")}
+              className="inline-flex items-center rounded-lg bg-layer-1 border border-subtle p-0.5"
+            >
+              {FILTER_TABS.map((tab) => {
+                const active = filter === tab.key;
+                const dot = tab.key === "all" ? undefined : STATUS_META[tab.key].dot;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setFilter(tab.key)}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-md px-2.5 h-7 text-12 font-medium whitespace-nowrap transition-colors",
+                      active
+                        ? "bg-surface-1 text-primary shadow-raised-100"
+                        : "text-secondary hover:text-primary"
+                    )}
+                  >
+                    {dot && (
+                      <span
+                        className="h-1.5 w-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: dot }}
+                      />
+                    )}
+                    <span>{t(tab.labelKey)}</span>
+                    <span
+                      className={cn(
+                        "rounded-full px-1.5 text-10 leading-4",
+                        active
+                          ? "bg-accent-subtle text-accent-primary"
+                          : "bg-layer-2 text-tertiary"
+                      )}
+                    >
+                      {counts[tab.key]}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {canWrite && (
             <Button variant="primary" size="md" onClick={openCreateModal}>
               <Plus className="h-4 w-4" />
               <span>{t("modules:newModule")}</span>
             </Button>
           )}
-        </div>
-      </div>
-
-      {/* Status filter bar */}
-      <div className="px-6 py-2.5 border-b border-subtle bg-surface-1/60 overflow-x-auto scrollbar-sm shrink-0">
-        <div
-          role="tablist"
-          aria-label={t("modules:filterAria")}
-          className="inline-flex items-center gap-1"
-        >
-          {FILTER_TABS.map((tab) => {
-            const active = filter === tab.key;
-            const dot = tab.key === "all" ? undefined : STATUS_META[tab.key].dot;
-            return (
-              <button
-                key={tab.key}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setFilter(tab.key)}
-                className={cn(
-                  "inline-flex items-center gap-1.5 rounded-md px-2.5 h-7 text-12 font-medium whitespace-nowrap transition-colors",
-                  active
-                    ? "bg-accent-subtle text-accent-primary"
-                    : "text-secondary hover:text-primary hover:bg-layer-transparent-hover"
-                )}
-              >
-                {dot && (
-                  <span
-                    className="h-1.5 w-1.5 rounded-full shrink-0"
-                    style={{ backgroundColor: dot }}
-                  />
-                )}
-                <span>{t(tab.labelKey)}</span>
-                <span
-                  className={cn(
-                    "rounded-full px-1.5 text-10 leading-4",
-                    active
-                      ? "bg-surface-1/80 text-accent-primary"
-                      : "bg-layer-2 text-tertiary"
-                  )}
-                >
-                  {counts[tab.key]}
-                </span>
-              </button>
-            );
-          })}
         </div>
       </div>
 

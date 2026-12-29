@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Cloud, Plus, Printer, Radar, RefreshCw, Search } from "lucide-react";
@@ -21,12 +21,27 @@ import { Badge, Button, cn, EmptyState, Input, Modal, Spinner } from "../../comp
 
 type HubTab = "fleet" | "cloud";
 
+const VALID_HUB_TABS: readonly HubTab[] = ["fleet", "cloud"];
+
+function isValidHubTab(value: string | null): value is HubTab {
+  return Boolean(value && VALID_HUB_TABS.includes(value as HubTab));
+}
+
 export function PrintersPage() {
   const { t } = useTranslation(["printers", "common"]);
   const { wsId = "" } = useParams<{ wsId: string }>();
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [tab, setTab] = useState<HubTab>("fleet");
+  const tabParam = searchParams.get("tab");
+  const rawTab: HubTab = isValidHubTab(tabParam) ? tabParam : "fleet";
+
+  const setTab = (next: HubTab) => {
+    const params = new URLSearchParams(searchParams);
+    if (next === "fleet") params.delete("tab");
+    else params.set("tab", next);
+    setSearchParams(params, { replace: true });
+  };
   const [search, setSearch] = useState("");
   const [nodeFilter, setNodeFilter] = useState("");
   const [brandFilter, setBrandFilter] = useState<PrinterBrand | "">("");
@@ -65,6 +80,7 @@ export function PrintersPage() {
   const role = workspaceQuery.data?.role;
   const isGuest = role === "guest";
   const canManage = role === "owner" || role === "admin";
+  const tab: HubTab = !workspaceQuery.isLoading && !canManage && rawTab === "cloud" ? "fleet" : rawTab;
 
   const nodesQuery = useQuery({
     queryKey: ["nodes", wsId],
@@ -201,9 +217,10 @@ export function PrintersPage() {
       </div>
 
       {/* Tabs */}
-      <div className="flex items-center gap-1 border-b border-subtle">
+      <nav aria-label={t("printers:hub.title")} className="flex items-center gap-1 border-b border-subtle">
         <button
           type="button"
+          aria-current={tab === "fleet" ? "page" : undefined}
           onClick={() => setTab("fleet")}
           className={cn(
             "inline-flex items-center gap-1.5 px-3 py-2 text-13 font-medium border-b-2 transition-colors",
@@ -218,6 +235,7 @@ export function PrintersPage() {
         {canManage && (
           <button
             type="button"
+            aria-current={tab === "cloud" ? "page" : undefined}
             onClick={() => setTab("cloud")}
             className={cn(
               "inline-flex items-center gap-1.5 px-3 py-2 text-13 font-medium border-b-2 transition-colors",
@@ -230,7 +248,7 @@ export function PrintersPage() {
             {t("printers:hub.tabs.cloud")}
           </button>
         )}
-      </div>
+      </nav>
 
       {tab === "cloud" && canManage ? (
         <PrinterCloudPanel

@@ -39,6 +39,8 @@ const VALID_TABS: readonly WorkspaceSettingsTab[] = [
   "appearance",
 ];
 
+const ACCOUNT_TABS: readonly WorkspaceSettingsTab[] = ["profile", "tokens", "appearance"];
+
 function isValidTab(value: string | null): value is WorkspaceSettingsTab {
   return Boolean(value && VALID_TABS.includes(value as WorkspaceSettingsTab));
 }
@@ -48,24 +50,29 @@ export function WorkspaceSettingsPage() {
   const { wsId } = useParams<{ wsId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const tabParam = searchParams.get("tab");
-  const activeTab: WorkspaceSettingsTab = isValidTab(tabParam) ? tabParam : "general";
-
-  const setActiveTab = (next: WorkspaceSettingsTab) => {
-    const params = new URLSearchParams(searchParams);
-    if (next === "general") params.delete("tab");
-    else params.set("tab", next);
-    setSearchParams(params, { replace: true });
-  };
-
   const workspaceQuery = useQuery({
     queryKey: ["workspace", wsId],
     queryFn: () => api.getData<Workspace>(`/api/v1/workspaces/${wsId}`),
     enabled: Boolean(wsId),
   });
 
-  const navItems: SettingsNavItem<WorkspaceSettingsTab>[] = useMemo(
-    () => [
+  const role = workspaceQuery.data?.role;
+  const isManager = role === "owner" || role === "admin";
+  const isGuest = role === "guest";
+
+  const tabParam = searchParams.get("tab");
+  const defaultTab: WorkspaceSettingsTab = isGuest ? "profile" : "general";
+  const activeTab: WorkspaceSettingsTab = isValidTab(tabParam) ? tabParam : defaultTab;
+
+  const setActiveTab = (next: WorkspaceSettingsTab) => {
+    const params = new URLSearchParams(searchParams);
+    if (next === defaultTab) params.delete("tab");
+    else params.set("tab", next);
+    setSearchParams(params, { replace: true });
+  };
+
+  const navItems: SettingsNavItem<WorkspaceSettingsTab>[] = useMemo(() => {
+    const items: SettingsNavItem<WorkspaceSettingsTab>[] = [
       {
         id: "general",
         label: t("settings:workspace.tabs.general"),
@@ -78,12 +85,16 @@ export function WorkspaceSettingsPage() {
         icon: <Users className="h-4 w-4" />,
         group: t("settings:workspace.groups.workspace"),
       },
-      {
+    ];
+    if (isManager) {
+      items.push({
         id: "invites",
         label: t("settings:workspace.tabs.invites"),
         icon: <Link2 className="h-4 w-4" />,
         group: t("settings:workspace.groups.workspace"),
-      },
+      });
+    }
+    items.push(
       {
         id: "profile",
         label: t("settings:workspace.tabs.profile"),
@@ -101,10 +112,10 @@ export function WorkspaceSettingsPage() {
         label: t("settings:workspace.tabs.appearance"),
         icon: <Palette className="h-4 w-4" />,
         group: t("settings:workspace.groups.account"),
-      },
-    ],
-    [t]
-  );
+      }
+    );
+    return items;
+  }, [t, isManager]);
 
   if (workspaceQuery.isLoading) {
     return (
@@ -132,10 +143,11 @@ export function WorkspaceSettingsPage() {
 
   const workspace = workspaceQuery.data;
   const roleMeta = workspace.role ? WORKSPACE_ROLE_META[workspace.role] : null;
+  const isAccountTab = ACCOUNT_TABS.includes(activeTab);
 
   return (
     <SettingsLayout
-      title={t("settings:workspace.title")}
+      title={isAccountTab ? t("settings:workspace.accountTitle") : t("settings:workspace.title")}
       headerBadge={
         roleMeta ? (
           <Badge variant={roleMeta.variant} size="md">

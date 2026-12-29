@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
@@ -33,6 +33,20 @@ import { Badge, Button, cn, EmptyState, Input, Modal, Spinner } from "../../comp
 
 type HubTab = "fleet" | "auth-codes" | "tasks" | "monitors" | "alerts" | "releases" | "audit";
 
+const VALID_HUB_TABS: readonly HubTab[] = [
+  "fleet",
+  "auth-codes",
+  "tasks",
+  "monitors",
+  "alerts",
+  "releases",
+  "audit",
+];
+
+function isValidHubTab(value: string | null): value is HubTab {
+  return Boolean(value && VALID_HUB_TABS.includes(value as HubTab));
+}
+
 function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
@@ -41,7 +55,16 @@ export function NodesPage() {
   const { t } = useTranslation("nodes");
   const { wsId = "" } = useParams<{ wsId: string }>();
   const { user } = useAuth();
-  const [tab, setTab] = useState<HubTab>("fleet");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tabParam = searchParams.get("tab");
+  const tab: HubTab = isValidHubTab(tabParam) ? tabParam : "fleet";
+
+  const setTab = (next: HubTab) => {
+    const params = new URLSearchParams(searchParams);
+    if (next === "fleet") params.delete("tab");
+    else params.set("tab", next);
+    setSearchParams(params, { replace: true });
+  };
 
   const workspaceQuery = useQuery({
     queryKey: ["workspace", wsId],
@@ -106,27 +129,29 @@ export function NodesPage() {
         )}
       </div>
 
-      <div className="flex items-center gap-1 border-b border-subtle overflow-x-auto">
-        {tabs.map((t) => {
-          const Icon = t.icon;
+      <nav aria-label={t("hub.title")} className="flex items-center gap-1 border-b border-subtle overflow-x-auto">
+        {tabs.map((item) => {
+          const Icon = item.icon;
+          const active = tab === item.id;
           return (
             <button
-              key={t.id}
+              key={item.id}
               type="button"
-              onClick={() => setTab(t.id)}
+              aria-current={active ? "page" : undefined}
+              onClick={() => setTab(item.id)}
               className={cn(
                 "inline-flex items-center gap-1.5 px-3 py-2 text-13 font-medium border-b-2 transition-colors whitespace-nowrap",
-                tab === t.id
+                active
                   ? "border-accent-primary text-accent-primary"
                   : "border-transparent text-secondary hover:text-primary"
               )}
             >
               <Icon className="h-3.5 w-3.5" />
-              {t.label}
+              {item.label}
             </button>
           );
         })}
-      </div>
+      </nav>
 
       {tab === "fleet" && (
         <FleetTab wsId={wsId} canManage={canManage} isSystemAdmin={isSystemAdmin} onAddNode={() => setTab("auth-codes")} />

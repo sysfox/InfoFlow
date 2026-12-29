@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
@@ -30,14 +30,36 @@ import { Badge, Button, cn, Spinner } from "../../components/ui";
 
 type DetailTab = "overview" | "motion" | "material" | "files" | "advanced" | "cloud";
 
+const VALID_DETAIL_TABS: readonly DetailTab[] = [
+  "overview",
+  "motion",
+  "material",
+  "files",
+  "advanced",
+  "cloud",
+];
+
+function isValidDetailTab(value: string | null): value is DetailTab {
+  return Boolean(value && VALID_DETAIL_TABS.includes(value as DetailTab));
+}
+
 export function PrinterDetailPage() {
   const { t } = useTranslation("printers");
   const { wsId = "", printerId = "" } = useParams<{ wsId: string; printerId: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [tab, setTab] = useState<DetailTab>("overview");
+  const tabParam = searchParams.get("tab");
+  const rawTab: DetailTab = isValidDetailTab(tabParam) ? tabParam : "overview";
   const [feedback, setFeedback] = useState("");
+
+  const setTab = (next: DetailTab) => {
+    const params = new URLSearchParams(searchParams);
+    if (next === "overview") params.delete("tab");
+    else params.set("tab", next);
+    setSearchParams(params, { replace: true });
+  };
 
   const workspaceQuery = useQuery({
     queryKey: ["workspace", wsId],
@@ -47,6 +69,7 @@ export function PrinterDetailPage() {
   });
   const role = workspaceQuery.data?.role;
   const canManage = role === "owner" || role === "admin";
+  const tab: DetailTab = !workspaceQuery.isLoading && !canManage && rawTab === "cloud" ? "overview" : rawTab;
 
   const printerQuery = useQuery({
     queryKey: ["printer", wsId, printerId],
@@ -233,19 +256,21 @@ export function PrinterDetailPage() {
       )}
 
       {/* Tabs */}
-      <div className="flex items-center gap-1 border-b border-subtle overflow-x-auto">
+      <nav aria-label={printer.name} className="flex items-center gap-1 border-b border-subtle overflow-x-auto">
         {tabs
           .filter((tb) => !tb.adminOnly || canManage)
           .map((tb) => {
             const Icon = tb.icon;
+            const active = tab === tb.id;
             return (
               <button
                 key={tb.id}
                 type="button"
+                aria-current={active ? "page" : undefined}
                 onClick={() => setTab(tb.id)}
                 className={cn(
                   "inline-flex items-center gap-1.5 px-3 py-2 text-13 font-medium border-b-2 transition-colors whitespace-nowrap",
-                  tab === tb.id
+                  active
                     ? "border-accent-primary text-accent-primary"
                     : "border-transparent text-secondary hover:text-primary"
                 )}
@@ -255,7 +280,7 @@ export function PrinterDetailPage() {
               </button>
             );
           })}
-      </div>
+      </nav>
 
       {tab === "overview" && (
         <PrinterOverviewTab

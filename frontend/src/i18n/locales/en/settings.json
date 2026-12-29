@@ -56,6 +56,7 @@
   },
   "workspace": {
     "title": "Workspace settings",
+    "accountTitle": "Account settings",
     "loading": "Loading workspace settings",
     "loadErrorTitle": "Unable to load workspace settings",
     "loadErrorFallback": "This workspace was not found, or you do not have access.",

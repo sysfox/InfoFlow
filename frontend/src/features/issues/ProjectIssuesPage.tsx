@@ -538,14 +538,11 @@ export function ProjectIssuesPage() {
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-canvas">
       {/* Compact Header Toolbar */}
-      <header className="shrink-0 border-b border-subtle bg-surface-1 px-4 py-2.5 space-y-2.5">
+      <header className="shrink-0 border-b border-subtle bg-surface-1 px-4 py-2 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          {/* Left: Project Identity */}
+          {/* Left: View Identity */}
           <div className="flex items-center gap-2 min-w-0">
-            <span className="inline-flex h-6 items-center rounded-md bg-layer-2 border border-subtle px-2 font-mono text-11 font-semibold text-primary shrink-0">
-              {project.identifier}
-            </span>
-            <h1 className="text-15 font-semibold text-primary truncate">{project.name}</h1>
+            <h1 className="text-15 font-semibold text-primary truncate">{t("common:nav.issues")}</h1>
             <span className="inline-flex h-5 items-center rounded-full bg-layer-1 border border-subtle px-2 text-11 font-medium text-tertiary tabular-nums shrink-0">
               {totalIssues > issues.length ? `${issues.length} / ${totalIssues}` : totalIssues}
             </span>
