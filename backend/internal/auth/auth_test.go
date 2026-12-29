@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func TestPasswordHashAndVerify(t *testing.T) {
@@ -138,6 +139,7 @@ func (r *stringSliceRows) Scan(dest ...any) error {
 func (r *stringSliceRows) Values() ([]any, error) { return nil, nil }
 func (r *stringSliceRows) RawValues() [][]byte    { return nil }
 func (r *stringSliceRows) Conn() *pgx.Conn        { return nil }
+func (r *stringSliceRows) TypeMap() *pgtype.Map   { return nil }
 
 type fakeRedisCache struct {
 	available bool

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func TestLoadMigrationsEmbedded(t *testing.T) {
@@ -213,6 +214,7 @@ func (r *migrationMockRows) Scan(dest ...any) error {
 func (r *migrationMockRows) Values() ([]any, error) { return nil, nil }
 func (r *migrationMockRows) RawValues() [][]byte    { return nil }
 func (r *migrationMockRows) Conn() *pgx.Conn        { return nil }
+func (r *migrationMockRows) TypeMap() *pgtype.Map   { return nil }
 
 func (q *readOnlyMigrationQuerier) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
 	q.assertReadOnly(sql)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func TestApplicationTablesOrderAndUniqueness(t *testing.T) {
@@ -271,6 +272,7 @@ func (r *mockSeqRows) Scan(dest ...any) error {
 func (r *mockSeqRows) Values() ([]any, error) { return nil, nil }
 func (r *mockSeqRows) RawValues() [][]byte    { return nil }
 func (r *mockSeqRows) Conn() *pgx.Conn        { return nil }
+func (r *mockSeqRows) TypeMap() *pgtype.Map   { return nil }
 
 type mockSeqQuerier struct {
 	setvalSQL  string

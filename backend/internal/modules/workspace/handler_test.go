@@ -12,6 +12,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type mockUUIDRows struct {
@@ -34,6 +35,7 @@ func (r *mockUUIDRows) Scan(dest ...any) error {
 func (r *mockUUIDRows) Values() ([]any, error) { return nil, nil }
 func (r *mockUUIDRows) RawValues() [][]byte    { return nil }
 func (r *mockUUIDRows) Conn() *pgx.Conn        { return nil }
+func (r *mockUUIDRows) TypeMap() *pgtype.Map   { return nil }
 
 type mockOwnerTx struct {
 	owners   []uuid.UUID
