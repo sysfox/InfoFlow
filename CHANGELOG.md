@@ -6,6 +6,21 @@ InfoFlow 的所有重要变更均记录于此文件。
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-29
+
+### Added
+- **局域网 3D 打印机管理全栈集成（闪铸 FlashForge & 拓竹 Bambu Lab）**：
+  - **Rust Agent (`infoflow-agent`)**：引入 `printer-core`、`flashforge`、`bambulab`、`printer-kit` 协议 crate 至 `agent/crates/`；新增 `PrinterHub`（`agent/src/printers.rs`），支持持久会话池（保持 Bambu MQTTS 8883 增量 Shadow State）、UDP `19000` / SSDP `2021` 局域网发现、配对验证、全量打印/温控/灯光/风扇/运动/G-Code/AMS/IFS/校准/AI 检测/固件控制、分片文件上传与 `.3mf` 元数据解析、延时摄影分片下载、MJPEG `8080` 与 Port `6000` TLS-JPEG 抓拍及 WebSocket 实时推流、HMS 错误库导入解码以及 Bambu/FlashForge 云端 API 代理。新增集成测试 `agent/tests/printers_integration.rs`。
+  - **Go 后端**：新增数据库迁移 `0008_printers`（注册 `node_printers` 表）；新增 AES-256-GCM 凭据加密与掩码（`printers_crypto.go`）、完整的 3D 打印机控制面 REST API（`printers.go`）、带单次 `ifct_` 票据鉴权与非阻塞丢帧保护的摄像头 WebSocket 桥接（`printers_camera.go`）及单元测试（`printers_test.go`）。
+  - **前端 Web 工作台**：新增 `PrintersPage` 设备总览/局域网扫描/配对弹窗、`PrinterDetailPage` 6 大交互工作台标签页（总览监控与实时摄像头、运动与 G-Code、多色料站 AMS/IFS/烘干、文件与 `.3mf`/延时摄影、校准/PA/AI/HMS/连接设置、云端账号面板含自定义 JSON 动作执行器），接入侧边栏导航、路由及 `NodeDetailPage` 打印机标签页。
+  - **国际化与测试**：新增完整中英文双语 `printers` 语言包（`en` / `zh-CN`），通过严格 key 与占位符一致性校验；新增 `printers-api.test.ts` 与 `PrintersPages.test.tsx`。
+
+### Changed
+- **构建与发版性能优化**：
+  - 所有 Dockerfile 构建阶段改用 `--platform=$BUILDPLATFORM` 原生交叉编译（消除 Go、Node/Vite 在 `arm64` 构建时的 QEMU 模拟开销），并添加 BuildKit `pnpm` / `gomod` / `gobuild` / `cargo` 缓存挂载。
+  - `deploy/Dockerfile.backend` 仅在 `BUILD_EMBED_UI=1` 时启用 `corepack`/pnpm；`deploy/Dockerfile.agent` 同步拷贝 `agent/crates/` 并启用 Cargo 缓存挂载。
+  - `.github/workflows/release.yml` 重构为并行矩阵：`build-docker` 三镜像并行构建推送、`build-agent` `amd64`/`arm64` 双架构并行交叉编译（`key: agent-${{ matrix.arch }}` 隔离缓存）、`build-backend` 4 并发交叉编译；`.github/workflows/ci-tests.yml` 改为运行 `cargo test --workspace`。
+
 ## [0.1.0] - 2026-12-29
 
 > 首个正式版本（汇总仓库自初始化以来的全部 95 次提交，涵盖核心协作面板、高可用运维、Linux 子节点管理、中英双语国际化、安全加固、自动化测试与统一发版体系）。
@@ -63,5 +78,6 @@ InfoFlow 的所有重要变更均记录于此文件。
 - **前端**：搭建独立 Vitest + Testing Library 测试环境，覆盖 API 客户端、SSE、认证、实时同步、组件与安全回归测试，以及中英语言包一致性、语言切换与格式化测试。
 - **基础设施、E2E 与 CI**：新增隔离测试 Docker Compose 栈、黑盒 HTTP/SSE/安全 E2E 回归套件、静态部署与配置守卫（`tests/e2e/deploy_config_suite.py`）与跨平台统一测试入口 `tests/run-all.{sh,ps1}`；GitHub Actions CI 配置有界并发、保留标准输出、执行 `go vet`、`version-check` 门禁并在 `master` 触发。
 
-[Unreleased]: https://github.com/sysfox/InfoFlow/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/sysfox/InfoFlow/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/sysfox/InfoFlow/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/sysfox/InfoFlow/releases/tag/v0.1.0
