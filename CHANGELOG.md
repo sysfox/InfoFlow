@@ -6,6 +6,26 @@ InfoFlow 的所有重要变更均记录于此文件。
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-29
+
+### Added
+- **算力节点托管 OrcaSlicer 引擎全栈集成**：
+  - **Rust Compute Agent**：集成受管 OrcaSlicer 引擎与自动安装器，通过协议、本地 GUI 与遥测上报安装和运行状态。
+  - **Go 后端**：新增数据库迁移 `0011_compute_slicer`，支持算力节点 OrcaSlicer 任务中继、自动安装触发与工作区绑定开关。
+  - **前端算力与切片工作台**：在算力节点卡片与设置抽屉中新增 OrcaSlicer 开关，在 3D 切片工作台与 Worker 弹窗中接入算力节点后端及中英文国际化文案。
+- **3D 打印机实时舰队状态与 SSE 同步**：启用打印舰队实时状态轮询、已取消状态（`cancelled`）UI 展示及实时 SSE 事件同步，并补全双语 `printers` 语言包。
+- **3D 切片耗材库与预设管理**：扩展耗材库、自动匹配、温度校验与 G-code 生成逻辑，新增分类耗材选择器、行内编辑器与自定义预设管理。
+- **节点安装与卸载体验增强**：
+  - **后端与 Agent**：新增工作区级发布包下载地址接口与 GUI 子系统 PowerShell 安装脚本支持；`infoflow-compute-agent` 支持无控制台自安装、单实例互斥与后台无缝交接。
+  - **前端**：在授权码与版本发布视图中新增算力节点安装器下载入口，并在节点管理界面集成节点卸载命令指引。
+
+### Fixed
+- **前端 3D 切片内存泄漏与性能修复**：修复 `SlicerViewport3D` 中 `requestAnimationFrame` 递归分叉（fork bomb）导致的内存暴涨，清理切片 Worker、网格/G-code 解析器及打印机文件/摄像头面板的资源泄漏，并补充回归测试 `viewportMemory.test.ts`。
+- **拓竹（Bambu Lab）打印与切片兼容修复**：
+  - 修复 `A1` 与 `A1 mini` 打印机配置匹配（改为精确优先匹配并补充单元测试），对齐 `.gcode.3mf` 打包、缩略图尺寸与 A1 打印床范围限制。
+  - 修复 `project_file` 指令下发、FTPS 连接顺序与 RPC 日志；将用户取消的打印任务正确映射为 `cancelled` 状态，保留 `FAILED` 告警并过滤占位文件。
+- **子节点网络与发布包下载加固**：为 Agent WebSocket 连接添加 Happy Eyeballs IPv4/IPv6 回退；加固后端缓存发布包下载路径解析与滚动部署回退逻辑。
+
 ## [0.4.0] - 2026-12-29
 
 ### Added

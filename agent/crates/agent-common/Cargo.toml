@@ -1,6 +1,6 @@
 [package]
 name = "agent-common"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 license = "MIT"
 description = "Shared wire protocol and OTA verification primitives for InfoFlow agents"
