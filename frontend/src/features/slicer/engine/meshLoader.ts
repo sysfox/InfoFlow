@@ -1,7 +1,8 @@
 import { unzipSync } from "fflate";
-import type { BBox3D, ParsedMeshPart } from "./types";
+import { computeWorldBounds, eulerXYZToMatrix3 } from "./transformMath";
+import type { BBox3D, ParsedMeshPart, SceneObject } from "./types";
 
-function computeNormalsAndNormalize(rawPositions: ArrayLike<number>): {
+export function computeNormalsAndNormalize(rawPositions: ArrayLike<number>): {
   triangles: Float32Array;
   normals: Float32Array;
   bbox: BBox3D;
@@ -108,7 +109,7 @@ function computeNormalsAndNormalize(rawPositions: ArrayLike<number>): {
 
 function baseName(filename: string): string {
   const clean = filename.replace(/\\/g, "/").split("/").pop() ?? filename;
-  return clean.replace(/\.(stl|obj|3mf)$/i, "") || "Model";
+  return clean.replace(/\.(stl|obj|3mf|step|stp)$/i, "") || "Model";
 }
 
 function isBinaryStl(buffer: ArrayBuffer): boolean {
@@ -455,4 +456,231 @@ export function parseMeshFile(filename: string, buffer: ArrayBuffer): ParsedMesh
     return parse3mfBuffer(buffer, filename);
   }
   throw new Error(`Unsupported mesh format: ${filename}`);
+}
+
+export interface OcctMeshEntry {
+  name?: string;
+  color?: [number, number, number];
+  attributes?: {
+    position?: {
+      array?: ArrayLike<number>;
+    };
+  };
+  index?: {
+    array?: ArrayLike<number>;
+  };
+}
+
+export interface OcctReadResult {
+  success?: boolean;
+  meshes?: OcctMeshEntry[];
+}
+
+function rgbArrayToHex(color?: [number, number, number]): string | undefined {
+  if (!Array.isArray(color) || color.length < 3) return undefined;
+  const maxVal = Math.max(color[0], color[1], color[2]);
+  const scale = maxVal <= 1 ? 255 : 1;
+  const toHex = (v: number) =>
+    Math.max(0, Math.min(255, Math.round(v * scale)))
+      .toString(16)
+      .padStart(2, "0");
+  return `#${toHex(color[0])}${toHex(color[1])}${toHex(color[2])}`;
+}
+
+export function buildPartsFromOcctResult(result: OcctReadResult, filename: string): ParsedMeshPart[] {
+  if (!result || result.success === false || !Array.isArray(result.meshes)) {
+    throw new Error(`Failed to parse STEP file: ${filename}`);
+  }
+
+  const stem = baseName(filename);
+  const validMeshes: Array<{ name?: string; color?: string; positions: Float32Array }> = [];
+
+  for (const mesh of result.meshes) {
+    const posArr = mesh?.attributes?.position?.array;
+    if (!posArr || posArr.length < 9) continue;
+
+    const idxArr = mesh.index?.array;
+    let positions: Float32Array;
+    if (idxArr && idxArr.length >= 3) {
+      const triCount = Math.floor(idxArr.length / 3);
+      positions = new Float32Array(triCount * 9);
+      let wi = 0;
+      for (let t = 0; t < triCount; t++) {
+        const i0 = idxArr[t * 3] * 3;
+        const i1 = idxArr[t * 3 + 1] * 3;
+        const i2 = idxArr[t * 3 + 2] * 3;
+        if (i0 + 2 >= posArr.length || i1 + 2 >= posArr.length || i2 + 2 >= posArr.length) {
+          continue;
+        }
+        positions[wi++] = posArr[i0];
+        positions[wi++] = posArr[i0 + 1];
+        positions[wi++] = posArr[i0 + 2];
+        positions[wi++] = posArr[i1];
+        positions[wi++] = posArr[i1 + 1];
+        positions[wi++] = posArr[i1 + 2];
+        positions[wi++] = posArr[i2];
+        positions[wi++] = posArr[i2 + 1];
+        positions[wi++] = posArr[i2 + 2];
+      }
+      if (wi < 9) continue;
+      if (wi !== positions.length) {
+        positions = positions.subarray(0, wi);
+      }
+    } else {
+      const triCount = Math.floor(posArr.length / 9);
+      if (triCount === 0) continue;
+      positions = new Float32Array(triCount * 9);
+      for (let i = 0; i < triCount * 9; i++) {
+        positions[i] = posArr[i];
+      }
+    }
+
+    validMeshes.push({
+      name: mesh.name?.trim() || undefined,
+      color: rgbArrayToHex(mesh.color),
+      positions,
+    });
+  }
+
+  if (validMeshes.length === 0) {
+    throw new Error(`STEP file contains no solid mesh geometry: ${filename}`);
+  }
+
+  return validMeshes.map((entry, idx) => {
+    const label = entry.name || (validMeshes.length > 1 ? `${stem} #${idx + 1}` : stem);
+    return {
+      name: label,
+      color: entry.color,
+      ...computeNormalsAndNormalize(entry.positions),
+    };
+  });
+}
+
+export function serializeSceneObjectsToBinaryStl(
+  objects: SceneObject[],
+  filename: string,
+  bedCenter?: { width: number; depth: number }
+): File {
+  let totalTris = 0;
+  for (const obj of objects) {
+    totalTris += Math.floor(obj.triangles.length / 9);
+  }
+  if (totalTris === 0) {
+    throw new Error("No triangles to export to STL");
+  }
+
+  const buffer = new ArrayBuffer(84 + totalTris * 50);
+  const bytes = new Uint8Array(buffer);
+  const header = "InfoFlow Binary STL Export";
+  for (let i = 0; i < header.length; i++) {
+    bytes[i] = header.charCodeAt(i);
+  }
+  const dv = new DataView(buffer);
+  dv.setUint32(80, totalTris, true);
+
+  const bedOffsetX = bedCenter ? bedCenter.width * 0.5 : 0;
+  const bedOffsetY = bedCenter ? bedCenter.depth * 0.5 : 0;
+
+  let offset = 84;
+  for (const obj of objects) {
+    const tris = obj.triangles;
+    const triCount = Math.floor(tris.length / 9);
+    if (triCount === 0) continue;
+
+    const bounds = computeWorldBounds(obj);
+    const m = eulerXYZToMatrix3(obj.rotation[0], obj.rotation[1], obj.rotation[2]);
+    const sx = Math.abs(obj.scale[0]) * (obj.mirror[0] ? -1 : 1);
+    const sy = Math.abs(obj.scale[1]) * (obj.mirror[1] ? -1 : 1);
+    const sz = Math.abs(obj.scale[2]) * (obj.mirror[2] ? -1 : 1);
+
+    const m0 = m[0] * sx;
+    const m1 = m[1] * sy;
+    const m2 = m[2] * sz;
+    const m3 = m[3] * sx;
+    const m4 = m[4] * sy;
+    const m5 = m[5] * sz;
+    const m6 = m[6] * sx;
+    const m7 = m[7] * sy;
+    const m8 = m[8] * sz;
+
+    const tx = obj.position[0] + bedOffsetX;
+    const ty = obj.position[1] + bedOffsetY;
+    const tz = Math.max(0, obj.position[2]) - bounds.minZLocal;
+    const flipWinding = ((obj.mirror[0] ? 1 : 0) ^ (obj.mirror[1] ? 1 : 0) ^ (obj.mirror[2] ? 1 : 0)) === 1;
+
+    for (let t = 0; t < triCount; t++) {
+      const b = t * 9;
+      const lx1 = tris[b];
+      const ly1 = tris[b + 1];
+      const lz1 = tris[b + 2] - bounds.centerZ;
+      const lx2 = tris[b + 3];
+      const ly2 = tris[b + 4];
+      const lz2 = tris[b + 5] - bounds.centerZ;
+      const lx3 = tris[b + 6];
+      const ly3 = tris[b + 7];
+      const lz3 = tris[b + 8] - bounds.centerZ;
+
+      const x1 = m0 * lx1 + m1 * ly1 + m2 * lz1 + tx;
+      const y1 = m3 * lx1 + m4 * ly1 + m5 * lz1 + ty;
+      const z1 = m6 * lx1 + m7 * ly1 + m8 * lz1 + tz;
+
+      let x2 = m0 * lx2 + m1 * ly2 + m2 * lz2 + tx;
+      let y2 = m3 * lx2 + m4 * ly2 + m5 * lz2 + ty;
+      let z2 = m6 * lx2 + m7 * ly2 + m8 * lz2 + tz;
+
+      let x3 = m0 * lx3 + m1 * ly3 + m2 * lz3 + tx;
+      let y3 = m3 * lx3 + m4 * ly3 + m5 * lz3 + ty;
+      let z3 = m6 * lx3 + m7 * ly3 + m8 * lz3 + tz;
+
+      if (flipWinding) {
+        const tmpX = x2;
+        const tmpY = y2;
+        const tmpZ = z2;
+        x2 = x3;
+        y2 = y3;
+        z2 = z3;
+        x3 = tmpX;
+        y3 = tmpY;
+        z3 = tmpZ;
+      }
+
+      const ux = x2 - x1;
+      const uy = y2 - y1;
+      const uz = z2 - z1;
+      const vx = x3 - x1;
+      const vy = y3 - y1;
+      const vz = z3 - z1;
+      let nx = uy * vz - uz * vy;
+      let ny = uz * vx - ux * vz;
+      let nz = ux * vy - uy * vx;
+      const len = Math.hypot(nx, ny, nz);
+      if (len > 1e-12) {
+        nx /= len;
+        ny /= len;
+        nz /= len;
+      } else {
+        nx = 0;
+        ny = 0;
+        nz = 1;
+      }
+
+      dv.setFloat32(offset, nx, true);
+      dv.setFloat32(offset + 4, ny, true);
+      dv.setFloat32(offset + 8, nz, true);
+      dv.setFloat32(offset + 12, x1, true);
+      dv.setFloat32(offset + 16, y1, true);
+      dv.setFloat32(offset + 20, z1, true);
+      dv.setFloat32(offset + 24, x2, true);
+      dv.setFloat32(offset + 28, y2, true);
+      dv.setFloat32(offset + 32, z2, true);
+      dv.setFloat32(offset + 36, x3, true);
+      dv.setFloat32(offset + 40, y3, true);
+      dv.setFloat32(offset + 44, z3, true);
+      dv.setUint16(offset + 48, 0, true);
+      offset += 50;
+    }
+  }
+
+  const outName = `${baseName(filename)}.stl`;
+  return new File([buffer], outName, { type: "model/stl" });
 }

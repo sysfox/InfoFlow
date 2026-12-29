@@ -387,6 +387,7 @@ export function SlicerPage() {
         onEngineChange={wb.setActiveEngineId}
         onManageWorkers={() => setWorkersOpen(true)}
         isSlicing={wb.isSlicing}
+        isImporting={Boolean(wb.importProgress)}
         hasSlice={Boolean(wb.activeSlice)}
         hasObjects={wb.plateObjects.length > 0}
         onSlice={() => void handleSlice()}
@@ -574,6 +575,36 @@ export function SlicerPage() {
               onRemovePlate={wb.removePlate}
             />
           </div>
+
+          {/* STEP import progress overlay */}
+          {wb.importProgress && (
+            <div
+              className="absolute left-1/2 top-4 -translate-x-1/2 z-20 w-80 max-w-[calc(100%-2rem)] rounded-lg border border-subtle bg-surface-1/95 px-3.5 py-2.5 shadow-overlay-200 flex flex-col gap-1.5 text-12 text-primary backdrop-blur-sm"
+              data-testid="step-import-progress"
+              role="status"
+              aria-live="polite"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Spinner size="sm" />
+                <span id="step-import-label" className="truncate font-medium text-primary flex-1">
+                  {t(`importProgress.${wb.importProgress.stage}` as "importProgress.reading")} ·{" "}
+                  {wb.importProgress.filename}
+                  {wb.importProgress.fileCount > 1
+                    ? ` (${wb.importProgress.fileIndex}/${wb.importProgress.fileCount})`
+                    : ""}
+                </span>
+                <span className="font-code tabular-nums text-11 text-secondary shrink-0">
+                  {Math.round(wb.importProgress.percent)}%
+                </span>
+              </div>
+              <progress
+                className="if-progress"
+                value={Math.round(wb.importProgress.percent)}
+                max={100}
+                aria-labelledby="step-import-label"
+              />
+            </div>
+          )}
 
           {/* Slicing progress overlay */}
           {wb.isSlicing && wb.sliceProgress && (

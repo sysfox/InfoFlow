@@ -1,10 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import "../../../src/i18n";
 import { SlicerPage } from "../../../src/features/slicer/SlicerPage";
+import type { ParsedMeshPart, StepImportStage } from "../../../src/features/slicer/engine/types";
+
+const importStepMock = vi.fn<
+  (file: File, onProgress?: (stage: StepImportStage, percent: number) => void) => Promise<ParsedMeshPart[]>
+>();
+
+vi.mock("../../../src/features/slicer/engine/stepImportProvider", () => ({
+  importStepFileInWorker: (
+    file: File,
+    onProgress?: (stage: StepImportStage, percent: number) => void
+  ) => importStepMock(file, onProgress),
+  disposeStepImportWorker: () => {},
+}));
 
 function okJson(data: unknown, status = 200): Response {
   return new Response(JSON.stringify({ data }), {
@@ -190,6 +203,55 @@ describe("SlicerPage", () => {
       });
       expect(post).toBeDefined();
     });
+  });
+
+  it("shows a real-time progress bar while importing a STEP file", async () => {
+    let resolveStep!: (parts: ParsedMeshPart[]) => void;
+    let progressCb: ((stage: StepImportStage, percent: number) => void) | undefined;
+    importStepMock.mockImplementationOnce((_file, onProgress) => {
+      progressCb = onProgress;
+      return new Promise((resolve) => {
+        resolveStep = resolve;
+      });
+    });
+
+    const user = userEvent.setup();
+    renderSlicer("owner");
+    await waitFor(() => {
+      expect(screen.getByTestId("slicer-viewport-fallback")).toBeInTheDocument();
+    });
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const stepFile = new File(["ISO-10303-21;"], "pdb_enclosure_lid.step", { type: "application/step" });
+    await user.upload(fileInput, stepFile);
+
+    const card = await screen.findByTestId("step-import-progress");
+    expect(card).toHaveTextContent("pdb_enclosure_lid.step");
+    const bar = screen.getByRole("progressbar") as HTMLProgressElement;
+    expect(bar.max).toBe(100);
+
+    act(() => {
+      progressCb?.("tessellating", 64);
+    });
+    expect(bar.value).toBe(64);
+    expect(card).toHaveTextContent("64%");
+
+    act(() => {
+      resolveStep([
+        {
+          name: "pdb_enclosure_lid",
+          triangles: new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0]),
+          normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+          bbox: { min: [-5, -5, 0], max: [5, 5, 0], size: [10, 10, 0] },
+          triangleCount: 1,
+        },
+      ]);
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("step-import-progress")).not.toBeInTheDocument();
+    });
+    expect(screen.getAllByText(/pdb_enclosure_lid/i).length).toBeGreaterThanOrEqual(1);
   });
 
   it("denies access to workspace guests", async () => {

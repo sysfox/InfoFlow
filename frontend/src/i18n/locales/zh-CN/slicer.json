@@ -36,7 +36,7 @@
   "viewport": {
     "dropHint": "拖入 STL、OBJ、3MF 或 STEP 文件",
     "emptyTitle": "导入 3D 模型开始切片",
-    "emptyHint": "支持 STL、OBJ、3MF（STEP 需连接外部 OrcaSlicer）",
+    "emptyHint": "支持 STL、OBJ、3MF、STEP",
     "webglUnavailable": "当前环境不支持 WebGL 3D 预览",
     "layOnFaceHint": "点击模型表面将其贴合打印板",
     "cancel": "取消"
@@ -248,6 +248,12 @@
     "support": "生成支撑",
     "gcode": "生成 G-code",
     "pack": "打包中"
+  },
+  "importProgress": {
+    "reading": "正在读取 STEP 文件",
+    "loading_kernel": "正在加载 CAD 解析内核",
+    "tessellating": "正在解析并三角化 STEP 模型",
+    "building": "正在生成 3D 网格"
   },
   "send": {
     "title": "发送到打印机",

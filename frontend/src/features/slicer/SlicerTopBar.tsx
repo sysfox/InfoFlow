@@ -48,6 +48,7 @@ interface SlicerTopBarProps {
   onEngineChange: (id: string) => void;
   onManageWorkers: () => void;
   isSlicing: boolean;
+  isImporting?: boolean;
   hasSlice: boolean;
   hasObjects: boolean;
   onSlice: () => void;
@@ -121,7 +122,12 @@ export function SlicerTopBar(props: SlicerTopBarProps) {
               e.target.value = "";
             }}
           />
-          <Button size="sm" variant="secondary" onClick={() => fileInputRef.current?.click()}>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={props.isImporting}
+            onClick={() => fileInputRef.current?.click()}
+          >
             <Upload className="h-3.5 w-3.5" />
             {t("toolbar.import")}
           </Button>

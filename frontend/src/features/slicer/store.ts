@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { autoArrangePlate } from "./engine/arrange";
-import { parseMeshFile } from "./engine/meshLoader";
+import { parseMeshFile, serializeSceneObjectsToBinaryStl } from "./engine/meshLoader";
+import { disposeStepImportWorker, importStepFileInWorker } from "./engine/stepImportProvider";
 import { computeAutoOrientFlatRotation, computeWorldBounds } from "./engine/transformMath";
 import {
   BUILTIN_FILAMENT_PROFILES,
@@ -20,6 +21,7 @@ import type {
   SceneObject,
   SliceProgress,
   SlicerWorkerDTO,
+  StepImportProgress,
   TransformMode,
 } from "./engine/types";
 import {
@@ -47,6 +49,47 @@ let objIdSeq = 1;
 
 function nextId(): string {
   return `obj_${Date.now().toString(36)}_${objIdSeq++}`;
+}
+
+function isIdentityTransform(obj: SceneObject): boolean {
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+  return (
+    near(obj.position[0], 0) &&
+    near(obj.position[1], 0) &&
+    near(obj.position[2], 0) &&
+    near(obj.rotation[0], 0) &&
+    near(obj.rotation[1], 0) &&
+    near(obj.rotation[2], 0) &&
+    near(obj.scale[0], 1) &&
+    near(obj.scale[1], 1) &&
+    near(obj.scale[2], 1) &&
+    !obj.mirror[0] &&
+    !obj.mirror[1] &&
+    !obj.mirror[2]
+  );
+}
+
+function prepareOrcaSliceFile(
+  visible: SceneObject[],
+  rawFilesByObjId: Map<string, File>,
+  printer: PrinterProfile
+): File {
+  if (visible.length === 1) {
+    const obj = visible[0];
+    const raw = rawFilesByObjId.get(obj.id);
+    if (raw) {
+      const lower = raw.name.toLowerCase();
+      const isMesh = lower.endsWith(".stl") || lower.endsWith(".obj") || lower.endsWith(".3mf");
+      if (isMesh && isIdentityTransform(obj)) {
+        return raw;
+      }
+    }
+  }
+  const stem = visible[0].sourceFilename || visible[0].name || "plate";
+  return serializeSceneObjectsToBinaryStl(visible, stem, {
+    width: printer.bedWidth,
+    depth: printer.bedDepth,
+  });
 }
 
 export function cloneProcess(p: ProcessProfile): ProcessProfile {
@@ -111,6 +154,7 @@ export function useSlicerWorkbench(opts: {
 
   const [isSlicing, setIsSlicing] = useState(false);
   const [sliceProgress, setSliceProgress] = useState<SliceProgress | null>(null);
+  const [importProgress, setImportProgress] = useState<StepImportProgress | null>(null);
   const [sliceResults, setSliceResults] = useState<Map<number, PlateSliceOutput>>(() => new Map());
   const [sliceError, setSliceError] = useState<string>("");
 
@@ -121,6 +165,7 @@ export function useSlicerWorkbench(opts: {
   useEffect(() => {
     return () => {
       cancelBrowserSlice();
+      disposeStepImportWorker();
     };
   }, []);
 
@@ -241,70 +286,89 @@ export function useSlicerWorkbench(opts: {
     const warnings: string[] = [];
     const added: SceneObject[] = [];
     const newRaw = new Map(rawFilesByObjId);
+    const stepFiles = fileList.filter((f) => {
+      const l = f.name.toLowerCase();
+      return l.endsWith(".step") || l.endsWith(".stp");
+    });
+    let stepIdx = 0;
 
-    for (const file of fileList) {
-      const lower = file.name.toLowerCase();
-      if (lower.endsWith(".step") || lower.endsWith(".stp")) {
-        if (!activeWorker && !activeComputeNode) {
-          warnings.push(`STEP "${file.name}" requires a compute node or external OrcaSlicer worker.`);
+    try {
+      for (const file of fileList) {
+        const lower = file.name.toLowerCase();
+        if (lower.endsWith(".step") || lower.endsWith(".stp")) {
+          stepIdx++;
+          const currentIdx = stepIdx;
+          const totalSteps = stepFiles.length;
+          try {
+            setImportProgress({
+              filename: file.name,
+              stage: "reading",
+              percent: 5,
+              fileIndex: currentIdx,
+              fileCount: totalSteps,
+            });
+            const parts = await importStepFileInWorker(file, (stage, percent) => {
+              setImportProgress({
+                filename: file.name,
+                stage,
+                percent,
+                fileIndex: currentIdx,
+                fileCount: totalSteps,
+              });
+            });
+            for (const part of parts) {
+              const id = nextId();
+              added.push({
+                ...part,
+                id,
+                objectNumericId: objIdSeq,
+                plateIndex: activePlateIndex,
+                filamentSlot: 0,
+                visible: true,
+                position: [0, 0, 0],
+                rotation: [0, 0, 0],
+                scale: [1, 1, 1],
+                mirror: [false, false, false],
+                sourceFilename: file.name,
+              });
+            }
+          } catch (e) {
+            warnings.push(`${file.name}: ${e instanceof Error ? e.message : String(e)}`);
+          }
           continue;
         }
-        // Create lightweight placeholder entry so external worker can slice the STEP directly.
-        const id = nextId();
-        const tris = new Float32Array([
-          -10, -10, 0, 10, -10, 0, 10, 10, 0,
-          -10, -10, 0, 10, 10, 0, -10, 10, 0,
-        ]);
-        const norms = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]);
-        added.push({
-          id,
-          objectNumericId: objIdSeq,
-          name: file.name.replace(/\.(step|stp)$/i, ""),
-          plateIndex: activePlateIndex,
-          filamentSlot: 0,
-          visible: true,
-          position: [0, 0, 0],
-          rotation: [0, 0, 0],
-          scale: [1, 1, 1],
-          mirror: [false, false, false],
-          triangles: tris,
-          normals: norms,
-          bbox: { min: [-10, -10, 0], max: [10, 10, 10], size: [20, 20, 10] },
-          triangleCount: 2,
-          sourceFilename: file.name,
-        });
-        newRaw.set(id, file);
-        continue;
-      }
 
-      if (!lower.endsWith(".stl") && !lower.endsWith(".obj") && !lower.endsWith(".3mf")) {
-        warnings.push(`Unsupported file: ${file.name}`);
-        continue;
-      }
-
-      try {
-        const buffer = await file.arrayBuffer();
-        const parts = parseMeshFile(file.name, buffer);
-        for (const part of parts) {
-          const id = nextId();
-          added.push({
-            ...part,
-            id,
-            objectNumericId: objIdSeq,
-            plateIndex: activePlateIndex,
-            filamentSlot: 0,
-            visible: true,
-            position: [0, 0, 0],
-            rotation: [0, 0, 0],
-            scale: [1, 1, 1],
-            mirror: [false, false, false],
-            sourceFilename: file.name,
-          });
-          newRaw.set(id, file);
+        if (!lower.endsWith(".stl") && !lower.endsWith(".obj") && !lower.endsWith(".3mf")) {
+          warnings.push(`Unsupported file: ${file.name}`);
+          continue;
         }
-      } catch (e) {
-        warnings.push(`${file.name}: ${e instanceof Error ? e.message : String(e)}`);
+
+        try {
+          const buffer = await file.arrayBuffer();
+          const parts = parseMeshFile(file.name, buffer);
+          for (const part of parts) {
+            const id = nextId();
+            added.push({
+              ...part,
+              id,
+              objectNumericId: objIdSeq,
+              plateIndex: activePlateIndex,
+              filamentSlot: 0,
+              visible: true,
+              position: [0, 0, 0],
+              rotation: [0, 0, 0],
+              scale: [1, 1, 1],
+              mirror: [false, false, false],
+              sourceFilename: file.name,
+            });
+            newRaw.set(id, file);
+          }
+        } catch (e) {
+          warnings.push(`${file.name}: ${e instanceof Error ? e.message : String(e)}`);
+        }
       }
+    } finally {
+      setImportProgress(null);
     }
 
     if (added.length > 0) {
@@ -337,7 +401,7 @@ export function useSlicerWorkbench(opts: {
     }
 
     return warnings;
-  }, [activeComputeNode, activePlateIndex, activeWorker, invalidatePlateSlice, printerProfile.bedDepth, printerProfile.bedWidth, pushHistory, rawFilesByObjId]);
+  }, [activePlateIndex, invalidatePlateSlice, printerProfile.bedDepth, printerProfile.bedWidth, pushHistory, rawFilesByObjId]);
 
   const updateObject = useCallback(
     (id: string, patch: Partial<SceneObject>, recordHistory = true) => {
@@ -505,14 +569,11 @@ export function useSlicerWorkbench(opts: {
       try {
         let output: PlateSliceOutput;
         if (activeComputeNode) {
-          const rawFile = rawFilesByObjId.get(visible[0].id);
-          if (!rawFile) {
-            throw new Error("Original mesh file not available for compute node OrcaSlicer");
-          }
+          const uploadFile = prepareOrcaSliceFile(visible, rawFilesByObjId, printerProfile);
           output = await sliceWithComputeNode({
             nodeId: activeComputeNode.id,
             wsId,
-            file: rawFile,
+            file: uploadFile,
             printer: printerProfile,
             filaments,
             process: processProfile,
@@ -520,14 +581,11 @@ export function useSlicerWorkbench(opts: {
             computeSliceFn: slicerApi.sliceWithComputeNode,
           });
         } else if (activeWorker) {
-          const rawFile = rawFilesByObjId.get(visible[0].id);
-          if (!rawFile) {
-            throw new Error("Original mesh file not available for external worker");
-          }
+          const uploadFile = prepareOrcaSliceFile(visible, rawFilesByObjId, printerProfile);
           output = await sliceWithExternalWorker({
             worker: activeWorker,
             wsId,
-            file: rawFile,
+            file: uploadFile,
             printer: printerProfile,
             filaments,
             process: processProfile,
@@ -619,6 +677,7 @@ export function useSlicerWorkbench(opts: {
     setDirectWorkerTokens,
     isSlicing,
     sliceProgress,
+    importProgress,
     sliceResults,
     activeSlice,
     sliceError,

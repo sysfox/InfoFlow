@@ -36,7 +36,7 @@
   "viewport": {
     "dropHint": "Drop STL, OBJ, 3MF, or STEP files",
     "emptyTitle": "Import a 3D model to start",
-    "emptyHint": "STL, OBJ, 3MF (STEP via external OrcaSlicer)",
+    "emptyHint": "Supports STL, OBJ, 3MF, STEP",
     "webglUnavailable": "3D preview unavailable in this environment",
     "layOnFaceHint": "Click a flat face to place it on the build plate",
     "cancel": "Cancel"
@@ -248,6 +248,12 @@
     "support": "Supports",
     "gcode": "Generating G-code",
     "pack": "Packaging"
+  },
+  "importProgress": {
+    "reading": "Reading STEP file",
+    "loading_kernel": "Loading CAD kernel",
+    "tessellating": "Tessellating STEP model",
+    "building": "Building 3D mesh"
   },
   "send": {
     "title": "Send to Printer",

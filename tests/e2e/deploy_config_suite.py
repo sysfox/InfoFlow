@@ -287,11 +287,14 @@ class DeployConfigGuardTests(unittest.TestCase):
             csp_raw = hdr_map.get("Content-Security-Policy", "")
             self.assertTrue(csp_raw, f"{rel_path} must define Content-Security-Policy")
             csp = _parse_csp(csp_raw)
+            script_src = csp.get("script-src") or []
             self.assertEqual(
-                csp.get("script-src"),
-                ["'self'"],
-                f"{rel_path} must strictly enforce `script-src 'self'` (got {csp.get('script-src')})",
+                script_src,
+                ["'self'", "'wasm-unsafe-eval'"],
+                f"{rel_path} must strictly enforce `script-src 'self' 'wasm-unsafe-eval'` (got {script_src})",
             )
+            self.assertNotIn("'unsafe-inline'", script_src, rel_path)
+            self.assertNotIn("'unsafe-eval'", script_src, rel_path)
             self.assertEqual(csp.get("object-src"), ["'none'"], f"{rel_path} must enforce object-src 'none'")
             self.assertEqual(csp.get("frame-ancestors"), ["'none'"], f"{rel_path} must enforce frame-ancestors 'none'")
             self.assertEqual(csp.get("base-uri"), ["'self'"], f"{rel_path} must enforce base-uri 'self'")

@@ -303,6 +303,16 @@ export interface SliceProgress {
   total: number;
 }
 
+export type StepImportStage = "reading" | "loading_kernel" | "tessellating" | "building";
+
+export interface StepImportProgress {
+  filename: string;
+  stage: StepImportStage;
+  percent: number;
+  fileIndex: number;
+  fileCount: number;
+}
+
 export interface SlicerPresetDTO {
   id: string;
   workspace_id: string;

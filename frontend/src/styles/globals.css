@@ -75,6 +75,33 @@ dialog.if-modal::backdrop {
   overscroll-behavior: contain;
 }
 
+progress.if-progress {
+  appearance: none;
+  border: 0 solid;
+  border-radius: 9999px;
+  overflow: clip;
+  background: var(--bg-layer-2);
+  height: 6px;
+  width: 100%;
+  display: block;
+}
+
+progress.if-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.if-progress::-webkit-progress-value {
+  background: var(--bg-accent-primary);
+  border-radius: 9999px;
+  transition: inline-size 0.2s ease;
+}
+
+progress.if-progress::-moz-progress-bar {
+  background: var(--bg-accent-primary);
+  border-radius: 9999px;
+  transition: inline-size 0.2s ease;
+}
+
 .if-prose {
   color: var(--txt-primary);
   font-size: var(--text-14);
