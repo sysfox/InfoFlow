@@ -1,0 +1,21 @@
+[package]
+name = "flashforge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "FlashForge 3D printer protocol client (UDP 19000, TCP 8899, HTTP 8898, MJPEG 8080, Cloud API)"
+
+[dependencies]
+async-trait.workspace = true
+base64 = "0.22"
+bytes.workspace = true
+crc32fast.workspace = true
+futures-util.workspace = true
+printer-core = { path = "../printer-core" }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "printer-kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Unified Rust facade for controlling FlashForge and Bambu Lab 3D printers"
+
+[dependencies]
+async-trait.workspace = true
+bambulab = { path = "../bambulab" }
+flashforge = { path = "../flashforge" }
+printer-core = { path = "../printer-core" }
+tokio.workspace = true
+tracing.workspace = true

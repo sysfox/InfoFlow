@@ -1,0 +1,428 @@
+use std::net::{IpAddr, SocketAddr};
+
+use async_trait::async_trait;
+use printer_core::{
+    Axis, FanStatus, FanTarget, FileEntry, MaterialSystemStatus, PrintOptions, PrinterClient,
+    PrinterError, PrinterStatus, Result, Temperature,
+};
+use serde_json::json;
+
+use crate::http_api::HttpApiClient;
+use crate::legacy_tcp::LegacyTcpClient;
+use crate::models::{FlashForgeModel, MaterialMapping};
+
+/// Unified FlashForge client automatically routing across HTTP 8898 and legacy TCP 8899
+/// based on model capabilities.
+pub struct FlashForgeClient {
+    model: FlashForgeModel,
+    http: Option<HttpApiClient>,
+    tcp: Option<LegacyTcpClient>,
+}
+
+impl FlashForgeClient {
+    /// Create a client for HTTP 8898-capable models (AD5M, 5M Pro, A5, AD5X, Creator 5, Guider 4),
+    /// optionally also enabling legacy TCP 8899 if supported by `model`.
+    pub fn new(
+        model: FlashForgeModel,
+        ip: IpAddr,
+        serial_number: Option<String>,
+        check_code: Option<String>,
+    ) -> Result<Self> {
+        let http = if model.supports_http_8898() {
+            let sn = serial_number.ok_or_else(|| {
+                PrinterError::Auth("HTTP 8898 models require serial_number".into())
+            })?;
+            let cc = check_code.ok_or_else(|| {
+                PrinterError::Auth("HTTP 8898 models require check_code".into())
+            })?;
+            Some(HttpApiClient::new(
+                ip,
+                FlashForgeModel::default_http_port(),
+                sn,
+                cc,
+            )?)
+        } else {
+            None
+        };
+
+        let tcp = if model.supports_tcp_8899() {
+            Some(LegacyTcpClient::new(SocketAddr::new(
+                ip,
+                FlashForgeModel::default_tcp_port(),
+            )))
+        } else {
+            None
+        };
+
+        Ok(Self { model, http, tcp })
+    }
+
+    /// Access the underlying HTTP 8898 client if available.
+    pub fn http(&self) -> Option<&HttpApiClient> {
+        self.http.as_ref()
+    }
+
+    /// Access the underlying TCP 8899 client if available.
+    pub fn tcp(&self) -> Option<&LegacyTcpClient> {
+        self.tcp.as_ref()
+    }
+
+    /// Override HTTP/TCP ports (useful for testing against local mock servers).
+    pub fn with_ports(
+        model: FlashForgeModel,
+        ip: IpAddr,
+        http_port: Option<u16>,
+        tcp_port: Option<u16>,
+        serial_number: Option<String>,
+        check_code: Option<String>,
+    ) -> Result<Self> {
+        let http = match (http_port, serial_number, check_code) {
+            (Some(p), Some(sn), Some(cc)) => Some(HttpApiClient::new(ip, p, sn, cc)?),
+            _ => None,
+        };
+        let tcp = tcp_port.map(|p| LegacyTcpClient::new(SocketAddr::new(ip, p)));
+        Ok(Self { model, http, tcp })
+    }
+
+    pub fn model(&self) -> FlashForgeModel {
+        self.model
+    }
+
+    fn mappings_from_options(options: &PrintOptions) -> Option<Vec<MaterialMapping>> {
+        if !options.use_material_system || options.material_mapping.is_empty() {
+            return None;
+        }
+        Some(
+            options
+                .material_mapping
+                .iter()
+                .enumerate()
+                .map(|(tool_id, &slot_id)| MaterialMapping {
+                    tool_id: tool_id as u8,
+                    slot_id: slot_id.max(0) as u8,
+                    material_name: String::new(),
+                    tool_material_color: String::new(),
+                    slot_material_color: String::new(),
+                })
+                .collect(),
+        )
+    }
+}
+
+#[async_trait]
+impl PrinterClient for FlashForgeClient {
+    async fn connect(&self) -> Result<()> {
+        if let Some(tcp) = &self.tcp {
+            tcp.connect().await?;
+        }
+        if let Some(http) = &self.http {
+            let _ = http.detail().await?;
+        }
+        Ok(())
+    }
+
+    async fn disconnect(&self) -> Result<()> {
+        if let Some(tcp) = &self.tcp {
+            tcp.disconnect().await?;
+        }
+        Ok(())
+    }
+
+    async fn status(&self) -> Result<PrinterStatus> {
+        if let Some(http) = &self.http {
+            let d = http.detail().await?;
+            let mut nozzles = Vec::new();
+            if let (Some(c), Some(t)) = (d.right_temp, d.right_target_temp) {
+                nozzles.push(Temperature::new(c, t));
+            } else if let Some(c) = d.right_temp {
+                nozzles.push(Temperature::new(c, 0.0));
+            }
+            if let (Some(c), Some(t)) = (d.left_temp, d.left_target_temp) {
+                nozzles.push(Temperature::new(c, t));
+            }
+            let chamber_temp = d
+                .chamber_temp
+                .map(|c| Temperature::new(c, d.chamber_target_temp.unwrap_or(0.0)));
+            let progress_percent = d.print_progress.map(|p| if p <= 1.0 { p * 100.0 } else { p });
+            let remaining_time_secs = d
+                .estimated_time
+                .map(|est| est.max(0.0) as u64)
+                .map(|total| total.saturating_sub(d.print_duration.unwrap_or(0)));
+            return Ok(PrinterStatus {
+                state: d.parsed_state(),
+                nozzle_temps: nozzles,
+                bed_temp: Temperature::new(
+                    d.plat_temp.unwrap_or(0.0),
+                    d.plat_target_temp.unwrap_or(0.0),
+                ),
+                chamber_temp,
+                progress_percent,
+                current_layer: d.print_layer,
+                total_layers: d.target_print_layer,
+                remaining_time_secs,
+                current_file: d.print_file_name.clone().filter(|s| !s.is_empty()),
+                fans: FanStatus {
+                    part_cooling_percent: d.cooling_fan_speed,
+                    aux_percent: d.cooling_fan_left_speed,
+                    chamber_percent: d.chamber_fan_speed,
+                    heatbreak_percent: None,
+                },
+                light_on: d.light_status.as_deref().map(|s| s == "open"),
+                speed_percent: d.print_speed_adjust,
+                material_system: d.matl_station_info.as_ref().map(|m| m.to_unified()),
+                errors: d.alerts(),
+            });
+        }
+
+        if let Some(tcp) = &self.tcp {
+            let st = tcp.status().await?;
+            let temps = tcp.temperatures().await?;
+            let prog = tcp.progress().await.unwrap_or_default();
+            let progress_percent = match (prog.bytes_printed, prog.bytes_total) {
+                (Some(done), Some(total)) if total > 0 => {
+                    Some((done as f32 / total as f32) * 100.0)
+                }
+                _ => None,
+            };
+            return Ok(PrinterStatus {
+                state: st.parsed_state(),
+                nozzle_temps: temps.nozzles,
+                bed_temp: temps.bed,
+                chamber_temp: None,
+                progress_percent,
+                current_layer: prog.current_layer,
+                total_layers: prog.total_layers,
+                remaining_time_secs: None,
+                current_file: st.current_file,
+                fans: FanStatus::default(),
+                light_on: st.led_on,
+                speed_percent: None,
+                material_system: None,
+                errors: Vec::new(),
+            });
+        }
+
+        Err(PrinterError::Unsupported("no transport configured".into()))
+    }
+
+    async fn pause(&self) -> Result<()> {
+        if let Some(http) = &self.http {
+            http.pause_job().await
+        } else if let Some(tcp) = &self.tcp {
+            tcp.pause().await
+        } else {
+            Err(PrinterError::Unsupported("no transport configured".into()))
+        }
+    }
+
+    async fn resume(&self) -> Result<()> {
+        if let Some(http) = &self.http {
+            http.resume_job().await
+        } else if let Some(tcp) = &self.tcp {
+            tcp.resume().await
+        } else {
+            Err(PrinterError::Unsupported("no transport configured".into()))
+        }
+    }
+
+    async fn cancel(&self) -> Result<()> {
+        if let Some(http) = &self.http {
+            http.cancel_job().await
+        } else if let Some(tcp) = &self.tcp {
+            tcp.cancel().await
+        } else {
+            Err(PrinterError::Unsupported("no transport configured".into()))
+        }
+    }
+
+    async fn set_nozzle_temp(&self, extruder_index: usize, temp_c: f32) -> Result<()> {
+        if let Some(tcp) = &self.tcp {
+            tcp.set_nozzle_temp(extruder_index, temp_c).await
+        } else if let Some(http) = &self.http {
+            http.set_temperatures(json!({
+                "nozzle": extruder_index,
+                "temperature": temp_c.round() as i32
+            }))
+            .await
+        } else {
+            Err(PrinterError::Unsupported("no transport configured".into()))
+        }
+    }
+
+    async fn set_bed_temp(&self, temp_c: f32) -> Result<()> {
+        if let Some(tcp) = &self.tcp {
+            tcp.set_bed_temp(temp_c).await
+        } else if let Some(http) = &self.http {
+            http.set_temperatures(json!({ "platform": temp_c.round() as i32 }))
+                .await
+        } else {
+            Err(PrinterError::Unsupported("no transport configured".into()))
+        }
+    }
+
+    async fn set_chamber_temp(&self, temp_c: f32) -> Result<()> {
+        if let Some(http) = &self.http {
+            http.set_temperatures(json!({ "chamber": temp_c.round() as i32 }))
+                .await
+        } else {
+            Err(PrinterError::Unsupported(
+                "chamber temperature not supported on legacy TCP 8899".into(),
+            ))
+        }
+    }
+
+    async fn set_fan_speed(&self, target: FanTarget, percent: u8) -> Result<()> {
+        match (target, &self.http, &self.tcp) {
+            (FanTarget::InternalFilter, Some(http), _) => {
+                http.set_circulation(percent > 0, false).await
+            }
+            (FanTarget::ExternalFilter, Some(http), _) => {
+                http.set_circulation(false, percent > 0).await
+            }
+            (FanTarget::Chamber, Some(http), _) => http.set_clear_fan(percent > 0).await,
+            (FanTarget::PartCooling, _, Some(tcp)) => tcp.set_fan_percent(percent).await,
+            _ => Err(PrinterError::Unsupported(format!(
+                "fan target {target:?} not supported on {:?}",
+                self.model
+            ))),
+        }
+    }
+
+    async fn set_light(&self, on: bool) -> Result<()> {
+        if let Some(http) = &self.http {
+            http.set_light(on).await
+        } else if let Some(tcp) = &self.tcp {
+            let v = if on { 255 } else { 0 };
+            tcp.set_led(v, v, v).await
+        } else {
+            Err(PrinterError::Unsupported("no transport configured".into()))
+        }
+    }
+
+    async fn home(&self, _axes: &[Axis]) -> Result<()> {
+        if let Some(tcp) = &self.tcp {
+            tcp.home().await
+        } else if let Some(http) = &self.http {
+            http.home(json!({})).await
+        } else {
+            Err(PrinterError::Unsupported("no transport configured".into()))
+        }
+    }
+
+    async fn jog(&self, axis: Axis, distance_mm: f32, feedrate_mm_per_min: f32) -> Result<()> {
+        if let Some(tcp) = &self.tcp {
+            let ch = match axis {
+                Axis::X => 'X',
+                Axis::Y => 'Y',
+                Axis::Z => 'Z',
+                Axis::E => 'E',
+            };
+            tcp.jog(ch, distance_mm, feedrate_mm_per_min).await
+        } else if let Some(http) = &self.http {
+            http.move_control(json!({
+                "axis": format!("{axis:?}"),
+                "distance": distance_mm,
+                "speed": feedrate_mm_per_min
+            }))
+            .await
+        } else {
+            Err(PrinterError::Unsupported("no transport configured".into()))
+        }
+    }
+
+    async fn send_gcode(&self, gcode: &str) -> Result<String> {
+        if let Some(tcp) = &self.tcp {
+            tcp.send_command(gcode).await
+        } else {
+            Err(PrinterError::Unsupported(
+                "raw G-code is only supported over TCP 8899".into(),
+            ))
+        }
+    }
+
+    async fn list_files(&self) -> Result<Vec<FileEntry>> {
+        if let Some(http) = &self.http {
+            let list = http.gcode_list().await?;
+            if !list.gcode_list_detail.is_empty() {
+                return Ok(list
+                    .gcode_list_detail
+                    .into_iter()
+                    .map(|d| FileEntry {
+                        path: d.gcode_file_name.clone(),
+                        name: d.gcode_file_name,
+                        size_bytes: None,
+                        modified: None,
+                    })
+                    .collect());
+            }
+            return Ok(list
+                .gcode_list
+                .into_iter()
+                .map(|name| FileEntry {
+                    path: name.clone(),
+                    name,
+                    size_bytes: None,
+                    modified: None,
+                })
+                .collect());
+        }
+        if let Some(tcp) = &self.tcp {
+            return tcp.list_files().await;
+        }
+        Err(PrinterError::Unsupported("no transport configured".into()))
+    }
+
+    async fn upload_file(
+        &self,
+        filename: &str,
+        data: &[u8],
+        options: &PrintOptions,
+    ) -> Result<()> {
+        if let Some(http) = &self.http {
+            let mappings = Self::mappings_from_options(options);
+            http.upload_gcode(filename, data, options, mappings.as_deref())
+                .await?;
+            return Ok(());
+        }
+        if let Some(tcp) = &self.tcp {
+            tcp.upload_file(filename, data).await?;
+            if options.start_immediately {
+                tcp.start_print(filename).await?;
+            }
+            return Ok(());
+        }
+        Err(PrinterError::Unsupported("no transport configured".into()))
+    }
+
+    async fn start_print(&self, filename: &str, options: &PrintOptions) -> Result<()> {
+        if let Some(http) = &self.http {
+            let mappings = Self::mappings_from_options(options);
+            http.print_gcode(filename, options, mappings.as_deref())
+                .await?;
+            return Ok(());
+        }
+        if let Some(tcp) = &self.tcp {
+            tcp.start_print(filename).await?;
+            return Ok(());
+        }
+        Err(PrinterError::Unsupported("no transport configured".into()))
+    }
+
+    async fn fetch_thumbnail(&self, filename: &str) -> Result<Vec<u8>> {
+        if let Some(http) = &self.http {
+            return http.gcode_thumb(filename).await;
+        }
+        if let Some(tcp) = &self.tcp {
+            return tcp.fetch_thumbnail(filename).await;
+        }
+        Err(PrinterError::Unsupported("no transport configured".into()))
+    }
+
+    async fn material_status(&self) -> Result<Option<MaterialSystemStatus>> {
+        if let Some(http) = &self.http {
+            let d = http.detail().await?;
+            return Ok(d.matl_station_info.as_ref().map(|m| m.to_unified()));
+        }
+        Ok(None)
+    }
+}

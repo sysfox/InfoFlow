@@ -1,0 +1,244 @@
+use std::net::IpAddr;
+
+use async_trait::async_trait;
+use printer_core::{
+    Axis, FanTarget, FileEntry, MaterialSystemStatus, PrintOptions, PrinterClient, PrinterError,
+    PrinterStatus, Result,
+};
+
+use crate::camera::{Port6000CameraClient, RtspsCameraInfo};
+use crate::ftps::BambuFtpsClient;
+use crate::models::{BambuModel, CameraProtocol};
+use crate::mqtt::{BambuMqttClient, BambuMqttConfig};
+
+/// Unified Bambu Lab client combining MQTT over TLS (`8883`), Implicit FTPS (`990`),
+/// and model-appropriate camera helpers (`6000` TLS-JPEG or `322` RTSPS).
+pub struct BambuClient {
+    model: BambuModel,
+    ip: IpAddr,
+    access_code: String,
+    mqtt: BambuMqttClient,
+    ftps: BambuFtpsClient,
+}
+
+impl BambuClient {
+    pub fn lan(
+        model: BambuModel,
+        ip: IpAddr,
+        serial: impl Into<String>,
+        access_code: impl Into<String>,
+    ) -> Self {
+        let access_code = access_code.into();
+        let mqtt_cfg = BambuMqttConfig::lan(ip, serial, access_code.clone());
+        Self {
+            model,
+            ip,
+            ftps: BambuFtpsClient::new(ip, BambuModel::default_ftps_port(), access_code.clone()),
+            mqtt: BambuMqttClient::new(mqtt_cfg),
+            access_code,
+        }
+    }
+
+    pub fn model(&self) -> BambuModel {
+        self.model
+    }
+
+    pub fn mqtt(&self) -> &BambuMqttClient {
+        &self.mqtt
+    }
+
+    pub fn ftps(&self) -> &BambuFtpsClient {
+        &self.ftps
+    }
+
+    /// Return RTSPS camera URL for X1/H2/P2/X2 models.
+    pub fn rtsps_camera_url(&self) -> Option<String> {
+        match self.model.camera_protocol() {
+            CameraProtocol::Rtsps322 => {
+                Some(RtspsCameraInfo::new(self.ip, self.access_code.clone()).url())
+            }
+            CameraProtocol::Port6000Jpeg => None,
+        }
+    }
+
+    /// Return Port 6000 TLS-JPEG camera client for P1/A1 models.
+    pub fn port6000_camera(&self) -> Option<Port6000CameraClient> {
+        match self.model.camera_protocol() {
+            CameraProtocol::Port6000Jpeg => {
+                Some(Port6000CameraClient::new(self.ip, self.access_code.clone()))
+            }
+            CameraProtocol::Rtsps322 => None,
+        }
+    }
+
+    /// List timelapse videos stored on the SD card (`/timelapse`).
+    pub async fn list_timelapses(&self) -> Result<Vec<FileEntry>> {
+        self.ftps.list_dir("/timelapse").await
+    }
+
+    /// Download a timelapse video from `/timelapse/<name>`.
+    pub async fn download_timelapse(&self, filename: &str) -> Result<Vec<u8>> {
+        let path = if filename.starts_with('/') {
+            filename.to_string()
+        } else {
+            format!("/timelapse/{filename}")
+        };
+        self.ftps.download_file(&path).await
+    }
+
+    /// List cached print archives (`/cache`).
+    pub async fn list_cache(&self) -> Result<Vec<FileEntry>> {
+        self.ftps.list_dir("/cache").await
+    }
+
+    /// Delete a file from the printer's SD card via FTPS.
+    pub async fn delete_sd_file(&self, remote_path: &str) -> Result<()> {
+        self.ftps.delete_file(remote_path).await
+    }
+}
+
+#[async_trait]
+impl PrinterClient for BambuClient {
+    async fn connect(&self) -> Result<()> {
+        self.mqtt.connect().await
+    }
+
+    async fn disconnect(&self) -> Result<()> {
+        self.mqtt.disconnect().await
+    }
+
+    async fn status(&self) -> Result<PrinterStatus> {
+        Ok(self.mqtt.current_state().await.to_unified())
+    }
+
+    async fn pause(&self) -> Result<()> {
+        self.mqtt.pause().await
+    }
+
+    async fn resume(&self) -> Result<()> {
+        self.mqtt.resume().await
+    }
+
+    async fn cancel(&self) -> Result<()> {
+        self.mqtt.stop().await
+    }
+
+    async fn set_nozzle_temp(&self, extruder_index: usize, temp_c: f32) -> Result<()> {
+        let cmd = if self.model.supports_dual_extruder() {
+            format!("M104 T{extruder_index} S{}", temp_c.round() as i32)
+        } else {
+            format!("M104 S{}", temp_c.round() as i32)
+        };
+        self.mqtt.gcode_line(&cmd).await
+    }
+
+    async fn set_bed_temp(&self, temp_c: f32) -> Result<()> {
+        self.mqtt
+            .gcode_line(&format!("M140 S{}", temp_c.round() as i32))
+            .await
+    }
+
+    async fn set_chamber_temp(&self, temp_c: f32) -> Result<()> {
+        if !self.model.supports_chamber_heater() {
+            return Err(PrinterError::Unsupported(format!(
+                "{:?} does not support active chamber heating",
+                self.model
+            )));
+        }
+        self.mqtt
+            .gcode_line(&format!("M141 S{}", temp_c.round() as i32))
+            .await
+    }
+
+    async fn set_fan_speed(&self, target: FanTarget, percent: u8) -> Result<()> {
+        let pwm = ((percent.min(100) as u16) * 255 / 100) as u8;
+        let p_idx = match target {
+            FanTarget::PartCooling => 1,
+            FanTarget::Auxiliary => 2,
+            FanTarget::Chamber => 3,
+            other => {
+                return Err(PrinterError::Unsupported(format!(
+                    "fan target {other:?} not supported on Bambu Lab"
+                )))
+            }
+        };
+        self.mqtt
+            .gcode_line(&format!("M106 P{p_idx} S{pwm}"))
+            .await
+    }
+
+    async fn set_light(&self, on: bool) -> Result<()> {
+        self.mqtt
+            .set_light("chamber_light", if on { "on" } else { "off" })
+            .await
+    }
+
+    async fn home(&self, axes: &[Axis]) -> Result<()> {
+        let cmd = if axes.is_empty() {
+            "G28".to_string()
+        } else {
+            let mut s = String::from("G28");
+            for a in axes {
+                match a {
+                    Axis::X => s.push_str(" X"),
+                    Axis::Y => s.push_str(" Y"),
+                    Axis::Z => s.push_str(" Z"),
+                    Axis::E => {}
+                }
+            }
+            s
+        };
+        self.mqtt.gcode_line(&cmd).await
+    }
+
+    async fn jog(&self, axis: Axis, distance_mm: f32, feedrate_mm_per_min: f32) -> Result<()> {
+        let ch = match axis {
+            Axis::X => 'X',
+            Axis::Y => 'Y',
+            Axis::Z => 'Z',
+            Axis::E => 'E',
+        };
+        let gcode = format!("G91\nG1 {ch}{distance_mm:.3} F{feedrate_mm_per_min:.0}\nG90");
+        self.mqtt.gcode_line(&gcode).await
+    }
+
+    async fn send_gcode(&self, gcode: &str) -> Result<String> {
+        self.mqtt.gcode_line(gcode).await?;
+        Ok(String::new())
+    }
+
+    async fn list_files(&self) -> Result<Vec<FileEntry>> {
+        self.ftps.list_dir("/").await
+    }
+
+    async fn upload_file(
+        &self,
+        filename: &str,
+        data: &[u8],
+        options: &PrintOptions,
+    ) -> Result<()> {
+        let remote = if filename.starts_with('/') {
+            filename.to_string()
+        } else {
+            format!("/{filename}")
+        };
+        self.ftps.upload_file(&remote, data).await?;
+        if options.start_immediately {
+            let md5 = crate::threemf::md5_hex(data);
+            self.mqtt.start_project_file(&remote, options, &md5).await?;
+        }
+        Ok(())
+    }
+
+    async fn start_print(&self, filename: &str, options: &PrintOptions) -> Result<()> {
+        self.mqtt.start_project_file(filename, options, "").await
+    }
+
+    async fn fetch_thumbnail(&self, filename: &str) -> Result<Vec<u8>> {
+        self.ftps.download_file(filename).await
+    }
+
+    async fn material_status(&self) -> Result<Option<MaterialSystemStatus>> {
+        Ok(self.mqtt.current_state().await.to_unified().material_system)
+    }
+}

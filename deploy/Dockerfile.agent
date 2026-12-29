@@ -6,6 +6,7 @@ RUN apk add --no-cache rust cargo gcc musl-dev bash
 WORKDIR /src/agent
 
 COPY agent/Cargo.toml agent/Cargo.lock* ./
+COPY agent/crates ./crates
 COPY agent/src ./src
 RUN if [ -f Cargo.lock ]; then cargo build --release --locked; else cargo build --release; fi \
     && cp target/release/infoflow-agent /tmp/infoflow-agent
