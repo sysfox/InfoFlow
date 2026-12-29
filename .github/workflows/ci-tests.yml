@@ -1,0 +1,210 @@
+name: CI Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-config-guard:
+    name: Deploy & Config Guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run static deploy and config guard suite
+        run: python3 -m unittest discover -s tests/e2e -p "deploy_config_suite.py" -v
+
+      - name: Validate isolated test Docker Compose profiles
+        run: |
+          for profile in deps fullstack agent-e2e; do
+            docker compose -f tests/docker-compose.test.yml --profile "$profile" config --quiet
+          done
+
+      - name: Syntax-check shell scripts
+        run: |
+          sh -n deploy/entrypoint.sh
+          bash -n scripts/install-agent.sh
+          bash -n tests/run-all.sh
+
+  backend-unit:
+    name: Backend Unit Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run Go unit tests with race detector
+        run: |
+          mkdir -p ../tests/reports
+          go test -race -count=1 -coverprofile=../tests/reports/backend-unit-coverage.out ./...
+
+      - name: Upload backend coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-unit-coverage
+          path: tests/reports/backend-unit-coverage.out
+          if-no-files-found: ignore
+
+  backend-integration:
+    name: Backend Integration Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: infoflow_test
+          POSTGRES_USER: infoflow_test
+          POSTGRES_PASSWORD: infoflow_test_pw
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd "pg_isready -U infoflow_test -d infoflow_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 16379:6379
+        options: >-
+          --health-cmd "redis-cli ping | grep -q PONG"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Run Go integration tests
+        env:
+          INFOFLOW_TEST_DATABASE_URL: postgres://infoflow_test:infoflow_test_pw@127.0.0.1:15432/infoflow_test?sslmode=disable
+          INFOFLOW_TEST_REDIS_URL: redis://127.0.0.1:16379/0
+        run: go test -tags=integration -race -count=1 -v ./tests/integration/...
+
+  agent-tests:
+    name: Rust Agent Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: agent
+
+      - name: Run Rust agent tests
+        run: cargo test --manifest-path agent/Cargo.toml
+
+  frontend-tests:
+    name: Frontend Typecheck, Unit & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.10.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Run unit tests with coverage
+        run: pnpm test:coverage
+
+      - name: Build production bundle
+        run: pnpm build
+
+      - name: Upload frontend coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage
+          path: frontend/coverage
+          if-no-files-found: ignore
+
+  fullstack-e2e:
+    name: Full-Stack E2E & Security Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Start isolated full-stack test containers
+        run: docker compose -p infoflow-test -f tests/docker-compose.test.yml --profile fullstack up -d --build --wait
+
+      - name: Run black-box API, SSE, and security E2E suite
+        env:
+          INFOFLOW_TEST_URL: http://127.0.0.1:18080
+          INFOFLOW_FRONTEND_URL: http://127.0.0.1:13000
+          INFOFLOW_REQUIRE_FRONTEND: "1"
+        run: python3 -m unittest discover -s tests/e2e -p "api_security_suite.py" -v
+
+      - name: Dump backend logs on failure
+        if: failure()
+        run: docker compose -p infoflow-test -f tests/docker-compose.test.yml --profile fullstack logs --tail 200
+
+      - name: Tear down isolated test containers
+        if: always()
+        run: docker compose -p infoflow-test -f tests/docker-compose.test.yml --profile fullstack down -v --remove-orphans
