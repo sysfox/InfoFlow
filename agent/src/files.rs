@@ -3,8 +3,8 @@ use base64::Engine;
 use serde::Serialize;
 use serde_json::Value;
 use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
 
 const DEFAULT_MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
 
@@ -19,6 +19,31 @@ pub struct FileEntry {
     pub modified_at: i64,
 }
 
+fn is_abs_input(raw: &str, p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        let _ = raw;
+        p.is_absolute()
+    }
+    #[cfg(not(unix))]
+    {
+        p.is_absolute() || raw.starts_with('/')
+    }
+}
+
+fn is_root_path(p: &Path) -> bool {
+    if p == Path::new("/") || p.parent().is_none() {
+        return true;
+    }
+    !p.components().any(|c| matches!(c, Component::Normal(_)))
+}
+
+fn canonical_is_root(p: &Path) -> bool {
+    fs::canonicalize(p)
+        .map(|canon| is_root_path(&canon))
+        .unwrap_or(false)
+}
+
 pub fn validate_path(raw: &str) -> Result<PathBuf, String> {
     if raw.contains('\0') {
         return Err("path contains null byte".to_string());
@@ -28,10 +53,41 @@ pub fn validate_path(raw: &str) -> Result<PathBuf, String> {
         return Ok(PathBuf::from("/"));
     }
     let p = Path::new(trimmed);
-    if !p.is_absolute() {
+    if !is_abs_input(trimmed, p) {
         return Err("path must be absolute".to_string());
     }
-    Ok(p.to_path_buf())
+
+    let mut normalized = PathBuf::new();
+    let mut has_prefix = false;
+    let mut has_normal = false;
+
+    for comp in p.components() {
+        match comp {
+            Component::ParentDir => {
+                return Err("path must not contain '..'".to_string());
+            }
+            Component::CurDir => {
+                // Normalize away trailing or redundant "." segments.
+            }
+            Component::Prefix(pref) => {
+                has_prefix = true;
+                normalized.push(pref.as_os_str());
+            }
+            Component::RootDir => {
+                normalized.push(Component::RootDir.as_os_str());
+            }
+            Component::Normal(seg) => {
+                has_normal = true;
+                normalized.push(seg);
+            }
+        }
+    }
+
+    if !has_prefix && !has_normal {
+        return Ok(PathBuf::from("/"));
+    }
+
+    Ok(normalized)
 }
 
 pub fn list_dir(payload: Option<Value>) -> Result<Value, String> {
@@ -101,19 +157,53 @@ pub fn read_file(payload: Option<Value>) -> Result<Value, String> {
         .as_ref()
         .and_then(|v| v.get("max_bytes"))
         .and_then(|v| v.as_u64())
-        .map(|n| n as usize)
+        .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
         .unwrap_or(DEFAULT_MAX_FILE_BYTES)
         .min(DEFAULT_MAX_FILE_BYTES);
 
     let p = validate_path(raw)?;
-    let meta = fs::metadata(&p).map_err(|e| format!("stat failed: {}", e))?;
+    let pre_meta = fs::metadata(&p).map_err(|e| format!("stat failed: {}", e))?;
+    if pre_meta.is_dir() {
+        return Err("cannot read directory as file".to_string());
+    }
+    if !pre_meta.is_file() {
+        return Err("cannot read special or non-regular file".to_string());
+    }
+
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = opts
+        .open(&p)
+        .map_err(|e| format!("open failed: {}", e))?;
+
+    // Re-check metadata on the opened descriptor to prevent TOCTOU swaps to special files.
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("stat failed: {}", e))?;
     if meta.is_dir() {
         return Err("cannot read directory as file".to_string());
     }
-    if meta.len() as usize > max_bytes {
+    if !meta.is_file() {
+        return Err("cannot read special or non-regular file".to_string());
+    }
+    if meta.len() > max_bytes as u64 {
         return Err(format!("file exceeds max readable size ({} bytes)", max_bytes));
     }
-    let bytes = fs::read(&p).map_err(|e| format!("read failed: {}", e))?;
+
+    let mut bytes = Vec::new();
+    let limit = (max_bytes as u64).saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("read failed: {}", e))?;
+    if bytes.len() > max_bytes {
+        return Err(format!("file exceeds max readable size ({} bytes)", max_bytes));
+    }
+
     let name = p
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -146,6 +236,7 @@ pub fn write_file(payload: Option<Value>) -> Result<Value, String> {
         .and_then(|v| v.get("content_b64"))
         .and_then(|v| v.as_str())
         .ok_or_else(|| "content_b64 is required".to_string())?;
+    #[cfg_attr(not(unix), allow(unused_variables))]
     let mode_octal = payload
         .as_ref()
         .and_then(|v| v.get("mode_octal"))
@@ -153,7 +244,7 @@ pub fn write_file(payload: Option<Value>) -> Result<Value, String> {
         .unwrap_or("");
 
     let p = validate_path(p_raw)?;
-    if p == Path::new("/") {
+    if is_root_path(&p) || canonical_is_root(&p) {
         return Err("cannot overwrite root directory".to_string());
     }
     let bytes = B64
@@ -164,21 +255,70 @@ pub fn write_file(payload: Option<Value>) -> Result<Value, String> {
     }
 
     if let Some(parent) = p.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("mkdir parent failed: {}", e))?;
-    }
-    let tmp = PathBuf::from(format!("{}.if_tmp.{}", p.display(), std::process::id()));
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| format!("create temp file failed: {}", e))?;
-        f.write_all(&bytes).map_err(|e| format!("write failed: {}", e))?;
-        f.sync_all().map_err(|e| format!("sync failed: {}", e))?;
-    }
-    #[cfg(unix)]
-    if !mode_octal.trim().is_empty() {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(mode) = u32::from_str_radix(mode_octal.trim(), 8) {
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode & 0o7777));
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir parent failed: {}", e))?;
         }
     }
+
+    #[cfg(unix)]
+    let explicit_mode: Option<u32> = if !mode_octal.trim().is_empty() {
+        let parsed = u32::from_str_radix(mode_octal.trim(), 8)
+            .map_err(|_| format!("invalid mode_octal: {}", mode_octal))?;
+        Some(parsed & 0o7777)
+    } else {
+        None
+    };
+
+    #[cfg(unix)]
+    let create_mode: u32 = explicit_mode
+        .or_else(|| {
+            use std::os::unix::fs::PermissionsExt;
+            fs::metadata(&p)
+                .ok()
+                .map(|m| m.permissions().mode() & 0o7777)
+        })
+        .unwrap_or(0o644);
+
+    let fname = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp_name = format!(".{}.if_tmp.{}", fname, uuid::Uuid::new_v4());
+    let tmp = match p.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
+    };
+
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(create_mode).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut f = opts
+        .open(&tmp)
+        .map_err(|e| format!("create temp file failed: {}", e))?;
+
+    let write_res: Result<(), String> = (|| {
+        #[cfg(unix)]
+        if let Some(mode) = explicit_mode {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(fs::Permissions::from_mode(mode))
+                .map_err(|e| format!("set permissions failed: {}", e))?;
+        }
+        f.write_all(&bytes)
+            .map_err(|e| format!("write failed: {}", e))?;
+        f.sync_all().map_err(|e| format!("sync failed: {}", e))?;
+        Ok(())
+    })();
+    drop(f);
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+
     fs::rename(&tmp, &p).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("rename failed: {}", e)
@@ -193,7 +333,7 @@ pub fn mkdir(payload: Option<Value>) -> Result<Value, String> {
         .and_then(|v| v.as_str())
         .ok_or_else(|| "path is required".to_string())?;
     let p = validate_path(raw)?;
-    if p == Path::new("/") {
+    if is_root_path(&p) || canonical_is_root(&p) {
         return Err("invalid directory path".to_string());
     }
     fs::create_dir_all(&p).map_err(|e| format!("mkdir failed: {}", e))?;
@@ -215,7 +355,11 @@ pub fn rename_path(payload: Option<Value>) -> Result<Value, String> {
             .and_then(|v| v.as_str())
             .ok_or_else(|| "to is required".to_string())?,
     )?;
-    if from == Path::new("/") || to == Path::new("/") {
+    if is_root_path(&from)
+        || is_root_path(&to)
+        || canonical_is_root(&from)
+        || canonical_is_root(&to)
+    {
         return Err("cannot rename root directory".to_string());
     }
     fs::rename(&from, &to).map_err(|e| format!("rename failed: {}", e))?;
@@ -229,8 +373,7 @@ pub fn delete_path(payload: Option<Value>) -> Result<Value, String> {
         .and_then(|v| v.as_str())
         .ok_or_else(|| "path is required".to_string())?;
     let p = validate_path(raw)?;
-    // Canonical check against deleting "/"
-    if p == Path::new("/") || p.parent().is_none() {
+    if is_root_path(&p) || canonical_is_root(&p) {
         return Err("refusing to delete root directory".to_string());
     }
     let meta = fs::symlink_metadata(&p).map_err(|e| format!("stat failed: {}", e))?;
@@ -251,11 +394,101 @@ mod tests {
         assert!(validate_path("/tmp/test").is_ok());
         assert!(validate_path("relative/path").is_err());
         assert!(validate_path("/tmp/a\0b").is_err());
+        // Path traversal must be rejected
+        assert!(validate_path("/tmp/..").is_err());
+        assert!(validate_path("/..").is_err());
+        assert!(validate_path("/tmp/a/../b").is_err());
+        // Trailing slashes and "." segments must be normalized
+        assert_eq!(
+            validate_path("/tmp/link/").unwrap(),
+            validate_path("/tmp/link").unwrap()
+        );
+        assert_eq!(
+            validate_path("/tmp/link/.").unwrap(),
+            validate_path("/tmp/link").unwrap()
+        );
+        assert!(is_root_path(&validate_path("/.").unwrap()));
+        assert!(is_root_path(&validate_path("///").unwrap()));
     }
 
     #[test]
     fn test_refuse_delete_root() {
-        let res = delete_path(Some(serde_json::json!({ "path": "/" })));
-        assert!(res.is_err());
+        for raw in ["/", "/.", "///", "/./."] {
+            let err = delete_path(Some(serde_json::json!({ "path": raw }))).unwrap_err();
+            assert!(
+                err.contains("refusing to delete root"),
+                "unexpected error for {}: {}",
+                raw,
+                err
+            );
+        }
+        for traversal in ["/tmp/..", "/.."] {
+            assert!(delete_path(Some(serde_json::json!({ "path": traversal }))).is_err());
+        }
+    }
+
+    #[test]
+    fn test_write_read_delete_roundtrip_and_size_limit() {
+        let dir = std::env::temp_dir().join(format!("infoflow-files-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("sample.txt");
+        let path_str = file_path.to_string_lossy().into_owned();
+
+        let content = b"hello infoflow";
+        let w = write_file(Some(serde_json::json!({
+            "path": path_str,
+            "content_b64": B64.encode(content),
+            "mode_octal": "0600"
+        })))
+        .unwrap();
+        assert_eq!(w["size"], content.len());
+
+        // No temp files leaked in directory
+        for entry in fs::read_dir(&dir).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            assert!(!name.contains(".if_tmp."), "leaked temp file: {}", name);
+        }
+
+        let r = read_file(Some(serde_json::json!({ "path": path_str }))).unwrap();
+        assert_eq!(r["content_text"], "hello infoflow");
+
+        // Enforce max_bytes
+        let too_big = read_file(Some(serde_json::json!({
+            "path": path_str,
+            "max_bytes": 4
+        })));
+        assert!(too_big.is_err());
+
+        // Delete file
+        delete_path(Some(serde_json::json!({ "path": path_str }))).unwrap();
+        assert!(!file_path.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_refuse_delete_symlink_to_root_and_special_file_read() {
+        let dir = std::env::temp_dir().join(format!("infoflow-unix-files-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("rootlink");
+        std::os::unix::fs::symlink("/", &link).unwrap();
+
+        for suffix in ["", "/", "/."] {
+            let target = format!("{}{}", link.display(), suffix);
+            let err = delete_path(Some(serde_json::json!({ "path": target }))).unwrap_err();
+            assert!(
+                err.contains("refusing to delete root"),
+                "unexpected error for {}: {}",
+                target,
+                err
+            );
+        }
+
+        let dev_zero = read_file(Some(serde_json::json!({ "path": "/dev/zero" })));
+        assert!(dev_zero.is_err());
+
+        let _ = fs::remove_file(&link);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
