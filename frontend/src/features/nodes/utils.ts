@@ -35,9 +35,11 @@ export function normalizeReleaseOs(
 ): "windows" | "linux" {
   const k = (kind ?? "").trim().toLowerCase();
   if (k !== "compute") return "linux";
-  const p = (platform ?? "").trim().toLowerCase();
-  const o = (osName ?? "").trim().toLowerCase();
-  if (p.includes("win") || o.includes("win")) return "windows";
+  for (const raw of [platform, osName]) {
+    const v = (raw ?? "").trim().toLowerCase();
+    if (!v || v.includes("darwin")) continue;
+    if (v.includes("windows") || v.includes("win32") || v === "win") return "windows";
+  }
   return "linux";
 }
 

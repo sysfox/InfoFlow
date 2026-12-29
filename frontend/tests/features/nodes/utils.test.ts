@@ -5,6 +5,7 @@ import {
   formatSpeed,
   formatTimeAgo,
   formatUptime,
+  normalizeReleaseOs,
   usageBarColor,
 } from "../../../src/features/nodes/utils";
 
@@ -77,5 +78,14 @@ describe("nodes utils", () => {
     await copyText("fallback-code");
     expect(execMock).toHaveBeenCalledWith("copy");
     expect(document.querySelectorAll("textarea")).toHaveLength(0);
+  });
+
+  it("normalizes release OS without misclassifying darwin as windows", () => {
+    expect(normalizeReleaseOs("compute", "windows", "Windows 11")).toBe("windows");
+    expect(normalizeReleaseOs("compute", "win32", "")).toBe("windows");
+    expect(normalizeReleaseOs("compute", "win", "")).toBe("windows");
+    expect(normalizeReleaseOs("compute", "darwin", "macOS")).toBe("linux");
+    expect(normalizeReleaseOs("compute", "linux", "Ubuntu 24.04")).toBe("linux");
+    expect(normalizeReleaseOs("gateway", "windows", "Windows")).toBe("linux");
   });
 });
