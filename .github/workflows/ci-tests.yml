@@ -15,6 +15,24 @@ permissions:
   contents: read
 
 jobs:
+  version-check:
+    name: Version & Release Script Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Validate unified version alignment
+        run: node scripts/version.mjs check
+
+      - name: Run release script unit tests
+        run: node --test scripts/version.test.mjs
+
   deploy-config-guard:
     name: Deploy & Config Guard
     runs-on: ubuntu-latest

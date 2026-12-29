@@ -26,8 +26,10 @@ InfoFlow/
 ├── deploy/        # Dockerfile.backend / Dockerfile.frontend / Dockerfile.agent / docker-compose.yml / nginx.conf
 ├── Dockerfile     # 根目录一体化镜像（Railway / 容器平台零配置自动识别）
 ├── vercel.json    # 根目录 Vercel 配置（兼容未设置 Root Directory 的一键导入）
-├── scripts/       # build.ps1 / install-agent.sh / verify-nodes-e2e.py
-└── docs/          # 设计文档、实施计划与审计报告
+├── release.config.json # 统一发版兼容性基线（minAgentVersion / minServerVersion）
+├── CHANGELOG.md   # 版本变更日志
+├── scripts/       # build.ps1 / install-agent.sh / version.mjs / changelog.mjs / gen-latest-release.mjs / verify-nodes-e2e.py
+└── docs/          # 设计文档、实施计划、审计报告与 RELEASING.md
 ```
 
 ## 快速启动
@@ -135,17 +137,23 @@ railway config plan && railway config apply
 | `INFOFLOW_RATE_LIMIT_PER_MIN` | `300` | 全局单 IP 每分钟限流（`0` 关闭） |
 | `INFOFLOW_AGENT_RELEASES_DIR` | `./data/agent-releases` | 子节点 Rust Agent 二进制发布存储目录 |
 | `INFOFLOW_AGENT_MAX_BINARY_MB` | `64` | 单个 Agent 发布包上传上限（MB） |
-| `INFOFLOW_PUBLIC_URL` | `""` | 可选：外部访问地址（用于生成一键安装脚本与更新下载 URL） |
+| `INFOFLOW_PUBLIC_URL` | `""` | 可选：外部访问地址（用于生成一键安装脚本与自动 OTA 下载 URL） |
+| `INFOFLOW_UPDATE_BASE_URL` | GitHub Releases `latest/download` | 可选：子节点 Agent OTA 默认发布源/扁平 HTTPS 镜像地址 |
+| `INFOFLOW_UPDATE_CHECK_INTERVAL` | `6h` | 可选：子节点 Agent OTA 默认检查间隔 |
 
 ## 子节点快速接入（Linux）
 
-1. 在主节点进入 **Nodes → Releases** 上传编译好的 Linux `infoflow-agent`（`amd64`/`arm64`，可通过 `deploy/Dockerfile.agent` 构建静态 musl 二进制）。
+1. 在主节点进入 **Nodes → Releases**，点击 **同步版本包** 从 GitHub Releases / 自定义镜像源自动拉取校验好的 `infoflow-agent`（也可手动上传通过 `deploy/Dockerfile.agent` 构建的静态 musl 二进制），并可按需开启自动同步与自动推送 OTA 更新。
 2. 进入 **Nodes → Auth Codes & Install** 创建授权码（支持限制使用次数与有效期，仅展示一次明文）。
 3. 在目标 Linux 主机执行引导式一键安装脚本（也可追加 `--master`/`--auth-code`/`--yes` 无交互安装，或 `--upgrade`/`--status`/`--uninstall`）：
 
 ```bash
 curl -fsSL https://your-infoflow.example.com/api/v1/agent/install.sh | sudo bash
 ```
+
+## 发版与镜像升级
+
+主节点通过 GHCR 多架构镜像（`ghcr.io/sysfox/infoflow`、`infoflow-backend`、`infoflow-frontend`）发布，子节点 Agent 支持手动与自动 OTA 更新。完整的版本同步、自动化发版流水线、试跑与镜像源配置请参阅 [发版与子节点 OTA 运维指南](docs/RELEASING.md) 与 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 运维与高可用 CLI / API
 
