@@ -47,6 +47,7 @@ export function ProfileSection() {
       setProfileSuccess("个人资料已更新。");
       queryClient.setQueryData(authQueryKeys.me, updated);
       void queryClient.invalidateQueries({ queryKey: ["workspace-members"] });
+      void queryClient.invalidateQueries({ queryKey: ["project-members"] });
     },
     onError: (err) => {
       setProfileSuccess("");

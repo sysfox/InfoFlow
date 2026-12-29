@@ -100,6 +100,13 @@ export function subscribeWorkspaceEvents(options: SSEClientOptions): () => void 
         return;
       }
 
+      const contentType = (res.headers.get("content-type") || "").toLowerCase();
+      if (!contentType.includes("text/event-stream")) {
+        void res.body.cancel().catch(() => {});
+        scheduleReconnect();
+        return;
+      }
+
       attempt = 0;
       onStateChange?.("connected");
 

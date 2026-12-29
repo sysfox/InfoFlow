@@ -52,6 +52,8 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
       setFeedbackError("");
       setFeedbackSuccess(`已将 ${updated.name} 的角色更新为 ${WORKSPACE_ROLE_META[updated.role].label}。`);
       void queryClient.invalidateQueries({ queryKey: ["workspace-members", workspace.id] });
+      void queryClient.invalidateQueries({ queryKey: ["project-members", workspace.id] });
+      void queryClient.invalidateQueries({ queryKey: ["projects", workspace.id] });
       void queryClient.invalidateQueries({ queryKey: ["workspace", workspace.id] });
       void queryClient.invalidateQueries({ queryKey: ["workspaces"] });
     },
@@ -82,6 +84,8 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
       }
       setFeedbackSuccess(`已移除成员 ${member.name}。`);
       void queryClient.invalidateQueries({ queryKey: ["workspace-members", workspace.id] });
+      void queryClient.invalidateQueries({ queryKey: ["project-members", workspace.id] });
+      void queryClient.invalidateQueries({ queryKey: ["projects", workspace.id] });
     },
     onError: (err) => {
       if (err instanceof ApiError && err.code === "LAST_OWNER") {

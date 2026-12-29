@@ -18,14 +18,31 @@ export function useRealtime(workspaceId?: string | null): { status: RealtimeStat
     const invalidateByEvent = (ev: RealtimeEvent) => {
       const { type, project_id: projId, entity_id: entityId } = ev;
 
-      if (type.startsWith("workspace.") || type.startsWith("member.")) {
+      if (type.startsWith("workspace.")) {
         void queryClient.invalidateQueries({ queryKey: ["workspaces"] });
         void queryClient.invalidateQueries({ queryKey: ["workspace", workspaceId] });
+      }
+      if (type.startsWith("member.")) {
+        void queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+        void queryClient.invalidateQueries({ queryKey: ["workspace", workspaceId] });
+        void queryClient.invalidateQueries({ queryKey: ["workspace-members", workspaceId] });
+        void queryClient.invalidateQueries({ queryKey: ["projects", workspaceId] });
+        if (projId) {
+          void queryClient.invalidateQueries({ queryKey: ["project", workspaceId, projId] });
+          void queryClient.invalidateQueries({ queryKey: ["project-members", workspaceId, projId] });
+        } else {
+          void queryClient.invalidateQueries({ queryKey: ["project-members", workspaceId] });
+        }
       }
       if (type.startsWith("project.")) {
         void queryClient.invalidateQueries({ queryKey: ["projects", workspaceId] });
         if (projId) {
           void queryClient.invalidateQueries({ queryKey: ["project", workspaceId, projId] });
+          void queryClient.invalidateQueries({ queryKey: ["states", workspaceId, projId] });
+          void queryClient.invalidateQueries({ queryKey: ["labels", workspaceId, projId] });
+        } else {
+          void queryClient.invalidateQueries({ queryKey: ["states", workspaceId] });
+          void queryClient.invalidateQueries({ queryKey: ["labels", workspaceId] });
         }
       }
       if (type.startsWith("state.")) {
@@ -57,19 +74,35 @@ export function useRealtime(workspaceId?: string | null): { status: RealtimeStat
       if (type.startsWith("cycle.")) {
         if (projId) {
           void queryClient.invalidateQueries({ queryKey: ["cycles", workspaceId, projId] });
+          void queryClient.invalidateQueries({ queryKey: ["issues", workspaceId, projId] });
         } else {
           void queryClient.invalidateQueries({ queryKey: ["cycles", workspaceId] });
+          void queryClient.invalidateQueries({ queryKey: ["issues", workspaceId] });
         }
       }
       if (type.startsWith("module.")) {
         if (projId) {
           void queryClient.invalidateQueries({ queryKey: ["modules", workspaceId, projId] });
+          void queryClient.invalidateQueries({ queryKey: ["issues", workspaceId, projId] });
         } else {
           void queryClient.invalidateQueries({ queryKey: ["modules", workspaceId] });
+          void queryClient.invalidateQueries({ queryKey: ["issues", workspaceId] });
         }
       }
       if (type.startsWith("page.")) {
         void queryClient.invalidateQueries({ queryKey: ["pages", workspaceId] });
+      }
+      if (type.startsWith("node.")) {
+        void queryClient.invalidateQueries({ queryKey: ["nodes", workspaceId] });
+        if (entityId) {
+          void queryClient.invalidateQueries({ queryKey: ["node", workspaceId, entityId] });
+        } else {
+          void queryClient.invalidateQueries({ queryKey: ["node", workspaceId] });
+        }
+        void queryClient.invalidateQueries({ queryKey: ["node-alert-events", workspaceId] });
+        if (type === "node.enrolled") {
+          void queryClient.invalidateQueries({ queryKey: ["node-auth-codes", workspaceId] });
+        }
       }
     };
 

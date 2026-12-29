@@ -19,16 +19,35 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
+import { api } from "../../api/client";
+import { useAuth } from "../../hooks/useAuth";
 import { nodesApi } from "./api";
 import { copyText, formatBytes, formatSpeed, formatTimeAgo, formatUptime, usageBarColor } from "./utils";
-import type { ManagedNode, NodeAlertRule, NodeAuthCodeCreateResult, NodeTaskRun } from "../../types/api";
+import type { ManagedNode, NodeAlertRule, NodeAuthCodeCreateResult, NodeTaskRun, Workspace } from "../../types/api";
 import { Badge, Button, cn, EmptyState, Input, Modal, Spinner } from "../../components/ui";
 
 type HubTab = "fleet" | "auth-codes" | "tasks" | "monitors" | "alerts" | "releases" | "audit";
 
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
 export function NodesPage() {
   const { wsId = "" } = useParams<{ wsId: string }>();
+  const { user } = useAuth();
   const [tab, setTab] = useState<HubTab>("fleet");
+
+  const workspaceQuery = useQuery({
+    queryKey: ["workspace", wsId],
+    queryFn: () => api.getData<Workspace>(`/api/v1/workspaces/${encodeURIComponent(wsId)}`),
+    enabled: Boolean(wsId),
+    staleTime: 60_000,
+  });
+
+  const role = workspaceQuery.data?.role;
+  const isGuest = role === "guest";
+  const canManage = role === "owner" || role === "admin";
+  const isSystemAdmin = Boolean(user?.is_system_admin);
 
   const tabs: { id: HubTab; label: string; icon: typeof Server }[] = [
     { id: "fleet", label: "Fleet", icon: Server },
@@ -40,6 +59,36 @@ export function NodesPage() {
     { id: "audit", label: "Audit Logs", icon: FileSearch },
   ];
 
+  if (workspaceQuery.isLoading) {
+    return (
+      <div className="py-12 flex justify-center">
+        <Spinner size="md" label="Loading workspace permissions..." />
+      </div>
+    );
+  }
+
+  if (workspaceQuery.isError) {
+    return (
+      <div className="p-5 lg:p-6 max-w-7xl mx-auto">
+        <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-4 py-3 text-13 text-danger-primary">
+          {errorMessage(workspaceQuery.error, "Failed to load workspace permissions.")}
+        </div>
+      </div>
+    );
+  }
+
+  if (isGuest) {
+    return (
+      <div className="p-5 lg:p-6 max-w-7xl mx-auto">
+        <EmptyState
+          icon={<Server className="h-5 w-5" />}
+          title="Sub-node management unavailable"
+          description="Guest members do not have access to workspace sub-nodes."
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="p-5 lg:p-6 max-w-7xl mx-auto space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -49,10 +98,12 @@ export function NodesPage() {
             Authorize, monitor, remotely manage, and auto-update Linux sub-nodes.
           </p>
         </div>
-        <Button size="sm" variant="primary" onClick={() => setTab("auth-codes")}>
-          <KeyRound className="h-3.5 w-3.5" />
-          Add Node
-        </Button>
+        {canManage && (
+          <Button size="sm" variant="primary" onClick={() => setTab("auth-codes")}>
+            <KeyRound className="h-3.5 w-3.5" />
+            Add Node
+          </Button>
+        )}
       </div>
 
       <div className="flex items-center gap-1 border-b border-subtle overflow-x-auto">
@@ -77,12 +128,12 @@ export function NodesPage() {
         })}
       </div>
 
-      {tab === "fleet" && <FleetTab wsId={wsId} onAddNode={() => setTab("auth-codes")} />}
-      {tab === "auth-codes" && <AuthCodesTab wsId={wsId} />}
-      {tab === "tasks" && <TasksTab wsId={wsId} />}
-      {tab === "monitors" && <MonitorsTab wsId={wsId} />}
-      {tab === "alerts" && <AlertsTab wsId={wsId} />}
-      {tab === "releases" && <ReleasesTab wsId={wsId} />}
+      {tab === "fleet" && <FleetTab wsId={wsId} canManage={canManage} onAddNode={() => setTab("auth-codes")} />}
+      {tab === "auth-codes" && <AuthCodesTab wsId={wsId} canManage={canManage} />}
+      {tab === "tasks" && <TasksTab wsId={wsId} canManage={canManage} />}
+      {tab === "monitors" && <MonitorsTab wsId={wsId} canManage={canManage} />}
+      {tab === "alerts" && <AlertsTab wsId={wsId} canManage={canManage} />}
+      {tab === "releases" && <ReleasesTab wsId={wsId} canManage={canManage} isSystemAdmin={isSystemAdmin} />}
       {tab === "audit" && <AuditTab wsId={wsId} />}
     </div>
   );
@@ -90,7 +141,7 @@ export function NodesPage() {
 
 // --- 1. Fleet Overview ---
 
-function FleetTab({ wsId, onAddNode }: { wsId: string; onAddNode: () => void }) {
+function FleetTab({ wsId, canManage, onAddNode }: { wsId: string; canManage: boolean; onAddNode: () => void }) {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
@@ -98,7 +149,7 @@ function FleetTab({ wsId, onAddNode }: { wsId: string; onAddNode: () => void }) 
   const nodesQuery = useQuery({
     queryKey: ["nodes", wsId, search, statusFilter],
     queryFn: () => nodesApi.listNodes(wsId, { q: search || undefined, status: statusFilter || undefined }),
-    refetchInterval: 3000,
+    refetchInterval: (q) => (q.state.error ? false : 3000),
     enabled: Boolean(wsId),
   });
 
@@ -165,15 +216,28 @@ function FleetTab({ wsId, onAddNode }: { wsId: string; onAddNode: () => void }) 
         <div className="py-12 flex justify-center">
           <Spinner size="md" label="Loading nodes..." />
         </div>
+      ) : nodesQuery.isError ? (
+        <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-4 py-3 text-12 text-danger-primary flex items-center justify-between gap-3">
+          <span>{errorMessage(nodesQuery.error, "Failed to load sub-nodes.")}</span>
+          <Button size="sm" variant="secondary" onClick={() => void nodesQuery.refetch()}>
+            Retry
+          </Button>
+        </div>
       ) : nodes.length === 0 ? (
         <EmptyState
           icon={<Server className="h-5 w-5" />}
           title="No sub-nodes enrolled yet"
-          description="Generate an authorization code and run the guided one-click installer on any Linux host."
+          description={
+            canManage
+              ? "Generate an authorization code and run the guided one-click installer on any Linux host."
+              : "Ask a workspace admin to enroll sub-nodes into this workspace."
+          }
           action={
-            <Button variant="primary" size="sm" onClick={onAddNode}>
-              Generate Auth Code
-            </Button>
+            canManage ? (
+              <Button variant="primary" size="sm" onClick={onAddNode}>
+                Generate Auth Code
+              </Button>
+            ) : undefined
           }
         />
       ) : viewMode === "cards" ? (
@@ -296,7 +360,7 @@ function MiniBar({ label, pct, right }: { label: string; pct: number; right: str
 
 // --- 2. Auth Codes & Guided Installer ---
 
-function AuthCodesTab({ wsId }: { wsId: string }) {
+function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
   const qc = useQueryClient();
   const [label, setLabel] = useState("");
   const [group, setGroup] = useState("default");
@@ -333,27 +397,44 @@ function AuthCodesTab({ wsId }: { wsId: string }) {
 
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
-        <div className="text-13 font-semibold text-primary">Generate Node Authorization Code</div>
-        <p className="text-12 text-secondary">
-          Sub-nodes must present a valid authorization code from this master to enroll and receive their own per-node credentials.
-        </p>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
-          <div className="lg:col-span-2">
-            <Input id="ac-label" label="Label" placeholder="prod-sg-01" value={label} onChange={(e) => setLabel(e.target.value)} />
+      {canManage ? (
+        <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
+          <div className="text-13 font-semibold text-primary">Generate Node Authorization Code</div>
+          <p className="text-12 text-secondary">
+            Sub-nodes must present a valid authorization code from this master to enroll and receive their own per-node credentials.
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+            <div className="lg:col-span-2">
+              <Input id="ac-label" label="Label" placeholder="prod-sg-01" value={label} onChange={(e) => setLabel(e.target.value)} />
+            </div>
+            <Input id="ac-group" label="Group" value={group} onChange={(e) => setGroup(e.target.value)} />
+            <Input id="ac-uses" type="number" label="Max Uses" value={maxUses} onChange={(e) => setMaxUses(Number(e.target.value) || 1)} />
+            <Input id="ac-exp" type="number" label="Expires (h)" value={expiresHours} onChange={(e) => setExpiresHours(Number(e.target.value) || 24)} />
           </div>
-          <Input id="ac-group" label="Group" value={group} onChange={(e) => setGroup(e.target.value)} />
-          <Input id="ac-uses" type="number" label="Max Uses" value={maxUses} onChange={(e) => setMaxUses(Number(e.target.value) || 1)} />
-          <Input id="ac-exp" type="number" label="Expires (h)" value={expiresHours} onChange={(e) => setExpiresHours(Number(e.target.value) || 24)} />
+          <div className="flex items-center gap-3">
+            <Button variant="primary" size="sm" disabled={!label.trim()} loading={createMut.isPending} onClick={() => createMut.mutate()}>
+              <Plus className="h-3.5 w-3.5" />
+              Generate Code
+            </Button>
+            {createMut.isError && <span className="text-12 text-danger-primary">{errorMessage(createMut.error, "Failed to create code.")}</span>}
+          </div>
         </div>
-        <div className="flex items-center gap-3">
-          <Button variant="primary" size="sm" disabled={!label.trim()} loading={createMut.isPending} onClick={() => createMut.mutate()}>
-            <Plus className="h-3.5 w-3.5" />
-            Generate Code
-          </Button>
-          {createMut.isError && <span className="text-12 text-danger-primary">{(createMut.error as Error).message}</span>}
+      ) : (
+        <div className="rounded-lg border border-subtle bg-surface-2 px-3.5 py-2.5 text-12 text-secondary">
+          Read-only view: workspace admins and owners can generate or revoke node authorization codes.
         </div>
-      </div>
+      )}
+
+      {codesQuery.isError && (
+        <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary">
+          {errorMessage(codesQuery.error, "Failed to load authorization codes.")}
+        </div>
+      )}
+      {revokeMut.isError && (
+        <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary">
+          {errorMessage(revokeMut.error, "Failed to revoke authorization code.")}
+        </div>
+      )}
 
       <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
         <table className="w-full text-12">
@@ -384,7 +465,7 @@ function AuthCodesTab({ wsId }: { wsId: string }) {
                     <Badge variant={status === "active" ? "success" : status === "revoked" ? "danger" : "neutral"}>{status}</Badge>
                   </td>
                   <td className="px-3 py-2 text-right">
-                    {!c.revoked_at && (
+                    {canManage && !c.revoked_at && (
                       <Button size="sm" variant="ghost" onClick={() => revokeMut.mutate(c.id)}>
                         Revoke
                       </Button>
@@ -427,7 +508,7 @@ function CopyBlock({ label, value, copied, onCopy }: { label: string; value: str
 
 // --- 3. Batch & Cron Tasks ---
 
-function TasksTab({ wsId }: { wsId: string }) {
+function TasksTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
   const qc = useQueryClient();
   const [batchCmd, setBatchCmd] = useState("uptime");
   const [batchGroup, setBatchGroup] = useState("");
@@ -473,46 +554,64 @@ function TasksTab({ wsId }: { wsId: string }) {
 
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
-        <div className="text-13 font-semibold text-primary">Ad-Hoc Batch Command</div>
-        <div className="flex flex-wrap gap-2">
-          <input value={batchCmd} onChange={(e) => setBatchCmd(e.target.value)} className="flex-1 min-w-[240px] h-8 rounded-md border border-subtle bg-layer-1 px-2.5 font-code text-12 text-primary" />
-          <input value={batchGroup} onChange={(e) => setBatchGroup(e.target.value)} placeholder="Group (all if empty)" className="w-44 h-8 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 text-primary" />
-          <Button size="sm" variant="primary" loading={batchMut.isPending} onClick={() => batchMut.mutate()}>
-            <Play className="h-3.5 w-3.5" />
-            Run on Fleet
-          </Button>
-        </div>
-        {batchResults.length > 0 && (
-          <div className="space-y-2 pt-2">
-            {batchResults.map((r) => (
-              <div key={r.id} className="rounded-lg border border-subtle bg-surface-2 p-2.5 text-12">
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="font-semibold text-primary">{r.node_name || r.node_id}</span>
-                  <Badge variant={r.status === "succeeded" ? "success" : "danger"}>{r.status}</Badge>
-                  <span className="font-code text-tertiary">{r.duration_ms}ms</span>
-                </div>
-                {r.stdout && <pre className="font-code text-11 text-primary whitespace-pre-wrap">{r.stdout}</pre>}
-                {r.stderr && <pre className="font-code text-11 text-danger-primary whitespace-pre-wrap">{r.stderr}</pre>}
+      {canManage ? (
+        <>
+          <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
+            <div className="text-13 font-semibold text-primary">Ad-Hoc Batch Command</div>
+            <div className="flex flex-wrap gap-2">
+              <input value={batchCmd} onChange={(e) => setBatchCmd(e.target.value)} className="flex-1 min-w-[240px] h-8 rounded-md border border-subtle bg-layer-1 px-2.5 font-code text-12 text-primary" />
+              <input value={batchGroup} onChange={(e) => setBatchGroup(e.target.value)} placeholder="Group (all if empty)" className="w-44 h-8 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 text-primary" />
+              <Button size="sm" variant="primary" loading={batchMut.isPending} onClick={() => batchMut.mutate()}>
+                <Play className="h-3.5 w-3.5" />
+                Run on Fleet
+              </Button>
+            </div>
+            {batchMut.isError && <p className="text-12 text-danger-primary">{errorMessage(batchMut.error, "Batch command failed.")}</p>}
+            {batchResults.length > 0 && (
+              <div className="space-y-2 pt-2">
+                {batchResults.map((r) => (
+                  <div key={r.id} className="rounded-lg border border-subtle bg-surface-2 p-2.5 text-12">
+                    <div className="flex items-center gap-2 mb-1">
+                      <span className="font-semibold text-primary">{r.node_name || r.node_id}</span>
+                      <Badge variant={r.status === "succeeded" ? "success" : "danger"}>{r.status}</Badge>
+                      <span className="font-code text-tertiary">{r.duration_ms}ms</span>
+                    </div>
+                    {r.stdout && <pre className="font-code text-11 text-primary whitespace-pre-wrap">{r.stdout}</pre>}
+                    {r.stderr && <pre className="font-code text-11 text-danger-primary whitespace-pre-wrap">{r.stderr}</pre>}
+                  </div>
+                ))}
               </div>
-            ))}
+            )}
           </div>
-        )}
-      </div>
 
-      <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
-        <div className="text-13 font-semibold text-primary">Create Scheduled Task (Cron / @every)</div>
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
-          <Input id="t-name" label="Task Name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Disk cleanup" />
-          <Input id="t-cmd" label="Command" value={command} onChange={(e) => setCommand(e.target.value)} placeholder="df -h" />
-          <Input id="t-cron" label="Schedule" value={cronExpr} onChange={(e) => setCronExpr(e.target.value)} placeholder="0 3 * * * or @every 1h" />
-          <Input id="t-grp" label="Target Group" value={targetGroup} onChange={(e) => setTargetGroup(e.target.value)} placeholder="(all nodes)" />
+          <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
+            <div className="text-13 font-semibold text-primary">Create Scheduled Task (Cron / @every)</div>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+              <Input id="t-name" label="Task Name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Disk cleanup" />
+              <Input id="t-cmd" label="Command" value={command} onChange={(e) => setCommand(e.target.value)} placeholder="df -h" />
+              <Input id="t-cron" label="Schedule" value={cronExpr} onChange={(e) => setCronExpr(e.target.value)} placeholder="0 3 * * * or @every 1h" />
+              <Input id="t-grp" label="Target Group" value={targetGroup} onChange={(e) => setTargetGroup(e.target.value)} placeholder="(all nodes)" />
+            </div>
+            <Button size="sm" variant="secondary" disabled={!name.trim() || !command.trim()} loading={createTaskMut.isPending} onClick={() => createTaskMut.mutate()}>
+              Create Task
+            </Button>
+            {createTaskMut.isError && <p className="text-12 text-danger-primary">{errorMessage(createTaskMut.error, "Failed to create task.")}</p>}
+          </div>
+        </>
+      ) : (
+        <div className="rounded-lg border border-subtle bg-surface-2 px-3.5 py-2.5 text-12 text-secondary">
+          Read-only view: workspace admins and owners can execute batch commands or manage scheduled tasks.
         </div>
-        <Button size="sm" variant="secondary" disabled={!name.trim() || !command.trim()} loading={createTaskMut.isPending} onClick={() => createTaskMut.mutate()}>
-          Create Task
-        </Button>
-        {createTaskMut.isError && <p className="text-12 text-danger-primary">{(createTaskMut.error as Error).message}</p>}
-      </div>
+      )}
+
+      {(tasksQuery.isError || runsQuery.isError || runTaskMut.isError || delTaskMut.isError) && (
+        <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary space-y-1">
+          {tasksQuery.isError && <p>{errorMessage(tasksQuery.error, "Failed to load scheduled tasks.")}</p>}
+          {runsQuery.isError && <p>{errorMessage(runsQuery.error, "Failed to load task runs.")}</p>}
+          {runTaskMut.isError && <p>{errorMessage(runTaskMut.error, "Failed to run task.")}</p>}
+          {delTaskMut.isError && <p>{errorMessage(delTaskMut.error, "Failed to delete task.")}</p>}
+        </div>
+      )}
 
       <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
         <table className="w-full text-12">
@@ -533,8 +632,12 @@ function TasksTab({ wsId }: { wsId: string }) {
                 <td className="px-3 py-2 font-code text-tertiary max-w-xs truncate">{t.command}</td>
                 <td className="px-3 py-2 text-tertiary">{t.next_run_at ? new Date(t.next_run_at).toLocaleString() : "-"}</td>
                 <td className="px-3 py-2 text-right space-x-1">
-                  <Button size="sm" variant="ghost" onClick={() => runTaskMut.mutate(t.id)}>Run</Button>
-                  <Button size="sm" variant="ghost" onClick={() => delTaskMut.mutate(t.id)}>Delete</Button>
+                  {canManage && (
+                    <>
+                      <Button size="sm" variant="ghost" onClick={() => runTaskMut.mutate(t.id)}>Run</Button>
+                      <Button size="sm" variant="ghost" onClick={() => delTaskMut.mutate(t.id)}>Delete</Button>
+                    </>
+                  )}
                 </td>
               </tr>
             ))}
@@ -563,14 +666,18 @@ function TasksTab({ wsId }: { wsId: string }) {
 
 // --- 4. Monitors ---
 
-function MonitorsTab({ wsId }: { wsId: string }) {
+function MonitorsTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
   const qc = useQueryClient();
   const [name, setName] = useState("");
   const [mType, setMType] = useState<"tcp" | "http">("tcp");
   const [target, setTarget] = useState("");
   const [intervalSec, setIntervalSec] = useState(30);
 
-  const listQuery = useQuery({ queryKey: ["node-monitors", wsId], queryFn: () => nodesApi.listMonitors(wsId), refetchInterval: 10000 });
+  const listQuery = useQuery({
+    queryKey: ["node-monitors", wsId],
+    queryFn: () => nodesApi.listMonitors(wsId),
+    refetchInterval: (q) => (q.state.error ? false : 10000),
+  });
   const createMut = useMutation({
     mutationFn: () => nodesApi.createMonitor(wsId, { name, monitor_type: mType, target, interval_sec: intervalSec, timeout_sec: 5 }),
     onSuccess: () => {
@@ -586,26 +693,42 @@ function MonitorsTab({ wsId }: { wsId: string }) {
 
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
-        <div className="text-13 font-semibold text-primary">Add Service Probe</div>
-        <div className="grid grid-cols-1 md:grid-cols-5 gap-2 items-end">
-          <Input id="m-name" label="Name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Master Health" />
-          <div>
-            <label className="block text-12 font-medium text-secondary mb-1">Type</label>
-            <select value={mType} onChange={(e) => setMType(e.target.value as "tcp" | "http")} className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary">
-              <option value="tcp">TCP</option>
-              <option value="http">HTTP(S)</option>
-            </select>
+      {canManage ? (
+        <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
+          <div className="text-13 font-semibold text-primary">Add Service Probe</div>
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-2 items-end">
+            <Input id="m-name" label="Name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Master Health" />
+            <div>
+              <label className="block text-12 font-medium text-secondary mb-1">Type</label>
+              <select value={mType} onChange={(e) => setMType(e.target.value as "tcp" | "http")} className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary">
+                <option value="tcp">TCP</option>
+                <option value="http">HTTP(S)</option>
+              </select>
+            </div>
+            <div className="md:col-span-2">
+              <Input id="m-target" label="Target" value={target} onChange={(e) => setTarget(e.target.value)} placeholder={mType === "tcp" ? "example.com:443" : "https://example.com/healthz"} />
+            </div>
+            <Input id="m-int" type="number" label="Interval (s)" value={intervalSec} onChange={(e) => setIntervalSec(Number(e.target.value) || 30)} />
           </div>
-          <div className="md:col-span-2">
-            <Input id="m-target" label="Target" value={target} onChange={(e) => setTarget(e.target.value)} placeholder={mType === "tcp" ? "example.com:443" : "https://example.com/healthz"} />
+          <div className="flex items-center gap-3">
+            <Button size="sm" variant="primary" disabled={!name.trim() || !target.trim()} loading={createMut.isPending} onClick={() => createMut.mutate()}>
+              Create Monitor
+            </Button>
+            {createMut.isError && <span className="text-12 text-danger-primary">{errorMessage(createMut.error, "Failed to create monitor.")}</span>}
           </div>
-          <Input id="m-int" type="number" label="Interval (s)" value={intervalSec} onChange={(e) => setIntervalSec(Number(e.target.value) || 30)} />
         </div>
-        <Button size="sm" variant="primary" disabled={!name.trim() || !target.trim()} loading={createMut.isPending} onClick={() => createMut.mutate()}>
-          Create Monitor
-        </Button>
-      </div>
+      ) : (
+        <div className="rounded-lg border border-subtle bg-surface-2 px-3.5 py-2.5 text-12 text-secondary">
+          Read-only view: workspace admins and owners can create or delete service monitors.
+        </div>
+      )}
+
+      {(listQuery.isError || delMut.isError) && (
+        <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary space-y-1">
+          {listQuery.isError && <p>{errorMessage(listQuery.error, "Failed to load monitors.")}</p>}
+          {delMut.isError && <p>{errorMessage(delMut.error, "Failed to delete monitor.")}</p>}
+        </div>
+      )}
 
       <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
         <table className="w-full text-12">
@@ -636,7 +759,7 @@ function MonitorsTab({ wsId }: { wsId: string }) {
                   )}
                 </td>
                 <td className="px-3 py-2 text-right">
-                  <Button size="sm" variant="ghost" onClick={() => delMut.mutate(m.id)}>Delete</Button>
+                  {canManage && <Button size="sm" variant="ghost" onClick={() => delMut.mutate(m.id)}>Delete</Button>}
                 </td>
               </tr>
             ))}
@@ -649,7 +772,7 @@ function MonitorsTab({ wsId }: { wsId: string }) {
 
 // --- 5. Alerts ---
 
-function AlertsTab({ wsId }: { wsId: string }) {
+function AlertsTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
   const qc = useQueryClient();
   const [name, setName] = useState("");
   const [metric, setMetric] = useState<NodeAlertRule["metric"]>("cpu");
@@ -659,7 +782,11 @@ function AlertsTab({ wsId }: { wsId: string }) {
   const [webhookUrl, setWebhookUrl] = useState("");
 
   const rulesQuery = useQuery({ queryKey: ["node-alert-rules", wsId], queryFn: () => nodesApi.listAlertRules(wsId) });
-  const eventsQuery = useQuery({ queryKey: ["node-alert-events", wsId], queryFn: () => nodesApi.listAlertEvents(wsId), refetchInterval: 10000 });
+  const eventsQuery = useQuery({
+    queryKey: ["node-alert-events", wsId],
+    queryFn: () => nodesApi.listAlertEvents(wsId),
+    refetchInterval: (q) => (q.state.error ? false : 10000),
+  });
 
   const createMut = useMutation({
     mutationFn: () => nodesApi.createAlertRule(wsId, { name, metric, operator, threshold, duration_sec: durationSec, cooldown_sec: 300, webhook_url: webhookUrl }),
@@ -679,43 +806,59 @@ function AlertsTab({ wsId }: { wsId: string }) {
 
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
-        <div className="text-13 font-semibold text-primary">Create Alert Rule</div>
-        <div className="grid grid-cols-1 md:grid-cols-6 gap-2 items-end">
-          <div className="md:col-span-2">
-            <Input id="a-name" label="Rule Name" value={name} onChange={(e) => setName(e.target.value)} placeholder="High CPU Usage" />
+      {canManage ? (
+        <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
+          <div className="text-13 font-semibold text-primary">Create Alert Rule</div>
+          <div className="grid grid-cols-1 md:grid-cols-6 gap-2 items-end">
+            <div className="md:col-span-2">
+              <Input id="a-name" label="Rule Name" value={name} onChange={(e) => setName(e.target.value)} placeholder="High CPU Usage" />
+            </div>
+            <div>
+              <label className="block text-12 font-medium text-secondary mb-1">Metric</label>
+              <select value={metric} onChange={(e) => setMetric(e.target.value as NodeAlertRule["metric"])} className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary">
+                <option value="cpu">CPU %</option>
+                <option value="memory">Memory %</option>
+                <option value="disk">Disk %</option>
+                <option value="load1">Load 1m</option>
+                <option value="net_traffic">Net Traffic (B)</option>
+                <option value="offline">Node Offline</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-12 font-medium text-secondary mb-1">Op</label>
+              <select value={operator} onChange={(e) => setOperator(e.target.value as NodeAlertRule["operator"])} className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary">
+                <option value="gt">&gt;</option>
+                <option value="lt">&lt;</option>
+                <option value="eq">=</option>
+              </select>
+            </div>
+            <Input id="a-thr" type="number" label="Threshold" value={threshold} onChange={(e) => setThreshold(Number(e.target.value))} />
+            <Input id="a-dur" type="number" label="Sustain (s)" value={durationSec} onChange={(e) => setDurationSec(Number(e.target.value))} />
           </div>
-          <div>
-            <label className="block text-12 font-medium text-secondary mb-1">Metric</label>
-            <select value={metric} onChange={(e) => setMetric(e.target.value as NodeAlertRule["metric"])} className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary">
-              <option value="cpu">CPU %</option>
-              <option value="memory">Memory %</option>
-              <option value="disk">Disk %</option>
-              <option value="load1">Load 1m</option>
-              <option value="net_traffic">Net Traffic (B)</option>
-              <option value="offline">Node Offline</option>
-            </select>
+          <div className="flex flex-wrap gap-2 items-end">
+            <div className="flex-1 min-w-[240px]">
+              <Input id="a-wh" label="Webhook URL (optional)" value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} placeholder="https://hooks.example.com/alert" />
+            </div>
+            <Button size="sm" variant="primary" disabled={!name.trim()} loading={createMut.isPending} onClick={() => createMut.mutate()}>
+              Create Rule
+            </Button>
           </div>
-          <div>
-            <label className="block text-12 font-medium text-secondary mb-1">Op</label>
-            <select value={operator} onChange={(e) => setOperator(e.target.value as NodeAlertRule["operator"])} className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary">
-              <option value="gt">&gt;</option>
-              <option value="lt">&lt;</option>
-              <option value="eq">=</option>
-            </select>
-          </div>
-          <Input id="a-thr" type="number" label="Threshold" value={threshold} onChange={(e) => setThreshold(Number(e.target.value))} />
-          <Input id="a-dur" type="number" label="Sustain (s)" value={durationSec} onChange={(e) => setDurationSec(Number(e.target.value))} />
+          {createMut.isError && <p className="text-12 text-danger-primary">{errorMessage(createMut.error, "Failed to create alert rule.")}</p>}
         </div>
-        <div className="flex flex-wrap gap-2 items-end">
-          <div className="flex-1 min-w-[240px]">
-            <Input id="a-wh" label="Webhook URL (optional)" value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} placeholder="https://hooks.example.com/alert" />
-          </div>
-          <Button size="sm" variant="primary" disabled={!name.trim()} loading={createMut.isPending} onClick={() => createMut.mutate()}>
-            Create Rule
-          </Button>
+      ) : (
+        <div className="rounded-lg border border-subtle bg-surface-2 px-3.5 py-2.5 text-12 text-secondary">
+          Read-only view: workspace admins and owners can manage alert rules and resolve alert events.
         </div>
-      </div>
+      )}
+
+      {(rulesQuery.isError || eventsQuery.isError || delMut.isError || resolveMut.isError) && (
+        <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary space-y-1">
+          {rulesQuery.isError && <p>{errorMessage(rulesQuery.error, "Failed to load alert rules.")}</p>}
+          {eventsQuery.isError && <p>{errorMessage(eventsQuery.error, "Failed to load alert events.")}</p>}
+          {delMut.isError && <p>{errorMessage(delMut.error, "Failed to delete alert rule.")}</p>}
+          {resolveMut.isError && <p>{errorMessage(resolveMut.error, "Failed to resolve alert event.")}</p>}
+        </div>
+      )}
 
       <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
         <div className="px-3 py-2 border-b border-subtle text-12 font-semibold text-primary">Alert Rules</div>
@@ -726,7 +869,7 @@ function AlertsTab({ wsId }: { wsId: string }) {
                 <td className="px-3 py-2 font-medium text-primary">{r.name}</td>
                 <td className="px-3 py-2 font-code text-secondary">{r.metric} {r.operator} {r.threshold} (for {r.duration_sec}s)</td>
                 <td className="px-3 py-2 text-right">
-                  <Button size="sm" variant="ghost" onClick={() => delMut.mutate(r.id)}>Delete</Button>
+                  {canManage && <Button size="sm" variant="ghost" onClick={() => delMut.mutate(r.id)}>Delete</Button>}
                 </td>
               </tr>
             ))}
@@ -744,7 +887,7 @@ function AlertsTab({ wsId }: { wsId: string }) {
                 <td className="px-3 py-2 text-primary">{ev.message}</td>
                 <td className="px-3 py-2 text-tertiary">{formatTimeAgo(ev.triggered_at)}</td>
                 <td className="px-3 py-2 text-right">
-                  {ev.status === "firing" && (
+                  {canManage && ev.status === "firing" && (
                     <Button size="sm" variant="ghost" onClick={() => resolveMut.mutate(ev.id)}>Resolve</Button>
                   )}
                 </td>
@@ -759,7 +902,15 @@ function AlertsTab({ wsId }: { wsId: string }) {
 
 // --- 6. Releases & Auto-Update ---
 
-function ReleasesTab({ wsId }: { wsId: string }) {
+function ReleasesTab({
+  wsId,
+  canManage,
+  isSystemAdmin,
+}: {
+  wsId: string;
+  canManage: boolean;
+  isSystemAdmin: boolean;
+}) {
   const qc = useQueryClient();
   const [version, setVersion] = useState("0.1.0");
   const [arch, setArch] = useState<"amd64" | "arm64">("amd64");
@@ -804,41 +955,66 @@ function ReleasesTab({ wsId }: { wsId: string }) {
 
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="text-13 font-semibold text-primary">Upload Linux Agent Binary</div>
-          <Button size="sm" variant="secondary" loading={batchUpdMut.isPending} onClick={() => batchUpdMut.mutate()}>
-            <ArrowUpCircle className="h-3.5 w-3.5" />
-            Update All Online Nodes
-          </Button>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-2 items-end">
-          <Input id="rel-ver" label="Version" value={version} onChange={(e) => setVersion(e.target.value)} placeholder="0.2.0" />
-          <div>
-            <label className="block text-12 font-medium text-secondary mb-1">Arch</label>
-            <select value={arch} onChange={(e) => setArch(e.target.value as "amd64" | "arm64")} className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary">
-              <option value="amd64">linux/amd64</option>
-              <option value="arm64">linux/arm64</option>
-            </select>
+      {isSystemAdmin ? (
+        <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="text-13 font-semibold text-primary">Upload Linux Agent Binary</div>
+            {canManage && (
+              <Button size="sm" variant="secondary" loading={batchUpdMut.isPending} onClick={() => batchUpdMut.mutate()}>
+                <ArrowUpCircle className="h-3.5 w-3.5" />
+                Update All Online Nodes
+              </Button>
+            )}
           </div>
-          <Input id="rel-notes" label="Release Notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Bug fixes..." />
-          <div>
-            <label className="block text-12 font-medium text-secondary mb-1">Binary</label>
-            <input ref={fileRef} type="file" className="text-11 text-secondary w-full" />
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-2 items-end">
+            <Input id="rel-ver" label="Version" value={version} onChange={(e) => setVersion(e.target.value)} placeholder="0.2.0" />
+            <div>
+              <label className="block text-12 font-medium text-secondary mb-1">Arch</label>
+              <select value={arch} onChange={(e) => setArch(e.target.value as "amd64" | "arm64")} className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary">
+                <option value="amd64">linux/amd64</option>
+                <option value="arm64">linux/arm64</option>
+              </select>
+            </div>
+            <Input id="rel-notes" label="Release Notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Bug fixes..." />
+            <div>
+              <label className="block text-12 font-medium text-secondary mb-1">Binary</label>
+              <input ref={fileRef} type="file" className="text-11 text-secondary w-full" />
+            </div>
+          </div>
+          <div className="flex items-center gap-4">
+            <label className="inline-flex items-center gap-1.5 text-12 text-secondary">
+              <input type="checkbox" checked={isLatest} onChange={(e) => setIsLatest(e.target.checked)} />
+              Mark as latest
+            </label>
+            <Button size="sm" variant="primary" onClick={() => void handleUpload()}>
+              <Upload className="h-3.5 w-3.5" />
+              Upload Release
+            </Button>
+            {msg && <span className="text-12 text-secondary">{msg}</span>}
           </div>
         </div>
-        <div className="flex items-center gap-4">
-          <label className="inline-flex items-center gap-1.5 text-12 text-secondary">
-            <input type="checkbox" checked={isLatest} onChange={(e) => setIsLatest(e.target.checked)} />
-            Mark as latest
-          </label>
-          <Button size="sm" variant="primary" onClick={() => void handleUpload()}>
-            <Upload className="h-3.5 w-3.5" />
-            Upload Release
-          </Button>
-          {msg && <span className="text-12 text-secondary">{msg}</span>}
+      ) : (
+        <div className="rounded-lg border border-subtle bg-surface-2 px-3.5 py-2.5 text-12 text-secondary flex flex-wrap items-center justify-between gap-2">
+          <span>Only instance system admins can upload, promote, or delete global agent releases.</span>
+          {canManage && (
+            <Button size="sm" variant="secondary" loading={batchUpdMut.isPending} onClick={() => batchUpdMut.mutate()}>
+              <ArrowUpCircle className="h-3.5 w-3.5" />
+              Update All Online Nodes
+            </Button>
+          )}
         </div>
-      </div>
+      )}
+
+      {!isSystemAdmin && msg && <p className="text-12 text-secondary">{msg}</p>}
+
+      {(listQuery.isError || delMut.isError || latestMut.isError || batchUpdMut.isError) && (
+        <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary space-y-1">
+          {listQuery.isError && <p>{errorMessage(listQuery.error, "Failed to load releases.")}</p>}
+          {delMut.isError && <p>{errorMessage(delMut.error, "Failed to delete release.")}</p>}
+          {latestMut.isError && <p>{errorMessage(latestMut.error, "Failed to set latest release.")}</p>}
+          {batchUpdMut.isError && <p>{errorMessage(batchUpdMut.error, "Failed to dispatch batch update.")}</p>}
+        </div>
+      )}
 
       <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
         <table className="w-full text-12">
@@ -861,10 +1037,14 @@ function ReleasesTab({ wsId }: { wsId: string }) {
                 <td className="px-3 py-2 font-code text-tertiary">{formatBytes(rel.size_bytes)}</td>
                 <td className="px-3 py-2 font-code text-tertiary">{rel.sha256.slice(0, 16)}...</td>
                 <td className="px-3 py-2 text-right space-x-1">
-                  {!rel.is_latest && <Button size="sm" variant="ghost" onClick={() => latestMut.mutate(rel.id)}>Set Latest</Button>}
-                  <Button size="sm" variant="ghost" onClick={() => delMut.mutate(rel.id)}>
-                    <Trash2 className="h-3.5 w-3.5 text-danger-primary" />
-                  </Button>
+                  {isSystemAdmin && (
+                    <>
+                      {!rel.is_latest && <Button size="sm" variant="ghost" onClick={() => latestMut.mutate(rel.id)}>Set Latest</Button>}
+                      <Button size="sm" variant="ghost" onClick={() => delMut.mutate(rel.id)}>
+                        <Trash2 className="h-3.5 w-3.5 text-danger-primary" />
+                      </Button>
+                    </>
+                  )}
                 </td>
               </tr>
             ))}
@@ -898,6 +1078,11 @@ function AuditTab({ wsId }: { wsId: string }) {
           Refresh
         </Button>
       </div>
+      {logsQuery.isError && (
+        <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary">
+          {errorMessage(logsQuery.error, "Failed to load audit logs.")}
+        </div>
+      )}
       <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
         <table className="w-full text-12">
           <thead className="bg-surface-2 text-tertiary border-b border-subtle">

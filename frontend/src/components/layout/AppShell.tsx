@@ -95,6 +95,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
   const projects = projectsQuery.data ?? [];
   const activeWorkspace = workspaces.find((w) => w.id === wsId) ?? workspaces[0];
   const activeProject = projects.find((p) => p.id === projId);
+  const canAccessWorkspaceTools = Boolean(activeWorkspace && activeWorkspace.role !== "guest");
 
   useEffect(() => {
     if (projId) {
@@ -308,18 +309,22 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
         {wsId && (
           <div className="space-y-0.5">
             <SidebarLink to={`/w/${wsId}`} end collapsed={collapsed} icon={<Home className="h-4 w-4" />} label="Overview" />
-            <SidebarLink
-              to={`/w/${wsId}/nodes`}
-              collapsed={collapsed}
-              icon={<Server className="h-4 w-4" />}
-              label="Nodes"
-            />
-            <SidebarLink
-              to={`/w/${wsId}/pages`}
-              collapsed={collapsed}
-              icon={<FileText className="h-4 w-4" />}
-              label="Pages"
-            />
+            {canAccessWorkspaceTools && (
+              <>
+                <SidebarLink
+                  to={`/w/${wsId}/nodes`}
+                  collapsed={collapsed}
+                  icon={<Server className="h-4 w-4" />}
+                  label="Nodes"
+                />
+                <SidebarLink
+                  to={`/w/${wsId}/pages`}
+                  collapsed={collapsed}
+                  icon={<FileText className="h-4 w-4" />}
+                  label="Pages"
+                />
+              </>
+            )}
             <SidebarLink
               to={`/w/${wsId}/settings`}
               collapsed={collapsed}
@@ -337,15 +342,17 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                 <span className="text-11 font-medium text-tertiary uppercase tracking-wider">
                   Projects
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setCreateProjectOpen(true)}
-                  title="New project"
-                  aria-label="New project"
-                  className="rounded p-0.5 text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                </button>
+                {canAccessWorkspaceTools && (
+                  <button
+                    type="button"
+                    onClick={() => setCreateProjectOpen(true)}
+                    title="New project"
+                    aria-label="New project"
+                    className="rounded p-0.5 text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
             )}
 
@@ -437,14 +444,18 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
               })}
 
               {!collapsed && projects.length === 0 && !projectsQuery.isLoading && (
-                <button
-                  type="button"
-                  onClick={() => setCreateProjectOpen(true)}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-12 text-tertiary hover:text-primary hover:bg-layer-transparent-hover border border-dashed border-subtle transition-colors"
-                >
-                  <FolderKanban className="h-3.5 w-3.5 shrink-0" />
-                  <span>Create your first project</span>
-                </button>
+                canAccessWorkspaceTools ? (
+                  <button
+                    type="button"
+                    onClick={() => setCreateProjectOpen(true)}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-12 text-tertiary hover:text-primary hover:bg-layer-transparent-hover border border-dashed border-subtle transition-colors"
+                  >
+                    <FolderKanban className="h-3.5 w-3.5 shrink-0" />
+                    <span>Create your first project</span>
+                  </button>
+                ) : (
+                  <p className="px-2 py-2 text-12 text-tertiary">No accessible projects</p>
+                )
               )}
             </div>
           </div>

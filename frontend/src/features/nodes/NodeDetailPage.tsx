@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -21,14 +21,19 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
+import { api } from "../../api/client";
 import { nodesApi } from "./api";
 import { NodeTerminal } from "./NodeTerminal";
 import { MetricChart } from "./MetricChart";
 import { formatBytes, formatSpeed, formatTimeAgo, formatUptime, usageBarColor } from "./utils";
-import type { ManagedNode, NodeTaskRun, RemoteFileEntry, RemoteProcess, RemoteService } from "../../types/api";
+import type { ManagedNode, NodeTaskRun, RemoteFileEntry, RemoteProcess, RemoteService, Workspace } from "../../types/api";
 import { Badge, Button, cn, Input, Modal, Spinner } from "../../components/ui";
 
 type DetailTab = "overview" | "terminal" | "exec" | "files" | "processes";
+
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
 
 export function NodeDetailPage() {
   const { wsId = "", nodeId = "" } = useParams<{ wsId: string; nodeId: string }>();
@@ -39,18 +44,35 @@ export function NodeDetailPage() {
   const [range, setRange] = useState<"15m" | "1h" | "6h" | "24h" | "7d">("1h");
   const [feedback, setFeedback] = useState<string>("");
 
+  const workspaceQuery = useQuery({
+    queryKey: ["workspace", wsId],
+    queryFn: () => api.getData<Workspace>(`/api/v1/workspaces/${encodeURIComponent(wsId)}`),
+    enabled: Boolean(wsId),
+    staleTime: 60_000,
+  });
+
+  const role = workspaceQuery.data?.role;
+  const isGuest = role === "guest";
+  const canManage = role === "owner" || role === "admin";
+
+  useEffect(() => {
+    if (!canManage && tab !== "overview") {
+      setTab("overview");
+    }
+  }, [canManage, tab]);
+
   const nodeQuery = useQuery({
     queryKey: ["node", wsId, nodeId],
     queryFn: () => nodesApi.getNode(wsId, nodeId),
-    enabled: Boolean(wsId && nodeId),
-    refetchInterval: 3000,
+    enabled: Boolean(wsId && nodeId) && !workspaceQuery.isLoading && !isGuest,
+    refetchInterval: (q) => (q.state.error ? false : 3000),
   });
 
   const metricsQuery = useQuery({
     queryKey: ["node-metrics", wsId, nodeId, range],
     queryFn: () => nodesApi.getMetrics(wsId, nodeId, range),
-    enabled: Boolean(wsId && nodeId && tab === "overview"),
-    refetchInterval: 10000,
+    enabled: Boolean(wsId && nodeId && tab === "overview") && !workspaceQuery.isLoading && !isGuest,
+    refetchInterval: (q) => (q.state.error ? false : 10000),
   });
 
   const updateMutation = useMutation({
@@ -78,6 +100,7 @@ export function NodeDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ["nodes", wsId] });
       setFeedback("Node credentials revoked.");
     },
+    onError: (e: Error) => setFeedback(`Revoke error: ${e.message}`),
   });
 
   const deleteMutation = useMutation({
@@ -86,25 +109,52 @@ export function NodeDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ["nodes", wsId] });
       navigate(`/w/${wsId}/nodes`, { replace: true });
     },
+    onError: (e: Error) => setFeedback(`Delete error: ${e.message}`),
   });
 
   const node = nodeQuery.data;
 
-  if (nodeQuery.isLoading) {
+  if (workspaceQuery.isLoading || nodeQuery.isLoading) {
     return (
       <div className="p-12 flex justify-center">
         <Spinner size="lg" label="Loading node..." />
       </div>
     );
   }
-  if (!node) {
+  if (workspaceQuery.isError) {
     return (
       <div className="p-8 max-w-4xl mx-auto space-y-4">
         <Link to={`/w/${wsId}/nodes`} className="inline-flex items-center gap-1.5 text-13 text-secondary hover:text-primary">
           <ArrowLeft className="h-4 w-4" />
           Back to nodes
         </Link>
-        <p className="text-14 text-danger-primary">Node not found.</p>
+        <p className="text-14 text-danger-primary">
+          {errorMessage(workspaceQuery.error, "Failed to load workspace permissions.")}
+        </p>
+      </div>
+    );
+  }
+  if (isGuest) {
+    return (
+      <div className="p-8 max-w-4xl mx-auto space-y-4">
+        <Link to={`/w/${wsId}`} className="inline-flex items-center gap-1.5 text-13 text-secondary hover:text-primary">
+          <ArrowLeft className="h-4 w-4" />
+          Back to workspace
+        </Link>
+        <p className="text-14 text-danger-primary">Guest members do not have access to workspace sub-nodes.</p>
+      </div>
+    );
+  }
+  if (nodeQuery.isError || !node) {
+    return (
+      <div className="p-8 max-w-4xl mx-auto space-y-4">
+        <Link to={`/w/${wsId}/nodes`} className="inline-flex items-center gap-1.5 text-13 text-secondary hover:text-primary">
+          <ArrowLeft className="h-4 w-4" />
+          Back to nodes
+        </Link>
+        <p className="text-14 text-danger-primary">
+          {nodeQuery.isError ? errorMessage(nodeQuery.error, "Failed to load node.") : "Node not found."}
+        </p>
       </div>
     );
   }
@@ -141,61 +191,63 @@ export function NodeDetailPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={node.status !== "online"}
-            loading={updateMutation.isPending}
-            onClick={() => updateMutation.mutate()}
-          >
-            <ArrowUpCircle className="h-3.5 w-3.5" />
-            Update Agent
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={node.status !== "online"}
-            onClick={() => powerMutation.mutate("restart_agent")}
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Restart Agent
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={node.status !== "online"}
-            onClick={() => {
-              if (window.confirm(`Reboot node '${node.name}'?`)) powerMutation.mutate("reboot");
-            }}
-          >
-            <Power className="h-3.5 w-3.5" />
-            Reboot
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={node.status === "revoked"}
-            onClick={() => {
-              if (window.confirm(`Revoke credentials for '${node.name}'? It will be disconnected immediately.`)) {
-                revokeMutation.mutate();
-              }
-            }}
-          >
-            <ShieldOff className="h-3.5 w-3.5" />
-            Revoke
-          </Button>
-          <Button
-            size="sm"
-            variant="danger"
-            onClick={() => {
-              if (window.confirm(`Permanently delete '${node.name}'?`)) deleteMutation.mutate();
-            }}
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Delete
-          </Button>
-        </div>
+        {canManage && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={node.status !== "online"}
+              loading={updateMutation.isPending}
+              onClick={() => updateMutation.mutate()}
+            >
+              <ArrowUpCircle className="h-3.5 w-3.5" />
+              Update Agent
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={node.status !== "online"}
+              onClick={() => powerMutation.mutate("restart_agent")}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Restart Agent
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={node.status !== "online"}
+              onClick={() => {
+                if (window.confirm(`Reboot node '${node.name}'?`)) powerMutation.mutate("reboot");
+              }}
+            >
+              <Power className="h-3.5 w-3.5" />
+              Reboot
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={node.status === "revoked"}
+              onClick={() => {
+                if (window.confirm(`Revoke credentials for '${node.name}'? It will be disconnected immediately.`)) {
+                  revokeMutation.mutate();
+                }
+              }}
+            >
+              <ShieldOff className="h-3.5 w-3.5" />
+              Revoke
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              onClick={() => {
+                if (window.confirm(`Permanently delete '${node.name}'?`)) deleteMutation.mutate();
+              }}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete
+            </Button>
+          </div>
+        )}
       </div>
 
       {feedback && (
@@ -211,31 +263,33 @@ export function NodeDetailPage() {
       <div className="flex items-center gap-1 border-b border-subtle overflow-x-auto">
         {(
           [
-            { id: "overview", label: "Overview", icon: Activity },
-            { id: "terminal", label: "WebSSH Terminal", icon: Terminal },
-            { id: "exec", label: "Remote Exec", icon: Play },
-            { id: "files", label: "Files", icon: Folder },
-            { id: "processes", label: "Processes & Services", icon: Cpu },
+            { id: "overview", label: "Overview", icon: Activity, adminOnly: false },
+            { id: "terminal", label: "WebSSH Terminal", icon: Terminal, adminOnly: true },
+            { id: "exec", label: "Remote Exec", icon: Play, adminOnly: true },
+            { id: "files", label: "Files", icon: Folder, adminOnly: true },
+            { id: "processes", label: "Processes & Services", icon: Cpu, adminOnly: true },
           ] as const
-        ).map((t) => {
-          const Icon = t.icon;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={cn(
-                "inline-flex items-center gap-1.5 px-3 py-2 text-13 font-medium border-b-2 transition-colors whitespace-nowrap",
-                tab === t.id
-                  ? "border-accent-primary text-accent-primary"
-                  : "border-transparent text-secondary hover:text-primary"
-              )}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {t.label}
-            </button>
-          );
-        })}
+        )
+          .filter((t) => !t.adminOnly || canManage)
+          .map((t) => {
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={cn(
+                  "inline-flex items-center gap-1.5 px-3 py-2 text-13 font-medium border-b-2 transition-colors whitespace-nowrap",
+                  tab === t.id
+                    ? "border-accent-primary text-accent-primary"
+                    : "border-transparent text-secondary hover:text-primary"
+                )}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {t.label}
+              </button>
+            );
+          })}
       </div>
 
       {tab === "overview" && (
@@ -283,6 +337,12 @@ export function NodeDetailPage() {
               ))}
             </div>
           </div>
+
+          {metricsQuery.isError && (
+            <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary">
+              {errorMessage(metricsQuery.error, "Failed to load telemetry history.")}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <MetricChart
@@ -357,7 +417,7 @@ export function NodeDetailPage() {
         </div>
       )}
 
-      {tab === "terminal" && (
+      {canManage && tab === "terminal" && (
         <NodeTerminal
           wsId={wsId}
           nodeId={nodeId}
@@ -366,9 +426,9 @@ export function NodeDetailPage() {
         />
       )}
 
-      {tab === "exec" && <ExecPanel wsId={wsId} nodeId={nodeId} disabled={node.status !== "online" || !node.allow_remote_exec} />}
-      {tab === "files" && <FilesPanel wsId={wsId} nodeId={nodeId} disabled={node.status !== "online" || !node.allow_file_manage} />}
-      {tab === "processes" && <ProcessesPanel wsId={wsId} nodeId={nodeId} disabled={node.status !== "online"} />}
+      {canManage && tab === "exec" && <ExecPanel wsId={wsId} nodeId={nodeId} disabled={node.status !== "online" || !node.allow_remote_exec} />}
+      {canManage && tab === "files" && <FilesPanel wsId={wsId} nodeId={nodeId} disabled={node.status !== "online" || !node.allow_file_manage} />}
+      {canManage && tab === "processes" && <ProcessesPanel wsId={wsId} nodeId={nodeId} disabled={node.status !== "online"} />}
     </div>
   );
 }
@@ -482,6 +542,11 @@ function ExecPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; d
 
       <div className="rounded-xl border border-subtle bg-surface-1 overflow-hidden">
         <div className="px-4 py-2.5 border-b border-subtle text-12 font-semibold text-primary">Recent Executions</div>
+        {historyQuery.isError && (
+          <div className="px-4 py-2.5 text-12 text-danger-primary bg-danger-subtle border-b border-danger-subtle">
+            {errorMessage(historyQuery.error, "Failed to load execution history.")}
+          </div>
+        )}
         <div className="divide-y divide-subtle/60">
           {(historyQuery.data?.data ?? []).map((r) => (
             <button
@@ -567,11 +632,13 @@ function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; 
       setMkdirName("");
       void listQuery.refetch();
     },
+    onError: (e: Error) => setMsg(`Create folder error: ${e.message}`),
   });
 
   const delMut = useMutation({
     mutationFn: (p: string) => nodesApi.deleteFile(wsId, nodeId, p),
     onSuccess: () => void listQuery.refetch(),
+    onError: (e: Error) => setMsg(`Delete error: ${e.message}`),
   });
 
   if (disabled) {
@@ -626,6 +693,11 @@ function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; 
       </div>
 
       {msg && <p className="text-12 text-secondary">{msg}</p>}
+      {listQuery.isError && (
+        <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary">
+          {errorMessage(listQuery.error, "Failed to list directory.")}
+        </div>
+      )}
 
       <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
         <table className="w-full text-12">
@@ -765,6 +837,15 @@ function ProcessesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: stri
           Refresh
         </Button>
       </div>
+
+      {(procsQuery.isError || svcsQuery.isError || sigMut.isError || svcMut.isError) && (
+        <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary space-y-1">
+          {procsQuery.isError && <p>{errorMessage(procsQuery.error, "Failed to load processes.")}</p>}
+          {svcsQuery.isError && <p>{errorMessage(svcsQuery.error, "Failed to load services.")}</p>}
+          {sigMut.isError && <p>{errorMessage(sigMut.error, "Failed to send signal.")}</p>}
+          {svcMut.isError && <p>{errorMessage(svcMut.error, "Failed to control service.")}</p>}
+        </div>
+      )}
 
       <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
         <div className="px-4 py-2.5 border-b border-subtle text-12 font-semibold text-primary">Processes ({procs.length})</div>
