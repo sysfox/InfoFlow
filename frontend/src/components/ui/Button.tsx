@@ -41,17 +41,19 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       ref={ref}
       type={type}
       disabled={disabled || loading}
+      data-size={size}
       className={cn(
-        "inline-flex items-center justify-center font-medium whitespace-nowrap transition-colors select-none",
+        "if-btn inline-flex items-center justify-center font-medium whitespace-nowrap select-none",
+        "transition-[background-color,border-color,color,transform,opacity] duration-150 motion-safe:active:scale-[0.98]",
         "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-strong",
-        "disabled:opacity-50 disabled:cursor-not-allowed",
+        "disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100",
         variantClasses[variant],
         sizeClasses[size],
         className
       )}
       {...props}
     >
-      {loading && <Spinner size="xs" className="shrink-0" />}
+      {loading && <Spinner size="xs" tone="current" className="shrink-0" />}
       {children}
     </button>
   );

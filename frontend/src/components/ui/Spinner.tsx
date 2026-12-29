@@ -1,8 +1,11 @@
 import { useTranslation } from "react-i18next";
 import { cn } from "./cn";
 
+export type SpinnerTone = "accent" | "current" | "muted";
+
 export interface SpinnerProps {
   size?: "xs" | "sm" | "md" | "lg";
+  tone?: SpinnerTone;
   className?: string;
   label?: string;
 }
@@ -14,15 +17,22 @@ const sizeClasses: Record<NonNullable<SpinnerProps["size"]>, string> = {
   lg: "h-7 w-7 border-[2.5px]",
 };
 
-export function Spinner({ size = "md", className, label }: SpinnerProps) {
+const toneClasses: Record<SpinnerTone, string> = {
+  accent: "text-accent-primary",
+  current: "text-current",
+  muted: "text-tertiary",
+};
+
+export function Spinner({ size = "md", tone = "accent", className, label }: SpinnerProps) {
   const { t } = useTranslation("common");
   return (
     <span
       role="status"
       aria-label={label ?? t("loading")}
       className={cn(
-        "inline-block rounded-full border-current border-r-transparent animate-spin text-accent-primary",
+        "inline-block rounded-full border-current border-r-transparent animate-spin motion-reduce:animate-pulse",
         sizeClasses[size],
+        toneClasses[tone],
         className
       )}
     />

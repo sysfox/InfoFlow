@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
 import { cn } from "./cn";
@@ -22,6 +22,16 @@ const sizeMaxWidth: Record<NonNullable<ModalProps["size"]>, string> = {
   xl: "max-w-4xl",
 };
 
+const EXIT_MS = 220;
+const REDUCED_EXIT_MS = 90;
+
+function getExitDuration(): number {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return EXIT_MS;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? REDUCED_EXIT_MS : EXIT_MS;
+}
+
 export function Modal({
   open,
   onClose,
@@ -35,41 +45,91 @@ export function Modal({
 }: ModalProps) {
   const { t } = useTranslation("common");
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const onCloseRef = useRef(onClose);
+  const openRef = useRef(open);
+  onCloseRef.current = onClose;
+  openRef.current = open;
+
   const titleId = useId();
   const descId = useId();
+
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const animatedClose = useCallback(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || !dialog.open) return;
+    if (dialog.hasAttribute("data-closing")) return;
+
+    dialog.setAttribute("data-closing", "");
+    clearCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      dialog.removeAttribute("data-closing");
+      if (dialog.open) {
+        dialog.close();
+      }
+    }, getExitDuration());
+  }, [clearCloseTimer]);
+
+  const requestClose = useCallback(() => {
+    if (openRef.current) {
+      onCloseRef.current();
+    } else {
+      animatedClose();
+    }
+  }, [animatedClose]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
 
     if (open) {
+      clearCloseTimer();
+      dialog.removeAttribute("data-closing");
       if (!dialog.open) {
         dialog.showModal();
       }
     } else if (dialog.open) {
-      dialog.close();
+      animatedClose();
     }
-  }, [open]);
+  }, [open, animatedClose, clearCloseTimer]);
 
-  // Fallback light-dismiss for browsers without <dialog closedby> support (e.g. Safari)
+  useEffect(() => {
+    return () => {
+      clearCloseTimer();
+    };
+  }, [clearCloseTimer]);
+
+  // Light-dismiss on backdrop press (handles Safari/Firefox & ensures smooth data-closing exit)
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog || !dismissOnBackdrop) return;
-    if ("closedBy" in HTMLDialogElement.prototype) return;
 
     let pressedOutside = false;
     const isOutside = (e: PointerEvent) => {
       const rect = dialog.getBoundingClientRect();
-      return e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom;
+      return (
+        e.clientX < rect.left ||
+        e.clientX > rect.right ||
+        e.clientY < rect.top ||
+        e.clientY > rect.bottom
+      );
     };
 
     const onDown = (e: PointerEvent) => {
-      pressedOutside = isOutside(e);
+      pressedOutside = e.target === dialog && isOutside(e);
     };
     const onUp = (e: PointerEvent) => {
-      if (pressedOutside && isOutside(e)) {
-        dialog.close();
+      if (pressedOutside && e.target === dialog && isOutside(e)) {
+        requestClose();
       }
+      pressedOutside = false;
     };
 
     dialog.addEventListener("pointerdown", onDown);
@@ -78,7 +138,7 @@ export function Modal({
       dialog.removeEventListener("pointerdown", onDown);
       dialog.removeEventListener("pointerup", onUp);
     };
-  }, [dismissOnBackdrop]);
+  }, [dismissOnBackdrop, requestClose]);
 
   return (
     <dialog
@@ -86,11 +146,18 @@ export function Modal({
       {...({ closedby: dismissOnBackdrop ? "any" : "closerequest" } as Record<string, string>)}
       aria-labelledby={title ? titleId : undefined}
       aria-describedby={description ? descId : undefined}
+      onCancel={(e) => {
+        e.preventDefault();
+        requestClose();
+      }}
       onClose={() => {
-        if (dialogRef.current) {
-          dialogRef.current.returnValue = "";
+        const dialog = dialogRef.current;
+        if (dialog) {
+          dialog.removeAttribute("data-closing");
+          dialog.returnValue = "";
         }
-        if (open) onClose();
+        clearCloseTimer();
+        if (openRef.current) onCloseRef.current();
       }}
       className={cn("if-modal", sizeMaxWidth[size])}
     >
@@ -116,9 +183,9 @@ export function Modal({
             </div>
             <button
               type="button"
-              onClick={onClose}
+              onClick={() => requestClose()}
               aria-label={t("actions.closeDialog")}
-              className="inline-flex h-8 w-8 sm:h-7 sm:w-7 -mr-1 -mt-1 sm:m-0 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors shrink-0"
+              className="if-touch-target inline-flex h-10 w-10 sm:h-7 sm:w-7 -mr-2 -mt-1.5 sm:m-0 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors shrink-0"
             >
               <X className="h-4 w-4" />
             </button>

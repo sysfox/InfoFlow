@@ -275,10 +275,12 @@ export function Drawer({
       }
     : undefined;
 
+  const isOpen = dataState === "open";
   const content = (
     <div
       className={cn(
         "fixed inset-0 z-50 flex",
+        !isOpen && "pointer-events-none",
         bottomSheet
           ? side === "left"
             ? "items-end sm:items-stretch justify-start"
@@ -287,11 +289,13 @@ export function Drawer({
             ? "justify-start"
             : "justify-end"
       )}
-      role="dialog"
-      aria-modal="true"
-      aria-label={!title ? ariaLabel : undefined}
-      aria-labelledby={title ? titleId : undefined}
-      aria-describedby={description ? descId : undefined}
+      role={isOpen ? "dialog" : undefined}
+      aria-modal={isOpen ? "true" : undefined}
+      aria-hidden={!isOpen ? "true" : undefined}
+      aria-label={isOpen && !title ? ariaLabel : undefined}
+      aria-labelledby={isOpen && title ? titleId : undefined}
+      aria-describedby={isOpen && description ? descId : undefined}
+      inert={!isOpen}
       data-state={dataState}
     >
       <div

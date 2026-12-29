@@ -39,6 +39,9 @@
   --bg-accent-primary-active: #1e40af;
   --bg-accent-subtle: rgba(37, 99, 235, 0.1);
 
+  --bg-info-primary: #0284c7;
+  --bg-info-subtle: rgba(14, 165, 233, 0.12);
+
   --bg-success-primary: #16a34a;
   --bg-success-subtle: rgba(22, 163, 74, 0.1);
 
@@ -59,6 +62,7 @@
   --txt-on-color: #ffffff;
   --txt-accent-primary: #1d4ed8;
   --txt-link-primary: #2563eb;
+  --txt-info-primary: #0369a1;
   --txt-success-primary: #15803d;
   --txt-warning-primary: #b45309;
   --txt-danger-primary: #b91c1c;
@@ -69,6 +73,7 @@
   --border-accent-primary: #2563eb;
   --border-accent-strong: #3b82f6;
   --border-accent-subtle: #bfdbfe;
+  --border-info-subtle: #bae6fd;
   --border-success-subtle: #bbf7d0;
   --border-warning-subtle: #fde68a;
   --border-danger-strong: #ef4444;
@@ -77,6 +82,15 @@
   --shadow-raised-100: 0 1px 2px rgba(15, 23, 42, 0.06);
   --shadow-overlay-100: 0 4px 12px rgba(15, 23, 42, 0.1), 0 1px 3px rgba(15, 23, 42, 0.06);
   --shadow-overlay-200: 0 12px 32px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.08);
+
+  --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.3, 0.64, 1);
+  --dur-fast: 150ms;
+  --dur-base: 220ms;
+  --dur-slow: 300ms;
+
+  --text-10: 0.625rem;
+  --text-15: 0.9375rem;
 }
 
 [data-theme="dark"] {
@@ -98,6 +112,9 @@
   --bg-accent-primary-active: #1d4ed8;
   --bg-accent-subtle: rgba(59, 130, 246, 0.16);
 
+  --bg-info-primary: #0ea5e9;
+  --bg-info-subtle: rgba(56, 189, 248, 0.16);
+
   --bg-success-primary: #22c55e;
   --bg-success-subtle: rgba(34, 197, 94, 0.14);
 
@@ -118,6 +135,7 @@
   --txt-on-color: #ffffff;
   --txt-accent-primary: #60a5fa;
   --txt-link-primary: #60a5fa;
+  --txt-info-primary: #38bdf8;
   --txt-success-primary: #4ade80;
   --txt-warning-primary: #fbbf24;
   --txt-danger-primary: #f87171;
@@ -128,6 +146,7 @@
   --border-accent-primary: #3b82f6;
   --border-accent-strong: #60a5fa;
   --border-accent-subtle: rgba(59, 130, 246, 0.35);
+  --border-info-subtle: rgba(56, 189, 248, 0.35);
   --border-success-subtle: rgba(34, 197, 94, 0.35);
   --border-warning-subtle: rgba(245, 158, 11, 0.35);
   --border-danger-strong: #f87171;
@@ -145,10 +164,12 @@
   --font-heading: var(--font-heading);
   --font-code: var(--font-code);
 
+  --text-10: var(--text-10);
   --text-11: var(--text-11);
   --text-12: var(--text-12);
   --text-13: var(--text-13);
   --text-14: var(--text-14);
+  --text-15: var(--text-15);
   --text-16: var(--text-16);
   --text-18: var(--text-18);
   --text-20: var(--text-20);
@@ -184,6 +205,9 @@
   --color-accent-primary-active: var(--bg-accent-primary-active);
   --color-accent-subtle: var(--bg-accent-subtle);
 
+  --color-info-primary: var(--txt-info-primary);
+  --color-info-subtle: var(--bg-info-subtle);
+
   --color-success-primary: var(--bg-success-primary);
   --color-success-subtle: var(--bg-success-subtle);
 
@@ -204,8 +228,12 @@
   --color-disabled: var(--txt-disabled);
   --color-on-color: var(--txt-on-color);
   --color-link-primary: var(--txt-link-primary);
+  --color-icon-primary: var(--txt-primary);
+  --color-icon-secondary: var(--txt-secondary);
+  --color-icon-tertiary: var(--txt-tertiary);
 
   --text-color-accent-primary: var(--txt-accent-primary);
+  --text-color-info-primary: var(--txt-info-primary);
   --text-color-success-primary: var(--txt-success-primary);
   --text-color-warning-primary: var(--txt-warning-primary);
   --text-color-danger-primary: var(--txt-danger-primary);
@@ -216,6 +244,7 @@
   --border-color-accent-primary: var(--border-accent-primary);
   --border-color-accent-strong: var(--border-accent-strong);
   --border-color-accent-subtle: var(--border-accent-subtle);
+  --border-color-info-subtle: var(--border-info-subtle);
   --border-color-success-subtle: var(--border-success-subtle);
   --border-color-warning-subtle: var(--border-warning-subtle);
   --border-color-danger-strong: var(--border-danger-strong);
