@@ -1,6 +1,6 @@
 import i18n from "../../i18n";
 import { getActiveLocale } from "../../i18n/format";
-import type { NodeUpdateStatus } from "../../types/api";
+import type { NodeRelease, NodeUpdateStatus } from "../../types/api";
 
 const ACTIVE_UPDATE_STAGES = new Set([
   "dispatched",
@@ -19,6 +19,39 @@ export function formatVersion(v?: string | null): string {
   const trimmed = (v ?? "").trim();
   if (!trimmed) return "v?";
   return trimmed.startsWith("v") || trimmed.startsWith("V") ? `v${trimmed.slice(1)}` : `v${trimmed}`;
+}
+
+export function normalizeReleaseArch(arch?: string | null): string {
+  const a = (arch ?? "").trim().toLowerCase();
+  if (a === "x86_64" || a === "amd64") return "amd64";
+  if (a === "aarch64" || a === "arm64") return "arm64";
+  return a;
+}
+
+export function normalizeReleaseOs(
+  kind?: string | null,
+  platform?: string | null,
+  osName?: string | null
+): "windows" | "linux" {
+  const k = (kind ?? "").trim().toLowerCase();
+  if (k !== "compute") return "linux";
+  const p = (platform ?? "").trim().toLowerCase();
+  const o = (osName ?? "").trim().toLowerCase();
+  if (p.includes("win") || o.includes("win")) return "windows";
+  return "linux";
+}
+
+export function isReleaseCompatibleWithNode(
+  release: Pick<NodeRelease, "agent_kind" | "os" | "arch">,
+  node: { node_kind?: string | null; platform?: string | null; os_name?: string | null; arch?: string | null }
+): boolean {
+  const relKind = release.agent_kind === "compute" ? "compute" : "gateway";
+  const nodeKind = node.node_kind === "compute" ? "compute" : "gateway";
+  if (relKind !== nodeKind) return false;
+  const relOs = release.os.trim().toLowerCase();
+  const nodeOs = normalizeReleaseOs(nodeKind, node.platform, node.os_name);
+  if (relOs !== nodeOs) return false;
+  return normalizeReleaseArch(release.arch) === normalizeReleaseArch(node.arch);
 }
 
 export function formatBytes(bytes: number | undefined | null): string {

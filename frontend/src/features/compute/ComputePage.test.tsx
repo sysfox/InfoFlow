@@ -7,8 +7,10 @@ import i18n from "../../i18n";
 import enCompute from "../../i18n/locales/en/compute.json";
 import zhCompute from "../../i18n/locales/zh-CN/compute.json";
 import { ApiError } from "../../api/client";
+import { nodesApi } from "../nodes/api";
 import { computeApi } from "./api";
 import { ArtifactBrowser } from "./ArtifactBrowser";
+import { ComputeNodeCard } from "./ComputeNodeCard";
 import { ComputeNodeSettingsDrawer } from "./ComputeNodeSettingsDrawer";
 import { ComputePage } from "./ComputePage";
 import { SubmitJobModal } from "./SubmitJobModal";
@@ -683,5 +685,130 @@ describe("Compute Center", () => {
     expect(screen.getByLabelText("Display name")).toHaveValue("Renamed Unsaved");
     expect(screen.getByLabelText("Max concurrency")).toHaveValue(4);
     expect((screen.getByLabelText("Enabled for workspace") as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("renders agent version and update badge on ComputeNodeCard", () => {
+    const updatableNode: ComputeNodeDTO = {
+      ...SAMPLE_NODE,
+      agent_version: "0.3.1",
+      available_version: "0.3.2",
+    };
+    render(
+      <ComputeNodeCard
+        node={updatableNode}
+        onSubmit={vi.fn()}
+      />
+    );
+    expect(screen.getByText(/v0\.3\.1/)).toBeInTheDocument();
+    expect(screen.getByText("Update to v0.3.2")).toBeInTheDocument();
+  });
+
+  it("supports remote Check & Update and manual compatible release push in ComputeNodeSettingsDrawer for system admin", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      okJson({ data: [], meta: { total: 0, limit: 50, offset: 0 } })
+    );
+    vi.spyOn(nodesApi, "listReleases").mockResolvedValue({
+      data: [
+        {
+          id: "rel-cp-linux-amd64",
+          agent_kind: "compute",
+          version: "0.3.2",
+          os: "linux",
+          arch: "amd64",
+          filename: "infoflow-compute-agent-0.3.2-linux-amd64",
+          sha256: "aaaa1111bbbb2222",
+          signature: "",
+          size_bytes: 1024,
+          release_notes: "",
+          is_latest: true,
+          created_at: "2026-12-29T00:00:00Z",
+        },
+        {
+          id: "rel-cp-win-amd64",
+          agent_kind: "compute",
+          version: "0.3.9",
+          os: "windows",
+          arch: "amd64",
+          filename: "infoflow-compute-agent-0.3.9-windows-amd64.exe",
+          sha256: "cccc3333dddd4444",
+          signature: "",
+          size_bytes: 1024,
+          release_notes: "",
+          is_latest: true,
+          created_at: "2026-12-29T00:00:00Z",
+        },
+        {
+          id: "rel-gw-linux-amd64",
+          agent_kind: "gateway",
+          version: "0.3.8",
+          os: "linux",
+          arch: "amd64",
+          filename: "infoflow-agent-0.3.8-linux-amd64",
+          sha256: "eeee5555ffff6666",
+          signature: "",
+          size_bytes: 1024,
+          release_notes: "",
+          is_latest: true,
+          created_at: "2026-12-29T00:00:00Z",
+        },
+      ],
+      meta: { total: 3, limit: 50, offset: 0 },
+    });
+
+    const triggerSpy = vi.spyOn(nodesApi, "triggerUpdate").mockResolvedValue({
+      status: "dispatched",
+      node_id: "node-1",
+      release_id: "rel-cp-linux-amd64",
+      version: "0.3.2",
+    });
+
+    const adminNode: ComputeNodeDTO = {
+      ...SAMPLE_NODE,
+      auto_update: true,
+      available_version: "0.3.2",
+      is_system_admin: true,
+    };
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter>
+          <ComputeNodeSettingsDrawer
+            open={true}
+            onClose={vi.fn()}
+            wsId="ws-1"
+            node={adminNode}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText("Auto-update on")).toBeInTheDocument();
+    expect(screen.getByText(/v0\.3\.1/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Release center" })).toHaveAttribute(
+      "href",
+      "/w/ws-1/nodes?tab=releases"
+    );
+
+    // Only compatible compute linux/amd64 release should appear in select
+    const select = await screen.findByLabelText("Push release");
+    expect(within(select).getByRole("option", { name: /v0\.3\.2/ })).toBeInTheDocument();
+    expect(within(select).queryByRole("option", { name: /v0\.3\.9/ })).not.toBeInTheDocument();
+    expect(within(select).queryByRole("option", { name: /v0\.3\.8/ })).not.toBeInTheDocument();
+
+    // Trigger remote Check & Update
+    await user.click(screen.getByRole("button", { name: "Check & Update" }));
+    await waitFor(() =>
+      expect(triggerSpy).toHaveBeenCalledWith("ws-1", "node-1", { sync_if_needed: true })
+    );
+
+    // Trigger manual Push Release
+    await user.click(screen.getByRole("button", { name: "Push" }));
+    await waitFor(() =>
+      expect(triggerSpy).toHaveBeenCalledWith("ws-1", "node-1", {
+        release_id: "rel-cp-linux-amd64",
+        sync_if_needed: false,
+      })
+    );
   });
 });

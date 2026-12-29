@@ -1,10 +1,21 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { FolderLock, X } from "lucide-react";
+import { ArrowUpCircle, FolderLock, RefreshCw, X } from "lucide-react";
 import { api, ApiError } from "../../api/client";
 import type { WorkspaceMember } from "../../types/api";
 import { Avatar, Badge, Button, Input, Spinner } from "../../components/ui";
+import { nodesApi } from "../nodes/api";
+import { NodeUpdateProgressBanner } from "../nodes/NodeUpdateFeedback";
+import type { SingleNodeUpdateFeedback } from "../nodes/useNodeUpdates";
+import {
+  formatVersion,
+  isReleaseCompatibleWithNode,
+  isUpdateInProgress,
+  normalizeReleaseArch,
+  normalizeReleaseOs,
+} from "../nodes/utils";
 import { computeApi } from "./api";
 import type { ComputeNodeDTO } from "./types";
 
@@ -33,6 +44,8 @@ export function ComputeNodeSettingsDrawer({
     null
   );
   const [memberError, setMemberError] = useState("");
+  const [selectedReleaseId, setSelectedReleaseId] = useState("");
+  const [updateFeedback, setUpdateFeedback] = useState<SingleNodeUpdateFeedback | null>(null);
 
   const initializedKeyRef = useRef<string | null>(null);
   const nodeId = node?.id ?? null;
@@ -51,6 +64,8 @@ export function ComputeNodeSettingsDrawer({
     setAllowMCPSubmit(Boolean(node.binding.allow_mcp_submit));
     setSaveFeedback(null);
     setMemberError("");
+    setUpdateFeedback(null);
+    setSelectedReleaseId("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, nodeId]);
 
@@ -81,6 +96,63 @@ export function ComputeNodeSettingsDrawer({
     },
     enabled: Boolean(open && wsId && node),
     retry: false,
+  });
+
+  const releasesQuery = useQuery({
+    queryKey: ["node-releases", wsId],
+    queryFn: () => nodesApi.listReleases(wsId),
+    enabled: Boolean(open && wsId && node?.is_system_admin),
+  });
+
+  const compatibleReleases = useMemo(() => {
+    if (!node) return [];
+    return (releasesQuery.data?.data ?? []).filter((rel) =>
+      isReleaseCompatibleWithNode(rel, node)
+    );
+  }, [releasesQuery.data?.data, node]);
+
+  useEffect(() => {
+    if (compatibleReleases.length === 0) {
+      if (selectedReleaseId) setSelectedReleaseId("");
+      return;
+    }
+    if (!compatibleReleases.some((r) => r.id === selectedReleaseId)) {
+      const preferred = compatibleReleases.find((r) => r.is_latest) ?? compatibleReleases[0];
+      setSelectedReleaseId(preferred.id);
+    }
+  }, [compatibleReleases, selectedReleaseId]);
+
+  const invalidateUpdateQueries = () => {
+    void queryClient.invalidateQueries({ queryKey: ["compute-nodes", wsId] });
+    void queryClient.invalidateQueries({ queryKey: ["nodes", wsId] });
+    void queryClient.invalidateQueries({ queryKey: ["node-releases", wsId] });
+  };
+
+  const triggerUpdateMutation = useMutation({
+    mutationFn: (payload: { release_id?: string; sync_if_needed: boolean }) => {
+      if (!node) throw new Error("No node selected");
+      return nodesApi.triggerUpdate(wsId, node.id, payload);
+    },
+    onMutate: () => setUpdateFeedback(null),
+    onSuccess: (res) => {
+      if (res.status === "up_to_date") {
+        setUpdateFeedback({ kind: "up_to_date", version: res.version });
+      } else {
+        setUpdateFeedback({
+          kind: "dispatched",
+          version: res.version,
+          synced: Boolean(res.synced_version),
+        });
+      }
+      invalidateUpdateQueries();
+    },
+    onError: (err) => {
+      setUpdateFeedback({
+        kind: "error",
+        message: err instanceof Error && err.message ? err.message : t("settings.saveFailed"),
+      });
+      invalidateUpdateQueries();
+    },
   });
 
   const saveMutation = useMutation({
@@ -130,6 +202,9 @@ export function ComputeNodeSettingsDrawer({
   const grantedIds = new Set((nodeMembersQuery.data ?? []).map((m) => m.user_id));
   const eligibleMembers = (membersQuery.data ?? []).filter((m) => m.role === "member");
   const sharedDirs = node.binding.shared_data_dirs ?? [];
+  const nodeOs = normalizeReleaseOs("compute", node.platform, node.os_name);
+  const nodeArch = normalizeReleaseArch(node.arch) || "-";
+  const updateBusy = triggerUpdateMutation.isPending || isUpdateInProgress(node.update_status);
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={t("settings.title")}>
@@ -224,6 +299,108 @@ export function ComputeNodeSettingsDrawer({
                 {t("actions.save")}
               </Button>
             </div>
+          </div>
+
+          {/* Agent Update */}
+          <div className="space-y-3 pt-4 border-t border-subtle">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-12 font-semibold text-primary">
+                <ArrowUpCircle className="h-3.5 w-3.5 text-icon-tertiary" aria-hidden="true" />
+                <span>{t("settings.updateTitle")}</span>
+              </div>
+              {typeof node.auto_update === "boolean" && (
+                <Badge variant={node.auto_update ? "success" : "neutral"}>
+                  {node.auto_update ? t("settings.autoUpdateOn") : t("settings.autoUpdateOff")}
+                </Badge>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-11 font-code text-secondary">
+              <span className="rounded bg-layer-2 px-1.5 py-0.5 text-primary">
+                {t("settings.currentVersion")}: {formatVersion(node.agent_version)}
+              </span>
+              <span className="rounded bg-layer-2 px-1.5 py-0.5 text-tertiary">
+                {nodeOs}/{nodeArch}
+              </span>
+            </div>
+
+            <NodeUpdateProgressBanner
+              status={node.update_status}
+              feedback={updateFeedback}
+              onDismissFeedback={() => setUpdateFeedback(null)}
+            />
+
+            {node.is_system_admin && (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant={node.available_version && !updateBusy ? "primary" : "secondary"}
+                    loading={updateBusy}
+                    disabled={!node.connected || updateBusy}
+                    onClick={() => triggerUpdateMutation.mutate({ sync_if_needed: true })}
+                  >
+                    {!updateBusy &&
+                      (node.available_version ? (
+                        <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                      ))}
+                    {t("settings.checkAndUpdate")}
+                  </Button>
+                  <Link
+                    to={`/w/${wsId}/nodes?tab=releases`}
+                    className="text-12 text-accent-primary hover:underline"
+                  >
+                    {t("settings.manageReleases")}
+                  </Link>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="compute-setting-release"
+                    className="block text-11 font-medium text-secondary"
+                  >
+                    {t("settings.pushRelease")}
+                  </label>
+                  {releasesQuery.isLoading ? (
+                    <Spinner size="sm" />
+                  ) : compatibleReleases.length === 0 ? (
+                    <p className="text-11 text-tertiary">{t("settings.noCompatibleReleases")}</p>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <select
+                        id="compute-setting-release"
+                        value={selectedReleaseId}
+                        onChange={(e) => setSelectedReleaseId(e.target.value)}
+                        className="flex-1 min-w-0 h-8 rounded-md border border-subtle bg-surface-1 px-2 text-12 font-code text-primary outline-none focus:border-accent-strong"
+                      >
+                        {compatibleReleases.map((rel) => (
+                          <option key={rel.id} value={rel.id}>
+                            {formatVersion(rel.version)} ({rel.os}/{rel.arch})
+                            {rel.is_latest ? " *" : ""}
+                          </option>
+                        ))}
+                      </select>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={!node.connected || !selectedReleaseId || updateBusy}
+                        loading={triggerUpdateMutation.isPending}
+                        onClick={() =>
+                          triggerUpdateMutation.mutate({
+                            release_id: selectedReleaseId,
+                            sync_if_needed: false,
+                          })
+                        }
+                      >
+                        {t("settings.push")}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Read-only shared_data_dirs */}

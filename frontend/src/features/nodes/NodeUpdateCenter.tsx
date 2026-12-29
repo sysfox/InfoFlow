@@ -6,9 +6,21 @@ import { formatDateTime } from "../../i18n/format";
 import { nodesApi } from "./api";
 import { UpdateResultStrip } from "./NodeUpdateFeedback";
 import { deriveFleetUpdateState, useFleetUpdate } from "./useNodeUpdates";
-import { formatBytes, formatVersion } from "./utils";
-import type { NodeKind } from "../../types/api";
-import { Badge, Button, cn, Input } from "../../components/ui";
+import { formatBytes, formatVersion, isReleaseCompatibleWithNode } from "./utils";
+import type { ManagedNode, NodeKind, NodeRelease } from "../../types/api";
+import { Badge, Button, cn, Input, Modal } from "../../components/ui";
+
+const PLATFORM_TARGETS: ReadonlyArray<{
+  kind: NodeKind;
+  os: "linux" | "windows";
+  arch: "amd64" | "arm64";
+}> = [
+  { kind: "gateway", os: "linux", arch: "amd64" },
+  { kind: "gateway", os: "linux", arch: "arm64" },
+  { kind: "compute", os: "windows", arch: "amd64" },
+  { kind: "compute", os: "linux", arch: "amd64" },
+  { kind: "compute", os: "linux", arch: "arm64" },
+];
 
 function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
@@ -43,6 +55,8 @@ export function NodeUpdateCenter({
   const [otaAutoSync, setOtaAutoSync] = useState(true);
   const [otaAutoUpdateNodes, setOtaAutoUpdateNodes] = useState(false);
   const [otaDirty, setOtaDirty] = useState(false);
+  const [pushRelease, setPushRelease] = useState<NodeRelease | null>(null);
+  const [pushFeedback, setPushFeedback] = useState<Record<string, { kind: "ok" | "err"; text: string }>>({});
   const fileRef = useRef<HTMLInputElement>(null);
 
   const listQuery = useQuery({
@@ -114,6 +128,36 @@ export function NodeUpdateCenter({
     },
   });
 
+  const pushMut = useMutation({
+    mutationFn: ({ targetNode, release }: { targetNode: ManagedNode; release: NodeRelease }) =>
+      nodesApi.triggerUpdate(wsId, targetNode.id, {
+        release_id: release.id,
+        sync_if_needed: false,
+      }),
+    onSuccess: (res, { targetNode, release }) => {
+      const ver = formatVersion(res.version || release.version);
+      const text =
+        res.status === "up_to_date"
+          ? t("releases.pushUpToDate", { name: targetNode.name, version: ver })
+          : t("releases.pushDispatched", { name: targetNode.name });
+      setPushFeedback((prev) => ({ ...prev, [targetNode.id]: { kind: "ok", text } }));
+      void qc.invalidateQueries({ queryKey: ["nodes", wsId] });
+      void qc.invalidateQueries({ queryKey: ["node", wsId, targetNode.id] });
+      void qc.invalidateQueries({ queryKey: ["compute-nodes", wsId] });
+    },
+    onError: (err, { targetNode }) => {
+      setPushFeedback((prev) => ({
+        ...prev,
+        [targetNode.id]: {
+          kind: "err",
+          text: t("releases.pushFailed", {
+            message: errorMessage(err, t("releases.ota.unknownError")),
+          }),
+        },
+      }));
+    },
+  });
+
   const handleUpload = async () => {
     const f = fileRef.current?.files?.[0];
     if (!f || !version.trim()) return;
@@ -154,15 +198,27 @@ export function NodeUpdateCenter({
     lastError: fleetUpdate.error,
   });
 
-  const localLatestSummary = (["amd64", "arm64"] as const)
-    .map((a) => {
-      const match =
-        releases.find((r) => (r.agent_kind ?? "gateway") === "gateway" && r.os === "linux" && r.arch === a && r.is_latest) ??
-        releases.find((r) => (r.agent_kind ?? "gateway") === "gateway" && r.os === "linux" && r.arch === a);
-      return match ? `${a}: ${formatVersion(match.version)}` : null;
-    })
-    .filter(Boolean)
-    .join(" · ");
+  const localLatestEntries = PLATFORM_TARGETS.map((target) => {
+    const match =
+      releases.find(
+        (r) =>
+          (r.agent_kind ?? "gateway") === target.kind &&
+          r.os.toLowerCase() === target.os &&
+          r.arch.toLowerCase() === target.arch &&
+          r.is_latest
+      ) ??
+      releases.find(
+        (r) =>
+          (r.agent_kind ?? "gateway") === target.kind &&
+          r.os.toLowerCase() === target.os &&
+          r.arch.toLowerCase() === target.arch
+      );
+    return match ? { key: `${target.kind}-${target.os}-${target.arch}`, label: `${target.kind} ${target.os}/${target.arch}`, version: formatVersion(match.version) } : null;
+  }).filter((x): x is { key: string; label: string; version: string } => x !== null);
+
+  const compatiblePushNodes = pushRelease
+    ? nodes.filter((n) => n.status === "online" && isReleaseCompatibleWithNode(pushRelease, n))
+    : [];
 
   const hasAvailable = state.phase === "available";
   const busy = fleetUpdate.pending || state.updatingCount > 0;
@@ -264,9 +320,19 @@ export function NodeUpdateCenter({
 
           <div className="rounded-lg border border-subtle bg-surface-2 px-3 py-2.5">
             <div className="text-tertiary">{t("releases.center.localReady")}</div>
-            <div className="mt-0.5 font-code font-medium text-primary">
-              {localLatestSummary || t("releases.center.notSynced")}
-            </div>
+            {localLatestEntries.length === 0 ? (
+              <div className="mt-0.5 font-code font-medium text-primary">
+                {t("releases.center.notSynced")}
+              </div>
+            ) : (
+              <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-1 font-code text-11 text-primary">
+                {localLatestEntries.map((entry) => (
+                  <span key={entry.key} className="whitespace-nowrap">
+                    <span className="text-tertiary">{entry.label}:</span> {entry.version}
+                  </span>
+                ))}
+              </div>
+            )}
             {otaStatus?.last_synced_at && (
               <div className="mt-1 text-11 text-tertiary">
                 {t("releases.ota.lastSync")}: {formatDateTime(otaStatus.last_synced_at)}
@@ -475,6 +541,17 @@ export function NodeUpdateCenter({
                   <td className="px-3 py-2 font-code text-tertiary">{rel.sha256.slice(0, 16)}...</td>
                   {isSystemAdmin && (
                     <td className="px-3 py-2 text-right space-x-1 whitespace-nowrap">
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        onClick={() => {
+                          setPushFeedback({});
+                          setPushRelease(rel);
+                        }}
+                      >
+                        <ArrowUpCircle className="h-3 w-3" aria-hidden="true" />
+                        {t("releases.pushButton")}
+                      </Button>
                       {!rel.is_latest && (
                         <Button size="xs" variant="ghost" onClick={() => latestMut.mutate(rel.id)}>
                           {t("releases.setLatest")}
@@ -599,6 +676,71 @@ export function NodeUpdateCenter({
           {t("releases.sysAdminOnlyNotice")}
         </div>
       )}
+
+      <Modal
+        open={Boolean(pushRelease)}
+        onClose={() => {
+          setPushRelease(null);
+          setPushFeedback({});
+        }}
+        title={
+          pushRelease
+            ? t("releases.pushModalTitle", {
+                version: formatVersion(pushRelease.version),
+                platform: `${pushRelease.agent_kind === "compute" ? "compute" : "gateway"} ${pushRelease.os}/${pushRelease.arch}`,
+              })
+            : ""
+        }
+      >
+        {pushRelease && (
+          <div className="space-y-2 text-12">
+            {compatiblePushNodes.length === 0 ? (
+              <p className="text-tertiary py-2">{t("releases.noCompatibleNodes")}</p>
+            ) : (
+              compatiblePushNodes.map((targetNode) => {
+                const fb = pushFeedback[targetNode.id];
+                const isPushing =
+                  pushMut.isPending && pushMut.variables?.targetNode.id === targetNode.id;
+                return (
+                  <div
+                    key={targetNode.id}
+                    className="rounded-lg border border-subtle bg-layer-1 px-3 py-2 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-primary truncate">{targetNode.name}</span>
+                        <span className="font-code text-11 text-tertiary">
+                          {formatVersion(targetNode.agent_version)}
+                        </span>
+                      </div>
+                      {fb && (
+                        <div
+                          className={
+                            fb.kind === "ok"
+                              ? "text-11 text-success-primary mt-0.5"
+                              : "text-11 text-danger-primary mt-0.5"
+                          }
+                        >
+                          {fb.text}
+                        </div>
+                      )}
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      loading={isPushing}
+                      disabled={pushMut.isPending}
+                      onClick={() => pushMut.mutate({ targetNode, release: pushRelease })}
+                    >
+                      {t("releases.pushButton")}
+                    </Button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

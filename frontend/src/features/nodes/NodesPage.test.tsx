@@ -495,6 +495,85 @@ describe("Nodes taxonomy, dual-platform install, releases & bindings", () => {
     expect(screen.queryByText("Shared Workspaces")).not.toBeInTheDocument();
   });
 
+  it("displays multi-platform cached versions and supports Push modal on NodeUpdateCenter and NodeDetailPage", async () => {
+    const updateBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/v1/system/status")) return okJson({ data: SYSTEM_STATUS });
+      if (url.endsWith("/api/v1/auth/me")) return okJson({ data: makeUser(true) });
+      if (url === "/api/v1/workspaces/ws-1") return okJson({ data: WORKSPACE });
+      if (url.includes("/update") && method === "POST") {
+        updateBodies.push({ url, body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown> });
+        return okJson({ data: { status: "dispatched", version: "0.3.1" } });
+      }
+      if (url.startsWith("/api/v1/workspaces/ws-1/nodes/releases")) {
+        return okJson({ data: MIXED_RELEASES, meta: { total: MIXED_RELEASES.length, limit: 50, offset: 0 } });
+      }
+      if (url.startsWith("/api/v1/workspaces/ws-1/nodes/node-cp-1/bindings")) {
+        return okJson({ data: SAMPLE_BINDINGS, meta: { total: 1, limit: 50, offset: 0 } });
+      }
+      if (url.startsWith("/api/v1/workspaces/ws-1/nodes/node-cp-1/metrics")) {
+        return okJson({ data: [] });
+      }
+      if (url === "/api/v1/workspaces/ws-1/nodes/node-cp-1") {
+        return okJson({ data: COMPUTE_NODE });
+      }
+      if (url.startsWith("/api/v1/workspaces/ws-1/nodes")) {
+        return okJson({
+          data: [GATEWAY_NODE, COMPUTE_NODE],
+          summary: MIXED_SUMMARY,
+          meta: { total: 2, limit: 50, offset: 0 },
+        });
+      }
+      return okJson({ error: { code: "NOT_FOUND", message: url } }, 404);
+    });
+
+    const user = userEvent.setup();
+    const releasesView = renderNodesRoute("/w/ws-1/nodes?tab=releases");
+
+    expect(await screen.findByText(/gateway linux\/amd64:/)).toBeInTheDocument();
+    expect(screen.getByText(/compute windows\/amd64:/)).toBeInTheDocument();
+    expect(screen.getByText(/compute linux\/arm64:/)).toBeInTheDocument();
+
+    // Click Push on the compute windows/amd64 row
+    const table = await screen.findByRole("table");
+    const winRow = within(table).getByText("windows/amd64").closest("tr")!;
+    await user.click(within(winRow).getByRole("button", { name: "Push" }));
+
+    const pushDialog = await screen.findByRole("dialog");
+    expect(within(pushDialog).getByText("gpu-win-01")).toBeInTheDocument();
+    expect(within(pushDialog).queryByText("gw-edge-01")).not.toBeInTheDocument();
+
+    await user.click(within(pushDialog).getByRole("button", { name: "Push" }));
+    await waitFor(() =>
+      expect(updateBodies).toContainEqual({
+        url: "/api/v1/workspaces/ws-1/nodes/node-cp-1/update",
+        body: { release_id: "rel-cp-win", sync_if_needed: false },
+      })
+    );
+    expect(await within(pushDialog).findByText("Update dispatched to gpu-win-01")).toBeInTheDocument();
+    releasesView.unmount();
+
+    // NodeDetailPage Push Version modal
+    updateBodies.length = 0;
+    renderNodesRoute("/w/ws-1/nodes/node-cp-1");
+    await user.click(await screen.findByRole("button", { name: "Push Version" }));
+    const detailDialog = await screen.findByRole("dialog");
+    expect(within(detailDialog).getByText(/windows\/amd64/)).toBeInTheDocument();
+    expect(within(detailDialog).queryByText(/linux\/amd64/)).not.toBeInTheDocument();
+    expect(within(detailDialog).queryByText(/linux\/arm64/)).not.toBeInTheDocument();
+
+    await user.click(within(detailDialog).getByRole("button", { name: "Push" }));
+    await waitFor(() =>
+      expect(updateBodies).toContainEqual({
+        url: "/api/v1/workspaces/ws-1/nodes/node-cp-1/update",
+        body: { release_id: "rel-cp-win", sync_if_needed: false },
+      })
+    );
+  });
+
   it("maintains identical keys, non-empty values, and matching placeholders between en and zh-CN nodes.json", () => {
     const enMap = flattenStrings(enNodes);
     const zhMap = flattenStrings(zhNodes);

@@ -189,6 +189,15 @@
     "membersHint": "Workspace owners and admins always have access.",
     "saved": "Settings saved",
     "saveFailed": "Failed to save settings",
-    "memberFailed": "Failed to update member access"
+    "memberFailed": "Failed to update member access",
+    "updateTitle": "Agent update",
+    "currentVersion": "Version",
+    "autoUpdateOn": "Auto-update on",
+    "autoUpdateOff": "Auto-update off",
+    "checkAndUpdate": "Check & Update",
+    "pushRelease": "Push release",
+    "push": "Push",
+    "noCompatibleReleases": "No compatible cached releases",
+    "manageReleases": "Release center"
   }
 }

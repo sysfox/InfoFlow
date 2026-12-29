@@ -33,8 +33,8 @@ import { NodeTerminal } from "./NodeTerminal";
 import { MetricChart } from "./MetricChart";
 import { NodeUpdateProgressBanner, useUpdateStageLabel } from "./NodeUpdateFeedback";
 import { useSingleNodeUpdate } from "./useNodeUpdates";
-import { formatBytes, formatSpeed, formatTimeAgo, formatUptime, formatVersion, isUpdateInProgress, usageBarColor } from "./utils";
-import type { ManagedNode, NodeTaskRun, NodeWorkspaceBinding, RemoteFileEntry, RemoteProcess, RemoteService, Workspace } from "../../types/api";
+import { formatBytes, formatSpeed, formatTimeAgo, formatUptime, formatVersion, isReleaseCompatibleWithNode, isUpdateInProgress, usageBarColor } from "./utils";
+import type { ManagedNode, NodeRelease, NodeTaskRun, NodeWorkspaceBinding, RemoteFileEntry, RemoteProcess, RemoteService, Workspace } from "../../types/api";
 import { Badge, Button, cn, Input, Modal, Spinner } from "../../components/ui";
 
 type DetailTab = "overview" | "terminal" | "exec" | "files" | "processes" | "printers";
@@ -69,6 +69,8 @@ export function NodeDetailPage() {
   const rawTab: DetailTab = isValidDetailTab(tabParam) ? tabParam : "overview";
   const [range, setRange] = useState<"15m" | "1h" | "6h" | "24h" | "7d">("1h");
   const [feedback, setFeedback] = useState<string>("");
+  const [pushModalOpen, setPushModalOpen] = useState(false);
+  const [pushModalError, setPushModalError] = useState("");
 
   const workspaceQuery = useQuery({
     queryKey: ["workspace", wsId],
@@ -107,6 +109,33 @@ export function NodeDetailPage() {
   });
 
   const nodeUpdate = useSingleNodeUpdate(wsId, nodeId);
+
+  const releasesQuery = useQuery({
+    queryKey: ["node-releases", wsId],
+    queryFn: () => nodesApi.listReleases(wsId),
+    enabled: Boolean(wsId && isSystemAdmin && pushModalOpen),
+  });
+
+  const pushReleaseMutation = useMutation({
+    mutationFn: (release: NodeRelease) =>
+      nodesApi.triggerUpdate(wsId, nodeId, { release_id: release.id, sync_if_needed: false }),
+    onSuccess: (res, release) => {
+      const ver = formatVersion(res.version || release.version);
+      setPushModalError("");
+      setPushModalOpen(false);
+      setFeedback(
+        res.status === "up_to_date"
+          ? t("detail.updateUpToDate", { version: ver })
+          : t("detail.updateDispatched")
+      );
+      void queryClient.invalidateQueries({ queryKey: ["node", wsId, nodeId] });
+      void queryClient.invalidateQueries({ queryKey: ["nodes", wsId] });
+      void queryClient.invalidateQueries({ queryKey: ["compute-nodes", wsId] });
+    },
+    onError: (err) => {
+      setPushModalError(t("detail.updateError", { message: errorMessage(err, t("releases.ota.unknownError")) }));
+    },
+  });
 
   const powerMutation = useMutation({
     mutationFn: (action: "restart_agent" | "reboot" | "shutdown" | "uninstall") =>
@@ -255,6 +284,20 @@ export function NodeDetailPage() {
                 ))}
               {updateButtonLabel}
             </Button>
+            {isSystemAdmin && node.status === "online" && (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={updateBusy}
+                onClick={() => {
+                  setPushModalError("");
+                  setPushModalOpen(true);
+                }}
+              >
+                <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                {t("detail.pushVersion")}
+              </Button>
+            )}
             {!isCompute && (
               <>
                 <Button
@@ -511,6 +554,76 @@ export function NodeDetailPage() {
       {canManage && tab === "files" && <FilesPanel wsId={wsId} nodeId={nodeId} disabled={node.status !== "online" || !node.allow_file_manage} />}
       {canManage && tab === "processes" && <ProcessesPanel wsId={wsId} nodeId={nodeId} disabled={node.status !== "online"} />}
       {!isCompute && tab === "printers" && <NodePrintersPanel wsId={wsId} nodeId={nodeId} />}
+
+      {isSystemAdmin && (
+        <Modal
+          open={pushModalOpen}
+          onClose={() => {
+            setPushModalOpen(false);
+            setPushModalError("");
+          }}
+          title={t("detail.pushModalTitle", { name: node.name })}
+          footer={
+            <Button variant="ghost" onClick={() => setPushModalOpen(false)}>
+              {t("detail.close")}
+            </Button>
+          }
+        >
+          <div className="space-y-2 text-12">
+            {pushModalError && (
+              <p role="alert" className="text-12 text-danger-primary">
+                {pushModalError}
+              </p>
+            )}
+            {releasesQuery.isLoading ? (
+              <div className="py-4 flex justify-center">
+                <Spinner size="sm" />
+              </div>
+            ) : (
+              (() => {
+                const compatible = (releasesQuery.data?.data ?? []).filter((rel) =>
+                  isReleaseCompatibleWithNode(rel, node)
+                );
+                if (compatible.length === 0) {
+                  return <p className="text-tertiary py-2">{t("detail.noCompatibleReleases")}</p>;
+                }
+                return compatible.map((rel) => (
+                  <div
+                    key={rel.id}
+                    className="rounded-lg border border-subtle bg-layer-1 px-3 py-2 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 font-code">
+                        <span className="font-medium text-primary">
+                          {formatVersion(rel.version)}
+                        </span>
+                        {rel.is_latest && (
+                          <Badge variant="success">{t("releases.latestBadge")}</Badge>
+                        )}
+                      </div>
+                      <div className="text-11 font-code text-tertiary">
+                        {rel.os}/{rel.arch} · {formatBytes(rel.size_bytes)} · {rel.sha256.slice(0, 12)}
+                      </div>
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      loading={
+                        pushReleaseMutation.isPending &&
+                        pushReleaseMutation.variables?.id === rel.id
+                      }
+                      disabled={pushReleaseMutation.isPending}
+                      onClick={() => pushReleaseMutation.mutate(rel)}
+                    >
+                      {t("releases.pushButton")}
+                    </Button>
+                  </div>
+                ));
+              })()
+            )}
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

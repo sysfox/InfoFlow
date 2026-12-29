@@ -189,6 +189,15 @@
     "membersHint": "工作区 Owner 和 Admin 默认拥有访问权限。",
     "saved": "设置已保存",
     "saveFailed": "保存设置失败",
-    "memberFailed": "更新成员授权失败"
+    "memberFailed": "更新成员授权失败",
+    "updateTitle": "Agent 更新",
+    "currentVersion": "当前版本",
+    "autoUpdateOn": "自动更新已开启",
+    "autoUpdateOff": "自动更新已关闭",
+    "checkAndUpdate": "检查并更新",
+    "pushRelease": "手动推送版本",
+    "push": "推送",
+    "noCompatibleReleases": "暂无兼容的已缓存版本",
+    "manageReleases": "版本中心"
   }
 }

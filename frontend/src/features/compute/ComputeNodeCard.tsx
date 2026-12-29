@@ -1,7 +1,8 @@
 import { Cpu, Monitor, Play, Settings, Terminal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Badge, Button, cn } from "../../components/ui";
-import { formatBytes, usageBarColor } from "../nodes/utils";
+import { NodeUpdateStatusBadge } from "../nodes/NodeUpdateFeedback";
+import { formatBytes, formatVersion, usageBarColor } from "../nodes/utils";
 import {
   isIsolatedVenvPreset,
   isReadOnlyHostCondaPreset,
@@ -120,7 +121,17 @@ export function ComputeNodeCard({
           <p className="mt-0.5 text-11 text-tertiary font-code truncate">
             {node.os_name || (isWin ? "Windows" : "Linux")} · {node.arch || "-"} · {node.cpu_cores}C /{" "}
             {formatBytes(node.mem_total_bytes)}
+            {node.agent_version ? ` · ${formatVersion(node.agent_version)}` : ""}
           </p>
+          {((node.update_status && node.update_status.stage !== "up_to_date") ||
+            node.available_version) && (
+            <div className="mt-1">
+              <NodeUpdateStatusBadge
+                status={node.update_status}
+                availableVersion={node.available_version}
+              />
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">

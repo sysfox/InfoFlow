@@ -1,4 +1,4 @@
-import type { NodeMetricPoint, TelemetrySnapshot } from "../../types/api";
+import type { NodeMetricPoint, NodeUpdateStatus, TelemetrySnapshot } from "../../types/api";
 
 export interface SharedDataDirDTO {
   alias: string;
@@ -107,6 +107,10 @@ export interface ComputeNodeDTO {
   mem_total_bytes: number;
   disk_total_bytes: number;
   agent_version: string;
+  auto_update?: boolean;
+  available_version?: string;
+  update_status?: NodeUpdateStatus | null;
+  is_system_admin?: boolean;
   compute_config?: ComputeConfig | null;
   compute_capabilities?: ComputeCapabilities | null;
   latest_metrics?: ComputeTelemetrySnapshot | null;
