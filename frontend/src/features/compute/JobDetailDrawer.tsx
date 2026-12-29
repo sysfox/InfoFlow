@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { Lock, Square, X } from "lucide-react";
+import { Check, Copy, Lock, RotateCw, Square, X } from "lucide-react";
 import { ApiError } from "../../api/client";
 import type { NodeMetricPoint } from "../../types/api";
 import { Badge, Button, cn, Spinner } from "../../components/ui";
@@ -16,6 +16,7 @@ import {
   jobStatusBadgeVariant,
   type ComputeMetricPoint,
   type ComputeNodeDTO,
+  type JobDTO,
   type LogChunk,
 } from "./types";
 
@@ -26,6 +27,7 @@ export interface JobDetailDrawerProps {
   jobId: string | null;
   nodes: ComputeNodeDTO[];
   isAdmin: boolean;
+  onRerun?: (job: JobDTO) => void;
 }
 
 type DrawerTab = "logs" | "metrics" | "artifacts";
@@ -37,6 +39,7 @@ export function JobDetailDrawer({
   jobId,
   nodes,
   isAdmin,
+  onRerun,
 }: JobDetailDrawerProps) {
   const { t } = useTranslation("compute");
   const queryClient = useQueryClient();
@@ -49,6 +52,7 @@ export function JobDetailDrawer({
   >("idle");
   const [logError, setLogError] = useState("");
   const [cancelError, setCancelError] = useState("");
+  const [copiedLogs, setCopiedLogs] = useState(false);
   const logEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -215,6 +219,16 @@ export function JobDetailDrawer({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {job && isTerminalJobStatus(job.status) && canInspect && onRerun && (
+              <Button
+                size="xs"
+                variant="secondary"
+                onClick={() => onRerun(job)}
+              >
+                <RotateCw className="h-3 w-3" aria-hidden="true" />
+                {t("actions.rerun")}
+              </Button>
+            )}
             {canCancel && (
               <Button
                 size="xs"
@@ -363,6 +377,25 @@ export function JobDetailDrawer({
                               : t("detail.liveDisconnected")}
                         </span>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const text = logChunks.map((c) => c.data).join("");
+                          if (!text) return;
+                          void navigator.clipboard?.writeText(text).then(() => {
+                            setCopiedLogs(true);
+                            window.setTimeout(() => setCopiedLogs(false), 1500);
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-secondary hover:text-primary hover:bg-layer-transparent-hover"
+                      >
+                        {copiedLogs ? (
+                          <Check className="h-3 w-3 text-success-primary" aria-hidden="true" />
+                        ) : (
+                          <Copy className="h-3 w-3" aria-hidden="true" />
+                        )}
+                        <span>{copiedLogs ? t("actions.copied") : t("actions.copyLogs")}</span>
+                      </button>
                       <label className="inline-flex items-center gap-1.5 text-secondary cursor-pointer">
                         <input
                           type="checkbox"

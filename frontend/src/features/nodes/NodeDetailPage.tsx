@@ -81,7 +81,16 @@ export function NodeDetailPage() {
   const isGuest = role === "guest";
   const canManage = role === "owner" || role === "admin";
   const isSystemAdmin = Boolean(user?.is_system_admin);
-  const tab: DetailTab = !workspaceQuery.isLoading && !canManage ? "overview" : rawTab;
+  const nodeQuery = useQuery({
+    queryKey: ["node", wsId, nodeId],
+    queryFn: () => nodesApi.getNode(wsId, nodeId),
+    enabled: Boolean(wsId && nodeId) && !workspaceQuery.isLoading && !isGuest,
+    refetchInterval: (q) => (q.state.error ? false : 3000),
+  });
+
+  const isComputeNode = nodeQuery.data?.node_kind === "compute";
+  const tab: DetailTab =
+    !workspaceQuery.isLoading && (!canManage || isComputeNode) ? "overview" : rawTab;
 
   const setTab = (next: DetailTab) => {
     const params = new URLSearchParams(searchParams);
@@ -89,13 +98,6 @@ export function NodeDetailPage() {
     else params.set("tab", next);
     setSearchParams(params, { replace: true });
   };
-
-  const nodeQuery = useQuery({
-    queryKey: ["node", wsId, nodeId],
-    queryFn: () => nodesApi.getNode(wsId, nodeId),
-    enabled: Boolean(wsId && nodeId) && !workspaceQuery.isLoading && !isGuest,
-    refetchInterval: (q) => (q.state.error ? false : 3000),
-  });
 
   const metricsQuery = useQuery({
     queryKey: ["node-metrics", wsId, nodeId, range],
@@ -229,6 +231,15 @@ export function NodeDetailPage() {
 
         {canManage && (
           <div className="flex flex-wrap items-center gap-2">
+            {isCompute && (
+              <Link
+                to={`/w/${wsId}/compute`}
+                className="inline-flex items-center gap-1.5 h-8 rounded-md bg-accent-primary px-3 text-12 font-medium text-on-color hover:bg-accent-primary-hover transition-colors"
+              >
+                <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+                {t("detail.openComputeCenter")}
+              </Link>
+            )}
             <Button
               size="sm"
               variant={node.available_version && !updateBusy ? "primary" : "secondary"}
@@ -244,26 +255,30 @@ export function NodeDetailPage() {
                 ))}
               {updateButtonLabel}
             </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={node.status !== "online"}
-              onClick={() => powerMutation.mutate("restart_agent")}
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              {t("detail.restartAgent")}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={node.status !== "online"}
-              onClick={() => {
-                if (window.confirm(t("detail.confirmReboot", { name: node.name }))) powerMutation.mutate("reboot");
-              }}
-            >
-              <Power className="h-3.5 w-3.5" />
-              {t("detail.reboot")}
-            </Button>
+            {!isCompute && (
+              <>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={node.status !== "online"}
+                  onClick={() => powerMutation.mutate("restart_agent")}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  {t("detail.restartAgent")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={node.status !== "online"}
+                  onClick={() => {
+                    if (window.confirm(t("detail.confirmReboot", { name: node.name }))) powerMutation.mutate("reboot");
+                  }}
+                >
+                  <Power className="h-3.5 w-3.5" />
+                  {t("detail.reboot")}
+                </Button>
+              </>
+            )}
             <Button
               size="sm"
               variant="ghost"
@@ -318,7 +333,7 @@ export function NodeDetailPage() {
             { id: "printers", label: t("detail.tabs.printers"), icon: Printer, adminOnly: false },
           ] as const
         )
-          .filter((item) => (!item.adminOnly || canManage) && (!isCompute || item.id !== "printers"))
+          .filter((item) => (!item.adminOnly || canManage) && (!isCompute || item.id === "overview"))
           .map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;

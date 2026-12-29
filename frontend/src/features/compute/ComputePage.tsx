@@ -2,24 +2,34 @@ import { useEffect, useMemo, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { Cpu, Lock, Plus, RefreshCw, Square } from "lucide-react";
-import { Badge, Button, EmptyState, Spinner } from "../../components/ui";
+import { Cpu, History, ListOrdered, Lock, Plus, RefreshCw, Square } from "lucide-react";
+import { Badge, Button, cn, EmptyState, Spinner } from "../../components/ui";
 import { formatTimeAgo } from "../nodes/utils";
 import { computeApi } from "./api";
 import { ComputeNodeCard } from "./ComputeNodeCard";
 import { ComputeNodeSettingsDrawer } from "./ComputeNodeSettingsDrawer";
 import { JobDetailDrawer } from "./JobDetailDrawer";
-import { SubmitJobModal } from "./SubmitJobModal";
+import { SubmitJobModal, type SubmitJobPrefill } from "./SubmitJobModal";
 import {
   formatDurationSec,
   isActiveJobStatus,
   jobStatusBadgeVariant,
   type ComputeNodeDTO,
+  type JobDTO,
   type LocalQueueEntry,
   type QueueEntry,
 } from "./types";
 
 type PageTab = "queue" | "jobs";
+
+function KpiCard({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-xl border border-subtle bg-surface-1 px-3.5 py-3 shadow-raised-100">
+      <div className="text-11 text-tertiary">{label}</div>
+      <div className="text-18 font-semibold font-code text-primary mt-0.5">{value}</div>
+    </div>
+  );
+}
 
 export function ComputePage() {
   const { wsId } = useParams<{ wsId: string }>();
@@ -36,6 +46,7 @@ export function ComputePage() {
 
   const [submitOpen, setSubmitOpen] = useState(false);
   const [submitNodeId, setSubmitNodeId] = useState<string | undefined>(undefined);
+  const [submitPrefill, setSubmitPrefill] = useState<SubmitJobPrefill | null>(null);
   const [settingsNode, setSettingsNode] = useState<ComputeNodeDTO | null>(null);
 
   const nodesQuery = useQuery({
@@ -45,7 +56,7 @@ export function ComputePage() {
       return res.data ?? [];
     },
     enabled: Boolean(wsId),
-    refetchInterval: 15_000,
+    refetchInterval: 10_000,
   });
 
   const nodes = nodesQuery.data ?? [];
@@ -84,7 +95,7 @@ export function ComputePage() {
       return res.data ?? [];
     },
     enabled: Boolean(wsId && tabParam === "jobs"),
-    refetchInterval: 10_000,
+    refetchInterval: 8_000,
   });
 
   const cancelMutation = useMutation({
@@ -107,7 +118,8 @@ export function ComputePage() {
 
   const setTab = (next: PageTab) => {
     const params = new URLSearchParams(searchParams);
-    params.set("tab", next);
+    if (next === "queue") params.delete("tab");
+    else params.set("tab", next);
     setSearchParams(params, { replace: true });
   };
 
@@ -123,18 +135,52 @@ export function ComputePage() {
     setSearchParams(params, { replace: true });
   };
 
+  const handleRerun = (job: JobDTO) => {
+    closeJobDrawer();
+    setSubmitNodeId(job.node_id);
+    setSubmitPrefill({
+      nodeId: job.node_id,
+      name: `${job.name}-rerun`,
+      command: job.command,
+      envPreset: job.env_preset,
+      bundleId: job.bundle_id || undefined,
+      workingSubdir: job.working_subdir || "",
+      outputSubdir: job.output_subdir || "outputs",
+      timeoutSec: job.timeout_sec,
+    });
+    setSubmitOpen(true);
+  };
+
   const selectedNode = useMemo(
     () => nodes.find((n) => n.id === selectedNodeId) ?? null,
     [nodes, selectedNodeId]
   );
 
+  const summary = useMemo(() => {
+    let online = 0;
+    let totalGpus = 0;
+    let running = 0;
+    let queued = 0;
+    for (const n of nodes) {
+      if (n.connected && n.binding.enabled) online += 1;
+      const g =
+        n.latest_metrics?.gpus && n.latest_metrics.gpus.length > 0
+          ? n.latest_metrics.gpus.length
+          : n.compute_capabilities?.gpus?.length ?? 0;
+      totalGpus += g;
+      running += n.running_jobs ?? 0;
+      queued += n.queued_jobs ?? 0;
+    }
+    return { online, total: nodes.length, totalGpus, running, queued };
+  }, [nodes]);
+
   if (!wsId) return null;
 
   return (
-    <div className="p-6 max-w-7xl mx-auto space-y-6">
+    <div className="p-5 lg:p-6 max-w-7xl mx-auto space-y-5">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-18 font-semibold text-primary">{t("title")}</h1>
+        <h1 className="text-20 font-semibold text-primary">{t("title")}</h1>
         <div className="flex items-center gap-2">
           <Button
             size="sm"
@@ -154,6 +200,7 @@ export function ComputePage() {
               size="sm"
               variant="primary"
               onClick={() => {
+                setSubmitPrefill(null);
                 setSubmitNodeId(selectedNodeId || undefined);
                 setSubmitOpen(true);
               }}
@@ -165,7 +212,7 @@ export function ComputePage() {
         </div>
       </div>
 
-      {/* Nodes grid */}
+      {/* Nodes & KPI strip */}
       {nodesQuery.isLoading ? (
         <div className="py-16 flex justify-center">
           <Spinner size="lg" />
@@ -177,62 +224,74 @@ export function ComputePage() {
         />
       ) : (
         <>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <KpiCard
+              label={t("kpi.onlineNodes")}
+              value={`${summary.online} / ${summary.total}`}
+            />
+            <KpiCard label={t("kpi.gpus")} value={String(summary.totalGpus)} />
+            <KpiCard label={t("kpi.running")} value={String(summary.running)} />
+            <KpiCard label={t("kpi.queued")} value={String(summary.queued)} />
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {nodes.map((node) => (
               <ComputeNodeCard
                 key={node.id}
                 node={node}
                 selected={node.id === selectedNodeId}
+                onSelect={(target) => setSelectedNodeId(target.id)}
                 onSubmit={(target) => {
+                  setSubmitPrefill(null);
                   setSubmitNodeId(target.id);
                   setSubmitOpen(true);
-                }}
-                onViewQueue={(target) => {
-                  setSelectedNodeId(target.id);
-                  setTab("queue");
                 }}
                 onOpenSettings={node.is_admin ? (target) => setSettingsNode(target) : undefined}
               />
             ))}
           </div>
 
-          {/* Queue / Jobs Tabs */}
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-subtle pb-2">
-              <div className="flex items-center gap-1">
+          {/* Underline Tabs matching NodesPage */}
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-subtle">
+              <nav aria-label={t("title")} className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => setTab("queue")}
                   aria-current={tabParam === "queue" ? "page" : undefined}
-                  className={`rounded-md px-3 py-1.5 text-13 font-medium transition-colors ${
+                  className={cn(
+                    "inline-flex items-center gap-1.5 px-3 py-2 text-13 font-medium border-b-2 transition-colors whitespace-nowrap",
                     tabParam === "queue"
-                      ? "bg-accent-subtle text-accent-primary"
-                      : "text-secondary hover:text-primary hover:bg-layer-transparent-hover"
-                  }`}
+                      ? "border-accent-primary text-accent-primary"
+                      : "border-transparent text-secondary hover:text-primary"
+                  )}
                 >
+                  <ListOrdered className="h-3.5 w-3.5" aria-hidden="true" />
                   {t("tabs.queue")}
                 </button>
                 <button
                   type="button"
                   onClick={() => setTab("jobs")}
                   aria-current={tabParam === "jobs" ? "page" : undefined}
-                  className={`rounded-md px-3 py-1.5 text-13 font-medium transition-colors ${
+                  className={cn(
+                    "inline-flex items-center gap-1.5 px-3 py-2 text-13 font-medium border-b-2 transition-colors whitespace-nowrap",
                     tabParam === "jobs"
-                      ? "bg-accent-subtle text-accent-primary"
-                      : "text-secondary hover:text-primary hover:bg-layer-transparent-hover"
-                  }`}
+                      ? "border-accent-primary text-accent-primary"
+                      : "border-transparent text-secondary hover:text-primary"
+                  )}
                 >
+                  <History className="h-3.5 w-3.5" aria-hidden="true" />
                   {t("tabs.jobs")}
                 </button>
-              </div>
+              </nav>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 pb-1.5">
                 {nodes.length > 1 && (
                   <select
                     aria-label={t("jobs.node")}
                     value={selectedNodeId}
                     onChange={(e) => setSelectedNodeId(e.target.value)}
-                    className="h-8 rounded-md border border-strong bg-surface-1 px-2 text-12 text-primary"
+                    className="h-8 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 text-primary outline-none focus:border-accent-strong"
                   >
                     {nodes.map((n) => (
                       <option key={n.id} value={n.id}>
@@ -248,7 +307,7 @@ export function ComputePage() {
                       aria-label={t("jobs.status")}
                       value={statusFilter}
                       onChange={(e) => setStatusFilter(e.target.value)}
-                      className="h-8 rounded-md border border-strong bg-surface-1 px-2 text-12 text-primary"
+                      className="h-8 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 text-primary outline-none focus:border-accent-strong"
                     >
                       <option value="">{t("jobs.allStatuses")}</option>
                       {([
@@ -305,10 +364,14 @@ export function ComputePage() {
 
       <SubmitJobModal
         open={submitOpen}
-        onClose={() => setSubmitOpen(false)}
+        onClose={() => {
+          setSubmitOpen(false);
+          setSubmitPrefill(null);
+        }}
         wsId={wsId}
         nodes={nodes}
         initialNodeId={submitNodeId}
+        prefill={submitPrefill}
         onSubmitted={(jobId) => openJobDrawer(jobId)}
       />
 
@@ -319,6 +382,7 @@ export function ComputePage() {
         jobId={jobParam}
         nodes={nodes}
         isAdmin={isAdmin}
+        onRerun={handleRerun}
       />
 
       <ComputeNodeSettingsDrawer
@@ -362,9 +426,9 @@ function QueueTable({
   }
 
   return (
-    <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
+    <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto shadow-raised-100">
       <table className="w-full text-12">
-        <thead className="bg-layer-1 border-b border-subtle text-tertiary text-left">
+        <thead className="bg-surface-2 border-b border-subtle text-tertiary text-left">
           <tr>
             <th className="py-2 px-3 font-medium w-16">#</th>
             <th className="py-2 px-3 font-medium">{t("jobs.name")}</th>
@@ -375,7 +439,7 @@ function QueueTable({
             <th className="py-2 px-3 font-medium w-28 text-right">{t("queue.actions")}</th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-subtle">
+        <tbody className="divide-y divide-subtle/60">
           {entries.map((entry, idx) => {
             if (entry.is_external) {
               // Strictly redacted placeholder for foreign workspace jobs — zero leakable fields rendered.
@@ -535,9 +599,9 @@ function JobsTable({
   }
 
   return (
-    <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
+    <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto shadow-raised-100">
       <table className="w-full text-12">
-        <thead className="bg-layer-1 border-b border-subtle text-tertiary text-left">
+        <thead className="bg-surface-2 border-b border-subtle text-tertiary text-left">
           <tr>
             <th className="py-2 px-3 font-medium">{t("jobs.name")}</th>
             <th className="py-2 px-3 font-medium w-32 hidden md:table-cell">{t("jobs.node")}</th>
@@ -548,7 +612,7 @@ function JobsTable({
             <th className="py-2 px-3 font-medium w-28 text-right">{t("jobs.createdAt")}</th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-subtle">
+        <tbody className="divide-y divide-subtle/60">
           {jobs.map((job) => {
             const canInspect = isAdmin || job.is_mine;
             const durationSec =

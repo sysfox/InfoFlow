@@ -546,15 +546,6 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
             <Input id="ac-uses" type="number" label={t("authCodes.maxUsesField")} value={maxUses} onChange={(e) => setMaxUses(Number(e.target.value) || 1)} />
             <Input id="ac-exp" type="number" label={t("authCodes.expiresField")} value={expiresHours} onChange={(e) => setExpiresHours(Number(e.target.value) || 24)} />
           </div>
-          {nodeKind === "compute" && (
-            <div className="rounded-lg border border-subtle bg-surface-2 px-3 py-2 text-11 text-secondary space-y-0.5">
-              <div className="font-code text-tertiary">
-                install-compute.ps1 · install-compute.sh
-              </div>
-              <div>{t("authCodes.windowsSmartScreenNote")}</div>
-              <div>{t("authCodes.localGuiHint")}</div>
-            </div>
-          )}
           <div className="flex items-center gap-3">
             <Button variant="primary" size="sm" disabled={!label.trim()} loading={createMut.isPending} onClick={() => createMut.mutate()}>
               <Plus className="h-3.5 w-3.5" />
@@ -630,18 +621,8 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
             <CopyBlock label={t("authCodes.copyCodeLabel")} value={created.code} copied={copiedKey === "code"} onCopy={() => void doCopy("code", created.code)} />
             {isComputeCreated ? (
               <>
-                <div className="rounded-lg border border-subtle bg-surface-2 px-3 py-2.5 text-12 text-secondary space-y-1">
-                  <div className="font-medium text-primary">{t("authCodes.guiWizardTitle")}</div>
-                  <div className="text-11">{t("authCodes.guiWizardHint")}</div>
-                </div>
-                <div className="space-y-1.5">
-                  <CopyBlock label={t("authCodes.copyComputeWindowsLabel")} value={computeWinCmd} copied={copiedKey === "win"} onCopy={() => void doCopy("win", computeWinCmd)} />
-                  <p className="text-11 text-warning-primary">{t("authCodes.windowsSmartScreenNote")}</p>
-                </div>
+                <CopyBlock label={t("authCodes.copyComputeWindowsLabel")} value={computeWinCmd} copied={copiedKey === "win"} onCopy={() => void doCopy("win", computeWinCmd)} />
                 <CopyBlock label={t("authCodes.copyComputeLinuxLabel")} value={computeLinuxCmd} copied={copiedKey === "linux"} onCopy={() => void doCopy("linux", computeLinuxCmd)} />
-                <p className="rounded-lg border border-subtle bg-surface-2 px-3 py-2 text-11 text-secondary">
-                  {t("authCodes.localGuiHint")}
-                </p>
               </>
             ) : (
               <>

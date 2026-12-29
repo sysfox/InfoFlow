@@ -16,7 +16,17 @@
     "closePreview": "关闭预览",
     "addEnv": "添加变量",
     "remove": "移除",
-    "parentDir": "上级"
+    "parentDir": "上级",
+    "retry": "重试",
+    "rerun": "重新运行",
+    "copyLogs": "复制",
+    "copied": "已复制"
+  },
+  "kpi": {
+    "onlineNodes": "在线节点",
+    "gpus": "GPU 数量",
+    "running": "运行中",
+    "queued": "排队中"
   },
   "tabs": {
     "queue": "队列",
@@ -87,6 +97,8 @@
     "nodeLabel": "计算节点",
     "nodeOfflineWarning": "节点离线。可复用已缓存包排队提交，上传新包需节点在线。",
     "nodeOfflineError": "计算节点离线，请待节点上线后再上传新压缩包。",
+    "bundleLabel": "代码压缩包",
+    "dropHint": "拖拽 .zip / .tar.gz / .tgz / .tar 到此处，或点击选择",
     "bundleModeUpload": "上传压缩包",
     "bundleModeCached": "复用缓存包",
     "bundleNone": "无代码包",

@@ -344,6 +344,7 @@
   "detail": {
     "loading": "Loading node...",
     "backToNodes": "Back to nodes",
+    "openComputeCenter": "Open Compute Center",
     "backToWorkspace": "Back to workspace",
     "allNodes": "All nodes",
     "loadPermissionsFailed": "Failed to load workspace permissions.",

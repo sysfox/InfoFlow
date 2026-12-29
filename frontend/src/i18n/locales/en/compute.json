@@ -16,7 +16,17 @@
     "closePreview": "Close preview",
     "addEnv": "Add variable",
     "remove": "Remove",
-    "parentDir": "Up"
+    "parentDir": "Up",
+    "retry": "Retry",
+    "rerun": "Rerun",
+    "copyLogs": "Copy",
+    "copied": "Copied"
+  },
+  "kpi": {
+    "onlineNodes": "Online Nodes",
+    "gpus": "GPUs",
+    "running": "Running",
+    "queued": "Queued"
   },
   "tabs": {
     "queue": "Queue",
@@ -87,6 +97,8 @@
     "nodeLabel": "Compute node",
     "nodeOfflineWarning": "Node is offline. Cached bundles can still be queued; new uploads require the node online.",
     "nodeOfflineError": "Compute node is offline. Connect the node before uploading a new archive.",
+    "bundleLabel": "Code archive",
+    "dropHint": "Drop .zip / .tar.gz / .tgz / .tar here or click to select",
     "bundleModeUpload": "Upload archive",
     "bundleModeCached": "Cached bundle",
     "bundleNone": "No bundle",

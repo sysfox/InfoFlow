@@ -249,7 +249,6 @@ export function ComputeNodeSettingsDrawer({
           {/* Member ACL */}
           <div className="space-y-2 pt-4 border-t border-subtle">
             <div className="text-12 font-semibold text-primary">{t("settings.members")}</div>
-            <p className="text-11 text-tertiary">{t("settings.membersHint")}</p>
 
             {memberError && (
               <p role="alert" className="text-12 text-danger-primary">

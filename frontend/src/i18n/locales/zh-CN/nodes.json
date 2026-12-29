@@ -344,6 +344,7 @@
   "detail": {
     "loading": "正在加载节点...",
     "backToNodes": "返回节点列表",
+    "openComputeCenter": "前往算力中心",
     "backToWorkspace": "返回工作区",
     "allNodes": "全部节点",
     "loadPermissionsFailed": "加载工作区权限失败。",

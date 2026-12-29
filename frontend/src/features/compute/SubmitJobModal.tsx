@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronRight, Plus, Trash2, Upload } from "lucide-react";
+import { ChevronDown, ChevronRight, FileArchive, Plus, RotateCw, Trash2, Upload, X } from "lucide-react";
 import { ApiError } from "../../api/client";
-import { Badge, Button, Input, Modal } from "../../components/ui";
+import { Badge, Button, cn, Input, Modal } from "../../components/ui";
 import { formatBytes } from "../nodes/utils";
 import { computeApi } from "./api";
 import {
@@ -22,12 +22,24 @@ import {
   type WindowsShell,
 } from "./types";
 
+export interface SubmitJobPrefill {
+  nodeId?: string;
+  name?: string;
+  command?: string;
+  envPreset?: string;
+  bundleId?: string;
+  workingSubdir?: string;
+  outputSubdir?: string;
+  timeoutSec?: number;
+}
+
 export interface SubmitJobModalProps {
   open: boolean;
   onClose: () => void;
   wsId: string;
   nodes: ComputeNodeDTO[];
   initialNodeId?: string;
+  prefill?: SubmitJobPrefill | null;
   onSubmitted?: (jobId: string) => void;
 }
 
@@ -45,12 +57,29 @@ const TIMEOUT_PRESETS = [
   { label: "7d", sec: 604800 },
 ];
 
+function stripArchiveExt(filename: string): string {
+  return filename
+    .replace(/\.tar\.gz$/i, "")
+    .replace(/\.(zip|tgz|tar)$/i, "")
+    .trim();
+}
+
+function formatShortEnvVersion(version?: string): string {
+  if (!version) return "";
+  return version
+    .replace(/\s*\([^)]*\)\s*/g, "")
+    .replace(/^uv\s+/i, "")
+    .replace(/^Python\s+/i, "")
+    .trim();
+}
+
 export function SubmitJobModal({
   open,
   onClose,
   wsId,
   nodes,
   initialNodeId,
+  prefill,
   onSubmitted,
 }: SubmitJobModalProps) {
   const { t } = useTranslation("compute");
@@ -77,6 +106,7 @@ export function SubmitJobModal({
   const [envPairs, setEnvPairs] = useState<EnvPair[]>([]);
 
   const [bundleMode, setBundleMode] = useState<"upload" | "cached">("upload");
+  const [dragActive, setDragActive] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploadedBundle, setUploadedBundle] = useState<BundleDTO | null>(null);
   const [cachedBundleId, setCachedBundleId] = useState("");
@@ -91,30 +121,33 @@ export function SubmitJobModal({
       uploadAbortRef.current = null;
       return;
     }
+    const desiredNode = prefill?.nodeId || initialNodeId;
     const target =
-      (initialNodeId && submittableNodes.find((n) => n.id === initialNodeId)?.id) ||
+      (desiredNode && submittableNodes.find((n) => n.id === desiredNode)?.id) ||
       submittableNodes[0]?.id ||
       "";
     setNodeId(target);
-    setName("");
-    setCommand("");
-    setWorkingSubdir("");
-    setOutputSubdir("outputs");
-    setTimeoutSec(String(DEFAULT_JOB_TIMEOUT_SEC));
+    setName(prefill?.name || "");
+    setEnvPreset(prefill?.envPreset || "");
+    setCommand(prefill?.command || "");
+    setWorkingSubdir(prefill?.workingSubdir || "");
+    setOutputSubdir(prefill?.outputSubdir || "outputs");
+    setTimeoutSec(String(prefill?.timeoutSec || DEFAULT_JOB_TIMEOUT_SEC));
     setPriority("0");
     setAutoInstall(false);
     setWindowsShell("powershell");
     setAdvancedOpen(false);
     setEnvPairs([]);
-    setBundleMode("upload");
+    setBundleMode(prefill?.bundleId ? "cached" : "upload");
+    setDragActive(false);
     setSelectedFile(null);
     setUploadedBundle(null);
-    setCachedBundleId("");
+    setCachedBundleId(prefill?.bundleId || "");
     setUploadProgress(null);
     setUploading(false);
     setUploadError("");
     setSubmitError("");
-  }, [open, initialNodeId, submittableNodes]);
+  }, [open, initialNodeId, prefill, submittableNodes]);
 
   const selectedNode = useMemo(
     () => submittableNodes.find((n) => n.id === nodeId) ?? null,
@@ -173,6 +206,7 @@ export function SubmitJobModal({
       setUploadError(msg);
       return { bundle: null, error: msg };
     }
+    uploadAbortRef.current?.abort();
     setUploadError("");
     setUploading(true);
     setUploadProgress(0);
@@ -207,6 +241,25 @@ export function SubmitJobModal({
       uploadAbortRef.current = null;
       setUploading(false);
     }
+  };
+
+  const handleFilePicked = (file: File | null) => {
+    setSelectedFile(file);
+    setUploadedBundle(null);
+    setUploadProgress(null);
+    setUploadError("");
+    if (!file) return;
+    setName((prev) => (prev.trim() ? prev : stripArchiveExt(file.name)));
+    void handleUploadBundle(file);
+  };
+
+  const clearSelectedFile = () => {
+    uploadAbortRef.current?.abort();
+    setSelectedFile(null);
+    setUploadedBundle(null);
+    setUploadProgress(null);
+    setUploadError("");
+    if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
   const submitMutation = useMutation({
@@ -244,6 +297,9 @@ export function SubmitJobModal({
       } else if (uploadedBundle) {
         bundleId = uploadedBundle.id;
       } else if (selectedFile) {
+        if (uploadError) {
+          throw new Error(uploadError);
+        }
         const { bundle: uploaded, error: bundleError } = await handleUploadBundle(selectedFile);
         if (!uploaded) {
           throw new Error(bundleError || t("submit.uploadFailed"));
@@ -288,6 +344,9 @@ export function SubmitJobModal({
     return preset.kind;
   };
 
+  const selectClass =
+    "w-full h-8 rounded-md border border-subtle bg-surface-1 px-2.5 text-13 text-primary outline-none transition-colors focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle";
+
   return (
     <Modal
       open={open}
@@ -314,43 +373,187 @@ export function SubmitJobModal({
       }
     >
       <div className="space-y-4">
-        {/* Node select */}
-        <div className="space-y-1.5">
-          <label htmlFor="compute-submit-node" className="block text-12 font-medium text-secondary">
-            {t("submit.nodeLabel")}
-          </label>
-          <select
-            id="compute-submit-node"
-            value={nodeId}
-            onChange={(e) => {
-              setNodeId(e.target.value);
-              setUploadedBundle(null);
-              setCachedBundleId("");
-              setUploadError("");
-            }}
-            className="w-full h-9 rounded-md border border-strong bg-surface-1 px-2.5 text-13 text-primary"
-          >
-            {submittableNodes.map((n) => (
-              <option key={n.id} value={n.id}>
-                {n.display_name || n.name} ({n.connected ? t("status.online") : t("status.offline")})
-              </option>
-            ))}
-          </select>
-          {selectedNode && !selectedNode.connected && (
-            <p className="text-11 text-warning-primary">{t("submit.nodeOfflineWarning")}</p>
+        {/* 1. Node + Name */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <label htmlFor="compute-submit-node" className="block text-12 font-medium text-secondary">
+              {t("submit.nodeLabel")}
+            </label>
+            <select
+              id="compute-submit-node"
+              value={nodeId}
+              onChange={(e) => {
+                setNodeId(e.target.value);
+                clearSelectedFile();
+                setCachedBundleId("");
+              }}
+              className={selectClass}
+            >
+              {submittableNodes.map((n) => (
+                <option key={n.id} value={n.id}>
+                  {n.display_name || n.name} ({n.connected ? t("status.online") : t("status.offline")})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <Input
+            id="compute-submit-name"
+            label={t("submit.nameLabel")}
+            placeholder={t("submit.namePlaceholder")}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </div>
+
+        {/* 2. Bundle dropzone / cached selector */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-12 font-medium text-secondary">{t("submit.bundleLabel")}</span>
+            <div className="inline-flex rounded-md border border-subtle bg-layer-1 p-0.5">
+              <button
+                type="button"
+                onClick={() => setBundleMode("upload")}
+                className={cn(
+                  "rounded px-2 py-0.5 text-11 font-medium transition-colors",
+                  bundleMode === "upload"
+                    ? "bg-surface-1 text-primary shadow-raised-100"
+                    : "text-secondary hover:text-primary"
+                )}
+              >
+                {t("submit.bundleModeUpload")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setBundleMode("cached")}
+                className={cn(
+                  "rounded px-2 py-0.5 text-11 font-medium transition-colors",
+                  bundleMode === "cached"
+                    ? "bg-surface-1 text-primary shadow-raised-100"
+                    : "text-secondary hover:text-primary"
+                )}
+              >
+                {t("submit.bundleModeCached")}
+              </button>
+            </div>
+          </div>
+
+          {bundleMode === "upload" ? (
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragActive(true);
+              }}
+              onDragLeave={() => setDragActive(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragActive(false);
+                const dropped = e.dataTransfer.files?.[0] ?? null;
+                if (dropped) handleFilePicked(dropped);
+              }}
+              className={cn(
+                "rounded-lg border border-dashed px-3.5 py-3 transition-colors",
+                dragActive
+                  ? "border-accent-primary bg-accent-subtle/40"
+                  : uploadError
+                    ? "border-danger-subtle bg-danger-subtle/30"
+                    : "border-strong bg-layer-1/60 hover:bg-layer-1"
+              )}
+            >
+              <input
+                ref={fileInputRef}
+                id="compute-submit-file"
+                type="file"
+                accept=".zip,.tar.gz,.tgz,.tar"
+                aria-label={t("submit.chooseFile")}
+                className="sr-only"
+                onChange={(e) => handleFilePicked(e.target.files?.[0] ?? null)}
+              />
+
+              {!selectedFile ? (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="w-full flex items-center justify-center gap-2 py-1.5 text-12 text-secondary hover:text-primary"
+                >
+                  <Upload className="h-4 w-4 text-icon-tertiary shrink-0" aria-hidden="true" />
+                  <span>{t("submit.dropHint")}</span>
+                </button>
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <FileArchive className="h-4 w-4 text-icon-secondary shrink-0" aria-hidden="true" />
+                      <span className="text-12 font-code text-primary truncate">
+                        {selectedFile.name}
+                      </span>
+                      <span className="text-11 font-code text-tertiary shrink-0">
+                        {formatBytes(selectedFile.size)}
+                      </span>
+                      {uploadedBundle && <Badge variant="success">{t("submit.uploaded")}</Badge>}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {uploadError && (
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          onClick={() => void handleUploadBundle(selectedFile)}
+                        >
+                          <RotateCw className="h-3 w-3" aria-hidden="true" />
+                          {t("actions.retry")}
+                        </Button>
+                      )}
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label={t("actions.remove")}
+                        onClick={clearSelectedFile}
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </div>
+
+                  {uploading && uploadProgress !== null && (
+                    <div className="space-y-1">
+                      <div className="text-11 text-secondary">
+                        {t("submit.uploading", { percent: uploadProgress })}
+                      </div>
+                      <div className="h-1.5 rounded-full bg-layer-2 overflow-hidden">
+                        <div
+                          className="h-full bg-accent-primary rounded-full transition-all"
+                          style={{ width: `${uploadProgress}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {uploadError && (
+                    <p role="alert" className="text-12 text-danger-primary">
+                      {uploadError}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <select
+              aria-label={t("submit.bundleModeCached")}
+              value={cachedBundleId}
+              onChange={(e) => setCachedBundleId(e.target.value)}
+              className={selectClass}
+            >
+              <option value="">{t("submit.bundleNone")}</option>
+              {cachedBundles.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.filename} · {formatBytes(b.size_bytes)} · {b.sha256.slice(0, 8)}
+                </option>
+              ))}
+            </select>
           )}
         </div>
 
-        {/* Job name */}
-        <Input
-          id="compute-submit-name"
-          label={t("submit.nameLabel")}
-          placeholder={t("submit.namePlaceholder")}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-
-        {/* Environment preset picker */}
+        {/* 3. Environment preset */}
         <div className="space-y-1.5">
           <label htmlFor="compute-submit-env" className="block text-12 font-medium text-secondary">
             {t("submit.envLabel")}
@@ -360,15 +563,18 @@ export function SubmitJobModal({
               id="compute-submit-env"
               value={envPreset}
               onChange={(e) => setEnvPreset(e.target.value)}
-              className="flex-1 min-w-[200px] h-9 rounded-md border border-strong bg-surface-1 px-2.5 text-13 text-primary"
+              className={cn(selectClass, "flex-1 min-w-[200px]")}
             >
               {envPresets.length === 0 && <option value="">{t("submit.envDefault")}</option>}
-              {envPresets.map((preset) => (
-                <option key={preset.id} value={preset.id}>
-                  {preset.name}
-                  {preset.version ? ` ${preset.version}` : ""} — {getPresetTag(preset)}
-                </option>
-              ))}
+              {envPresets.map((preset) => {
+                const sv = formatShortEnvVersion(preset.version);
+                return (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.name}
+                    {sv ? ` ${sv}` : ""} — {getPresetTag(preset)}
+                  </option>
+                );
+              })}
             </select>
             {selectedPreset && (
               <Badge
@@ -388,113 +594,7 @@ export function SubmitJobModal({
           </div>
         </div>
 
-        {/* Bundle upload OR cached bundle reuse */}
-        <div className="space-y-2 rounded-lg border border-subtle bg-layer-1 p-3">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setBundleMode("upload")}
-              className={`rounded-md px-2.5 py-1 text-12 font-medium transition-colors ${
-                bundleMode === "upload"
-                  ? "bg-surface-1 text-primary shadow-raised-100"
-                  : "text-secondary hover:text-primary"
-              }`}
-            >
-              {t("submit.bundleModeUpload")}
-            </button>
-            <button
-              type="button"
-              onClick={() => setBundleMode("cached")}
-              className={`rounded-md px-2.5 py-1 text-12 font-medium transition-colors ${
-                bundleMode === "cached"
-                  ? "bg-surface-1 text-primary shadow-raised-100"
-                  : "text-secondary hover:text-primary"
-              }`}
-            >
-              {t("submit.bundleModeCached")}
-            </button>
-          </div>
-
-          {bundleMode === "upload" ? (
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".zip,.tar.gz,.tgz,.tar"
-                  aria-label={t("submit.chooseFile")}
-                  className="text-12 text-secondary file:mr-2 file:rounded-md file:border file:border-strong file:bg-surface-1 file:px-2.5 file:py-1 file:text-12 file:text-primary hover:file:bg-layer-2"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0] ?? null;
-                    setSelectedFile(file);
-                    setUploadedBundle(null);
-                    setUploadProgress(null);
-                    setUploadError("");
-                  }}
-                />
-                {selectedFile && !uploadedBundle && (
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    loading={uploading}
-                    onClick={() => void handleUploadBundle(selectedFile)}
-                  >
-                    <Upload className="h-3 w-3" aria-hidden="true" />
-                    {t("actions.upload")}
-                  </Button>
-                )}
-              </div>
-
-              {uploadProgress !== null && (
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-11 text-secondary">
-                    <span>{t("submit.uploading", { percent: uploadProgress })}</span>
-                    {uploadedBundle && (
-                      <Badge variant="success">{t("submit.uploaded")}</Badge>
-                    )}
-                  </div>
-                  <div className="h-1.5 rounded-full bg-layer-2 overflow-hidden">
-                    <div
-                      className="h-full bg-accent-primary rounded-full transition-all"
-                      style={{ width: `${uploadProgress}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {uploadedBundle && (
-                <p className="text-11 font-code text-secondary">
-                  {uploadedBundle.filename} ({formatBytes(uploadedBundle.size_bytes)})
-                </p>
-              )}
-
-              {uploadError && (
-                <p role="alert" className="text-12 text-danger-primary">
-                  {uploadError}
-                </p>
-              )}
-            </div>
-          ) : (
-            <select
-              aria-label={t("submit.bundleModeCached")}
-              value={cachedBundleId}
-              onChange={(e) => setCachedBundleId(e.target.value)}
-              className="w-full h-9 rounded-md border border-strong bg-surface-1 px-2.5 text-13 text-primary"
-            >
-              <option value="">{t("submit.bundleNone")}</option>
-              {cachedBundles.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.filename} · {formatBytes(b.size_bytes)} · {b.sha256.slice(0, 8)}
-                </option>
-              ))}
-            </select>
-          )}
-          {bundleMode === "cached" && cachedBundles.length === 0 && !bundlesQuery.isLoading && (
-            <p className="text-11 text-tertiary">{t("submit.noCachedBundles")}</p>
-          )}
-        </div>
-
-        {/* Command + quick snippets */}
+        {/* 4. Command + quick snippets */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <label htmlFor="compute-submit-cmd" className="text-12 font-medium text-secondary">
@@ -504,14 +604,14 @@ export function SubmitJobModal({
               <Button
                 size="xs"
                 variant="ghost"
-                onClick={() => setCommand("python train.py --epochs 100")}
+                onClick={() => setCommand("python run_python_demo.py")}
               >
                 {t("submit.snippetPython")}
               </Button>
               <Button
                 size="xs"
                 variant="ghost"
-                onClick={() => setCommand("run('main.m')")}
+                onClick={() => setCommand("run_matlab_demo")}
               >
                 {t("submit.snippetMatlab")}
               </Button>
@@ -523,55 +623,11 @@ export function SubmitJobModal({
             placeholder={t("submit.commandPlaceholder")}
             value={command}
             onChange={(e) => setCommand(e.target.value)}
-            className="w-full rounded-md border border-strong bg-surface-1 px-3 py-2 text-12 font-code text-primary focus:outline-none focus:border-accent-primary"
+            className="w-full rounded-md border border-subtle bg-surface-1 px-3 py-2 text-12 font-code text-primary outline-none transition-colors focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
           />
         </div>
 
-        {/* Subdirs + timeout */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <Input
-            id="compute-submit-workdir"
-            label={t("submit.workingSubdir")}
-            placeholder="."
-            value={workingSubdir}
-            onChange={(e) => setWorkingSubdir(e.target.value)}
-          />
-          <Input
-            id="compute-submit-outdir"
-            label={t("submit.outputSubdir")}
-            placeholder="outputs"
-            value={outputSubdir}
-            onChange={(e) => setOutputSubdir(e.target.value)}
-          />
-          <div className="space-y-1.5">
-            <label htmlFor="compute-submit-timeout" className="block text-12 font-medium text-secondary">
-              {t("submit.timeoutLabel")}
-            </label>
-            <input
-              id="compute-submit-timeout"
-              type="number"
-              min={MIN_JOB_TIMEOUT_SEC}
-              max={MAX_JOB_TIMEOUT_SEC}
-              value={timeoutSec}
-              onChange={(e) => setTimeoutSec(e.target.value)}
-              className="w-full h-9 rounded-md border border-strong bg-surface-1 px-2.5 text-13 font-code text-primary"
-            />
-            <div className="flex flex-wrap gap-1">
-              {TIMEOUT_PRESETS.map((p) => (
-                <button
-                  key={p.label}
-                  type="button"
-                  onClick={() => setTimeoutSec(String(p.sec))}
-                  className="rounded border border-subtle bg-layer-1 px-1.5 py-0.5 text-10 font-code text-secondary hover:text-primary hover:bg-layer-2"
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {/* Collapsible advanced options */}
+        {/* 5. Collapsible Advanced */}
         <div className="rounded-lg border border-subtle bg-layer-1">
           <button
             type="button"
@@ -588,8 +644,50 @@ export function SubmitJobModal({
           </button>
 
           {advancedOpen && (
-            <div className="px-3 pb-3 pt-1 space-y-3 border-t border-subtle">
-              {/* auto_install_requirements */}
+            <div className="px-3 pb-3 pt-2.5 space-y-3 border-t border-subtle">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <Input
+                  id="compute-submit-workdir"
+                  label={t("submit.workingSubdir")}
+                  placeholder="."
+                  value={workingSubdir}
+                  onChange={(e) => setWorkingSubdir(e.target.value)}
+                />
+                <Input
+                  id="compute-submit-outdir"
+                  label={t("submit.outputSubdir")}
+                  placeholder="outputs"
+                  value={outputSubdir}
+                  onChange={(e) => setOutputSubdir(e.target.value)}
+                />
+                <div className="space-y-1.5">
+                  <label htmlFor="compute-submit-timeout" className="block text-12 font-medium text-secondary">
+                    {t("submit.timeoutLabel")}
+                  </label>
+                  <input
+                    id="compute-submit-timeout"
+                    type="number"
+                    min={MIN_JOB_TIMEOUT_SEC}
+                    max={MAX_JOB_TIMEOUT_SEC}
+                    value={timeoutSec}
+                    onChange={(e) => setTimeoutSec(e.target.value)}
+                    className="w-full h-8 rounded-md border border-subtle bg-surface-1 px-2.5 text-12 font-code text-primary outline-none focus:border-accent-strong"
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    {TIMEOUT_PRESETS.map((p) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        onClick={() => setTimeoutSec(String(p.sec))}
+                        className="rounded border border-subtle bg-surface-1 px-1.5 py-0.5 text-10 font-code text-secondary hover:text-primary hover:bg-layer-2"
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
               <div className="space-y-1">
                 <label className="inline-flex items-center gap-2 text-12 text-primary cursor-pointer">
                   <input
@@ -615,7 +713,7 @@ export function SubmitJobModal({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {isWin && (
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <label
                       htmlFor="compute-win-shell"
                       className="block text-12 font-medium text-secondary"
@@ -626,7 +724,7 @@ export function SubmitJobModal({
                       id="compute-win-shell"
                       value={windowsShell}
                       onChange={(e) => setWindowsShell(e.target.value as WindowsShell)}
-                      className="w-full h-8 rounded-md border border-strong bg-surface-1 px-2 text-12 font-code text-primary"
+                      className={cn(selectClass, "font-code")}
                     >
                       <option value="powershell">powershell</option>
                       <option value="cmd">cmd</option>
@@ -645,7 +743,6 @@ export function SubmitJobModal({
                 />
               </div>
 
-              {/* extra_env */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-12 font-medium text-secondary">{t("submit.extraEnv")}</span>
@@ -674,7 +771,7 @@ export function SubmitJobModal({
                           prev.map((p) => (p.id === pair.id ? { ...p, key: e.target.value } : p))
                         )
                       }
-                      className="w-40 h-8 rounded-md border border-strong bg-surface-1 px-2 text-12 font-code text-primary"
+                      className="w-40 h-8 rounded-md border border-subtle bg-surface-1 px-2 text-12 font-code text-primary outline-none focus:border-accent-strong"
                     />
                     <input
                       type="text"
@@ -685,7 +782,7 @@ export function SubmitJobModal({
                           prev.map((p) => (p.id === pair.id ? { ...p, value: e.target.value } : p))
                         )
                       }
-                      className="flex-1 h-8 rounded-md border border-strong bg-surface-1 px-2 text-12 font-code text-primary"
+                      className="flex-1 h-8 rounded-md border border-subtle bg-surface-1 px-2 text-12 font-code text-primary outline-none focus:border-accent-strong"
                     />
                     <Button
                       size="icon"

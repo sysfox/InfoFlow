@@ -393,19 +393,14 @@ describe("Nodes taxonomy, dual-platform install, releases & bindings", () => {
     expect(within(gwModal).queryByText(/install-compute\.ps1/)).not.toBeInTheDocument();
     await user.click(within(gwModal).getByRole("button", { name: /close/i }));
 
-    // 2. Switch node_kind to compute -> shows SmartScreen & 127.0.0.1:19820 hint and dual-platform modal
+    // 2. Switch node_kind to compute -> creates compute code and shows dual-platform modal
     await user.selectOptions(screen.getByLabelText("Node Type"), "compute");
-    expect(screen.getByText(/SmartScreen/)).toBeInTheDocument();
-    expect(screen.getByText(/127\.0\.0\.1:19820/)).toBeInTheDocument();
-
     await user.type(screen.getByLabelText("Label"), "gpu-box");
     await user.click(screen.getByRole("button", { name: "Generate Code" }));
 
     const cpModal = await screen.findByRole("dialog");
     expect(within(cpModal).getByText(/install-compute\.ps1/)).toBeInTheDocument();
     expect(within(cpModal).getByText(/install-compute\.sh/)).toBeInTheDocument();
-    expect(within(cpModal).getByText(/SmartScreen/)).toBeInTheDocument();
-    expect(within(cpModal).getByText(/127\.0\.0\.1:19820/)).toBeInTheDocument();
 
     await waitFor(() => {
       expect(createPayloads.map((p) => p.node_kind)).toEqual(["gateway", "compute"]);

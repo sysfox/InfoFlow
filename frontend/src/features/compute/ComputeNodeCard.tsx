@@ -1,4 +1,4 @@
-import { Cpu, ListOrdered, Monitor, Play, Settings, Terminal } from "lucide-react";
+import { Cpu, Monitor, Play, Settings, Terminal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Badge, Button, cn } from "../../components/ui";
 import { formatBytes, usageBarColor } from "../nodes/utils";
@@ -12,16 +12,51 @@ import {
 export interface ComputeNodeCardProps {
   node: ComputeNodeDTO;
   selected?: boolean;
+  onSelect?: (node: ComputeNodeDTO) => void;
   onSubmit: (node: ComputeNodeDTO) => void;
-  onViewQueue: (node: ComputeNodeDTO) => void;
   onOpenSettings?: (node: ComputeNodeDTO) => void;
+}
+
+function formatShortEnvVersion(version?: string): string {
+  if (!version) return "";
+  return version
+    .replace(/\s*\([^)]*\)\s*/g, "")
+    .replace(/^uv\s+/i, "")
+    .replace(/^Python\s+/i, "")
+    .trim();
+}
+
+function MiniBar({
+  label,
+  pct,
+  right,
+}: {
+  label: string;
+  pct: number;
+  right: string;
+}) {
+  const clamped = Math.max(0, Math.min(100, pct));
+  return (
+    <div className="space-y-0.5">
+      <div className="flex items-center justify-between gap-2 text-11">
+        <span className="text-tertiary font-medium">{label}</span>
+        <span className="font-code text-secondary truncate">{right}</span>
+      </div>
+      <div className="h-1.5 rounded-full bg-layer-2 overflow-hidden">
+        <div
+          className={cn("h-full rounded-full transition-all", usageBarColor(clamped))}
+          style={{ width: `${clamped}%` }}
+        />
+      </div>
+    </div>
+  );
 }
 
 export function ComputeNodeCard({
   node,
   selected,
+  onSelect,
   onSubmit,
-  onViewQueue,
   onOpenSettings,
 }: ComputeNodeCardProps) {
   const { t } = useTranslation("compute");
@@ -48,11 +83,28 @@ export function ComputeNodeCard({
 
   return (
     <div
+      role={onSelect ? "button" : undefined}
+      tabIndex={onSelect ? 0 : undefined}
+      onClick={onSelect ? () => onSelect(node) : undefined}
+      onKeyDown={
+        onSelect
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onSelect(node);
+              }
+            }
+          : undefined
+      }
       className={cn(
-        "rounded-xl border bg-surface-1 p-4 flex flex-col gap-3 transition-colors",
-        selected ? "border-accent-primary" : "border-subtle"
+        "rounded-xl border bg-surface-1 p-4 flex flex-col gap-3 shadow-raised-100 transition-colors text-left",
+        onSelect && "cursor-pointer",
+        selected
+          ? "border-accent-primary ring-1 ring-accent-subtle"
+          : "border-subtle hover:border-strong"
       )}
     >
+      {/* Header */}
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -70,13 +122,30 @@ export function ComputeNodeCard({
             {formatBytes(node.mem_total_bytes)}
           </p>
         </div>
-        {statusBadge}
+
+        <div className="flex items-center gap-1 shrink-0">
+          {statusBadge}
+          {node.is_admin && onOpenSettings && (
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label={t("actions.settings")}
+              title={t("actions.settings")}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenSettings(node);
+              }}
+            >
+              <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* GPUs */}
-      <div className="space-y-2">
+      <div className="space-y-2.5">
         {gpus.length === 0 ? (
-          <div className="flex items-center gap-1.5 text-12 text-tertiary">
+          <div className="flex items-center gap-1.5 text-12 text-tertiary py-1">
             <Cpu className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{t("nodeCard.noGpu")}</span>
           </div>
@@ -85,40 +154,42 @@ export function ComputeNodeCard({
             const memPct =
               gpu.mem_percent ||
               (gpu.mem_total_mb > 0 ? Math.round((gpu.mem_used_mb / gpu.mem_total_mb) * 100) : 0);
+            const extras = [
+              gpu.temp_c > 0 ? `${Math.round(gpu.temp_c)}°C` : "",
+              gpu.power_w > 0 ? `${Math.round(gpu.power_w)}W` : "",
+            ]
+              .filter(Boolean)
+              .join(" · ");
             return (
-              <div key={gpu.index} className="space-y-1">
+              <div key={gpu.index} className="space-y-1.5 rounded-lg bg-layer-1/70 px-2.5 py-2 border border-subtle/60">
                 <div className="flex items-center justify-between gap-2 text-11">
-                  <span className="text-secondary truncate">
+                  <span className="font-medium text-primary truncate">
                     #{gpu.index} {gpu.name}
                   </span>
-                  <span className="font-code text-primary shrink-0">
-                    {Math.round(gpu.util_percent)}% · {gpu.mem_used_mb}/{gpu.mem_total_mb} MB
-                  </span>
+                  {extras && (
+                    <span className="font-code text-tertiary shrink-0">{extras}</span>
+                  )}
                 </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <div className="h-1.5 rounded-full bg-layer-2 overflow-hidden" title={t("nodeCard.gpu")}>
-                    <div
-                      className={cn("h-full rounded-full transition-all", usageBarColor(gpu.util_percent))}
-                      style={{ width: `${Math.max(0, Math.min(100, gpu.util_percent))}%` }}
-                    />
-                  </div>
-                  <div className="h-1.5 rounded-full bg-layer-2 overflow-hidden" title={t("nodeCard.vram")}>
-                    <div
-                      className={cn("h-full rounded-full transition-all", usageBarColor(memPct))}
-                      style={{ width: `${Math.max(0, Math.min(100, memPct))}%` }}
-                    />
-                  </div>
-                </div>
+                <MiniBar
+                  label={t("nodeCard.gpu")}
+                  pct={gpu.util_percent}
+                  right={`${Math.round(gpu.util_percent)}%`}
+                />
+                <MiniBar
+                  label={t("nodeCard.vram")}
+                  pct={memPct}
+                  right={`${gpu.mem_used_mb} / ${gpu.mem_total_mb} MB`}
+                />
               </div>
             );
           })
         )}
       </div>
 
-      {/* Env preset badges */}
+      {/* Compact environment chips */}
       {envs.length > 0 && (
         <div className="flex flex-wrap gap-1">
-          {envs.slice(0, 5).map((env) => {
+          {envs.slice(0, 4).map((env) => {
             const isCondaRO = isReadOnlyHostCondaPreset(env);
             const isVenv = isIsolatedVenvPreset(env);
             const variant =
@@ -129,56 +200,45 @@ export function ComputeNodeCard({
                   : isCondaRO
                     ? "info"
                     : "neutral";
+            const shortVer = formatShortEnvVersion(env.version);
             return (
-              <Badge key={env.id} variant={variant} title={env.path || env.name}>
+              <Badge
+                key={env.id}
+                variant={variant}
+                title={env.path || `${env.name}${env.version ? ` ${env.version}` : ""}`}
+                className="max-w-[160px] truncate"
+              >
                 {env.name}
-                {env.version ? ` ${env.version}` : ""}
+                {shortVer ? ` ${shortVer}` : ""}
               </Badge>
             );
           })}
-          {envs.length > 5 && <Badge variant="neutral">+{envs.length - 5}</Badge>}
+          {envs.length > 4 && (
+            <Badge variant="neutral">+{envs.length - 4}</Badge>
+          )}
         </div>
       )}
 
-      {/* Counts + Actions */}
-      <div className="mt-auto pt-2 border-t border-subtle flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-11 text-secondary">
+      {/* Footer */}
+      <div className="mt-auto pt-2.5 border-t border-subtle/60 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-11 text-secondary font-code">
           <span>{t("nodeCard.running", { count: node.running_jobs })}</span>
           <span className="text-tertiary">·</span>
           <span>{t("nodeCard.queued", { count: node.queued_jobs })}</span>
         </div>
 
-        <div className="flex items-center gap-1">
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() => onViewQueue(node)}
-            title={t("actions.viewQueue")}
-          >
-            <ListOrdered className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">{t("actions.viewQueue")}</span>
-          </Button>
-          {node.is_admin && onOpenSettings && (
-            <Button
-              size="icon"
-              variant="ghost"
-              aria-label={t("actions.settings")}
-              title={t("actions.settings")}
-              onClick={() => onOpenSettings(node)}
-            >
-              <Settings className="h-3.5 w-3.5" aria-hidden="true" />
-            </Button>
-          )}
-          <Button
-            size="xs"
-            variant="primary"
-            disabled={!node.can_submit || disabled}
-            onClick={() => onSubmit(node)}
-          >
-            <Play className="h-3 w-3" aria-hidden="true" />
-            {t("actions.submitJob")}
-          </Button>
-        </div>
+        <Button
+          size="xs"
+          variant="primary"
+          disabled={!node.can_submit || disabled}
+          onClick={(e) => {
+            e.stopPropagation();
+            onSubmit(node);
+          }}
+        >
+          <Play className="h-3 w-3" aria-hidden="true" />
+          {t("actions.submitJob")}
+        </Button>
       </div>
     </div>
   );
