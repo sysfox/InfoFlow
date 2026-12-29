@@ -309,6 +309,13 @@ func (h *Handler) latestAvailableVersionsByTarget(ctx context.Context) map[strin
 	return latest
 }
 
+// LatestAvailableVersionForTarget returns the latest known agent version (local release or
+// cached remote OTA manifest) for the given (agentKind, osName, arch) tuple.
+func (h *Handler) LatestAvailableVersionForTarget(ctx context.Context, agentKind, osName, arch string) string {
+	latestByTarget := h.latestAvailableVersionsByTarget(ctx)
+	return latestByTarget[releasePlatformKey(agentKind, osName, arch)]
+}
+
 func newestVersionFromMap(m map[string]string) string {
 	best := ""
 	for _, v := range m {

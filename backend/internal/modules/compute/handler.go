@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/google/uuid"
@@ -17,6 +18,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/infoflow/infoflow/backend/internal/modules/node"
+	"github.com/infoflow/infoflow/backend/internal/ota"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/jackc/pgx/v5"
 )
@@ -37,9 +39,10 @@ type Handler struct {
 	broker      *realtime.Broker
 	opts        Options
 	transfers   *TransferRegistry
-	logSink     LogSink
-	logHub      *LogHub
-	artifactKey []byte
+	logSink                LogSink
+	logHub                 *LogHub
+	artifactKey            []byte
+	releaseVersionResolver func(ctx context.Context, agentKind, osName, arch string) string
 
 	bundleAcksMu sync.Mutex
 	bundleAcks   map[uuid.UUID]pendingBundleAck
@@ -104,6 +107,13 @@ func (h *Handler) WithLogSink(sink LogSink) *Handler {
 	if lh, ok := sink.(*LogHub); ok {
 		h.logHub = lh
 	}
+	return h
+}
+
+// WithReleaseVersionResolver wires a resolver returning the latest known release version
+// for a given (agentKind, osName, arch) tuple.
+func (h *Handler) WithReleaseVersionResolver(fn func(ctx context.Context, agentKind, osName, arch string) string) *Handler {
+	h.releaseVersionResolver = fn
 	return h
 }
 
@@ -317,7 +327,7 @@ func (h *Handler) AuthorizeComputeAccess(ctx context.Context, wsID, nodeID, user
 const computeNodeSelectCols = `
 	n.id, $1::uuid, n.name, n.node_kind, n.status,
 	n.hostname, n.os_name, n.os_version, n.arch, n.platform,
-	n.cpu_model, n.cpu_cores, n.mem_total_bytes, n.disk_total_bytes, n.agent_version,
+	n.cpu_model, n.cpu_cores, n.mem_total_bytes, n.disk_total_bytes, n.agent_version, n.auto_update,
 	n.compute_config, n.compute_capabilities, n.latest_metrics, n.last_seen_at,
 	b.id, b.node_id, b.workspace_id, b.display_name, b.enabled,
 	b.allow_mcp, b.allow_mcp_submit, b.max_concurrency, b.storage_quota_gb,
@@ -333,7 +343,7 @@ func (h *Handler) scanComputeNode(row interface{ Scan(dest ...any) error }) (Com
 	err := row.Scan(
 		&dto.ID, &dto.WorkspaceID, &dto.Name, &dto.NodeKind, &dto.Status,
 		&dto.Hostname, &dto.OSName, &dto.OSVersion, &dto.Arch, &dto.Platform,
-		&dto.CPUModel, &dto.CPUCores, &dto.MemTotalBytes, &dto.DiskTotalBytes, &dto.AgentVersion,
+		&dto.CPUModel, &dto.CPUCores, &dto.MemTotalBytes, &dto.DiskTotalBytes, &dto.AgentVersion, &dto.AutoUpdate,
 		&cfgRaw, &capsRaw, &metricsRaw, &dto.LastSeenAt,
 		&dto.Binding.ID, &dto.Binding.NodeID, &dto.Binding.WorkspaceID, &dto.Binding.DisplayName, &dto.Binding.Enabled,
 		&dto.Binding.AllowMCP, &dto.Binding.AllowMCPSubmit, &dto.Binding.MaxConcurrency, &dto.Binding.StorageQuotaGB,
@@ -364,6 +374,10 @@ func (h *Handler) scanComputeNode(row interface{ Scan(dest ...any) error }) (Com
 	if h.hub != nil {
 		if live, ok := h.hub.GetLatestMetrics(dto.ID); ok {
 			dto.LatestMetrics = &live
+		}
+		if st, ok := h.hub.GetUpdateStatus(dto.ID); ok {
+			cp := st
+			dto.UpdateStatus = &cp
 		}
 		dto.Connected = h.hub.IsOnline(dto.ID)
 		if dto.Connected && dto.Status == node.StatusOffline {
@@ -483,6 +497,65 @@ func (h *Handler) ListComputeNodesForMCP(ctx context.Context, wsID, userID uuid.
 	return h.queryComputeNodes(ctx, wsID, userID, auth.IsWorkspaceManager(wsRole), true)
 }
 
+func normalizeComputeOS(platform, osName string) string {
+	for _, candidate := range []string{platform, osName} {
+		c := strings.ToLower(strings.TrimSpace(candidate))
+		if c == "" {
+			continue
+		}
+		if strings.Contains(c, "win") && !strings.Contains(c, "darwin") {
+			return "windows"
+		}
+	}
+	return "linux"
+}
+
+func normalizeComputeArch(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "x86_64", "amd64":
+		return "amd64"
+	case "aarch64", "arm64":
+		return "arm64"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+func (h *Handler) enrichComputeNodeUpdateInfo(ctx context.Context, dto *ComputeNodeDTO) {
+	if dto == nil || dto.Status == node.StatusRevoked {
+		return
+	}
+	osName := normalizeComputeOS(dto.Platform, dto.OSName)
+	arch := normalizeComputeArch(dto.Arch)
+
+	var latest string
+	if h.releaseVersionResolver != nil {
+		latest = strings.TrimSpace(h.releaseVersionResolver(ctx, node.NodeKindCompute, osName, arch))
+	} else if h.db != nil && h.db.ActivePool() != nil {
+		err := h.db.QueryRow(ctx, `
+			SELECT version
+			FROM node_releases
+			WHERE agent_kind = 'compute' AND os = $1 AND arch = $2
+			ORDER BY is_latest DESC, created_at DESC
+			LIMIT 1
+		`, osName, arch).Scan(&latest)
+		if err != nil {
+			if !errors.Is(err, pgx.ErrNoRows) {
+				slog.Warn("failed to resolve latest compute release version", "os", osName, "arch", arch, "err", err)
+			}
+			return
+		}
+		latest = strings.TrimSpace(latest)
+	}
+	if latest == "" {
+		return
+	}
+	cur := strings.TrimSpace(dto.AgentVersion)
+	if cur == "" || ota.IsNewer(latest, cur) {
+		dto.AvailableVersion = latest
+	}
+}
+
 // ListComputeNodes lists compute nodes visible to the caller in the workspace.
 // Disabled bindings are hidden from non-admin members and returned with enabled=false for admins.
 func (h *Handler) ListComputeNodes(w http.ResponseWriter, r *http.Request) {
@@ -501,10 +574,19 @@ func (h *Handler) ListComputeNodes(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "guests cannot access compute nodes"))
 		return
 	}
+	isSysAdmin, err := isInstanceOwnerFn(r.Context(), h.db, p.UserID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 	items, err := h.queryComputeNodes(r.Context(), wsID, p.UserID, auth.IsWorkspaceManager(wsRole), false)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
+	}
+	for i := range items {
+		items[i].IsSystemAdmin = isSysAdmin
+		h.enrichComputeNodeUpdateInfo(r.Context(), &items[i])
 	}
 	httpx.WriteList(w, http.StatusOK, items, int64(len(items)), len(items), 0)
 }
@@ -555,9 +637,17 @@ func (h *Handler) GetComputeNode(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	isSysAdmin, err := isInstanceOwnerFn(r.Context(), h.db, p.UserID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
 	dto.IsAdmin = isAdmin
+	dto.IsSystemAdmin = isSysAdmin
 	dto.CanSubmit = dto.Binding.Enabled
 	dto.Binding = redactBindingForViewer(dto.Binding, isAdmin)
+	h.enrichComputeNodeUpdateInfo(r.Context(), &dto)
 	httpx.WriteJSON(w, http.StatusOK, dto)
 }
 

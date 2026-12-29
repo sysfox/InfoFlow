@@ -251,6 +251,7 @@ func runServe() {
 		PublicURL:     cfg.PublicURL,
 		SigningSecret: cfg.SigningSecret,
 	})
+	computeH.WithReleaseVersionResolver(nodeH.LatestAvailableVersionForTarget)
 	nodeH.WithComputeMessageHandler(computeH.HandleAgentMessage)
 	nodeH.WithComputeLifecycleHooks(
 		func(_ context.Context, nodeID uuid.UUID) {

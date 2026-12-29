@@ -37,8 +37,20 @@ var computeInstallShTemplate string
 var computeInstallPs1Template string
 
 var (
-	requireWorkspaceRoleFn = auth.RequireWorkspaceRole
-	isInstanceOwnerFn      = auth.IsInstanceOwner
+	requireWorkspaceRoleFn     = auth.RequireWorkspaceRole
+	isInstanceOwnerFn          = auth.IsInstanceOwner
+	resolveUpdateTargetNodesFn = func(h *Handler, ctx context.Context, wsID uuid.UUID, nodeIDs []uuid.UUID, group string, includeCompute bool) ([]NodeDTO, error) {
+		return h.resolveUpdateTargetNodes(ctx, wsID, nodeIDs, group, includeCompute)
+	}
+	hasBoundComputeNodeFn = func(h *Handler, ctx context.Context, wsID uuid.UUID, nodeIDs []uuid.UUID) (bool, error) {
+		return h.hasBoundComputeNode(ctx, wsID, nodeIDs)
+	}
+	resolveReleaseForNodeFn = func(h *Handler, r *http.Request, dto NodeDTO, releaseID *uuid.UUID) (NodeReleaseDTO, error) {
+		return h.resolveReleaseForNode(r, dto, releaseID)
+	}
+	ensureLatestReleasesSyncedForTargetsFn = func(h *Handler, ctx context.Context, actorUserID *uuid.UUID, targets []releaseTarget) (string, error) {
+		return h.ensureLatestReleasesSyncedForTargets(ctx, actorUserID, targets)
+	}
 )
 
 func (h *Handler) requireReleaseAdmin(ctx context.Context, wsID, userID uuid.UUID) error {
@@ -733,7 +745,7 @@ func (h *Handler) TriggerNodeUpdate(w http.ResponseWriter, r *http.Request) {
 		}})
 	}
 
-	rel, err := h.resolveReleaseForNode(r, dto, req.ReleaseID)
+	rel, err := resolveReleaseForNodeFn(h, r, dto, req.ReleaseID)
 	if err != nil {
 		if syncErr != nil {
 			httpx.WriteError(w, httpx.Conflict("OTA_SYNC_FAILED", "no local agent release found and automatic sync failed: "+syncErr.Error()))
@@ -796,6 +808,57 @@ func (h *Handler) TriggerNodeUpdate(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusAccepted, resp)
 }
 
+func (h *Handler) resolveUpdateTargetNodes(ctx context.Context, wsID uuid.UUID, nodeIDs []uuid.UUID, group string, includeCompute bool) ([]NodeDTO, error) {
+	group = strings.TrimSpace(group)
+	rows, err := h.db.Query(ctx, `
+		SELECT `+nodeSelectCols+`
+		FROM nodes
+		WHERE status != 'revoked'
+		  AND (
+			(node_kind = 'gateway' AND workspace_id = $1)
+			OR ($4 AND node_kind = 'compute' AND EXISTS (
+				SELECT 1 FROM node_workspace_bindings b
+				WHERE b.node_id = nodes.id AND b.workspace_id = $1
+			))
+		  )
+		  AND ($2::uuid[] IS NULL OR cardinality($2::uuid[]) = 0 OR id = ANY($2::uuid[]))
+		  AND ($3 = '' OR node_group = $3)
+		ORDER BY name ASC
+	`, wsID, nodeIDs, group, includeCompute)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]NodeDTO, 0)
+	for rows.Next() {
+		dto, scanErr := h.scanNodeDTO(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, dto)
+	}
+	return out, rows.Err()
+}
+
+func (h *Handler) hasBoundComputeNode(ctx context.Context, wsID uuid.UUID, nodeIDs []uuid.UUID) (bool, error) {
+	if len(nodeIDs) == 0 {
+		return false, nil
+	}
+	var exists bool
+	err := h.db.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM nodes n
+			JOIN node_workspace_bindings b ON b.node_id = n.id
+			WHERE b.workspace_id = $1
+			  AND n.node_kind = 'compute'
+			  AND n.id = ANY($2::uuid[])
+		)
+	`, wsID, nodeIDs).Scan(&exists)
+	return exists, err
+}
+
 // BatchUpdate triggers updates on multiple online nodes in a workspace.
 func (h *Handler) BatchUpdate(w http.ResponseWriter, r *http.Request) {
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
@@ -804,7 +867,7 @@ func (h *Handler) BatchUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
+	if _, err := requireWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -821,7 +884,29 @@ func (h *Handler) BatchUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	targets, err := h.resolveTargetNodes(r.Context(), wsID, req.NodeIDs, req.NodeGroup)
+	isSysAdmin, err := isInstanceOwnerFn(r.Context(), h.db, p.UserID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	canControlCompute := isSysAdmin && p.AuthKind == auth.AuthCookie
+	if len(req.NodeIDs) > 0 && !canControlCompute {
+		hasCompute, cErr := hasBoundComputeNodeFn(h, r.Context(), wsID, req.NodeIDs)
+		if cErr != nil {
+			httpx.WriteError(w, cErr)
+			return
+		}
+		if hasCompute {
+			if !isSysAdmin {
+				httpx.WriteError(w, httpx.Forbidden("ADMIN_REQUIRED", "system admin privileges are required to trigger compute node updates"))
+				return
+			}
+			httpx.WriteError(w, httpx.Forbidden("SESSION_REQUIRED", "interactive session is required to trigger compute node updates"))
+			return
+		}
+	}
+
+	targets, err := resolveUpdateTargetNodesFn(h, r.Context(), wsID, req.NodeIDs, req.NodeGroup, canControlCompute)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -830,20 +915,27 @@ func (h *Handler) BatchUpdate(w http.ResponseWriter, r *http.Request) {
 	var syncErr error
 	shouldSync := req.ReleaseID == nil && (req.SyncIfNeeded == nil || *req.SyncIfNeeded)
 	if shouldSync {
-		archSet := make(map[string]struct{})
-		var onlineArches []string
+		targetSet := make(map[string]struct{})
+		var syncTargets []releaseTarget
 		for _, n := range targets {
 			if !h.hub.IsOnline(n.ID) {
 				continue
 			}
-			norm := normalizeNodeArch(n.Arch)
-			if _, seen := archSet[norm]; !seen {
-				archSet[norm] = struct{}{}
-				onlineArches = append(onlineArches, norm)
+			kind := normalizeNodeKind(n.NodeKind)
+			osName := normalizeNodeOS(kind, n.Platform, n.OSName)
+			arch := normalizeNodeArch(n.Arch)
+			key := releasePlatformKey(kind, osName, arch)
+			if _, seen := targetSet[key]; !seen {
+				targetSet[key] = struct{}{}
+				syncTargets = append(syncTargets, releaseTarget{
+					agentKind: kind,
+					osName:    osName,
+					arch:      arch,
+				})
 			}
 		}
-		if len(onlineArches) > 0 {
-			_, syncErr = h.ensureLatestReleasesSynced(r.Context(), &p.UserID, onlineArches)
+		if len(syncTargets) > 0 {
+			_, syncErr = ensureLatestReleasesSyncedForTargetsFn(h, r.Context(), &p.UserID, syncTargets)
 		}
 	}
 
@@ -854,7 +946,7 @@ func (h *Handler) BatchUpdate(w http.ResponseWriter, r *http.Request) {
 			results = append(results, map[string]any{"node_id": n.ID, "name": n.Name, "status": "offline"})
 			continue
 		}
-		rel, rErr := h.resolveReleaseForNode(r, n, req.ReleaseID)
+		rel, rErr := resolveReleaseForNodeFn(h, r, n, req.ReleaseID)
 		if rErr != nil {
 			errText := rErr.Error()
 			if syncErr != nil {

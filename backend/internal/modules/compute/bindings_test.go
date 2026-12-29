@@ -624,13 +624,16 @@ func TestSharedDataDirsRedactionAndDisplayNameFallback(t *testing.T) {
 
 func TestGetComputeNodeDisabledBindingVisibility(t *testing.T) {
 	origRole := getWorkspaceRoleFn
+	origOwner := isInstanceOwnerFn
 	origNode := loadComputeNodeFn
 	origMember := isMemberAuthorizedFn
 	t.Cleanup(func() {
 		getWorkspaceRoleFn = origRole
+		isInstanceOwnerFn = origOwner
 		loadComputeNodeFn = origNode
 		isMemberAuthorizedFn = origMember
 	})
+	isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) { return false, nil }
 
 	wsID := uuid.New()
 	nodeID := uuid.New()
@@ -698,6 +701,116 @@ func TestGetComputeNodeDisabledBindingVisibility(t *testing.T) {
 	}
 	if len(resp.Data.Binding.SharedDataDirs) != 1 || resp.Data.Binding.SharedDataDirs[0].Path != "D:/data/rl" {
 		t.Fatalf("expected admin to retain shared_data_dirs path, got %+v", resp.Data.Binding.SharedDataDirs)
+	}
+}
+
+func TestComputeNodeDTOUpdateEnrichment(t *testing.T) {
+	origRole := getWorkspaceRoleFn
+	origOwner := isInstanceOwnerFn
+	origNode := loadComputeNodeFn
+	t.Cleanup(func() {
+		getWorkspaceRoleFn = origRole
+		isInstanceOwnerFn = origOwner
+		loadComputeNodeFn = origNode
+	})
+
+	wsID := uuid.New()
+	nodeID := uuid.New()
+	userID := uuid.New()
+	hub := node.NewHub()
+	now := time.Now().UTC().Truncate(time.Second)
+	hub.SetUpdateStatus(nodeID, node.NodeUpdateStatus{
+		TargetVersion: "0.4.0",
+		Stage:         "downloading",
+		Message:       "50%",
+		UpdatedAt:     now,
+	})
+
+	var resolvedArgs [3]string
+	h := NewHandler(nil, hub, nil, Options{}).WithReleaseVersionResolver(func(_ context.Context, agentKind, osName, arch string) string {
+		resolvedArgs = [3]string{agentKind, osName, arch}
+		return "0.4.0"
+	})
+	r := chi.NewRouter()
+	r.Get("/workspaces/{wsId}/compute/nodes/{nodeId}", h.GetComputeNode)
+
+	getWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID) (string, error) { return auth.RoleAdmin, nil }
+	isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) { return true, nil }
+	loadComputeNodeFn = func(_ *Handler, _ context.Context, _, _ uuid.UUID) (ComputeNodeDTO, error) {
+		var stCopy *node.NodeUpdateStatus
+		if st, ok := hub.GetUpdateStatus(nodeID); ok {
+			cp := st
+			stCopy = &cp
+		}
+		return ComputeNodeDTO{
+			ID:           nodeID,
+			WorkspaceID:  wsID,
+			Name:         "win-gpu-01",
+			DisplayName:  "win-gpu-01",
+			NodeKind:     node.NodeKindCompute,
+			Status:       node.StatusOnline,
+			Platform:     "windows",
+			OSName:       "Windows 11 Pro",
+			Arch:         "x86_64",
+			AgentVersion: "0.3.0",
+			AutoUpdate:   true,
+			UpdateStatus: stCopy,
+			Binding: WorkspaceBindingDTO{
+				NodeID:      nodeID,
+				WorkspaceID: wsID,
+				Enabled:     true,
+			},
+		}, nil
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/workspaces/"+wsID.String()+"/compute/nodes/"+nodeID.String(), nil)
+	req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{UserID: userID, AuthKind: auth.AuthCookie}))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if resolvedArgs != [3]string{node.NodeKindCompute, "windows", "amd64"} {
+		t.Fatalf("unexpected resolver args: %+v", resolvedArgs)
+	}
+	var resp struct {
+		Data ComputeNodeDTO `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if !resp.Data.AutoUpdate || !resp.Data.IsSystemAdmin || resp.Data.AvailableVersion != "0.4.0" {
+		t.Fatalf("unexpected update enrichment: %+v", resp.Data)
+	}
+	if resp.Data.UpdateStatus == nil || resp.Data.UpdateStatus.Stage != "downloading" || resp.Data.UpdateStatus.TargetVersion != "0.4.0" {
+		t.Fatalf("unexpected update_status: %+v", resp.Data.UpdateStatus)
+	}
+
+	// Revoked nodes and up-to-date nodes must not advertise available_version.
+	revoked := ComputeNodeDTO{
+		Status:       node.StatusRevoked,
+		Platform:     "linux",
+		Arch:         "aarch64",
+		AgentVersion: "0.1.0",
+	}
+	h.enrichComputeNodeUpdateInfo(context.Background(), &revoked)
+	if revoked.AvailableVersion != "" {
+		t.Fatalf("expected empty available_version for revoked node, got %q", revoked.AvailableVersion)
+	}
+
+	upToDate := ComputeNodeDTO{
+		Status:       node.StatusOnline,
+		Platform:     "linux",
+		Arch:         "aarch64",
+		AgentVersion: "0.4.0",
+	}
+	h.enrichComputeNodeUpdateInfo(context.Background(), &upToDate)
+	if resolvedArgs != [3]string{node.NodeKindCompute, "linux", "arm64"} {
+		t.Fatalf("unexpected linux arm64 resolver args: %+v", resolvedArgs)
+	}
+	if upToDate.AvailableVersion != "" {
+		t.Fatalf("expected empty available_version for up-to-date node, got %q", upToDate.AvailableVersion)
 	}
 }
 

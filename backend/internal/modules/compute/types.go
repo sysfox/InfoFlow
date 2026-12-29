@@ -86,6 +86,9 @@ type ComputeNodeDTO struct {
 	MemTotalBytes       int64                     `json:"mem_total_bytes"`
 	DiskTotalBytes      int64                     `json:"disk_total_bytes"`
 	AgentVersion        string                    `json:"agent_version"`
+	AutoUpdate          bool                      `json:"auto_update"`
+	AvailableVersion    string                    `json:"available_version,omitempty"`
+	UpdateStatus        *node.NodeUpdateStatus    `json:"update_status,omitempty"`
 	ComputeConfig       *node.ComputeConfig       `json:"compute_config,omitempty"`
 	ComputeCapabilities *node.ComputeCapabilities `json:"compute_capabilities,omitempty"`
 	LatestMetrics       *node.TelemetrySnapshot   `json:"latest_metrics,omitempty"`
@@ -94,6 +97,7 @@ type ComputeNodeDTO struct {
 	RunningJobs         int                       `json:"running_jobs"`
 	QueuedJobs          int                       `json:"queued_jobs"`
 	IsAdmin             bool                      `json:"is_admin"`
+	IsSystemAdmin       bool                      `json:"is_system_admin"`
 	CanSubmit           bool                      `json:"can_submit"`
 }
 

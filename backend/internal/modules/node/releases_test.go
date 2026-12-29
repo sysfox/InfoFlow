@@ -14,8 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/ota"
 )
 
@@ -406,5 +409,349 @@ func TestComputeInstallScriptParityAndLF(t *testing.T) {
 				t.Fatalf("%s contains CR (\\r) bytes; must use Unix LF line endings", p.embedded)
 			}
 		})
+	}
+}
+
+func startFakeOnlineAgent(t *testing.T, h *Handler, wsID, nodeID uuid.UUID) chan []byte {
+	t.Helper()
+	received := make(chan []byte, 8)
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		ac := newAgentConn(nodeID, wsID, conn)
+		h.hub.Register(ac)
+		defer func() {
+			ac.Close(websocket.CloseNormalClosure, "")
+			h.hub.Unregister(ac)
+		}()
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	clientConn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial fake agent failed: %v", err)
+	}
+	t.Cleanup(func() { _ = clientConn.Close() })
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !h.hub.IsOnline(nodeID) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !h.hub.IsOnline(nodeID) {
+		t.Fatalf("expected fake agent %s online", nodeID)
+	}
+	go func() {
+		for {
+			_, data, rErr := clientConn.ReadMessage()
+			if rErr != nil {
+				return
+			}
+			received <- data
+		}
+	}()
+	return received
+}
+
+func TestBatchUpdateCollectsComputeTargetsAndEnforcesAuth(t *testing.T) {
+	origRole := requireWorkspaceRoleFn
+	origOwner := isInstanceOwnerFn
+	origTargets := resolveUpdateTargetNodesFn
+	origHasCompute := hasBoundComputeNodeFn
+	origRelease := resolveReleaseForNodeFn
+	origSync := ensureLatestReleasesSyncedForTargetsFn
+	t.Cleanup(func() {
+		requireWorkspaceRoleFn = origRole
+		isInstanceOwnerFn = origOwner
+		resolveUpdateTargetNodesFn = origTargets
+		hasBoundComputeNodeFn = origHasCompute
+		resolveReleaseForNodeFn = origRelease
+		ensureLatestReleasesSyncedForTargetsFn = origSync
+	})
+
+	wsID := uuid.New()
+	userID := uuid.New()
+	gwID := uuid.New()
+	winComputeID := uuid.New()
+	linuxComputeID := uuid.New()
+	offlineComputeID := uuid.New()
+
+	h := NewHandler(nil, nil, nil, Options{PublicURL: "https://master.example.com", SigningSecret: "test-secret"})
+	r := chi.NewRouter()
+	r.Post("/workspaces/{wsId}/nodes/batch-update", h.BatchUpdate)
+
+	requireWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID, _ uuid.UUID, _ ...string) (string, error) {
+		return auth.RoleOwner, nil
+	}
+
+	t.Run("non-admin explicit compute node_ids returns 403 ADMIN_REQUIRED", func(t *testing.T) {
+		isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) { return false, nil }
+		hasBoundComputeNodeFn = func(_ *Handler, _ context.Context, gotWS uuid.UUID, gotIDs []uuid.UUID) (bool, error) {
+			if gotWS != wsID || len(gotIDs) != 1 || gotIDs[0] != winComputeID {
+				t.Fatalf("unexpected hasBoundComputeNode args: ws=%s ids=%v", gotWS, gotIDs)
+			}
+			return true, nil
+		}
+
+		body, _ := json.Marshal(map[string]any{"node_ids": []uuid.UUID{winComputeID}})
+		req := httptest.NewRequest(http.MethodPost, "/workspaces/"+wsID.String()+"/nodes/batch-update", bytes.NewReader(body))
+		req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{UserID: userID, AuthKind: auth.AuthCookie}))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 ADMIN_REQUIRED, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "ADMIN_REQUIRED") {
+			t.Fatalf("expected ADMIN_REQUIRED error code, got %s", rec.Body.String())
+		}
+	})
+
+	t.Run("sysadmin with PAT explicit compute node_ids returns 403 SESSION_REQUIRED", func(t *testing.T) {
+		isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) { return true, nil }
+		hasBoundComputeNodeFn = func(_ *Handler, _ context.Context, _ uuid.UUID, _ []uuid.UUID) (bool, error) {
+			return true, nil
+		}
+
+		body, _ := json.Marshal(map[string]any{"node_ids": []uuid.UUID{linuxComputeID}})
+		req := httptest.NewRequest(http.MethodPost, "/workspaces/"+wsID.String()+"/nodes/batch-update", bytes.NewReader(body))
+		req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{UserID: userID, AuthKind: auth.AuthPAT}))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 SESSION_REQUIRED, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "SESSION_REQUIRED") {
+			t.Fatalf("expected SESSION_REQUIRED error code, got %s", rec.Body.String())
+		}
+	})
+
+	t.Run("sysadmin cookie session syncs deduplicated compute and gateway targets", func(t *testing.T) {
+		startFakeOnlineAgent(t, h, wsID, gwID)
+		winCh := startFakeOnlineAgent(t, h, wsID, winComputeID)
+		linuxCh := startFakeOnlineAgent(t, h, wsID, linuxComputeID)
+
+		isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) { return true, nil }
+		hasBoundComputeNodeFn = func(_ *Handler, _ context.Context, _ uuid.UUID, _ []uuid.UUID) (bool, error) {
+			t.Fatal("hasBoundComputeNode should not be called for authorized cookie sysadmin")
+			return false, nil
+		}
+		resolveUpdateTargetNodesFn = func(_ *Handler, _ context.Context, gotWS uuid.UUID, _ []uuid.UUID, _ string, includeCompute bool) ([]NodeDTO, error) {
+			if gotWS != wsID {
+				t.Fatalf("unexpected wsID %s", gotWS)
+			}
+			if !includeCompute {
+				t.Fatal("expected includeCompute=true for sysadmin cookie session")
+			}
+			return []NodeDTO{
+				{ID: gwID, Name: "gw-1", NodeKind: NodeKindGateway, OSName: "Ubuntu", Arch: "amd64", AgentVersion: "0.4.0"},
+				{ID: winComputeID, Name: "win-gpu", NodeKind: NodeKindCompute, Platform: "windows", OSName: "Windows 11", Arch: "x86_64", AgentVersion: "0.3.0"},
+				{ID: linuxComputeID, Name: "linux-gpu", NodeKind: NodeKindCompute, Platform: "linux", OSName: "Ubuntu 24.04", Arch: "amd64", AgentVersion: "0.3.0"},
+				{ID: offlineComputeID, Name: "linux-gpu-off", NodeKind: NodeKindCompute, Platform: "linux", OSName: "Ubuntu 24.04", Arch: "arm64", AgentVersion: "0.2.0"},
+			}, nil
+		}
+
+		var synced []releaseTarget
+		ensureLatestReleasesSyncedForTargetsFn = func(_ *Handler, _ context.Context, _ *uuid.UUID, targets []releaseTarget) (string, error) {
+			synced = append([]releaseTarget(nil), targets...)
+			return "0.4.0", nil
+		}
+		resolveReleaseForNodeFn = func(_ *Handler, _ *http.Request, dto NodeDTO, _ *uuid.UUID) (NodeReleaseDTO, error) {
+			kind := normalizeNodeKind(dto.NodeKind)
+			osName := normalizeNodeOS(kind, dto.Platform, dto.OSName)
+			return NodeReleaseDTO{
+				ID:        uuid.New(),
+				AgentKind: kind,
+				Version:   "0.4.0",
+				OS:        osName,
+				Arch:      normalizeNodeArch(dto.Arch),
+				SHA256:    strings.Repeat("a", 64),
+			}, nil
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/workspaces/"+wsID.String()+"/nodes/batch-update", bytes.NewReader([]byte(`{}`)))
+		req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{UserID: userID, AuthKind: auth.AuthCookie}))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("expected 202, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		gotKeys := make(map[string]bool)
+		for _, tgt := range synced {
+			gotKeys[releasePlatformKey(tgt.agentKind, tgt.osName, tgt.arch)] = true
+		}
+		for _, want := range []string{"gateway:linux:amd64", "compute:windows:amd64", "compute:linux:amd64"} {
+			if !gotKeys[want] {
+				t.Fatalf("expected sync target %q in %v", want, gotKeys)
+			}
+		}
+		if gotKeys["compute:linux:arm64"] {
+			t.Fatalf("did not expect offline node target compute:linux:arm64 in %v", gotKeys)
+		}
+		if len(synced) != 3 {
+			t.Fatalf("expected 3 deduplicated sync targets, got %d (%+v)", len(synced), synced)
+		}
+
+		var resp struct {
+			Data []map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		statuses := make(map[string]string)
+		for _, item := range resp.Data {
+			statuses[item["name"].(string)] = item["status"].(string)
+		}
+		if statuses["gw-1"] != "up_to_date" || statuses["win-gpu"] != "dispatched" || statuses["linux-gpu"] != "dispatched" || statuses["linux-gpu-off"] != "offline" {
+			t.Fatalf("unexpected batch update statuses: %+v", statuses)
+		}
+
+		for _, ch := range []chan []byte{winCh, linuxCh} {
+			select {
+			case msg := <-ch:
+				if !strings.Contains(string(msg), `"type":"update"`) || !strings.Contains(string(msg), `"version":"0.4.0"`) {
+					t.Fatalf("unexpected update message: %s", string(msg))
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for update dispatch to compute agent")
+			}
+		}
+	})
+}
+
+func TestTriggerNodeUpdateComputeExplicitReleaseSkipsSync(t *testing.T) {
+	origRole := requireWorkspaceRoleFn
+	origOwner := isInstanceOwnerFn
+	origGetNode := getNodeDTOFn
+	origRelease := resolveReleaseForNodeFn
+	origSync := ensureLatestReleasesSyncedForTargetsFn
+	t.Cleanup(func() {
+		requireWorkspaceRoleFn = origRole
+		isInstanceOwnerFn = origOwner
+		getNodeDTOFn = origGetNode
+		resolveReleaseForNodeFn = origRelease
+		ensureLatestReleasesSyncedForTargetsFn = origSync
+	})
+
+	wsID := uuid.New()
+	nodeID := uuid.New()
+	userID := uuid.New()
+	relID := uuid.New()
+
+	h := NewHandler(nil, nil, nil, Options{PublicURL: "https://master.example.com", SigningSecret: "test-secret"})
+	r := chi.NewRouter()
+	r.Post("/workspaces/{wsId}/nodes/{nodeId}/update", h.TriggerNodeUpdate)
+	msgCh := startFakeOnlineAgent(t, h, wsID, nodeID)
+
+	requireWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID, _ uuid.UUID, _ ...string) (string, error) {
+		return auth.RoleOwner, nil
+	}
+	isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) {
+		return true, nil
+	}
+	getNodeDTOFn = func(_ *Handler, _ context.Context, _, _ uuid.UUID) (NodeDTO, error) {
+		return NodeDTO{
+			ID:           nodeID,
+			WorkspaceID:  wsID,
+			Name:         "win-compute",
+			NodeKind:     NodeKindCompute,
+			Platform:     "windows",
+			OSName:       "Windows 11",
+			Arch:         "amd64",
+			Status:       StatusOnline,
+			AgentVersion: "0.3.0",
+		}, nil
+	}
+	ensureLatestReleasesSyncedForTargetsFn = func(_ *Handler, _ context.Context, _ *uuid.UUID, _ []releaseTarget) (string, error) {
+		t.Fatal("sync should not run when explicit release_id is set and sync_if_needed is false")
+		return "", nil
+	}
+	resolveReleaseForNodeFn = func(_ *Handler, _ *http.Request, dto NodeDTO, gotRelID *uuid.UUID) (NodeReleaseDTO, error) {
+		if gotRelID == nil || *gotRelID != relID {
+			t.Fatalf("expected explicit release_id %s, got %v", relID, gotRelID)
+		}
+		if dto.NodeKind != NodeKindCompute {
+			t.Fatalf("expected compute node DTO, got %s", dto.NodeKind)
+		}
+		return NodeReleaseDTO{
+			ID:        relID,
+			AgentKind: NodeKindCompute,
+			Version:   "0.3.5",
+			OS:        "windows",
+			Arch:      "amd64",
+			SHA256:    strings.Repeat("b", 64),
+			Signature: "sig",
+			SizeBytes: 1234,
+		}, nil
+	}
+
+	body, _ := json.Marshal(map[string]any{
+		"release_id":     relID,
+		"sync_if_needed": false,
+	})
+	req := httptest.NewRequest(http.MethodPost, "/workspaces/"+wsID.String()+"/nodes/"+nodeID.String()+"/update", bytes.NewReader(body))
+	req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{UserID: userID, AuthKind: auth.AuthCookie}))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d: %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case msg := <-msgCh:
+		if !strings.Contains(string(msg), `"type":"update"`) || !strings.Contains(string(msg), relID.String()) {
+			t.Fatalf("unexpected dispatched message: %s", string(msg))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for explicit update dispatch")
+	}
+	st, ok := h.hub.GetUpdateStatus(nodeID)
+	if !ok || st.Stage != "dispatched" || st.TargetVersion != "0.3.5" {
+		t.Fatalf("unexpected update status in hub: ok=%v st=%+v", ok, st)
+	}
+}
+
+func TestEnsureLatestReleasesSyncedForTargetsComputePlatforms(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/agent-manifest.json" {
+			http.NotFound(w, r)
+			return
+		}
+		hits.Add(1)
+		_ = json.NewEncoder(w).Encode(ota.AgentManifest{
+			Version: "0.4.0",
+			Tag:     "v0.4.0",
+			Assets: map[string]ota.AgentAsset{
+				"compute-windows-amd64": {OS: "windows", Arch: "amd64", File: "infoflow-compute-agent-v0.4.0-windows-amd64.exe"},
+				"compute-linux-amd64":   {OS: "linux", Arch: "amd64", File: "infoflow-compute-agent-v0.4.0-linux-amd64"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	otaSvc := ota.NewService(nil, nil, ota.Options{
+		DefaultBaseURL:    srv.URL,
+		AllowInsecureHTTP: true,
+	})
+	h := NewHandler(nil, nil, nil, Options{})
+	h.otaSvc = otaSvc
+
+	_, _ = h.ensureLatestReleasesSyncedForTargets(context.Background(), nil, []releaseTarget{
+		{agentKind: NodeKindCompute, osName: "windows", arch: "amd64"},
+		{agentKind: NodeKindCompute, osName: "linux", arch: "amd64"},
+	})
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 remote manifest check, got %d", hits.Load())
 	}
 }

@@ -14,6 +14,9 @@ import (
 )
 
 func (h *Handler) recordAudit(ctx context.Context, wsID uuid.UUID, nodeID *uuid.UUID, actorUserID *uuid.UUID, action, target string, details map[string]any, sourceIP string) {
+	if h.db == nil || h.db.ActivePool() == nil {
+		return
+	}
 	if details == nil {
 		details = map[string]any{}
 	}
