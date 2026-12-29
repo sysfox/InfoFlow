@@ -1,0 +1,539 @@
+package compute
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/db"
+	"github.com/infoflow/infoflow/backend/internal/httpx"
+	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	minMaxConcurrency = 1
+	maxMaxConcurrency = 64
+	minStorageQuotaGB = 1
+	maxStorageQuotaGB = 102400
+	maxDisplayNameLen = 120
+)
+
+type upsertNodeBindingRequest struct {
+	WorkspaceID    *uuid.UUID `json:"workspace_id"`
+	DisplayName    *string    `json:"display_name"`
+	Enabled        *bool      `json:"enabled"`
+	AllowMCP       *bool      `json:"allow_mcp"`
+	AllowMCPSubmit *bool      `json:"allow_mcp_submit"`
+	MaxConcurrency *int       `json:"max_concurrency"`
+	StorageQuotaGB *int       `json:"storage_quota_gb"`
+	IsolateStorage *bool      `json:"isolate_storage"`
+	IsolatePython  *bool      `json:"isolate_python"`
+}
+
+type updateWorkspaceBindingRequest struct {
+	DisplayName    *string `json:"display_name"`
+	Enabled        *bool   `json:"enabled"`
+	AllowMCP       *bool   `json:"allow_mcp"`
+	AllowMCPSubmit *bool   `json:"allow_mcp_submit"`
+	MaxConcurrency *int    `json:"max_concurrency"`
+	StorageQuotaGB *int    `json:"storage_quota_gb"`
+	IsolateStorage *bool   `json:"isolate_storage"`
+	IsolatePython  *bool   `json:"isolate_python"`
+}
+
+func decodeBindingRequest(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(r.Body, (2<<20)+1))
+	if err != nil {
+		return httpx.BadRequest("INVALID_JSON", "failed to read request body")
+	}
+	if len(body) > 2<<20 {
+		return httpx.BadRequest("INVALID_JSON", "request body too large")
+	}
+
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(body, &rawMap); err != nil {
+		return httpx.BadRequest("INVALID_JSON", "invalid request body: "+err.Error())
+	}
+	if rawMap == nil {
+		return httpx.BadRequest("INVALID_JSON", "request body must be a JSON object")
+	}
+	for k := range rawMap {
+		if strings.EqualFold(k, "shared_data_dirs") {
+			return httpx.BadRequest("SHARED_DATA_DIRS_READONLY", "shared_data_dirs can only be configured in the node local GUI")
+		}
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return httpx.BadRequest("INVALID_JSON", "invalid request body: "+err.Error())
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return httpx.BadRequest("INVALID_JSON", "request body must contain a single JSON object")
+	}
+	return nil
+}
+
+func validateBindingFields(displayName *string, maxConcurrency, storageQuotaGB *int) (*string, error) {
+	var trimmedName *string
+	if displayName != nil {
+		v := strings.TrimSpace(*displayName)
+		if utf8.RuneCountInString(v) > maxDisplayNameLen {
+			return nil, httpx.BadRequest("INVALID_DISPLAY_NAME", "display_name must be at most 120 characters")
+		}
+		trimmedName = &v
+	}
+	if maxConcurrency != nil {
+		if *maxConcurrency < minMaxConcurrency || *maxConcurrency > maxMaxConcurrency {
+			return nil, httpx.BadRequest("INVALID_MAX_CONCURRENCY", "max_concurrency must be between 1 and 64")
+		}
+	}
+	if storageQuotaGB != nil {
+		if *storageQuotaGB < minStorageQuotaGB || *storageQuotaGB > maxStorageQuotaGB {
+			return nil, httpx.BadRequest("INVALID_STORAGE_QUOTA", "storage_quota_gb must be between 1 and 102400")
+		}
+	}
+	return trimmedName, nil
+}
+
+func unmarshalSharedDataDirs(raw []byte) []SharedDataDirDTO {
+	if len(raw) == 0 {
+		return []SharedDataDirDTO{}
+	}
+	var dirs []SharedDataDirDTO
+	if err := json.Unmarshal(raw, &dirs); err != nil || dirs == nil {
+		return []SharedDataDirDTO{}
+	}
+	return dirs
+}
+
+const bindingSelectCols = `
+	b.id, b.node_id, b.workspace_id, w.name, w.slug, n.name,
+	b.display_name, b.enabled, b.allow_mcp, b.allow_mcp_submit,
+	b.max_concurrency, b.storage_quota_gb, b.isolate_storage, b.isolate_python,
+	b.shared_data_dirs, b.created_by, b.created_at, b.updated_at
+`
+
+func scanBindingDTO(row interface{ Scan(dest ...any) error }) (WorkspaceBindingDTO, error) {
+	var dto WorkspaceBindingDTO
+	var dirsRaw []byte
+	err := row.Scan(
+		&dto.ID, &dto.NodeID, &dto.WorkspaceID, &dto.WorkspaceName, &dto.WorkspaceSlug, &dto.NodeName,
+		&dto.DisplayName, &dto.Enabled, &dto.AllowMCP, &dto.AllowMCPSubmit,
+		&dto.MaxConcurrency, &dto.StorageQuotaGB, &dto.IsolateStorage, &dto.IsolatePython,
+		&dirsRaw, &dto.CreatedBy, &dto.CreatedAt, &dto.UpdatedAt,
+	)
+	if err != nil {
+		return dto, err
+	}
+	dto.SharedDataDirs = unmarshalSharedDataDirs(dirsRaw)
+	return dto, nil
+}
+
+func queryBinding(ctx context.Context, dbMgr *db.Manager, wsID, nodeID uuid.UUID) (WorkspaceBindingDTO, error) {
+	row := dbMgr.QueryRow(ctx, `
+		SELECT `+bindingSelectCols+`
+		FROM node_workspace_bindings b
+		JOIN nodes n ON n.id = b.node_id
+		JOIN workspaces w ON w.id = b.workspace_id
+		WHERE b.workspace_id = $1 AND b.node_id = $2 AND n.node_kind = 'compute'
+	`, wsID, nodeID)
+	dto, err := scanBindingDTO(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return WorkspaceBindingDTO{}, httpx.NotFound("compute node not found")
+		}
+		return WorkspaceBindingDTO{}, err
+	}
+	return dto, nil
+}
+
+func (h *Handler) ensureComputeNodeExists(ctx context.Context, nodeID uuid.UUID) (string, error) {
+	var name, kind string
+	err := h.db.QueryRow(ctx, `SELECT name, node_kind FROM nodes WHERE id = $1`, nodeID).Scan(&name, &kind)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", httpx.NotFound("compute node not found")
+		}
+		return "", err
+	}
+	if kind != "compute" {
+		return "", httpx.BadRequest("INVALID_NODE_KIND", "bindings are only supported for compute nodes")
+	}
+	return name, nil
+}
+
+func boolOrDefault(ptr *bool, def bool) bool {
+	if ptr == nil {
+		return def
+	}
+	return *ptr
+}
+
+func intOrDefault(ptr *int, def int) int {
+	if ptr == nil {
+		return def
+	}
+	return *ptr
+}
+
+func strOrDefault(ptr *string, def string) string {
+	if ptr == nil {
+		return def
+	}
+	return *ptr
+}
+
+// ListNodeBindings lists all workspace bindings attached to a compute node (system admin + SessionOnly).
+func (h *Handler) ListNodeBindings(w http.ResponseWriter, r *http.Request) {
+	nodeID, err := httpx.ParseUUIDParam(r, "nodeId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+	if err := h.requireSystemAdminSession(r.Context(), p, "system admin privileges are required to list node bindings"); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if _, err := h.ensureComputeNodeExists(r.Context(), nodeID); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	rows, err := h.db.Query(r.Context(), `
+		SELECT `+bindingSelectCols+`
+		FROM node_workspace_bindings b
+		JOIN nodes n ON n.id = b.node_id
+		JOIN workspaces w ON w.id = b.workspace_id
+		WHERE b.node_id = $1
+		ORDER BY b.created_at ASC
+	`, nodeID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	defer rows.Close()
+
+	items := make([]WorkspaceBindingDTO, 0)
+	for rows.Next() {
+		dto, scanErr := scanBindingDTO(rows)
+		if scanErr != nil {
+			httpx.WriteError(w, scanErr)
+			return
+		}
+		items = append(items, dto)
+	}
+	if err := rows.Err(); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteList(w, http.StatusOK, items, int64(len(items)), len(items), 0)
+}
+
+// UpsertNodeBinding creates or updates a compute node binding for a target workspace (system admin + SessionOnly).
+// Rejects any attempt to modify shared_data_dirs from the Web API.
+func (h *Handler) UpsertNodeBinding(w http.ResponseWriter, r *http.Request) {
+	nodeID, err := httpx.ParseUUIDParam(r, "nodeId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+	if err := h.requireSystemAdminSession(r.Context(), p, "system admin privileges are required to manage node bindings"); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	var req upsertNodeBindingRequest
+	if err := decodeBindingRequest(r, &req); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	displayName, err := validateBindingFields(req.DisplayName, req.MaxConcurrency, req.StorageQuotaGB)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	var targetWsID uuid.UUID
+	if rawTarget := strings.TrimSpace(chi.URLParam(r, "targetWsId")); rawTarget != "" {
+		parsed, pErr := id.Parse(rawTarget)
+		if pErr != nil {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_ID", "invalid targetWsId identifier"))
+			return
+		}
+		targetWsID = parsed
+		if req.WorkspaceID != nil && *req.WorkspaceID != uuid.Nil && *req.WorkspaceID != targetWsID {
+			httpx.WriteError(w, httpx.BadRequest("WORKSPACE_MISMATCH", "workspace_id does not match URL parameter"))
+			return
+		}
+	} else if req.WorkspaceID != nil && *req.WorkspaceID != uuid.Nil {
+		targetWsID = *req.WorkspaceID
+	} else {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_WORKSPACE_ID", "workspace_id is required"))
+		return
+	}
+
+	nodeName, err := h.ensureComputeNodeExists(r.Context(), nodeID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	var wsExists bool
+	if err := h.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM workspaces WHERE id = $1)`, targetWsID).Scan(&wsExists); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if !wsExists {
+		httpx.WriteError(w, httpx.NotFound("workspace not found"))
+		return
+	}
+
+	_, err = h.db.Exec(r.Context(), `
+		INSERT INTO node_workspace_bindings (
+			id, node_id, workspace_id, display_name, enabled,
+			allow_mcp, allow_mcp_submit, max_concurrency, storage_quota_gb,
+			isolate_storage, isolate_python, created_by
+		) VALUES (
+			$1, $2, $3, $4, $5,
+			$6, $7, $8, $9,
+			$10, $11, $12
+		)
+		ON CONFLICT (node_id, workspace_id) DO UPDATE SET
+			display_name     = CASE WHEN $13::boolean THEN $4 ELSE node_workspace_bindings.display_name END,
+			enabled          = COALESCE($14::boolean, node_workspace_bindings.enabled),
+			allow_mcp        = COALESCE($15::boolean, node_workspace_bindings.allow_mcp),
+			allow_mcp_submit = COALESCE($16::boolean, node_workspace_bindings.allow_mcp_submit),
+			max_concurrency  = COALESCE($17::int, node_workspace_bindings.max_concurrency),
+			storage_quota_gb = COALESCE($18::int, node_workspace_bindings.storage_quota_gb),
+			isolate_storage  = COALESCE($19::boolean, node_workspace_bindings.isolate_storage),
+			isolate_python   = COALESCE($20::boolean, node_workspace_bindings.isolate_python),
+			updated_at       = NOW()
+	`,
+		id.New(), nodeID, targetWsID,
+		strOrDefault(displayName, ""),
+		boolOrDefault(req.Enabled, true),
+		boolOrDefault(req.AllowMCP, true),
+		boolOrDefault(req.AllowMCPSubmit, true),
+		intOrDefault(req.MaxConcurrency, 1),
+		intOrDefault(req.StorageQuotaGB, 100),
+		boolOrDefault(req.IsolateStorage, true),
+		boolOrDefault(req.IsolatePython, true),
+		p.UserID,
+		displayName != nil,
+		req.Enabled, req.AllowMCP, req.AllowMCPSubmit,
+		req.MaxConcurrency, req.StorageQuotaGB,
+		req.IsolateStorage, req.IsolatePython,
+	)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	dto, err := queryBinding(r.Context(), h.db, targetWsID, nodeID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	h.recordAudit(r.Context(), targetWsID, &nodeID, &p.UserID, "compute.binding.upsert", nodeName, map[string]any{
+		"scope":            "system",
+		"workspace_id":     targetWsID.String(),
+		"enabled":          dto.Enabled,
+		"allow_mcp":        dto.AllowMCP,
+		"allow_mcp_submit": dto.AllowMCPSubmit,
+		"max_concurrency":  dto.MaxConcurrency,
+		"storage_quota_gb": dto.StorageQuotaGB,
+		"isolate_storage":  dto.IsolateStorage,
+		"isolate_python":   dto.IsolatePython,
+	}, httpx.ClientIP(r))
+	h.publishEvent(r.Context(), targetWsID, "compute.binding.updated", nodeID, nil)
+
+	httpx.WriteJSON(w, http.StatusOK, dto)
+}
+
+// DeleteNodeBinding removes a workspace binding from a compute node and revokes that workspace's member grants (system admin + SessionOnly).
+func (h *Handler) DeleteNodeBinding(w http.ResponseWriter, r *http.Request) {
+	nodeID, err := httpx.ParseUUIDParam(r, "nodeId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+	if err := h.requireSystemAdminSession(r.Context(), p, "system admin privileges are required to delete node bindings"); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	rawTargetWsID := strings.TrimSpace(chi.URLParam(r, "targetWsId"))
+	rawBindingID := strings.TrimSpace(chi.URLParam(r, "bindingId"))
+	if rawTargetWsID == "" && rawBindingID == "" {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_ID", "targetWsId or bindingId is required"))
+		return
+	}
+
+	ctx := r.Context()
+	nodeName, err := h.ensureComputeNodeExists(ctx, nodeID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	tx, err := h.db.Begin(ctx)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var deletedWsID uuid.UUID
+	if rawTargetWsID != "" {
+		targetWsID, pErr := id.Parse(rawTargetWsID)
+		if pErr != nil {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_ID", "invalid targetWsId identifier"))
+			return
+		}
+		err = tx.QueryRow(ctx, `
+			DELETE FROM node_workspace_bindings
+			WHERE node_id = $1 AND workspace_id = $2
+			RETURNING workspace_id
+		`, nodeID, targetWsID).Scan(&deletedWsID)
+	} else {
+		bindingID, pErr := id.Parse(rawBindingID)
+		if pErr != nil {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_ID", "invalid bindingId identifier"))
+			return
+		}
+		err = tx.QueryRow(ctx, `
+			DELETE FROM node_workspace_bindings
+			WHERE node_id = $1 AND id = $2
+			RETURNING workspace_id
+		`, nodeID, bindingID).Scan(&deletedWsID)
+	}
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.NotFound("node workspace binding not found"))
+			return
+		}
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM compute_node_members
+		WHERE workspace_id = $1 AND node_id = $2
+	`, deletedWsID, nodeID); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	h.recordAudit(ctx, deletedWsID, &nodeID, &p.UserID, "compute.binding.delete", nodeName, map[string]any{
+		"workspace_id": deletedWsID.String(),
+	}, httpx.ClientIP(r))
+	h.publishEvent(ctx, deletedWsID, "compute.binding.deleted", nodeID, nil)
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// UpdateWorkspaceBinding updates workspace-scoped policies for a bound compute node (workspace owner/admin + SessionOnly).
+// Rejects any attempt to modify shared_data_dirs from the Web API.
+func (h *Handler) UpdateWorkspaceBinding(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	nodeID, err := httpx.ParseUUIDParam(r, "nodeId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+	if _, err := h.requireWorkspaceAdminSession(r.Context(), wsID, p); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	var req updateWorkspaceBindingRequest
+	if err := decodeBindingRequest(r, &req); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	displayName, err := validateBindingFields(req.DisplayName, req.MaxConcurrency, req.StorageQuotaGB)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	var updatedID uuid.UUID
+	err = h.db.QueryRow(r.Context(), `
+		UPDATE node_workspace_bindings b SET
+			display_name     = CASE WHEN $3::boolean THEN $4 ELSE b.display_name END,
+			enabled          = COALESCE($5::boolean, b.enabled),
+			allow_mcp        = COALESCE($6::boolean, b.allow_mcp),
+			allow_mcp_submit = COALESCE($7::boolean, b.allow_mcp_submit),
+			max_concurrency  = COALESCE($8::int, b.max_concurrency),
+			storage_quota_gb = COALESCE($9::int, b.storage_quota_gb),
+			isolate_storage  = COALESCE($10::boolean, b.isolate_storage),
+			isolate_python   = COALESCE($11::boolean, b.isolate_python),
+			updated_at       = NOW()
+		FROM nodes n
+		WHERE b.workspace_id = $1
+		  AND b.node_id = $2
+		  AND n.id = b.node_id
+		  AND n.node_kind = 'compute'
+		RETURNING b.id
+	`,
+		wsID, nodeID,
+		displayName != nil, strOrDefault(displayName, ""),
+		req.Enabled, req.AllowMCP, req.AllowMCPSubmit,
+		req.MaxConcurrency, req.StorageQuotaGB,
+		req.IsolateStorage, req.IsolatePython,
+	).Scan(&updatedID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.NotFound("compute node not found"))
+			return
+		}
+		httpx.WriteError(w, err)
+		return
+	}
+
+	dto, err := queryBinding(r.Context(), h.db, wsID, nodeID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	h.recordAudit(r.Context(), wsID, &nodeID, &p.UserID, "compute.binding.upsert", dto.NodeName, map[string]any{
+		"scope":            "workspace",
+		"enabled":          dto.Enabled,
+		"allow_mcp":        dto.AllowMCP,
+		"allow_mcp_submit": dto.AllowMCPSubmit,
+		"max_concurrency":  dto.MaxConcurrency,
+		"storage_quota_gb": dto.StorageQuotaGB,
+		"isolate_storage":  dto.IsolateStorage,
+		"isolate_python":   dto.IsolatePython,
+	}, httpx.ClientIP(r))
+	h.publishEvent(r.Context(), wsID, "compute.binding.updated", nodeID, nil)
+
+	httpx.WriteJSON(w, http.StatusOK, dto)
+}
