@@ -24,9 +24,11 @@
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "cmdk": "^1.1.1",
+    "i18next": "^27.2.17",
     "lucide-react": "^1.96.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "react-i18next": "^18.0.5",
     "react-markdown": "^10.1.0",
     "react-router-dom": "^7.18.8",
     "remark-gfm": "^4.0.1"

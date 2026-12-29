@@ -1,9 +1,16 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
+import i18n, { LANGUAGE_STORAGE_KEY } from "../src/i18n";
 
 afterEach(() => {
   cleanup();
+  try {
+    localStorage.removeItem(LANGUAGE_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+  void i18n.changeLanguage("en");
 });
 
 if (typeof window !== "undefined") {

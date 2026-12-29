@@ -1,0 +1,264 @@
+{
+  "appName": "InfoFlow",
+  "loading": "Loading",
+  "loadingApp": "Loading InfoFlow",
+  "actions": {
+    "save": "Save",
+    "saving": "Saving...",
+    "saved": "Saved",
+    "unsaved": "Unsaved",
+    "cancel": "Cancel",
+    "close": "Close",
+    "closeDialog": "Close dialog",
+    "create": "Create",
+    "delete": "Delete",
+    "edit": "Edit",
+    "reset": "Reset",
+    "confirm": "Confirm",
+    "copy": "Copy",
+    "copied": "Copied",
+    "search": "Search",
+    "clear": "Clear",
+    "add": "Add",
+    "remove": "Remove",
+    "refresh": "Refresh",
+    "retry": "Retry",
+    "open": "Open",
+    "select": "Select",
+    "back": "Back",
+    "upload": "Upload"
+  },
+  "labels": {
+    "unknown": "Unknown",
+    "none": "None",
+    "all": "All",
+    "loading": "Loading...",
+    "noData": "No data",
+    "userAvatar": "User avatar",
+    "default": "Default",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "active": "Active",
+    "inactive": "Inactive",
+    "optional": "Optional"
+  },
+  "theme": {
+    "light": "Light",
+    "dark": "Dark",
+    "system": "System",
+    "lightMode": "Light mode",
+    "darkMode": "Dark mode",
+    "followSystem": "Follow system",
+    "switchToLight": "Switch to light mode",
+    "switchToDark": "Switch to dark mode",
+    "switchTo": "Switch to {{label}}"
+  },
+  "language": {
+    "label": "Language",
+    "english": "English",
+    "zhCN": "简体中文",
+    "followSystem": "Follow system",
+    "switchTo": "Switch language to {{label}}",
+    "toggleLabel": "中文",
+    "toggleAria": "Switch language to Chinese",
+    "switchCommand": "Switch language to {{label}}",
+    "keywords": {
+      "en": "english en language 语言 英文 英语",
+      "zhCN": "chinese simplified zh-cn 中文 简体 语言",
+      "system": "system auto follow browser language 自动 系统 跟随浏览器 语言"
+    }
+  },
+  "roles": {
+    "workspace": {
+      "owner": {
+        "label": "Owner",
+        "description": "Full control over the workspace, including deleting it and managing all members."
+      },
+      "admin": {
+        "label": "Admin",
+        "description": "Can edit workspace settings, manage members and invites, and administer all projects."
+      },
+      "member": {
+        "label": "Member",
+        "description": "Can access public projects, create new projects, and collaborate."
+      },
+      "guest": {
+        "label": "Guest",
+        "description": "Read-only access restricted to explicitly invited projects."
+      }
+    },
+    "project": {
+      "admin": {
+        "label": "Admin",
+        "description": "Can manage project settings, workflow states, labels, and members."
+      },
+      "member": {
+        "label": "Member",
+        "description": "Can create and edit issues, cycles, modules, and pages."
+      },
+      "viewer": {
+        "label": "Viewer",
+        "description": "Read-only access to project content."
+      }
+    }
+  },
+  "stateGroups": {
+    "backlog": {
+      "label": "Backlog",
+      "description": "Unscheduled ideas and intake items."
+    },
+    "unstarted": {
+      "label": "Unstarted",
+      "description": "Confirmed work ready to start."
+    },
+    "started": {
+      "label": "Started",
+      "description": "Work currently in progress."
+    },
+    "completed": {
+      "label": "Completed",
+      "description": "Finished and accepted work."
+    },
+    "cancelled": {
+      "label": "Cancelled",
+      "description": "Duplicate or discontinued work."
+    }
+  },
+  "priorities": {
+    "urgent": "Urgent",
+    "high": "High",
+    "medium": "Medium",
+    "low": "Low",
+    "none": "None"
+  },
+  "time": {
+    "never": "Never",
+    "justNow": "Just now",
+    "justNowLower": "just now",
+    "secondsAgo": "{{count}}s ago",
+    "minutesAgo": "{{count}}m ago",
+    "hoursAgo": "{{count}}h ago",
+    "daysAgo": "{{count}}d ago",
+    "noDates": "No dates",
+    "fromDate": "From {{date}}",
+    "untilDate": "Until {{date}}",
+    "uptimeDaysHours": "{{days}}d {{hours}}h",
+    "uptimeHoursMinutes": "{{hours}}h {{minutes}}m",
+    "uptimeMinutes": "{{minutes}}m"
+  },
+  "nav": {
+    "switchWorkspace": "Switch workspace",
+    "workspaces": "Workspaces",
+    "createWorkspace": "Create workspace",
+    "openNavigation": "Open navigation",
+    "closeNavigation": "Close navigation",
+    "collapseSidebar": "Collapse sidebar",
+    "expandSidebar": "Expand sidebar",
+    "searchTooltip": "Search (Ctrl+K)",
+    "openCommandPalette": "Open command palette",
+    "searchPlaceholder": "Search...",
+    "overview": "Overview",
+    "nodes": "Nodes",
+    "pages": "Pages",
+    "settings": "Settings",
+    "projects": "Projects",
+    "newProject": "New project",
+    "issues": "Issues",
+    "cycles": "Cycles",
+    "modules": "Modules",
+    "createFirstProject": "Create your first project",
+    "noAccessibleProjects": "No accessible projects",
+    "userMenu": "User menu",
+    "accountAndSettings": "Account & settings",
+    "signOut": "Sign out"
+  },
+  "realtime": {
+    "title": "Realtime status: {{status}}",
+    "connected": "connected",
+    "connecting": "connecting",
+    "disconnected": "disconnected",
+    "idle": "idle",
+    "error": "error"
+  },
+  "home": {
+    "noWorkspacesTitle": "No workspaces yet",
+    "noWorkspacesDescription": "Use the workspace switcher in the top-left sidebar to create your first workspace.",
+    "overviewTitle": "Workspace Overview",
+    "overviewDescription": "Select a project from the sidebar to manage issues, cycles, modules, and pages.",
+    "noProjectsTitle": "No projects in this workspace",
+    "noProjectsDescription": "Click the + button next to Projects in the sidebar to create your first project."
+  },
+  "modals": {
+    "createProject": {
+      "title": "Create project",
+      "description": "Projects organize issues, cycles, modules, and pages.",
+      "submit": "Create project",
+      "nameLabel": "Project name",
+      "namePlaceholder": "Core Platform",
+      "identifierLabel": "Identifier",
+      "identifierPlaceholder": "INF",
+      "identifierHint": "2–8 uppercase letters or digits used for issue keys (e.g. INF-12).",
+      "validationError": "Project name and identifier are required.",
+      "failed": "Failed to create project"
+    },
+    "createWorkspace": {
+      "title": "Create workspace",
+      "description": "A workspace holds your team's projects, members, and pages.",
+      "submit": "Create workspace",
+      "nameLabel": "Workspace name",
+      "namePlaceholder": "Acme Engineering",
+      "slugLabel": "URL slug",
+      "slugPlaceholder": "acme-engineering",
+      "validationError": "Workspace name and slug are required.",
+      "failed": "Failed to create workspace"
+    }
+  },
+  "commandPalette": {
+    "ariaLabel": "Command palette",
+    "placeholder": "Search issues, pages, projects, or run a command...",
+    "searching": "Searching",
+    "toggleScope": "Toggle search scope",
+    "scopeProject": "Current project",
+    "scopeWorkspace": "All workspace",
+    "noResults": "No results matching \"{{query}}\"",
+    "groups": {
+      "quickJump": "Quick jump",
+      "issues": "Issues",
+      "pages": "Pages",
+      "appearance": "Appearance",
+      "language": "Language"
+    },
+    "items": {
+      "currentProjectIssues": "Current project · Issues",
+      "currentProjectCycles": "Current project · Cycles",
+      "currentProjectModules": "Current project · Modules",
+      "currentProjectPages": "Current project · Pages",
+      "currentProjectSettings": "Current project · Settings",
+      "workspacePages": "Workspace pages",
+      "workspaceSettings": "Workspace settings"
+    },
+    "keywords": {
+      "issues": "issues tasks board",
+      "cycles": "cycles sprints iterations",
+      "modules": "modules features",
+      "projectPages": "pages docs wiki project",
+      "projectSettings": "project settings",
+      "project": "project",
+      "workspacePages": "workspace pages docs wiki",
+      "workspaceSettings": "workspace settings members tokens",
+      "light": "light theme bright",
+      "dark": "dark theme night",
+      "system": "system theme auto"
+    },
+    "scopeBadges": {
+      "project": "Project",
+      "workspace": "Workspace"
+    },
+    "hints": {
+      "select": "Select",
+      "open": "Open",
+      "close": "Close",
+      "resultSummary": "{{issues}} issues · {{pages}} pages"
+    }
+  }
+}

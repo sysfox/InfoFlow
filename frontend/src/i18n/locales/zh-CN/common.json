@@ -1,0 +1,264 @@
+{
+  "appName": "InfoFlow",
+  "loading": "加载中",
+  "loadingApp": "正在加载 InfoFlow",
+  "actions": {
+    "save": "保存",
+    "saving": "保存中...",
+    "saved": "已保存",
+    "unsaved": "未保存",
+    "cancel": "取消",
+    "close": "关闭",
+    "closeDialog": "关闭对话框",
+    "create": "创建",
+    "delete": "删除",
+    "edit": "编辑",
+    "reset": "重置",
+    "confirm": "确认",
+    "copy": "复制",
+    "copied": "已复制",
+    "search": "搜索",
+    "clear": "清空",
+    "add": "添加",
+    "remove": "移除",
+    "refresh": "刷新",
+    "retry": "重试",
+    "open": "打开",
+    "select": "选择",
+    "back": "返回",
+    "upload": "上传"
+  },
+  "labels": {
+    "unknown": "未知",
+    "none": "无",
+    "all": "全部",
+    "loading": "加载中...",
+    "noData": "暂无数据",
+    "userAvatar": "用户头像",
+    "default": "默认",
+    "enabled": "已启用",
+    "disabled": "已禁用",
+    "active": "已激活",
+    "inactive": "未激活",
+    "optional": "可选"
+  },
+  "theme": {
+    "light": "浅色",
+    "dark": "深色",
+    "system": "跟随系统",
+    "lightMode": "浅色模式",
+    "darkMode": "深色模式",
+    "followSystem": "跟随系统",
+    "switchToLight": "切换为浅色模式",
+    "switchToDark": "切换为深色模式",
+    "switchTo": "切换为{{label}}"
+  },
+  "language": {
+    "label": "语言",
+    "english": "English",
+    "zhCN": "简体中文",
+    "followSystem": "跟随系统",
+    "switchTo": "切换语言为{{label}}",
+    "toggleLabel": "EN",
+    "toggleAria": "Switch language to English",
+    "switchCommand": "切换语言为{{label}}",
+    "keywords": {
+      "en": "english en language 语言 英文 英语",
+      "zhCN": "chinese simplified zh-cn 中文 简体 语言",
+      "system": "system auto follow browser language 自动 系统 跟随浏览器 语言"
+    }
+  },
+  "roles": {
+    "workspace": {
+      "owner": {
+        "label": "Owner",
+        "description": "拥有工作区完全控制权，包括删除工作区与管理所有成员"
+      },
+      "admin": {
+        "label": "Admin",
+        "description": "可编辑工作区设置、管理成员/邀请与所有项目"
+      },
+      "member": {
+        "label": "Member",
+        "description": "可访问公开项目、创建新项目并参与协作"
+      },
+      "guest": {
+        "label": "Guest",
+        "description": "仅可只读访问被显式邀请加入的项目"
+      }
+    },
+    "project": {
+      "admin": {
+        "label": "Admin",
+        "description": "可管理项目设置、状态流、标签与项目成员"
+      },
+      "member": {
+        "label": "Member",
+        "description": "可创建与编辑工作项、迭代、模块和文档"
+      },
+      "viewer": {
+        "label": "Viewer",
+        "description": "仅可查看项目内容，无法修改"
+      }
+    }
+  },
+  "stateGroups": {
+    "backlog": {
+      "label": "待规划 (Backlog)",
+      "description": "尚未排期的想法与需求池"
+    },
+    "unstarted": {
+      "label": "未开始 (Unstarted)",
+      "description": "已确认待启动的任务"
+    },
+    "started": {
+      "label": "进行中 (Started)",
+      "description": "正在开发或处理中的任务"
+    },
+    "completed": {
+      "label": "已完成 (Completed)",
+      "description": "已交付并验收的任务"
+    },
+    "cancelled": {
+      "label": "已取消 (Cancelled)",
+      "description": "不再继续或重复的任务"
+    }
+  },
+  "priorities": {
+    "urgent": "紧急",
+    "high": "高",
+    "medium": "中",
+    "low": "低",
+    "none": "无"
+  },
+  "time": {
+    "never": "从未",
+    "justNow": "刚刚",
+    "justNowLower": "刚刚",
+    "secondsAgo": "{{count}}秒前",
+    "minutesAgo": "{{count}}分钟前",
+    "hoursAgo": "{{count}}小时前",
+    "daysAgo": "{{count}}天前",
+    "noDates": "未设置日期",
+    "fromDate": "{{date}} 起",
+    "untilDate": "截至 {{date}}",
+    "uptimeDaysHours": "{{days}}天 {{hours}}小时",
+    "uptimeHoursMinutes": "{{hours}}小时 {{minutes}}分",
+    "uptimeMinutes": "{{minutes}}分"
+  },
+  "nav": {
+    "switchWorkspace": "切换工作区",
+    "workspaces": "工作区",
+    "createWorkspace": "创建工作区",
+    "openNavigation": "打开导航菜单",
+    "closeNavigation": "关闭导航菜单",
+    "collapseSidebar": "收起侧边栏",
+    "expandSidebar": "展开侧边栏",
+    "searchTooltip": "搜索 (Ctrl+K)",
+    "openCommandPalette": "打开命令面板",
+    "searchPlaceholder": "搜索...",
+    "overview": "概览",
+    "nodes": "子节点",
+    "pages": "文档",
+    "settings": "设置",
+    "projects": "项目",
+    "newProject": "新建项目",
+    "issues": "任务",
+    "cycles": "迭代",
+    "modules": "模块",
+    "createFirstProject": "创建你的第一个项目",
+    "noAccessibleProjects": "暂无可访问的项目",
+    "userMenu": "用户菜单",
+    "accountAndSettings": "账户与设置",
+    "signOut": "退出登录"
+  },
+  "realtime": {
+    "title": "实时连接状态：{{status}}",
+    "connected": "已连接",
+    "connecting": "连接中",
+    "disconnected": "已断开",
+    "idle": "空闲",
+    "error": "异常"
+  },
+  "home": {
+    "noWorkspacesTitle": "暂无工作区",
+    "noWorkspacesDescription": "请使用左上角侧边栏的工作区切换器创建你的第一个工作区。",
+    "overviewTitle": "工作区概览",
+    "overviewDescription": "从侧边栏选择一个项目以管理任务、迭代、模块和文档。",
+    "noProjectsTitle": "当前工作区暂无项目",
+    "noProjectsDescription": "点击侧边栏“项目”旁的 + 按钮创建你的第一个项目。"
+  },
+  "modals": {
+    "createProject": {
+      "title": "创建项目",
+      "description": "项目用于组织任务、迭代、模块和文档。",
+      "submit": "创建项目",
+      "nameLabel": "项目名称",
+      "namePlaceholder": "核心平台",
+      "identifierLabel": "项目标识",
+      "identifierPlaceholder": "INF",
+      "identifierHint": "2–8 位大写字母或数字，用于生成任务编号（如 INF-12）。",
+      "validationError": "项目名称和标识不能为空。",
+      "failed": "创建项目失败"
+    },
+    "createWorkspace": {
+      "title": "创建工作区",
+      "description": "工作区用于集中管理团队的项目、成员和文档。",
+      "submit": "创建工作区",
+      "nameLabel": "工作区名称",
+      "namePlaceholder": "Acme 研发团队",
+      "slugLabel": "URL 别名",
+      "slugPlaceholder": "acme-engineering",
+      "validationError": "工作区名称和 URL 别名不能为空。",
+      "failed": "创建工作区失败"
+    }
+  },
+  "commandPalette": {
+    "ariaLabel": "命令面板",
+    "placeholder": "搜索任务、文档、项目或输入命令...",
+    "searching": "搜索中",
+    "toggleScope": "切换搜索范围",
+    "scopeProject": "当前项目",
+    "scopeWorkspace": "全部工作区",
+    "noResults": "未找到与 “{{query}}” 匹配的内容",
+    "groups": {
+      "quickJump": "快速跳转",
+      "issues": "任务",
+      "pages": "文档",
+      "appearance": "外观",
+      "language": "语言"
+    },
+    "items": {
+      "currentProjectIssues": "当前项目 · 任务",
+      "currentProjectCycles": "当前项目 · 迭代",
+      "currentProjectModules": "当前项目 · 模块",
+      "currentProjectPages": "当前项目 · 文档",
+      "currentProjectSettings": "当前项目 · 设置",
+      "workspacePages": "工作区文档",
+      "workspaceSettings": "工作区设置"
+    },
+    "keywords": {
+      "issues": "issues tasks 任务 看板",
+      "cycles": "cycles sprints 迭代 冲刺",
+      "modules": "modules features 模块",
+      "projectPages": "pages docs wiki 项目文档",
+      "projectSettings": "project settings 项目设置",
+      "project": "project 项目",
+      "workspacePages": "workspace pages docs wiki 文档",
+      "workspaceSettings": "workspace settings 成员 令牌 设置",
+      "light": "light theme 浅色 明亮",
+      "dark": "dark theme 深色 暗黑",
+      "system": "system theme 自动 系统"
+    },
+    "scopeBadges": {
+      "project": "项目",
+      "workspace": "工作区"
+    },
+    "hints": {
+      "select": "选择",
+      "open": "打开",
+      "close": "关闭",
+      "resultSummary": "找到 {{issues}} 个任务 · {{pages}} 篇文档"
+    }
+  }
+}

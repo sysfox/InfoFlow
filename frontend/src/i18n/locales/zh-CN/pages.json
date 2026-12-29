@@ -1,0 +1,101 @@
+{
+  "image": {
+    "loading": "加载图片中...",
+    "loadFailed": "图片无法加载"
+  },
+  "sidebar": {
+    "projectDocs": "项目文档",
+    "workspaceDocs": "工作区文档",
+    "count_one": "{{count}} 篇文档",
+    "count_other": "{{count}} 篇文档",
+    "newRootTitle": "新建根文档",
+    "newPage": "新建文档",
+    "filterPlaceholder": "筛选文档...",
+    "loadingTree": "加载文档树...",
+    "noMatches": "没有匹配的文档",
+    "empty": "暂无文档",
+    "createFirst": "创建第一篇文档",
+    "collapseChild": "折叠子文档",
+    "expandChild": "展开子文档",
+    "locked": "已锁定",
+    "newSubpage": "新建子文档",
+    "newSubpageAria": "在 {{title}} 下新建子文档",
+    "deletePage": "删除文档",
+    "deletePageAria": "删除 {{title}}"
+  },
+  "toolbar": {
+    "hideSidebar": "隐藏目录",
+    "showSidebar": "显示目录",
+    "locked": "已锁定",
+    "updatedAt": "更新于 {{time}}",
+    "editModeAria": "编辑模式",
+    "modes": {
+      "edit": "编辑",
+      "split": "分屏",
+      "preview": "预览"
+    },
+    "uploadImageTitle": "上传图片并插入 Markdown",
+    "uploadImage": "上传图片",
+    "unlockTitle": "解锁文档",
+    "lockTitle": "锁定文档",
+    "unlock": "解锁",
+    "lock": "锁定",
+    "saveTitle": "保存文档 (Ctrl+S)",
+    "save": "保存",
+    "dismissError": "关闭错误提示"
+  },
+  "status": {
+    "saving": "保存中...",
+    "dirty": "未保存",
+    "error": "保存失败",
+    "saved": "已保存"
+  },
+  "editor": {
+    "noWorkspaceTitle": "未选择工作区",
+    "noWorkspaceDescription": "请先选择一个工作区以浏览和编辑文档。",
+    "lockedReadOnlyNotice": "此文档已由管理员锁定，当前为只读视图。",
+    "emptyStartTitle": "开始编写你的第一篇文档",
+    "emptySelectTitle": "选择一篇文档开始阅读或编辑",
+    "emptyStartDescription": "支持嵌套文档树、Markdown 实时预览、Ctrl+S 保存及图片附件上传。",
+    "emptySelectDescription": "从左侧目录选择文档，或点击下方按钮新建文档。",
+    "newPage": "新建文档",
+    "titlePlaceholder": "无标题文档",
+    "titleAria": "文档标题",
+    "authorLine": "作者：{{name}}",
+    "authorShortcutHint": " · 支持 Markdown 与 GFM 语法，按 Ctrl+S 保存",
+    "bodyPlaceholderEditable": "使用 Markdown 编写内容... 支持标题、列表、表格、代码块和图片插入。",
+    "bodyPlaceholderReadonly": "暂无正文内容",
+    "bodyAria": "Markdown 正文编辑器",
+    "previewEmpty": "预览区域：输入 Markdown 后将在此实时渲染。"
+  },
+  "createModal": {
+    "titleRoot": "新建文档",
+    "titleSub": "新建子文档",
+    "descSub": "将在「{{parent}}」下创建子文档。",
+    "parentFallback": "父文档",
+    "descProject": "在当前项目中创建新的 Markdown 文档。",
+    "descWorkspace": "在当前工作区中创建新的共享文档。",
+    "cancel": "取消",
+    "submit": "创建文档",
+    "titleLabel": "文档标题",
+    "titlePlaceholder": "例如：架构设计说明"
+  },
+  "deleteModal": {
+    "title": "确认删除文档",
+    "cancel": "取消",
+    "confirm": "确认删除",
+    "bodyBefore": "确定要删除文档 ",
+    "bodyAfter": " 吗？此操作无法撤销。"
+  },
+  "confirmLeaveUnsaved": "当前文档有未保存的更改，确定切换并放弃这些更改吗？",
+  "errors": {
+    "createFailed": "创建文档失败，请重试。",
+    "saveFailed": "保存失败，请重试。",
+    "lockFailed": "更新锁定状态失败。",
+    "deleteFailed": "删除文档失败。",
+    "titleRequired": "文档标题不能为空。",
+    "titleInputRequired": "请输入文档标题。",
+    "titleTooLong": "文档标题不能超过 300 个字符。",
+    "imageUploadFailed": "图片上传失败，请重试。"
+  }
+}

@@ -1,0 +1,101 @@
+{
+  "image": {
+    "loading": "Loading image...",
+    "loadFailed": "Unable to load image"
+  },
+  "sidebar": {
+    "projectDocs": "Project pages",
+    "workspaceDocs": "Workspace pages",
+    "count_one": "{{count}} page",
+    "count_other": "{{count}} pages",
+    "newRootTitle": "New root page",
+    "newPage": "New page",
+    "filterPlaceholder": "Filter pages...",
+    "loadingTree": "Loading page tree...",
+    "noMatches": "No matching pages",
+    "empty": "No pages yet",
+    "createFirst": "Create first page",
+    "collapseChild": "Collapse subpages",
+    "expandChild": "Expand subpages",
+    "locked": "Locked",
+    "newSubpage": "New subpage",
+    "newSubpageAria": "New subpage under {{title}}",
+    "deletePage": "Delete page",
+    "deletePageAria": "Delete {{title}}"
+  },
+  "toolbar": {
+    "hideSidebar": "Hide sidebar",
+    "showSidebar": "Show sidebar",
+    "locked": "Locked",
+    "updatedAt": "Updated {{time}}",
+    "editModeAria": "Editor mode",
+    "modes": {
+      "edit": "Edit",
+      "split": "Split",
+      "preview": "Preview"
+    },
+    "uploadImageTitle": "Upload image and insert Markdown",
+    "uploadImage": "Upload image",
+    "unlockTitle": "Unlock page",
+    "lockTitle": "Lock page",
+    "unlock": "Unlock",
+    "lock": "Lock",
+    "saveTitle": "Save page (Ctrl+S)",
+    "save": "Save",
+    "dismissError": "Dismiss error"
+  },
+  "status": {
+    "saving": "Saving...",
+    "dirty": "Unsaved",
+    "error": "Save failed",
+    "saved": "Saved"
+  },
+  "editor": {
+    "noWorkspaceTitle": "No workspace selected",
+    "noWorkspaceDescription": "Select a workspace first to browse and edit pages.",
+    "lockedReadOnlyNotice": "This page has been locked by an administrator and is currently read-only.",
+    "emptyStartTitle": "Create your first page",
+    "emptySelectTitle": "Select a page to read or edit",
+    "emptyStartDescription": "Supports nested page trees, live Markdown preview, Ctrl+S saving, and image uploads.",
+    "emptySelectDescription": "Choose a page from the left sidebar or create a new one below.",
+    "newPage": "New page",
+    "titlePlaceholder": "Untitled page",
+    "titleAria": "Page title",
+    "authorLine": "Author: {{name}}",
+    "authorShortcutHint": " · Supports Markdown and GFM, press Ctrl+S to save",
+    "bodyPlaceholderEditable": "Write with Markdown... supports headings, lists, tables, code blocks, and images.",
+    "bodyPlaceholderReadonly": "No content yet",
+    "bodyAria": "Markdown body editor",
+    "previewEmpty": "Preview pane: start typing Markdown to render it live."
+  },
+  "createModal": {
+    "titleRoot": "New page",
+    "titleSub": "New subpage",
+    "descSub": "Creates a subpage under \"{{parent}}\".",
+    "parentFallback": "parent page",
+    "descProject": "Create a new Markdown page in this project.",
+    "descWorkspace": "Create a new shared page in this workspace.",
+    "cancel": "Cancel",
+    "submit": "Create page",
+    "titleLabel": "Page title",
+    "titlePlaceholder": "e.g. Architecture Specification"
+  },
+  "deleteModal": {
+    "title": "Delete page",
+    "cancel": "Cancel",
+    "confirm": "Confirm delete",
+    "bodyBefore": "Are you sure you want to delete page ",
+    "bodyAfter": "? This action cannot be undone."
+  },
+  "confirmLeaveUnsaved": "You have unsaved changes in this page. Switch pages and discard them?",
+  "errors": {
+    "createFailed": "Failed to create page. Please try again.",
+    "saveFailed": "Failed to save. Please try again.",
+    "lockFailed": "Failed to update lock status.",
+    "deleteFailed": "Failed to delete page.",
+    "titleRequired": "Page title cannot be empty.",
+    "titleInputRequired": "Please enter a page title.",
+    "titleTooLong": "Page title cannot exceed 300 characters.",
+    "imageUploadFailed": "Image upload failed. Please try again."
+  }
+}

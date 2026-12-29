@@ -9,6 +9,11 @@
     if (meta) {
       meta.setAttribute("content", stored === "dark" || stored === "light" ? stored : "light dark");
     }
+    var storedLang = localStorage.getItem("infoflow-language");
+    var rawLang = storedLang === "en" || storedLang === "zh-CN"
+      ? storedLang
+      : ((navigator.languages && navigator.languages[0]) || navigator.language || "en");
+    document.documentElement.lang = String(rawLang).toLowerCase().indexOf("zh") === 0 ? "zh-CN" : "en";
   } catch (e) {
     document.documentElement.setAttribute("data-theme", "light");
   }

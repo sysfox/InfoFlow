@@ -7,6 +7,7 @@ import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/500.css";
 import "@fontsource/ibm-plex-mono/600.css";
 import "./styles/globals.css";
+import "./i18n";
 import { AuthProvider } from "./hooks/useAuth";
 import { App } from "./App";
 
