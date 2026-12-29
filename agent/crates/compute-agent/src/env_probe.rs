@@ -55,11 +55,12 @@ pub fn is_workspace_venv_preset_id(env_preset: &str) -> bool {
 pub fn detect_environments() -> Vec<ComputeEnvPreset> {
     let mut envs = Vec::new();
     let mut seen_paths = HashSet::new();
+    let mut seen_ids = HashSet::new();
 
-    detect_matlab(&mut envs, &mut seen_paths);
-    detect_uv(&mut envs, &mut seen_paths);
-    detect_conda_mamba(&mut envs, &mut seen_paths);
-    detect_python(&mut envs, &mut seen_paths);
+    detect_matlab(&mut envs, &mut seen_paths, &mut seen_ids);
+    detect_uv(&mut envs, &mut seen_paths, &mut seen_ids);
+    detect_conda_mamba(&mut envs, &mut seen_paths, &mut seen_ids);
+    detect_python(&mut envs, &mut seen_paths, &mut seen_ids);
 
     // Always expose virtual preset marker for workspace-isolated venv.
     envs.push(ComputeEnvPreset {
@@ -78,16 +79,31 @@ pub fn detect_environments() -> Vec<ComputeEnvPreset> {
 fn push_unique_env(
     envs: &mut Vec<ComputeEnvPreset>,
     seen_paths: &mut HashSet<String>,
+    seen_ids: &mut HashSet<String>,
     preset: ComputeEnvPreset,
 ) {
-    let key = preset.path.to_ascii_lowercase();
-    if !key.is_empty() && !seen_paths.insert(key) {
+    let path_key = preset.path.to_ascii_lowercase();
+    let id_key = preset.id.to_ascii_lowercase();
+    if !path_key.is_empty() && seen_paths.contains(&path_key) {
         return;
+    }
+    if !id_key.is_empty() && seen_ids.contains(&id_key) {
+        return;
+    }
+    if !path_key.is_empty() {
+        seen_paths.insert(path_key);
+    }
+    if !id_key.is_empty() {
+        seen_ids.insert(id_key);
     }
     envs.push(preset);
 }
 
-fn detect_matlab(envs: &mut Vec<ComputeEnvPreset>, seen: &mut HashSet<String>) {
+fn detect_matlab(
+    envs: &mut Vec<ComputeEnvPreset>,
+    seen: &mut HashSet<String>,
+    seen_ids: &mut HashSet<String>,
+) {
     if let Some(p) = which_in_path(if cfg!(windows) { "matlab.exe" } else { "matlab" }) {
         let release = extract_matlab_release(&p);
         let id = if release.is_empty() {
@@ -98,6 +114,7 @@ fn detect_matlab(envs: &mut Vec<ComputeEnvPreset>, seen: &mut HashSet<String>) {
         push_unique_env(
             envs,
             seen,
+            seen_ids,
             ComputeEnvPreset {
                 id,
                 kind: "matlab".to_string(),
@@ -146,6 +163,7 @@ fn detect_matlab(envs: &mut Vec<ComputeEnvPreset>, seen: &mut HashSet<String>) {
                                         push_unique_env(
                                             envs,
                                             seen,
+                                            seen_ids,
                                             ComputeEnvPreset {
                                                 id: if release.is_empty() {
                                                     "matlab".to_string()
@@ -181,6 +199,7 @@ fn detect_matlab(envs: &mut Vec<ComputeEnvPreset>, seen: &mut HashSet<String>) {
                     push_unique_env(
                         envs,
                         seen,
+                        seen_ids,
                         ComputeEnvPreset {
                             id: if release.is_empty() {
                                 "matlab".to_string()
@@ -214,6 +233,7 @@ fn detect_matlab(envs: &mut Vec<ComputeEnvPreset>, seen: &mut HashSet<String>) {
                     push_unique_env(
                         envs,
                         seen,
+                        seen_ids,
                         ComputeEnvPreset {
                             id: if release.is_empty() {
                                 "matlab".to_string()
@@ -239,22 +259,40 @@ fn detect_matlab(envs: &mut Vec<ComputeEnvPreset>, seen: &mut HashSet<String>) {
 }
 
 fn extract_matlab_release(path: &Path) -> String {
+    let mut saw_matlab = false;
     for comp in path.components() {
         let s = comp.as_os_str().to_string_lossy();
-        if s.len() >= 6 && s.starts_with('R') && s[1..5].chars().all(|c| c.is_ascii_digit()) {
-            return s.into_owned();
+        if s.len() == 6
+            && (s.starts_with('R') || s.starts_with('r'))
+            && s[1..5].chars().all(|c| c.is_ascii_digit())
+            && matches!(s.as_bytes()[5], b'a' | b'b' | b'A' | b'B')
+        {
+            return format!("R{}{}", &s[1..5], s[5..6].to_ascii_lowercase());
         }
+        if saw_matlab
+            && s.len() == 5
+            && s[0..4].chars().all(|c| c.is_ascii_digit())
+            && matches!(s.as_bytes()[4], b'a' | b'b' | b'A' | b'B')
+        {
+            return format!("R{}{}", &s[0..4], s[4..5].to_ascii_lowercase());
+        }
+        saw_matlab = s.eq_ignore_ascii_case("matlab");
     }
     String::new()
 }
 
-fn detect_uv(envs: &mut Vec<ComputeEnvPreset>, seen: &mut HashSet<String>) {
+fn detect_uv(
+    envs: &mut Vec<ComputeEnvPreset>,
+    seen: &mut HashSet<String>,
+    seen_ids: &mut HashSet<String>,
+) {
     let bin = if cfg!(windows) { "uv.exe" } else { "uv" };
     if let Some(p) = which_in_path(bin) {
         let version = probe_version(&p, &["--version"]).unwrap_or_default();
         push_unique_env(
             envs,
             seen,
+            seen_ids,
             ComputeEnvPreset {
                 id: "uv".to_string(),
                 kind: "uv".to_string(),
@@ -268,31 +306,98 @@ fn detect_uv(envs: &mut Vec<ComputeEnvPreset>, seen: &mut HashSet<String>) {
     }
 }
 
-fn detect_conda_mamba(envs: &mut Vec<ComputeEnvPreset>, seen: &mut HashSet<String>) {
+fn push_conda_root_if_valid(
+    roots: &mut Vec<(String, PathBuf)>,
+    seen_roots: &mut HashSet<String>,
+    root: PathBuf,
+) {
+    if !root.is_dir() || !root.join("conda-meta").is_dir() {
+        return;
+    }
+    let key = root.to_string_lossy().to_ascii_lowercase();
+    if !seen_roots.insert(key.clone()) {
+        return;
+    }
+    let kind = if key.contains("miniforge") || key.contains("mambaforge") || key.contains("micromamba") {
+        "mamba"
+    } else {
+        "conda"
+    };
+    roots.push((kind.to_string(), root));
+}
+
+fn detect_conda_mamba(
+    envs: &mut Vec<ComputeEnvPreset>,
+    seen: &mut HashSet<String>,
+    seen_ids: &mut HashSet<String>,
+) {
     let mut roots: Vec<(String, PathBuf)> = Vec::new();
+    let mut seen_roots: HashSet<String> = HashSet::new();
+
+    // 1. Discover custom-path Conda/Mamba installs from CONDA_EXE, PATH conda, and python conda-meta.
+    if let Ok(conda_exe) = std::env::var("CONDA_EXE") {
+        if let Some(root) = Path::new(&conda_exe).parent().and_then(|p| p.parent()) {
+            push_conda_root_if_valid(&mut roots, &mut seen_roots, root.to_path_buf());
+        }
+    }
+    let conda_bins: &[&str] = if cfg!(windows) {
+        &["conda.exe", "conda.bat"]
+    } else {
+        &["conda", "mamba"]
+    };
+    for bin in conda_bins {
+        if let Some(p) = which_in_path(bin) {
+            if let Some(root) = p.parent().and_then(|d| d.parent()) {
+                push_conda_root_if_valid(&mut roots, &mut seen_roots, root.to_path_buf());
+            }
+        }
+    }
+    let py_bins: &[&str] = if cfg!(windows) {
+        &["python.exe", "python3.exe"]
+    } else {
+        &["python3", "python"]
+    };
+    for bin in py_bins {
+        if let Some(p) = which_in_path(bin) {
+            let lower = p.to_string_lossy().to_ascii_lowercase();
+            if lower.contains("windowsapps") {
+                continue;
+            }
+            if let Some(parent) = p.parent() {
+                let candidate = if parent.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin")) {
+                    parent.parent().unwrap_or(parent)
+                } else {
+                    parent
+                };
+                push_conda_root_if_valid(&mut roots, &mut seen_roots, candidate.to_path_buf());
+            }
+        }
+    }
+
+    // 2. Standard default installation directories.
     #[cfg(windows)]
     {
         if let Ok(prof) = std::env::var("USERPROFILE") {
             let hp = PathBuf::from(prof);
-            roots.push(("conda".into(), hp.join("miniconda3")));
-            roots.push(("conda".into(), hp.join("anaconda3")));
-            roots.push(("mamba".into(), hp.join("miniforge3")));
-            roots.push(("mamba".into(), hp.join("mambaforge")));
+            for d in [hp.join("miniconda3"), hp.join("anaconda3"), hp.join("miniforge3"), hp.join("mambaforge")] {
+                push_conda_root_if_valid(&mut roots, &mut seen_roots, d);
+            }
         }
-        roots.push(("conda".into(), PathBuf::from(r"C:\ProgramData\miniconda3")));
-        roots.push(("conda".into(), PathBuf::from(r"C:\ProgramData\anaconda3")));
+        for d in [PathBuf::from(r"C:\ProgramData\miniconda3"), PathBuf::from(r"C:\ProgramData\anaconda3")] {
+            push_conda_root_if_valid(&mut roots, &mut seen_roots, d);
+        }
     }
     #[cfg(not(windows))]
     {
         if let Ok(home) = std::env::var("HOME") {
             let hp = PathBuf::from(home);
-            roots.push(("conda".into(), hp.join("miniconda3")));
-            roots.push(("conda".into(), hp.join("anaconda3")));
-            roots.push(("mamba".into(), hp.join("miniforge3")));
-            roots.push(("mamba".into(), hp.join("mambaforge")));
+            for d in [hp.join("miniconda3"), hp.join("anaconda3"), hp.join("miniforge3"), hp.join("mambaforge")] {
+                push_conda_root_if_valid(&mut roots, &mut seen_roots, d);
+            }
         }
-        roots.push(("conda".into(), PathBuf::from("/opt/conda")));
-        roots.push(("mamba".into(), PathBuf::from("/opt/miniforge3")));
+        for d in [PathBuf::from("/opt/conda"), PathBuf::from("/opt/miniforge3")] {
+            push_conda_root_if_valid(&mut roots, &mut seen_roots, d);
+        }
     }
 
     for (kind, root) in roots {
@@ -309,6 +414,7 @@ fn detect_conda_mamba(envs: &mut Vec<ComputeEnvPreset>, seen: &mut HashSet<Strin
             push_unique_env(
                 envs,
                 seen,
+                seen_ids,
                 ComputeEnvPreset {
                     id: format!("{}:base", kind),
                     kind: kind.clone(),
@@ -341,6 +447,7 @@ fn detect_conda_mamba(envs: &mut Vec<ComputeEnvPreset>, seen: &mut HashSet<Strin
                     push_unique_env(
                         envs,
                         seen,
+                        seen_ids,
                         ComputeEnvPreset {
                             id: format!("{}:{}", kind, env_name),
                             kind: kind.clone(),
@@ -357,7 +464,11 @@ fn detect_conda_mamba(envs: &mut Vec<ComputeEnvPreset>, seen: &mut HashSet<Strin
     }
 }
 
-fn detect_python(envs: &mut Vec<ComputeEnvPreset>, seen: &mut HashSet<String>) {
+fn detect_python(
+    envs: &mut Vec<ComputeEnvPreset>,
+    seen: &mut HashSet<String>,
+    seen_ids: &mut HashSet<String>,
+) {
     let candidates: &[&str] = if cfg!(windows) {
         &["python.exe", "python3.exe"]
     } else {
@@ -374,6 +485,7 @@ fn detect_python(envs: &mut Vec<ComputeEnvPreset>, seen: &mut HashSet<String>) {
             push_unique_env(
                 envs,
                 seen,
+                seen_ids,
                 ComputeEnvPreset {
                     id: "python".to_string(),
                     kind: "python".to_string(),
@@ -559,5 +671,60 @@ mod tests {
             extract_matlab_release(Path::new(r"C:\Program Files\MATLAB\R2023a\bin\matlab.exe")),
             "R2023a"
         );
+        assert_eq!(
+            extract_matlab_release(Path::new(r"D:\software\Matlab\2026b\bin\matlab.exe")),
+            "R2026b"
+        );
+    }
+
+    #[test]
+    fn push_unique_env_deduplicates_ids_and_paths() {
+        let mut envs = Vec::new();
+        let mut seen_paths = HashSet::new();
+        let mut seen_ids = HashSet::new();
+        push_unique_env(
+            &mut envs,
+            &mut seen_paths,
+            &mut seen_ids,
+            ComputeEnvPreset {
+                id: "python".to_string(),
+                kind: "python".to_string(),
+                name: "System Python".to_string(),
+                version: "3.14".to_string(),
+                path: r"D:\software\miniconda\python.exe".to_string(),
+                read_only: true,
+                is_default: false,
+            },
+        );
+        push_unique_env(
+            &mut envs,
+            &mut seen_paths,
+            &mut seen_ids,
+            ComputeEnvPreset {
+                id: "python".to_string(),
+                kind: "python".to_string(),
+                name: "System Python".to_string(),
+                version: "3.14".to_string(),
+                path: r"D:\software\miniconda\python3.exe".to_string(),
+                read_only: true,
+                is_default: false,
+            },
+        );
+        assert_eq!(envs.len(), 1);
+    }
+
+    #[test]
+    fn push_conda_root_accepts_only_dirs_with_conda_meta() {
+        let base = std::env::temp_dir().join(format!("if-conda-test-{}", uuid::Uuid::new_v4()));
+        let fake_conda = base.join("custom-miniconda");
+        fs::create_dir_all(fake_conda.join("conda-meta")).unwrap();
+        let mut roots = Vec::new();
+        let mut seen_roots = HashSet::new();
+        push_conda_root_if_valid(&mut roots, &mut seen_roots, fake_conda.clone());
+        push_conda_root_if_valid(&mut roots, &mut seen_roots, fake_conda.clone());
+        push_conda_root_if_valid(&mut roots, &mut seen_roots, base.join("not-conda"));
+        let _ = fs::remove_dir_all(&base);
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].0, "conda");
     }
 }
