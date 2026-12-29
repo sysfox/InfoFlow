@@ -6,8 +6,8 @@ FROM --platform=$BUILDPLATFORM node:24-alpine AS frontend-builder
 ARG BUILD_EMBED_UI
 WORKDIR /src/frontend
 RUN corepack enable && corepack prepare pnpm@11.10.0 --activate
-COPY frontend/package.json frontend/pnpm-lock.yaml* ./
-RUN if [ "$BUILD_EMBED_UI" = "1" ]; then pnpm install --frozen-lockfile || pnpm install; fi
+COPY frontend/package.json frontend/pnpm-lock.yaml ./
+RUN if [ "$BUILD_EMBED_UI" = "1" ]; then pnpm install --frozen-lockfile; fi
 COPY frontend/ ./
 RUN if [ "$BUILD_EMBED_UI" = "1" ]; then pnpm build; else mkdir -p dist; fi
 

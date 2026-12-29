@@ -12,3 +12,6 @@ backend/internal/webui/dist/
 .vercel/
 frontend/.vercel/
 docs/
+data/
+backend/data/
+agent/target/

@@ -3,13 +3,32 @@
 #   dev         -> postgres + redis only (run Go/Vite locally)
 #   split       -> postgres + redis + API-only backend + standalone nginx frontend
 #   all-in-one  -> postgres + redis + single embedded-UI Go binary
-#   ha          -> primary + secondary postgres (standby_sync) + redis + backend + frontend
+#   ha          -> primary + secondary postgres (standby_sync) + redis + backend-ha + frontend-ha
+#
+# Required secrets (set in environment or .env before starting):
+#   POSTGRES_PASSWORD=<strong-password>
+#   REDIS_PASSWORD=<strong-password>
+#
+# Recommended for production deployments:
+#   INFOFLOW_PUBLIC_URL=https://infoflow.example.com
+#   INFOFLOW_SIGNING_SECRET=<32+-byte-hex-secret>   # e.g. openssl rand -hex 32
+#   INFOFLOW_COOKIE_SECURE=true                     # set false only for local HTTP dev
 #
 # Examples:
 #   docker compose -f deploy/docker-compose.yml --profile dev up -d
 #   docker compose -f deploy/docker-compose.yml --profile split up -d --build
 #   docker compose -f deploy/docker-compose.yml --profile all-in-one up -d --build
 #   docker compose -f deploy/docker-compose.yml --profile ha up -d --build
+
+x-frontend-common: &frontend-common
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile.frontend
+    args:
+      VITE_API_BASE_URL: "${VITE_API_BASE_URL:-}"
+  restart: unless-stopped
+  ports:
+    - "${WEB_PORT:-3000}:80"
 
 services:
   postgres:
@@ -18,9 +37,9 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-infoflow}
       POSTGRES_USER: ${POSTGRES_USER:-infoflow}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-infoflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in environment or .env}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -36,9 +55,9 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-infoflow}
       POSTGRES_USER: ${POSTGRES_USER:-infoflow}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-infoflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in environment or .env}
     ports:
-      - "${POSTGRES_SECONDARY_PORT:-5433}:5432"
+      - "127.0.0.1:${POSTGRES_SECONDARY_PORT:-5433}:5432"
     volumes:
       - pg_secondary_data:/var/lib/postgresql/data
     healthcheck:
@@ -51,13 +70,15 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in environment or .env}
+    command: ["sh", "-c", "exec redis-server --appendonly yes --maxmemory 128mb --maxmemory-policy allkeys-lru --requirepass \"$$REDIS_PASSWORD\""]
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -77,11 +98,14 @@ services:
         condition: service_healthy
     environment:
       INFOFLOW_ADDR: ":8080"
-      INFOFLOW_DATABASE_URL: "postgres://${POSTGRES_USER:-infoflow}:${POSTGRES_PASSWORD:-infoflow}@postgres:5432/${POSTGRES_DB:-infoflow}?sslmode=disable"
-      INFOFLOW_REDIS_URL: "redis://redis:6379/0"
+      INFOFLOW_DATABASE_URL: "postgres://${POSTGRES_USER:-infoflow}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in environment or .env}@postgres:5432/${POSTGRES_DB:-infoflow}?sslmode=disable"
+      INFOFLOW_REDIS_URL: "redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in environment or .env}@redis:6379/0"
+      INFOFLOW_PUBLIC_URL: "${INFOFLOW_PUBLIC_URL:-}"
       INFOFLOW_CORS_ORIGINS: "${INFOFLOW_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}"
       INFOFLOW_ALLOW_REGISTRATION: "${INFOFLOW_ALLOW_REGISTRATION:-false}"
-      INFOFLOW_COOKIE_SECURE: "${INFOFLOW_COOKIE_SECURE:-false}"
+      # Default secure cookies for production; set INFOFLOW_COOKIE_SECURE=false only for local HTTP dev.
+      INFOFLOW_COOKIE_SECURE: "${INFOFLOW_COOKIE_SECURE:-true}"
+      # Set a persistent random secret in production so signed download URLs and webhook signatures survive restarts.
       INFOFLOW_SIGNING_SECRET: "${INFOFLOW_SIGNING_SECRET:-}"
       INFOFLOW_UPLOAD_DIR: "/app/data/uploads"
       INFOFLOW_BACKUP_DIR: "/app/data/backups"
@@ -111,16 +135,21 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    networks:
+      default:
+        aliases:
+          - backend
     environment:
       INFOFLOW_ADDR: ":8080"
-      INFOFLOW_DATABASE_URL: "postgres://${POSTGRES_USER:-infoflow}:${POSTGRES_PASSWORD:-infoflow}@postgres:5432/${POSTGRES_DB:-infoflow}?sslmode=disable"
-      INFOFLOW_SECONDARY_DATABASE_URL: "postgres://${POSTGRES_USER:-infoflow}:${POSTGRES_PASSWORD:-infoflow}@postgres-secondary:5432/${POSTGRES_DB:-infoflow}?sslmode=disable"
+      INFOFLOW_DATABASE_URL: "postgres://${POSTGRES_USER:-infoflow}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in environment or .env}@postgres:5432/${POSTGRES_DB:-infoflow}?sslmode=disable"
+      INFOFLOW_SECONDARY_DATABASE_URL: "postgres://${POSTGRES_USER:-infoflow}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in environment or .env}@postgres-secondary:5432/${POSTGRES_DB:-infoflow}?sslmode=disable"
       INFOFLOW_DB_MODE: "${INFOFLOW_DB_MODE:-standby_sync}"
       INFOFLOW_DB_SYNC_INTERVAL: "${INFOFLOW_DB_SYNC_INTERVAL:-5m}"
-      INFOFLOW_REDIS_URL: "redis://redis:6379/0"
+      INFOFLOW_REDIS_URL: "redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in environment or .env}@redis:6379/0"
+      INFOFLOW_PUBLIC_URL: "${INFOFLOW_PUBLIC_URL:-}"
       INFOFLOW_CORS_ORIGINS: "${INFOFLOW_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}"
       INFOFLOW_ALLOW_REGISTRATION: "${INFOFLOW_ALLOW_REGISTRATION:-false}"
-      INFOFLOW_COOKIE_SECURE: "${INFOFLOW_COOKIE_SECURE:-false}"
+      INFOFLOW_COOKIE_SECURE: "${INFOFLOW_COOKIE_SECURE:-true}"
       INFOFLOW_SIGNING_SECRET: "${INFOFLOW_SIGNING_SECRET:-}"
       INFOFLOW_UPLOAD_DIR: "/app/data/uploads"
       INFOFLOW_BACKUP_DIR: "/app/data/backups"
@@ -143,17 +172,16 @@ services:
     profiles: ["ha"]
 
   frontend:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.frontend
-      args:
-        VITE_API_BASE_URL: "${VITE_API_BASE_URL:-}"
-    restart: unless-stopped
+    <<: *frontend-common
     depends_on:
       - backend
-    ports:
-      - "${WEB_PORT:-3000}:80"
     profiles: ["split"]
+
+  frontend-ha:
+    <<: *frontend-common
+    depends_on:
+      - backend-ha
+    profiles: ["ha"]
 
   app:
     build:
@@ -169,11 +197,12 @@ services:
         condition: service_healthy
     environment:
       INFOFLOW_ADDR: ":8080"
-      INFOFLOW_DATABASE_URL: "postgres://${POSTGRES_USER:-infoflow}:${POSTGRES_PASSWORD:-infoflow}@postgres:5432/${POSTGRES_DB:-infoflow}?sslmode=disable"
-      INFOFLOW_REDIS_URL: "redis://redis:6379/0"
+      INFOFLOW_DATABASE_URL: "postgres://${POSTGRES_USER:-infoflow}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in environment or .env}@postgres:5432/${POSTGRES_DB:-infoflow}?sslmode=disable"
+      INFOFLOW_REDIS_URL: "redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in environment or .env}@redis:6379/0"
+      INFOFLOW_PUBLIC_URL: "${INFOFLOW_PUBLIC_URL:-}"
       INFOFLOW_CORS_ORIGINS: "${INFOFLOW_CORS_ORIGINS:-}"
       INFOFLOW_ALLOW_REGISTRATION: "${INFOFLOW_ALLOW_REGISTRATION:-false}"
-      INFOFLOW_COOKIE_SECURE: "${INFOFLOW_COOKIE_SECURE:-false}"
+      INFOFLOW_COOKIE_SECURE: "${INFOFLOW_COOKIE_SECURE:-true}"
       INFOFLOW_SIGNING_SECRET: "${INFOFLOW_SIGNING_SECRET:-}"
       INFOFLOW_UPLOAD_DIR: "/app/data/uploads"
       INFOFLOW_BACKUP_DIR: "/app/data/backups"

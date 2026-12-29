@@ -1,13 +1,14 @@
-FROM alpine:latest AS builder
+FROM alpine:3.21 AS builder
 ARG AGENT_VERSION=0.1.0
 ENV INFOFLOW_AGENT_VERSION=${AGENT_VERSION}
 ENV RUSTFLAGS="-C target-feature=+crt-static"
 RUN apk add --no-cache rust cargo gcc musl-dev bash
 WORKDIR /src/agent
 
-COPY agent/Cargo.toml ./
+COPY agent/Cargo.toml agent/Cargo.lock* ./
 COPY agent/src ./src
-RUN cargo build --release && cp target/release/infoflow-agent /tmp/infoflow-agent
+RUN if [ -f Cargo.lock ]; then cargo build --release --locked; else cargo build --release; fi \
+    && cp target/release/infoflow-agent /tmp/infoflow-agent
 
 FROM scratch AS export
 COPY --from=builder /tmp/infoflow-agent /infoflow-agent
