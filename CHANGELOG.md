@@ -6,6 +6,19 @@ InfoFlow 的所有重要变更均记录于此文件。
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
+### Added
+- **子节点一键更新与实时进度**：精简子节点 OTA 更新流程，支持自动同步与实时进度展示。
+- **协作规范文档**：新增 `AGENTS.md`，提炼项目架构、安全红线、UI/i18n 规范、提交格式与分层验证命令。
+
+### Changed
+- **MIT 许可证纯净重构**：移除 `@makeplane/propel` 依赖，替换为本地 MIT 设计 Token（`frontend/src/styles/tokens.css`）；清理文档、脚本与源码中的 Plane、Propel 及 AGPL 引用。
+- **前端极简文案重构**：精简核心视图、认证页、项目协作页、设置页、子节点与打印机页面中的冗余副标题、长描述与提示文案。
+
+### Fixed
+- **Rust Agent 打印机局域网发现**：修复拓竹（Bambu Lab）与闪铸（FlashForge）在多网卡主机上的局域网发现问题。
+
 ## [0.2.0] - 2026-12-29
 
 ### Added
@@ -78,6 +91,7 @@ InfoFlow 的所有重要变更均记录于此文件。
 - **前端**：搭建独立 Vitest + Testing Library 测试环境，覆盖 API 客户端、SSE、认证、实时同步、组件与安全回归测试，以及中英语言包一致性、语言切换与格式化测试。
 - **基础设施、E2E 与 CI**：新增隔离测试 Docker Compose 栈、黑盒 HTTP/SSE/安全 E2E 回归套件、静态部署与配置守卫（`tests/e2e/deploy_config_suite.py`）与跨平台统一测试入口 `tests/run-all.{sh,ps1}`；GitHub Actions CI 配置有界并发、保留标准输出、执行 `go vet`、`version-check` 门禁并在 `master` 触发。
 
-[Unreleased]: https://github.com/sysfox/InfoFlow/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/sysfox/InfoFlow/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/sysfox/InfoFlow/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/sysfox/InfoFlow/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/sysfox/InfoFlow/releases/tag/v0.1.0
