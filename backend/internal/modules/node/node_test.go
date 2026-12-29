@@ -195,6 +195,12 @@ func TestInstallScriptParityAndHardening(t *testing.T) {
 	if strings.Contains(content, "skipping checksum verification") {
 		t.Fatal("download_binary must fail closed when SHA-256 verification tools are absent")
 	}
+	if !strings.Contains(content, `INFOFLOW_AUTH_CODE="$AUTH_CODE" "$INSTALL_BIN"`) {
+		t.Fatal("installer must pass auth code via INFOFLOW_AUTH_CODE environment variable")
+	}
+	if strings.Contains(content, `--auth-code "$AUTH_CODE"`) {
+		t.Fatal("installer must not pass auth code via CLI argv (--auth-code)")
+	}
 }
 
 type spyPTYBridge struct {

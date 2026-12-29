@@ -15,7 +15,7 @@ PID_FILE="/var/run/infoflow-agent.pid"
 LOG_FILE="/var/log/infoflow-agent.log"
 
 MASTER_URL=""
-AUTH_CODE=""
+AUTH_CODE="${INFOFLOW_AUTH_CODE:-}"
 NODE_NAME=""
 LOCAL_BINARY=""
 ALLOW_EXEC=1
@@ -51,7 +51,7 @@ Usage:
 
 Options:
   --master <URL>       Master InfoFlow URL (e.g. https://infoflow.example.com)
-  --auth-code <CODE>   Authorization code issued by Master (required to bind)
+  --auth-code <CODE>   Authorization code issued by Master (or set INFOFLOW_AUTH_CODE)
   --name <NAME>        Display name for this node (defaults to hostname)
   --config <PATH>      Config file path (default: /etc/infoflow-agent/config.toml)
   --binary <PATH>      Use a local pre-downloaded agent binary instead of fetching
@@ -464,7 +464,6 @@ fi
 ENROLL_ARGS=(
   enroll
   --master "$MASTER_URL"
-  --auth-code "$AUTH_CODE"
   --name "$NODE_NAME"
   --config "$CONFIG_PATH"
 )
@@ -474,7 +473,7 @@ ENROLL_ARGS=(
 [[ "$AUTO_UPDATE" -eq 0 ]] && ENROLL_ARGS+=(--no-auto-update)
 
 info "Binding node '${NODE_NAME}' to ${MASTER_URL}..."
-"$INSTALL_BIN" "${ENROLL_ARGS[@]}" || fail "Enrollment with master failed. Verify your authorization code is valid, unexpired, and unused."
+INFOFLOW_AUTH_CODE="$AUTH_CODE" "$INSTALL_BIN" "${ENROLL_ARGS[@]}" || fail "Enrollment with master failed. Verify your authorization code is valid, unexpired, and unused."
 chmod 0600 "$CONFIG_PATH"
 ok "Node bound and config saved securely (mode 0600) at ${CONFIG_PATH}."
 

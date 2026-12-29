@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import socket
+import ssl
 import struct
 import sys
 import time
@@ -124,13 +125,20 @@ class SimpleWS:
     def __init__(self, url):
         u = urllib.parse.urlparse(url)
         host = u.hostname
-        port = u.port or (443 if u.scheme == "wss" else 80)
+        default_port = 443 if u.scheme == "wss" else 80
+        port = u.port or default_port
         path = u.path + (f"?{u.query}" if u.query else "")
-        self.sock = socket.create_connection((host, port), timeout=15)
+        raw_sock = socket.create_connection((host, port), timeout=15)
+        if u.scheme == "wss":
+            ctx = ssl.create_default_context()
+            self.sock = ctx.wrap_socket(raw_sock, server_hostname=host)
+        else:
+            self.sock = raw_sock
+        host_header = host if port == default_port else f"{host}:{port}"
         key = base64.b64encode(os.urandom(16)).decode()
         handshake = (
             f"GET {path} HTTP/1.1\r\n"
-            f"Host: {host}:{port}\r\n"
+            f"Host: {host_header}\r\n"
             f"Upgrade: websocket\r\n"
             f"Connection: Upgrade\r\n"
             f"Sec-WebSocket-Key: {key}\r\n"
@@ -328,7 +336,13 @@ def main():
         expect_status=201,
     )
     ticket = t_res["data"]["ticket"]
-    ws_url = MASTER.replace("http://", "ws://") + f"/api/v1/workspaces/{ws_id}/nodes/{node_id}/terminal/ws?ticket={ticket}"
+    if MASTER.startswith("https://"):
+        ws_base = "wss://" + MASTER[len("https://"):]
+    elif MASTER.startswith("http://"):
+        ws_base = "ws://" + MASTER[len("http://"):]
+    else:
+        raise ValueError(f"Unsupported MASTER_URL scheme: {MASTER}")
+    ws_url = ws_base + f"/api/v1/workspaces/{ws_id}/nodes/{node_id}/terminal/ws?ticket={ticket}"
     ws = SimpleWS(ws_url)
     ws.send_text(json.dumps({"type": "resize", "cols": 100, "rows": 30}))
     ws.send_text(json.dumps({"type": "input", "data": base64.b64encode(b"echo PTY_VERIFY_12345\n").decode()}))
