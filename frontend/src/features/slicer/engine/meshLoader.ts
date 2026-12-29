@@ -1,7 +1,7 @@
 import { unzipSync } from "fflate";
 import type { BBox3D, ParsedMeshPart } from "./types";
 
-function computeNormalsAndNormalize(rawPositions: number[]): {
+function computeNormalsAndNormalize(rawPositions: ArrayLike<number>): {
   triangles: Float32Array;
   normals: Float32Array;
   bbox: BBox3D;
@@ -120,31 +120,34 @@ function isBinaryStl(buffer: ArrayBuffer): boolean {
 }
 
 export function parseStlBuffer(buffer: ArrayBuffer, filename: string): ParsedMeshPart[] {
-  const positions: number[] = [];
+  let positions: ArrayLike<number>;
   if (isBinaryStl(buffer)) {
     const dv = new DataView(buffer);
     const triCount = dv.getUint32(80, true);
+    const arr = new Float32Array(triCount * 9);
     let offset = 84;
+    let wi = 0;
     for (let i = 0; i < triCount; i++) {
       // Skip stored normal (12 bytes), read 3 vertices (36 bytes), skip attribute (2 bytes)
       offset += 12;
       for (let v = 0; v < 3; v++) {
-        positions.push(
-          dv.getFloat32(offset, true),
-          dv.getFloat32(offset + 4, true),
-          dv.getFloat32(offset + 8, true)
-        );
+        arr[wi++] = dv.getFloat32(offset, true);
+        arr[wi++] = dv.getFloat32(offset + 4, true);
+        arr[wi++] = dv.getFloat32(offset + 8, true);
         offset += 12;
       }
       offset += 2;
     }
+    positions = arr;
   } else {
+    const arr: number[] = [];
     const text = new TextDecoder("utf-8").decode(buffer);
     const re = /vertex\s+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/gi;
     let m: RegExpExecArray | null;
     while ((m = re.exec(text)) !== null) {
-      positions.push(Number(m[1]), Number(m[2]), Number(m[3]));
+      arr.push(Number(m[1]), Number(m[2]), Number(m[3]));
     }
+    positions = arr;
   }
 
   const built = computeNormalsAndNormalize(positions);

@@ -33,19 +33,38 @@ export function PrinterCameraPanel({
 
   const wsRef = useRef<WebSocket | null>(null);
   const blobUrlRef = useRef<string>("");
+  const mountedRef = useRef(true);
+  const streamSeqRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
 
   const cleanupWs = () => {
+    streamSeqRef.current += 1;
     if (wsRef.current) {
-      wsRef.current.close();
+      const ws = wsRef.current;
       wsRef.current = null;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      if (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN) {
+        ws.close();
+      }
     }
-    setStreaming(false);
-    setConnecting(false);
+    if (mountedRef.current) {
+      setStreaming(false);
+      setConnecting(false);
+    }
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       cleanupWs();
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
       if (blobUrlRef.current) {
         URL.revokeObjectURL(blobUrlRef.current);
         blobUrlRef.current = "";
@@ -55,19 +74,26 @@ export function PrinterCameraPanel({
 
   async function startStream() {
     cleanupWs();
+    const seq = streamSeqRef.current;
     setError("");
     setConnecting(true);
     try {
       const { ticket } = await printersApi.createCameraTicket(wsId, printer.id);
+      if (!mountedRef.current || seq !== streamSeqRef.current) return;
       const url = printersApi.cameraWsUrl(wsId, printer.id, ticket, fps);
       const ws = new WebSocket(url);
       wsRef.current = ws;
 
       ws.onopen = () => {
+        if (!mountedRef.current || seq !== streamSeqRef.current) {
+          ws.close();
+          return;
+        }
         setConnecting(false);
         setStreaming(true);
       };
       ws.onmessage = (ev) => {
+        if (!mountedRef.current || seq !== streamSeqRef.current) return;
         try {
           const msg = JSON.parse(String(ev.data)) as { type?: string; jpeg_b64?: string; reason?: string };
           if (msg.type === "frame" && msg.jpeg_b64) {
@@ -85,14 +111,17 @@ export function PrinterCameraPanel({
         }
       };
       ws.onerror = () => {
+        if (!mountedRef.current || seq !== streamSeqRef.current) return;
         setError(t("camera.error", { message: "WebSocket error" }));
         cleanupWs();
       };
       ws.onclose = () => {
+        if (!mountedRef.current || seq !== streamSeqRef.current) return;
         setStreaming(false);
         setConnecting(false);
       };
     } catch (e) {
+      if (!mountedRef.current || seq !== streamSeqRef.current) return;
       setError(t("camera.error", { message: e instanceof Error ? e.message : String(e) }));
       setConnecting(false);
     }
@@ -107,8 +136,12 @@ export function PrinterCameraPanel({
         return;
       }
       if (res.blob) {
-        if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
         const url = URL.createObjectURL(res.blob);
+        if (!mountedRef.current) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
         blobUrlRef.current = url;
         setFrameSrc(url);
       }
@@ -131,8 +164,13 @@ export function PrinterCameraPanel({
     const url = cameraInfo?.rtsps_url;
     if (!url || !navigator.clipboard) return;
     void navigator.clipboard.writeText(url).then(() => {
+      if (!mountedRef.current) return;
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        if (mountedRef.current) setCopied(false);
+      }, 2000);
     });
   }
 

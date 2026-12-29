@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Download, Eye, FileBox, Play, RefreshCw, Trash2, Upload } from "lucide-react";
@@ -30,6 +30,19 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
 
   const [thumbModal, setThumbModal] = useState<{ name: string; src: string } | null>(null);
   const [printTarget, setPrintTarget] = useState<PrinterFileEntry | null>(null);
+  const thumbUrlRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (thumbUrlRef.current) {
+        URL.revokeObjectURL(thumbUrlRef.current);
+        thumbUrlRef.current = null;
+      }
+    };
+  }, []);
 
   const filesQuery = useQuery({
     queryKey: ["printer-files", wsId, printer.id, dir],
@@ -98,8 +111,17 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
     try {
       const blob = await printersApi.fetchThumbnailBlob(wsId, printer.id, entry.path || entry.name);
       const url = URL.createObjectURL(blob);
+      if (!mountedRef.current) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      if (thumbUrlRef.current) {
+        URL.revokeObjectURL(thumbUrlRef.current);
+      }
+      thumbUrlRef.current = url;
       setThumbModal({ name: entry.name, src: url });
     } catch (e) {
+      if (!mountedRef.current) return;
       onFeedback(e instanceof Error ? e.message : String(e));
     }
   }
@@ -330,7 +352,10 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
       <Modal
         open={Boolean(thumbModal)}
         onClose={() => {
-          if (thumbModal?.src) URL.revokeObjectURL(thumbModal.src);
+          if (thumbUrlRef.current) {
+            URL.revokeObjectURL(thumbUrlRef.current);
+            thumbUrlRef.current = null;
+          }
           setThumbModal(null);
         }}
         title={thumbModal?.name || ""}

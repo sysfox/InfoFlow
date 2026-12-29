@@ -185,6 +185,7 @@ ctx.onmessage = (ev: MessageEvent<SlicerWorkerRequest>) => {
         msg.payload.bedWidth,
         msg.payload.bedDepth
       );
+      result.rawArchive = undefined;
       ctx.postMessage({ type: "done", requestId: msg.requestId, result }, previewTransfers(result));
     }
   } catch (err) {

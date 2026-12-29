@@ -38,15 +38,17 @@ interface SlicerContextMenuProps {
 export function SlicerContextMenu(props: SlicerContextMenuProps) {
   const { t } = useTranslation("slicer");
   const menuRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(props.onClose);
+  onCloseRef.current = props.onClose;
 
   useEffect(() => {
     const onPointerDown = (e: PointerEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        props.onClose();
+        onCloseRef.current();
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") props.onClose();
+      if (e.key === "Escape") onCloseRef.current();
     };
     window.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
@@ -54,7 +56,7 @@ export function SlicerContextMenu(props: SlicerContextMenuProps) {
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [props]);
+  }, []);
 
   const act = (fn: () => void) => {
     fn();

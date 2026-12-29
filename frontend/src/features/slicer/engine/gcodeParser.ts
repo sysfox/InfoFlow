@@ -39,8 +39,8 @@ export function parseGcodeToPreview(
   bedDepth = 256,
   plateIndex = 0
 ): PlateSliceOutput {
-  const lines = gcodeText.split(/\r?\n/);
-  const hasLayerMarkers = lines.some((l) => l.trim().toUpperCase().startsWith("; LAYER_CHANGE"));
+  const hasLayerMarkers =
+    gcodeText.includes("; LAYER_CHANGE") || gcodeText.includes(";LAYER_CHANGE");
 
   let absXYZ = true;
   let absE = true;
@@ -53,22 +53,46 @@ export function parseGcodeToPreview(
   let lineType: ToolpathLineType = "outer_wall";
   let currentLayer = -1;
 
-  const segPos: number[] = [];
-  const segType: number[] = [];
-  const segSlot: number[] = [];
-  const segSpeed: number[] = [];
+  let segCap = 4096;
+  let segCount = 0;
+  let segPos = new Float32Array(segCap * 6);
+  let segType = new Uint8Array(segCap);
+  let segSlot = new Uint8Array(segCap);
+  let segSpeed = new Float32Array(segCap);
+  const ensureSegCap = () => {
+    if (segCount < segCap) return;
+    segCap *= 2;
+    const np = new Float32Array(segCap * 6);
+    np.set(segPos);
+    segPos = np;
+    const nt = new Uint8Array(segCap);
+    nt.set(segType);
+    segType = nt;
+    const ns = new Uint8Array(segCap);
+    ns.set(segSlot);
+    segSlot = ns;
+    const nsp = new Float32Array(segCap);
+    nsp.set(segSpeed);
+    segSpeed = nsp;
+  };
   const layerOffsets: number[] = [];
   const layerZ: number[] = [];
   const filLenBySlot = new Map<number, number>();
   let totalTimeSec = 0;
 
   const startNewLayer = (newZ: number) => {
-    layerOffsets.push(segType.length);
+    layerOffsets.push(segCount);
     layerZ.push(newZ);
     currentLayer++;
   };
 
-  for (const rawLine of lines) {
+  let cursor = 0;
+  const textLen = gcodeText.length;
+  while (cursor <= textLen) {
+    const nl = gcodeText.indexOf("\n", cursor);
+    const endIdx = nl === -1 ? textLen : nl;
+    const rawLine = gcodeText.slice(cursor, endIdx);
+    cursor = nl === -1 ? textLen + 1 : nl + 1;
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
 
@@ -152,10 +176,18 @@ export function parseGcodeToPreview(
       }
       const isExtruding = dE > 1e-6;
       const effectiveType: ToolpathLineType = isExtruding ? (lineType === "travel" ? "outer_wall" : lineType) : "travel";
-      segPos.push(x, y, nz, nx, ny, nz);
-      segType.push(LINE_TYPE_TO_ID[effectiveType]);
-      segSlot.push(slot);
-      segSpeed.push(feedMmS);
+      ensureSegCap();
+      const p6 = segCount * 6;
+      segPos[p6] = x;
+      segPos[p6 + 1] = y;
+      segPos[p6 + 2] = nz;
+      segPos[p6 + 3] = nx;
+      segPos[p6 + 4] = ny;
+      segPos[p6 + 5] = nz;
+      segType[segCount] = LINE_TYPE_TO_ID[effectiveType];
+      segSlot[segCount] = slot;
+      segSpeed[segCount] = feedMmS;
+      segCount++;
       totalTimeSec += (dist / Math.max(5, feedMmS)) * 1.2;
 
       if (isExtruding) {
@@ -172,7 +204,7 @@ export function parseGcodeToPreview(
     layerOffsets.push(0);
     layerZ.push(0.2);
   }
-  layerOffsets.push(segType.length);
+  layerOffsets.push(segCount);
 
   let totalLen = 0;
   let totalWeight = 0;
@@ -205,14 +237,14 @@ export function parseGcodeToPreview(
       filamentWeightG: Number(totalWeight.toFixed(2)),
       filamentCost: Number(totalCost.toFixed(2)),
       perFilament,
-      segmentCount: segType.length,
+      segmentCount: segCount,
       warnings: [],
     },
     preview: {
-      positions: new Float32Array(segPos),
-      lineTypes: new Uint8Array(segType),
-      filamentSlots: new Uint8Array(segSlot),
-      speeds: new Float32Array(segSpeed),
+      positions: segPos.slice(0, segCount * 6),
+      lineTypes: segType.slice(0, segCount),
+      filamentSlots: segSlot.slice(0, segCount),
+      speeds: segSpeed.slice(0, segCount),
       layerOffsets: new Uint32Array(layerOffsets),
       layerZ: new Float32Array(layerZ),
     },
@@ -240,6 +272,7 @@ export function parse3mfToPreview(
     throw new Error("No sliced plate G-code found inside .3mf archive");
   }
   const parsed = parseGcodeToPreview(strFromU8(archive[key]), filaments, bedWidth, bedDepth, plateIndex);
+  parsed.gcode = "";
   parsed.rawArchive = bytes;
   return parsed;
 }

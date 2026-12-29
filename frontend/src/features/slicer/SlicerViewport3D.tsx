@@ -77,10 +77,76 @@ const OUT_OF_BOUNDS_COLOR = new THREE.Color(0xef4444);
 const SELECTION_BOX_OK = 0x38bdf8;
 const SELECTION_BOX_OOB = 0xef4444;
 
+export interface RenderLoopController {
+  requestRender: () => void;
+  pause: () => void;
+  resume: () => void;
+  dispose: () => void;
+}
+
+export function createCoalescedRenderLoop(
+  step: () => boolean,
+  schedule: (cb: () => void) => number,
+  cancel: (id: number) => void
+): RenderLoopController {
+  let rafId = 0;
+  let isRendering = false;
+  let disposed = false;
+  let paused = false;
+
+  const frame = () => {
+    rafId = 0;
+    if (disposed || paused) return;
+    isRendering = true;
+    let needsNext = false;
+    try {
+      needsNext = step();
+    } finally {
+      isRendering = false;
+    }
+    if (needsNext) {
+      requestRender();
+    }
+  };
+
+  const requestRender = () => {
+    if (disposed || paused || isRendering || rafId !== 0) return;
+    rafId = schedule(frame);
+  };
+
+  return {
+    requestRender,
+    pause: () => {
+      paused = true;
+      if (rafId !== 0) {
+        cancel(rafId);
+        rafId = 0;
+      }
+    },
+    resume: () => {
+      if (disposed) return;
+      paused = false;
+      requestRender();
+    },
+    dispose: () => {
+      disposed = true;
+      if (rafId !== 0) {
+        cancel(rafId);
+        rafId = 0;
+      }
+    },
+  };
+}
+
 function canCreateWebGL(): boolean {
   try {
     const canvas = document.createElement("canvas");
-    return Boolean(canvas.getContext("webgl2") || canvas.getContext("webgl"));
+    const gl = canvas.getContext("webgl2") || canvas.getContext("webgl");
+    if (!gl) return false;
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    canvas.width = 0;
+    canvas.height = 0;
+    return true;
   } catch {
     return false;
   }
@@ -371,12 +437,17 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
 
       let renderer: THREE.WebGLRenderer;
       try {
-        renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+        renderer = new THREE.WebGLRenderer({ antialias: true });
       } catch {
         return;
       }
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-      renderer.setSize(width, height);
+      renderer.domElement.style.position = "absolute";
+      renderer.domElement.style.inset = "0";
+      renderer.domElement.style.width = "100%";
+      renderer.domElement.style.height = "100%";
+      renderer.domElement.style.display = "block";
+      renderer.setSize(width, height, false);
       renderer.setClearColor(0x16191f, 1);
       el.appendChild(renderer.domElement);
 
@@ -401,29 +472,22 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
 
       const prevCamPos = camera.position.clone();
       const prevCamQuat = camera.quaternion.clone();
-      let rafId = 0;
-      let disposed = false;
 
-      const renderFrame = () => {
-        rafId = 0;
-        if (disposed) return;
-        prevCamPos.copy(camera.position);
-        prevCamQuat.copy(camera.quaternion);
-        orbit.update();
-        renderer.render(scene, camera);
-        // Keep scheduling frames only while damping inertia is still moving the camera.
-        const posDelta = prevCamPos.distanceToSquared(camera.position);
-        const quatDelta = 1 - Math.abs(prevCamQuat.dot(camera.quaternion));
-        if (posDelta > 1e-6 || quatDelta > 1e-7) {
-          rafId = requestAnimationFrame(renderFrame);
-        }
-      };
-
-      const requestRender = () => {
-        if (!disposed && rafId === 0) {
-          rafId = requestAnimationFrame(renderFrame);
-        }
-      };
+      const renderLoop = createCoalescedRenderLoop(
+        () => {
+          prevCamPos.copy(camera.position);
+          prevCamQuat.copy(camera.quaternion);
+          orbit.update();
+          renderer.render(scene, camera);
+          // Keep scheduling frames only while damping inertia is still moving the camera.
+          const posDelta = prevCamPos.distanceToSquared(camera.position);
+          const quatDelta = 1 - Math.abs(prevCamQuat.dot(camera.quaternion));
+          return posDelta > 1e-6 || quatDelta > 1e-7;
+        },
+        (cb) => requestAnimationFrame(cb),
+        (id) => cancelAnimationFrame(id)
+      );
+      const requestRender = renderLoop.requestRender;
 
       orbit.addEventListener("change", requestRender);
 
@@ -586,7 +650,7 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
       let gizmoStart: GizmoStartState | null = null;
       let dragState: DragState | null = null;
 
-      gizmo.addEventListener("dragging-changed", (ev) => {
+      const onGizmoDraggingChanged = (ev: { value?: unknown }) => {
         const dragging = Boolean(ev.value);
         orbit.enabled = !dragging;
         if (dragging) {
@@ -615,9 +679,9 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
           callbacksRef.current.onLiveTransform?.("", null);
         }
         requestRender();
-      });
+      };
 
-      gizmo.addEventListener("objectChange", () => {
+      const onGizmoObjectChange = () => {
         const attached = gizmo.object as THREE.Mesh | undefined;
         const objId = attached?.userData?.objId as string | undefined;
         if (!attached || !objId || !gizmoStart || gizmoStart.objId !== objId) return;
@@ -670,9 +734,9 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
           scale: [round3(absSX), round3(absSY), round3(absSZ)],
         });
         requestRender();
-      });
+      };
 
-      gizmo.addEventListener("mouseUp", () => {
+      const onGizmoMouseUp = () => {
         const attached = gizmo.object as THREE.Mesh | undefined;
         const objId = attached?.userData?.objId as string | undefined;
         const curObj = callbacksRef.current.objects.find((o) => o.id === objId);
@@ -701,7 +765,11 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
           rotation: [round4(attached.rotation.x), round4(attached.rotation.y), round4(attached.rotation.z)],
           scale: [round3(absSX), round3(absSY), round3(absSZ)],
         });
-      });
+      };
+
+      gizmo.addEventListener("dragging-changed", onGizmoDraggingChanged);
+      gizmo.addEventListener("objectChange", onGizmoObjectChange);
+      gizmo.addEventListener("mouseUp", onGizmoMouseUp);
 
       const raycaster = new THREE.Raycaster();
       const pointer = new THREE.Vector2();
@@ -986,6 +1054,8 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
         ev.preventDefault();
       };
 
+      let fitTimerId: number | null = null;
+
       const onDblClick = (ev: MouseEvent) => {
         if (callbacksRef.current.mode === "prepare") {
           setPointerFromEvent(ev);
@@ -996,8 +1066,12 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
             const objId = hits[0].object.userData?.objId as string | undefined;
             if (objId) {
               callbacksRef.current.onSelectObject(objId);
+              if (fitTimerId !== null) window.clearTimeout(fitTimerId);
               // Delay fit slightly so selection box updates with selectedObjectId
-              window.setTimeout(() => applyCameraPreset("fit"), 0);
+              fitTimerId = window.setTimeout(() => {
+                fitTimerId = null;
+                applyCameraPreset("fit");
+              }, 0);
               return;
             }
           }
@@ -1022,12 +1096,22 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
         }
       };
 
+      const onContextLost = (ev: Event) => {
+        ev.preventDefault();
+        renderLoop.pause();
+      };
+      const onContextRestored = () => {
+        renderLoop.resume();
+      };
+
       renderer.domElement.addEventListener("pointerdown", onPointerDown);
       renderer.domElement.addEventListener("pointermove", onPointerMove);
       renderer.domElement.addEventListener("pointerup", onPointerUp);
       renderer.domElement.addEventListener("pointercancel", onPointerCancel);
       renderer.domElement.addEventListener("contextmenu", onContextMenuDom);
       renderer.domElement.addEventListener("dblclick", onDblClick);
+      renderer.domElement.addEventListener("webglcontextlost", onContextLost);
+      renderer.domElement.addEventListener("webglcontextrestored", onContextRestored);
       window.addEventListener("keydown", onKeyDown);
       window.addEventListener("keyup", onKeyUp);
 
@@ -1052,13 +1136,18 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
         applyCameraPreset,
       };
 
+      let lastW = width;
+      let lastH = height;
       const resizeObs = new ResizeObserver(() => {
         if (!containerRef.current) return;
         const w = Math.max(100, containerRef.current.clientWidth);
         const h = Math.max(100, containerRef.current.clientHeight);
+        if (w === lastW && h === lastH) return;
+        lastW = w;
+        lastH = h;
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
-        renderer.setSize(w, h);
+        renderer.setSize(w, h, false);
         requestRender();
       });
       resizeObs.observe(el);
@@ -1066,16 +1155,25 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
       requestRender();
 
       return () => {
-        disposed = true;
-        if (rafId !== 0) cancelAnimationFrame(rafId);
+        renderLoop.dispose();
+        if (fitTimerId !== null) {
+          window.clearTimeout(fitTimerId);
+          fitTimerId = null;
+        }
         resizeObs.disconnect();
         orbit.removeEventListener("change", requestRender);
+        gizmo.removeEventListener("change", requestRender);
+        gizmo.removeEventListener("dragging-changed", onGizmoDraggingChanged);
+        gizmo.removeEventListener("objectChange", onGizmoObjectChange);
+        gizmo.removeEventListener("mouseUp", onGizmoMouseUp);
         renderer.domElement.removeEventListener("pointerdown", onPointerDown);
         renderer.domElement.removeEventListener("pointermove", onPointerMove);
         renderer.domElement.removeEventListener("pointerup", onPointerUp);
         renderer.domElement.removeEventListener("pointercancel", onPointerCancel);
         renderer.domElement.removeEventListener("contextmenu", onContextMenuDom);
         renderer.domElement.removeEventListener("dblclick", onDblClick);
+        renderer.domElement.removeEventListener("webglcontextlost", onContextLost);
+        renderer.domElement.removeEventListener("webglcontextrestored", onContextRestored);
         window.removeEventListener("keydown", onKeyDown);
         window.removeEventListener("keyup", onKeyUp);
         for (const cached of objCache.values()) {
@@ -1092,7 +1190,9 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
         disposeGroup(previewGroup);
         gizmo.dispose();
         orbit.dispose();
+        renderer.renderLists?.dispose?.();
         renderer.dispose();
+        renderer.forceContextLoss();
         if (renderer.domElement.parentNode === el) {
           el.removeChild(renderer.domElement);
         }
@@ -1145,7 +1245,9 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
         ctx.bedGroup.add(decalMesh);
       }
 
-      const boxGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(w, d, h));
+      const tmpBox = new THREE.BoxGeometry(w, d, h);
+      const boxGeo = new THREE.EdgesGeometry(tmpBox);
+      tmpBox.dispose();
       const boxLine = new THREE.LineSegments(
         boxGeo,
         new THREE.LineBasicMaterial({ color: 0x3f4756, transparent: true, opacity: 0.4 })
