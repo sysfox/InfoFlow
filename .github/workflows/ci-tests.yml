@@ -43,7 +43,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.15"
 
       - name: Run static deploy and config guard suite
         run: python3 -m unittest discover -s tests/e2e -p "deploy_config_suite.py" -v
@@ -207,7 +207,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.15"
 
       - name: Start isolated full-stack test containers
         run: docker compose -p infoflow-test -f tests/docker-compose.test.yml --profile fullstack up -d --build --wait
