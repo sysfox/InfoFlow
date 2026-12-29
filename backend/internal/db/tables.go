@@ -49,6 +49,7 @@ var BusinessTables = []TableSpec{
 	{Name: "node_releases"},
 	{Name: "node_auth_codes"},
 	{Name: "nodes"},
+	{Name: "node_printers"},
 	{Name: "node_tasks"},
 	{Name: "node_task_runs"},
 	{Name: "node_monitors"},

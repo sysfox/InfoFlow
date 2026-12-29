@@ -26,6 +26,20 @@ type PTYBridge interface {
 	OnExit(exitCode int, reason string)
 }
 
+// CameraBridge receives live JPEG frames and exit events from an agent camera stream.
+type CameraBridge interface {
+	OnFrame(jpegB64 string, timestampMS uint64)
+	OnExit(reason string)
+}
+
+// CameraTicket is a short-lived, single-use WebSocket auth ticket for live camera streams.
+type CameraTicket struct {
+	UserID    uuid.UUID
+	WsID      uuid.UUID
+	PrinterID uuid.UUID
+	ExpiresAt time.Time
+}
+
 // AgentConn represents one live WebSocket connection to a Linux sub-node agent.
 type AgentConn struct {
 	NodeID      uuid.UUID
@@ -135,8 +149,12 @@ type Hub struct {
 	ptyMu sync.RWMutex
 	ptys  map[string]ptyEntry
 
-	ticketMu sync.Mutex
-	tickets  map[string]TerminalTicket
+	camMu   sync.RWMutex
+	cameras map[string]cameraEntry
+
+	ticketMu      sync.Mutex
+	tickets       map[string]TerminalTicket
+	cameraTickets map[string]CameraTicket
 }
 
 type ptyEntry struct {
@@ -144,12 +162,19 @@ type ptyEntry struct {
 	bridge PTYBridge
 }
 
+type cameraEntry struct {
+	nodeID uuid.UUID
+	bridge CameraBridge
+}
+
 func NewHub() *Hub {
 	return &Hub{
-		conns:   make(map[uuid.UUID]*AgentConn),
-		metrics: make(map[uuid.UUID]TelemetrySnapshot),
-		ptys:    make(map[string]ptyEntry),
-		tickets: make(map[string]TerminalTicket),
+		conns:         make(map[uuid.UUID]*AgentConn),
+		metrics:       make(map[uuid.UUID]TelemetrySnapshot),
+		ptys:          make(map[string]ptyEntry),
+		cameras:       make(map[string]cameraEntry),
+		tickets:       make(map[string]TerminalTicket),
+		cameraTickets: make(map[string]CameraTicket),
 	}
 }
 
@@ -182,6 +207,16 @@ func (h *Hub) Unregister(ac *AgentConn) bool {
 			}
 		}
 		h.ptyMu.Unlock()
+
+		// Notify any open camera bridges attached to this node.
+		h.camMu.Lock()
+		for sessID, ent := range h.cameras {
+			if ent.nodeID == ac.NodeID {
+				delete(h.cameras, sessID)
+				go ent.bridge.OnExit("node disconnected")
+			}
+		}
+		h.camMu.Unlock()
 	}
 	return isCurrent
 }
@@ -382,6 +417,81 @@ func (h *Hub) ConsumeTicket(token string, wsID, nodeID uuid.UUID) (TerminalTicke
 	delete(h.tickets, token)
 	if time.Now().After(t.ExpiresAt) || t.WsID != wsID || t.NodeID != nodeID {
 		return TerminalTicket{}, false
+	}
+	return t, true
+}
+
+func (h *Hub) RegisterCamera(sessionID string, nodeID uuid.UUID, bridge CameraBridge) {
+	h.camMu.Lock()
+	h.cameras[sessionID] = cameraEntry{nodeID: nodeID, bridge: bridge}
+	h.camMu.Unlock()
+}
+
+func (h *Hub) UnregisterCamera(sessionID string) {
+	h.camMu.Lock()
+	delete(h.cameras, sessionID)
+	h.camMu.Unlock()
+}
+
+func (h *Hub) DispatchCameraFrame(nodeID uuid.UUID, p CameraFramePayload) {
+	h.camMu.RLock()
+	ent, ok := h.cameras[p.SessionID]
+	h.camMu.RUnlock()
+	if !ok || ent.nodeID != nodeID || ent.bridge == nil {
+		return
+	}
+	ent.bridge.OnFrame(p.JPEGB64, p.TimestampMS)
+}
+
+func (h *Hub) DispatchCameraExit(nodeID uuid.UUID, p CameraExitPayload) {
+	h.camMu.Lock()
+	ent, ok := h.cameras[p.SessionID]
+	if !ok || ent.nodeID != nodeID {
+		h.camMu.Unlock()
+		return
+	}
+	delete(h.cameras, p.SessionID)
+	h.camMu.Unlock()
+	if ent.bridge != nil {
+		ent.bridge.OnExit(p.Reason)
+	}
+}
+
+func (h *Hub) CreateCameraTicket(userID, wsID, printerID uuid.UUID, ttl time.Duration) string {
+	token, _, err := auth.GenerateOpaqueToken("ifct_")
+	if err != nil {
+		token = id.New().String() + "-" + id.New().String()
+	}
+	h.ticketMu.Lock()
+	now := time.Now()
+	for k, v := range h.cameraTickets {
+		if now.After(v.ExpiresAt) {
+			delete(h.cameraTickets, k)
+		}
+	}
+	h.cameraTickets[token] = CameraTicket{
+		UserID:    userID,
+		WsID:      wsID,
+		PrinterID: printerID,
+		ExpiresAt: now.Add(ttl),
+	}
+	h.ticketMu.Unlock()
+	return token
+}
+
+func (h *Hub) ConsumeCameraTicket(token string, wsID, printerID uuid.UUID) (CameraTicket, bool) {
+	if token == "" {
+		return CameraTicket{}, false
+	}
+	h.ticketMu.Lock()
+	defer h.ticketMu.Unlock()
+	t, ok := h.cameraTickets[token]
+	if !ok {
+		return CameraTicket{}, false
+	}
+	delete(h.cameraTickets, token)
+	if time.Now().After(t.ExpiresAt) || t.WsID != wsID || t.PrinterID != printerID {
+		return CameraTicket{}, false
 	}
 	return t, true
 }

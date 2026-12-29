@@ -411,3 +411,66 @@ type FleetSummaryDTO struct {
 	TotalNetOut     int64 `json:"total_net_out"`
 	FiringAlerts    int   `json:"firing_alerts"`
 }
+
+// Camera streaming payloads exchanged over /api/v1/agent/ws.
+
+type CameraOpenPayload struct {
+	SessionID string          `json:"session_id"`
+	Target    json.RawMessage `json:"target"`
+	FPS       int             `json:"fps,omitempty"`
+}
+
+type CameraClosePayload struct {
+	SessionID string `json:"session_id"`
+}
+
+type CameraFramePayload struct {
+	SessionID   string `json:"session_id"`
+	JPEGB64     string `json:"jpeg_b64"`
+	TimestampMS uint64 `json:"timestamp_ms"`
+}
+
+type CameraExitPayload struct {
+	SessionID string `json:"session_id"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+// 3D Printer DTOs
+
+type NodePrinterDTO struct {
+	ID              uuid.UUID       `json:"id"`
+	WorkspaceID     uuid.UUID       `json:"workspace_id"`
+	NodeID          uuid.UUID       `json:"node_id"`
+	NodeName        string          `json:"node_name,omitempty"`
+	NodeConnected   bool            `json:"node_connected"`
+	Brand           string          `json:"brand"`
+	Model           string          `json:"model"`
+	Name            string          `json:"name"`
+	Serial          string          `json:"serial"`
+	IP              string          `json:"ip"`
+	Port            int             `json:"port"`
+	HasAccessCode   bool            `json:"has_access_code"`
+	AccessCodeHint  string          `json:"access_code_hint"`
+	ConnectionMode  string          `json:"connection_mode"`
+	FirmwareVersion string          `json:"firmware_version"`
+	Verified        bool            `json:"verified"`
+	Note            string          `json:"note"`
+	Tags            []string        `json:"tags"`
+	Extra           map[string]any  `json:"extra"`
+	LastState       string          `json:"last_state"`
+	LastStatus      json.RawMessage `json:"last_status,omitempty"`
+	LastSeenAt      *time.Time      `json:"last_seen_at,omitempty"`
+	CreatedBy       *uuid.UUID      `json:"created_by,omitempty"`
+	CreatedAt       time.Time       `json:"created_at"`
+	UpdatedAt       time.Time       `json:"updated_at"`
+}
+
+type PrinterFleetSummaryDTO struct {
+	TotalPrinters    int `json:"total_printers"`
+	FlashForgeCount  int `json:"flashforge_count"`
+	BambuLabCount    int `json:"bambulab_count"`
+	PrintingCount    int `json:"printing_count"`
+	PausedCount      int `json:"paused_count"`
+	ErrorCount       int `json:"error_count"`
+	OnlineNodeCount  int `json:"online_node_count"`
+}

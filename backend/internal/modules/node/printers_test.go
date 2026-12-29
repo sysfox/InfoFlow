@@ -1,0 +1,169 @@
+package node
+
+import (
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+func TestPrinterSecretEncryptDecryptAndMask(t *testing.T) {
+	secret := "super-secret-signing-key"
+	plain := "87654321"
+
+	enc, err := encryptPrinterSecret(secret, plain)
+	if err != nil {
+		t.Fatalf("encrypt failed: %v", err)
+	}
+	if !strings.HasPrefix(enc, encPrefixV1) {
+		t.Fatalf("expected v1: prefix, got %q", enc)
+	}
+	if strings.Contains(enc, plain) {
+		t.Fatal("ciphertext must not contain plaintext")
+	}
+
+	got, err := decryptPrinterSecret(secret, enc)
+	if err != nil {
+		t.Fatalf("decrypt failed: %v", err)
+	}
+	if got != plain {
+		t.Fatalf("got %q, want %q", got, plain)
+	}
+
+	// Wrong key must fail authentication tag check
+	if _, err := decryptPrinterSecret("other-key", enc); err == nil {
+		t.Fatal("expected decryption failure with wrong key")
+	}
+
+	// Tampered ciphertext must fail
+	tampered := enc[:len(enc)-2] + "AA"
+	if _, err := decryptPrinterSecret(secret, tampered); err == nil {
+		t.Fatal("expected decryption failure on tampered ciphertext")
+	}
+
+	// Empty roundtrip
+	if empty, err := encryptPrinterSecret(secret, ""); err != nil || empty != "" {
+		t.Fatalf("expected empty encrypt, got %q %v", empty, err)
+	}
+	if empty, err := decryptPrinterSecret(secret, ""); err != nil || empty != "" {
+		t.Fatalf("expected empty decrypt, got %q %v", empty, err)
+	}
+
+	// Masking
+	if m := maskAccessCode("87654321"); m != "****4321" {
+		t.Fatalf("maskAccessCode(87654321) = %q, want ****4321", m)
+	}
+	if m := maskAccessCode("12"); m != "****" {
+		t.Fatalf("maskAccessCode(12) = %q, want ****", m)
+	}
+	if m := maskAccessCode(""); m != "" {
+		t.Fatalf("maskAccessCode('') = %q, want ''", m)
+	}
+}
+
+func TestPrinterValidationHelpers(t *testing.T) {
+	if b, err := normalizePrinterBrand("flash_forge"); err != nil || b != "flashforge" {
+		t.Fatalf("expected flashforge, got %q %v", b, err)
+	}
+	if b, err := normalizePrinterBrand("BambuLab"); err != nil || b != "bambulab" {
+		t.Fatalf("expected bambulab, got %q %v", b, err)
+	}
+	if _, err := normalizePrinterBrand("unknown"); err == nil {
+		t.Fatal("expected invalid brand error")
+	}
+
+	if ip, err := validatePrinterIP("192.168.1.50"); err != nil || ip != "192.168.1.50" {
+		t.Fatalf("unexpected ip result: %q %v", ip, err)
+	}
+	if _, err := validatePrinterIP("not-an-ip"); err == nil {
+		t.Fatal("expected invalid ip error")
+	}
+	if err := validatePrinterPort(8883); err != nil {
+		t.Fatalf("unexpected port error: %v", err)
+	}
+	if err := validatePrinterPort(70000); err == nil {
+		t.Fatal("expected out-of-range port error")
+	}
+
+	if _, err := validatePrinterFilename("../etc/passwd"); err == nil {
+		t.Fatal("expected traversal filename rejection")
+	}
+	if err := validatePrinterCommandParams("set_nozzle_temp", map[string]any{"temp_c": 450.0}); err == nil {
+		t.Fatal("expected nozzle temp upper bound rejection")
+	}
+	if err := validatePrinterCommandParams("set_bed_temp", map[string]any{"temp_c": 60.0}); err != nil {
+		t.Fatalf("expected valid bed temp, got: %v", err)
+	}
+	if err := validatePrinterCommandParams("set_fan_speed", map[string]any{"percent": 150.0}); err == nil {
+		t.Fatal("expected fan percent bound rejection")
+	}
+	if err := validatePrinterCommandParams("jog", map[string]any{"distance_mm": 999.0}); err == nil {
+		t.Fatal("expected jog bound rejection")
+	}
+}
+
+type mockCameraBridge struct {
+	mu     sync.Mutex
+	frames []string
+	exited bool
+	reason string
+}
+
+func (m *mockCameraBridge) OnFrame(jpegB64 string, _ uint64) {
+	m.mu.Lock()
+	m.frames = append(m.frames, jpegB64)
+	m.mu.Unlock()
+}
+
+func (m *mockCameraBridge) OnExit(reason string) {
+	m.mu.Lock()
+	m.exited = true
+	m.reason = reason
+	m.mu.Unlock()
+}
+
+func TestHubCameraBridgeAndTickets(t *testing.T) {
+	hub := NewHub()
+	u := uuid.New()
+	ws1 := uuid.New()
+	ws2 := uuid.New()
+	p1 := uuid.New()
+	n1 := uuid.New()
+	n2 := uuid.New()
+
+	ticket := hub.CreateCameraTicket(u, ws1, p1, 30*time.Second)
+	if !strings.HasPrefix(ticket, "ifct_") {
+		t.Fatalf("expected ifct_ prefix, got %q", ticket)
+	}
+	// Wrong workspace must fail and consume
+	if _, ok := hub.ConsumeCameraTicket(ticket, ws2, p1); ok {
+		t.Fatal("camera ticket must reject mismatched workspace")
+	}
+	if _, ok := hub.ConsumeCameraTicket(ticket, ws1, p1); ok {
+		t.Fatal("consumed camera ticket must not be reusable")
+	}
+
+	ticket2 := hub.CreateCameraTicket(u, ws1, p1, 30*time.Second)
+	got, ok := hub.ConsumeCameraTicket(ticket2, ws1, p1)
+	if !ok || got.UserID != u {
+		t.Fatalf("expected valid camera ticket for user %v", u)
+	}
+
+	mb := &mockCameraBridge{}
+	hub.RegisterCamera("cam-1", n1, mb)
+	// Wrong node must not deliver
+	hub.DispatchCameraFrame(n2, CameraFramePayload{SessionID: "cam-1", JPEGB64: "BAD"})
+	hub.DispatchCameraFrame(n1, CameraFramePayload{SessionID: "cam-1", JPEGB64: "GOOD", TimestampMS: 123})
+	hub.DispatchCameraExit(n1, CameraExitPayload{SessionID: "cam-1", Reason: "eof"})
+
+	mb.mu.Lock()
+	defer mb.mu.Unlock()
+	if len(mb.frames) != 1 || mb.frames[0] != "GOOD" {
+		t.Fatalf("unexpected frames: %+v", mb.frames)
+	}
+	if !mb.exited || mb.reason != "eof" {
+		t.Fatalf("expected exit with eof, got exited=%v reason=%q", mb.exited, mb.reason)
+	}
+}

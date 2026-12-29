@@ -144,6 +144,16 @@ func (h *Handler) AgentWS(w http.ResponseWriter, r *http.Request) {
 			if err := json.Unmarshal(env.Payload, &ex); err == nil {
 				h.hub.DispatchPTYExit(ac.NodeID, ex)
 			}
+		case "camera_frame":
+			var cf CameraFramePayload
+			if err := json.Unmarshal(env.Payload, &cf); err == nil {
+				h.hub.DispatchCameraFrame(ac.NodeID, cf)
+			}
+		case "camera_exit":
+			var ce CameraExitPayload
+			if err := json.Unmarshal(env.Payload, &ce); err == nil {
+				h.hub.DispatchCameraExit(ac.NodeID, ce)
+			}
 		case "monitor_result":
 			var mr MonitorResultPayload
 			if err := json.Unmarshal(env.Payload, &mr); err == nil {

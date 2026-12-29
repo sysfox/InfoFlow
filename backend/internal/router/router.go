@@ -142,6 +142,8 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 
 		// WebSSH terminal WS supports single-use ticket OR cookie session (Origin strictly checked inside handler)
 		api.With(authenticator.OptionalAuth).Get("/workspaces/{wsId}/nodes/{nodeId}/terminal/ws", nodeH.TerminalWS)
+		// Printer camera live JPEG WS supports single-use ticket OR cookie session (Origin strictly checked inside handler)
+		api.With(authenticator.OptionalAuth).Get("/workspaces/{wsId}/printers/{printerId}/camera/ws", nodeH.PrinterCameraWS)
 
 		// Authenticated routes (Session or PAT)
 		api.Group(func(pr chi.Router) {
@@ -310,6 +312,31 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			pr.Post("/workspaces/{wsId}/nodes/{nodeId}/processes/{pid}/signal", nodeH.SignalProcess)
 			pr.Get("/workspaces/{wsId}/nodes/{nodeId}/services", nodeH.ListServices)
 			pr.Post("/workspaces/{wsId}/nodes/{nodeId}/services/{name}/{action}", nodeH.ControlService)
+
+			// 3D Printer management (proxied over sub-node agents)
+			pr.Get("/workspaces/{wsId}/printers", nodeH.ListPrinters)
+			pr.Post("/workspaces/{wsId}/printers/discover", nodeH.DiscoverPrinters)
+			pr.Post("/workspaces/{wsId}/printers", nodeH.CreatePrinter)
+			pr.Post("/workspaces/{wsId}/printers/hms/load", nodeH.LoadPrinterHMSCatalog)
+			pr.Post("/workspaces/{wsId}/printers/hms/decode", nodeH.DecodePrinterHMS)
+			pr.Post("/workspaces/{wsId}/printers/cloud/bambu", nodeH.BambuCloudAction)
+			pr.Post("/workspaces/{wsId}/printers/cloud/flashforge", nodeH.FlashForgeCloudAction)
+			pr.Get("/workspaces/{wsId}/printers/{printerId}", nodeH.GetPrinter)
+			pr.Patch("/workspaces/{wsId}/printers/{printerId}", nodeH.UpdatePrinter)
+			pr.Delete("/workspaces/{wsId}/printers/{printerId}", nodeH.DeletePrinter)
+			pr.Get("/workspaces/{wsId}/printers/{printerId}/status", nodeH.GetPrinterStatus)
+			pr.Post("/workspaces/{wsId}/printers/{printerId}/connect", nodeH.ConnectPrinter)
+			pr.Post("/workspaces/{wsId}/printers/{printerId}/disconnect", nodeH.DisconnectPrinter)
+			pr.Post("/workspaces/{wsId}/printers/{printerId}/command", nodeH.ExecutePrinterCommand)
+			pr.Get("/workspaces/{wsId}/printers/{printerId}/files", nodeH.ListPrinterFiles)
+			pr.Get("/workspaces/{wsId}/printers/{printerId}/files/thumbnail", nodeH.FetchPrinterThumbnail)
+			pr.Post("/workspaces/{wsId}/printers/{printerId}/files/upload", nodeH.UploadPrinterFile)
+			pr.Post("/workspaces/{wsId}/printers/{printerId}/files/inspect-3mf", nodeH.InspectPrinter3MF)
+			pr.Post("/workspaces/{wsId}/printers/{printerId}/files/print", nodeH.StartPrinterJob)
+			pr.Delete("/workspaces/{wsId}/printers/{printerId}/files", nodeH.DeletePrinterFile)
+			pr.Get("/workspaces/{wsId}/printers/{printerId}/timelapses/download", nodeH.DownloadPrinterTimelapse)
+			pr.Get("/workspaces/{wsId}/printers/{printerId}/camera/snapshot", nodeH.GetPrinterCameraSnapshot)
+			pr.Post("/workspaces/{wsId}/printers/{printerId}/camera/ticket", nodeH.CreatePrinterCameraTicket)
 
 			// Admin Ops (strictly restricted to instance owners; mutations require interactive session)
 			pr.Route("/admin", func(adm chi.Router) {
