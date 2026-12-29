@@ -196,7 +196,7 @@ pub async fn connect_and_serve(
     let (out_tx, mut out_rx) = mpsc::channel::<Envelope>(128);
 
     // Writer task with periodic WebSocket keepalive Ping frames
-    let writer_handle = tokio::spawn(async move {
+    let mut writer_handle = tokio::spawn(async move {
         let mut ping_ticker = tokio::time::interval(WS_PING_INTERVAL);
         ping_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // Skip immediate tick
@@ -496,8 +496,19 @@ pub async fn connect_and_serve(
     mon_task.abort();
     update_task.abort();
     pty_mgr.close_all().await;
+    drop(pty_mgr);
+    drop(monitor_runner);
+    let _ = tel_task.await;
+    let _ = mon_task.await;
+    let _ = update_task.await;
     drop(out_tx);
-    let _ = writer_handle.await;
+    if tokio::time::timeout(Duration::from_secs(2), &mut writer_handle)
+        .await
+        .is_err()
+    {
+        writer_handle.abort();
+        let _ = writer_handle.await;
+    }
 
     SessionReport {
         result,
