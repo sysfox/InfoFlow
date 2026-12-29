@@ -13,6 +13,8 @@ import {
   BUILTIN_FILAMENT_PROFILES,
   BUILTIN_PRINTER_PROFILES,
   BUILTIN_PROCESS_PROFILES,
+  FILAMENT_CATEGORY_ORDER,
+  matchFilamentProfile,
   matchPrinterProfile,
 } from "../../../src/features/slicer/engine/profiles";
 import { slicePlate, preparePlateContext, sliceLayerRange, mergeLayerChunks } from "../../../src/features/slicer/engine/slicerCore";
@@ -421,5 +423,95 @@ describe("arrange & lay-on-face", () => {
     // 10mm height at 0.20mm layer height = ~50 layers (previously would have been ~30)
     expect(out.stats.layerCount).toBeGreaterThanOrEqual(48);
     expect(out.stats.layerCount).toBeLessThanOrEqual(52);
+  });
+});
+
+describe("filament library, matching, warnings, and G-code", () => {
+  it("contains unique IDs, all 6 categories, all 7 legacy IDs, and valid numeric bounds", () => {
+    expect(BUILTIN_FILAMENT_PROFILES.length).toBeGreaterThanOrEqual(30);
+    expect(BUILTIN_FILAMENT_PROFILES[0].id).toBe("pla_basic");
+    expect(BUILTIN_FILAMENT_PROFILES[1].id).toBe("pla_matte");
+
+    const ids = BUILTIN_FILAMENT_PROFILES.map((f) => f.id);
+    expect(new Set(ids).size).toBe(ids.length);
+
+    for (const legacyId of ["pla_basic", "pla_matte", "petg_basic", "abs_basic", "asa_basic", "tpu_95a", "pa_cf"]) {
+      expect(ids).toContain(legacyId);
+    }
+
+    const categories = new Set(BUILTIN_FILAMENT_PROFILES.map((f) => f.category));
+    for (const cat of FILAMENT_CATEGORY_ORDER) {
+      expect(categories.has(cat)).toBe(true);
+    }
+
+    for (const f of BUILTIN_FILAMENT_PROFILES) {
+      expect(f.nozzleTemp).toBeGreaterThanOrEqual(150);
+      expect(f.nozzleTemp).toBeLessThanOrEqual(400);
+      expect(f.bedTemp).toBeGreaterThanOrEqual(0);
+      expect(f.bedTemp).toBeLessThanOrEqual(150);
+      expect(f.densityGcm3).toBeGreaterThan(0.5);
+      expect(f.flowRatio).toBeGreaterThan(0.5);
+      expect(f.fanMinPct).toBeLessThanOrEqual(f.fanMaxPct);
+      expect(f.retractionMm).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("matches exact and fuzzy material names with specificity priority", () => {
+    expect(matchFilamentProfile("PETG-CF").id).toBe("petg_cf");
+    expect(matchFilamentProfile("PLA Silk").id).toBe("pla_silk");
+    expect(matchFilamentProfile("PAHT-CF").id).toBe("paht_cf");
+    expect(matchFilamentProfile("PA6-CF").id).toBe("pa_cf");
+    expect(matchFilamentProfile("TPU 85A").id).toBe("tpu_85a");
+    expect(matchFilamentProfile("PC").id).toBe("pc_basic");
+    expect(matchFilamentProfile("PVA").id).toBe("pva");
+    expect(matchFilamentProfile("Support for PLA").id).toBe("support_pla");
+    expect(matchFilamentProfile("Nylon").id).toBe("pa_basic");
+    expect(matchFilamentProfile("UNKNOWN_MAT").id).toBe("pla_basic");
+  });
+
+  it("warns when filament temperature exceeds printer limits", () => {
+    const ppsCf = BUILTIN_FILAMENT_PROFILES.find((f) => f.id === "pps_cf")!;
+    const a5m = matchPrinterProfile("flashforge", "Adventurer5M");
+    const h2d = matchPrinterProfile("bambulab", "H2D");
+    const proc = JSON.parse(JSON.stringify(BUILTIN_PROCESS_PROFILES[3]));
+    const cube = makeSceneObj("c_temp", 1, makeBoxTriangles(12, 12, 4));
+
+    const warnRes = slicePlate({ plateIndex: 0, objects: [cube], printer: a5m, filaments: [ppsCf], process: proc });
+    expect(warnRes.stats.warnings.some((w) => w.includes("nozzle temp"))).toBe(true);
+
+    const okRes = slicePlate({ plateIndex: 0, objects: [cube], printer: h2d, filaments: [ppsCf], process: proc });
+    expect(okRes.stats.warnings.some((w) => w.includes("nozzle temp"))).toBe(false);
+  });
+
+  it("emits filament_type header, chamber M141, and nozzle temp M104 on toolchange", () => {
+    const printer = matchPrinterProfile("bambulab", "H2D");
+    const proc = JSON.parse(JSON.stringify(BUILTIN_PROCESS_PROFILES[3]));
+    const abs = BUILTIN_FILAMENT_PROFILES.find((f) => f.id === "abs_basic")!;
+    const pla = BUILTIN_FILAMENT_PROFILES.find((f) => f.id === "pla_basic")!;
+    const petg = BUILTIN_FILAMENT_PROFILES.find((f) => f.id === "petg_basic")!;
+
+    const absOut = slicePlate({
+      plateIndex: 0,
+      objects: [makeSceneObj("abs1", 1, makeBoxTriangles(12, 12, 4))],
+      printer,
+      filaments: [abs],
+      process: proc,
+    });
+    expect(absOut.gcode).toContain("; filament_type = ABS");
+    expect(absOut.gcode).toContain("M141 S45");
+    expect(absOut.gcode).toContain("M141 S0");
+
+    const multiOut = slicePlate({
+      plateIndex: 0,
+      objects: [
+        makeSceneObj("m1", 1, makeBoxTriangles(12, 12, 4), 0, -15, 0),
+        makeSceneObj("m2", 2, makeBoxTriangles(12, 12, 4), 1, 15, 0),
+      ],
+      printer,
+      filaments: [pla, petg],
+      process: proc,
+    });
+    expect(multiOut.gcode).toContain("; filament_type = PLA;PETG");
+    expect(multiOut.gcode).toContain("M104 S245");
   });
 });

@@ -120,6 +120,7 @@ export function writeGcode(input: WriteGcodeInput): string {
   lines.push(`; total layer number: ${layers.length}`);
   lines.push(`; filament_density: ${filaments.map((f) => f.densityGcm3).join(",")}`);
   lines.push(`; filament_diameter: ${filaments.map((f) => f.diameterMm).join(",")}`);
+  lines.push(`; filament_type = ${filaments.map((f) => f.material).join(";")}`);
   lines.push(`; filament used [mm] = ${totalFilamentLengthMm.toFixed(2)}`);
   lines.push(`; filament used [g] = ${totalFilamentWeightG.toFixed(2)}`);
   lines.push(`; estimated printing time (normal mode) = ${formatDurationGcode(estimatedSeconds)}`);
@@ -133,6 +134,9 @@ export function writeGcode(input: WriteGcodeInput): string {
   lines.push("G90");
   lines.push("M82");
   lines.push(substituteTemplate(printer.startGcode, vars));
+  if ((primaryFil?.chamberTemp ?? 0) > 0) {
+    lines.push(`M141 S${primaryFil.chamberTemp}`);
+  }
   lines.push("");
 
   let currentSlot = 0;
@@ -183,6 +187,11 @@ export function writeGcode(input: WriteGcodeInput): string {
         );
         lines.push(`; CP TOOLCHANGE END`);
         lines.push("G92 E0");
+        const prevFil = filaments[prevSlot] ?? primaryFil;
+        const nextFil = filaments[currentSlot] ?? primaryFil;
+        if (nextFil && prevFil && nextFil.nozzleTemp !== prevFil.nozzleTemp) {
+          lines.push(`M104 S${nextFil.nozzleTemp}`);
+        }
         eTotal = 0;
         retracted = false;
       }
@@ -254,6 +263,9 @@ export function writeGcode(input: WriteGcodeInput): string {
   }
 
   lines.push("");
+  if ((primaryFil?.chamberTemp ?? 0) > 0) {
+    lines.push("M141 S0");
+  }
   lines.push(substituteTemplate(printer.endGcode, vars));
   lines.push("M73 P100");
   lines.push("; EXECUTABLE_BLOCK_END");
@@ -331,6 +343,7 @@ export function writeGcodeFromBuffers(input: WriteGcodeFromBuffersInput): string
       `; total layer number: ${layerCount}\n` +
       `; filament_density: ${filaments.map((f) => f.densityGcm3).join(",")}\n` +
       `; filament_diameter: ${filaments.map((f) => f.diameterMm).join(",")}\n` +
+      `; filament_type = ${filaments.map((f) => f.material).join(";")}\n` +
       `; filament used [mm] = ${totalFilamentLengthMm.toFixed(2)}\n` +
       `; filament used [g] = ${totalFilamentWeightG.toFixed(2)}\n` +
       `; estimated printing time (normal mode) = ${formatDurationGcode(estimatedSeconds)}\n` +
@@ -341,6 +354,7 @@ export function writeGcodeFromBuffers(input: WriteGcodeFromBuffersInput): string
       "; EXECUTABLE_BLOCK_START\n" +
       "M73 P0\nG90\nM82\n" +
       substituteTemplate(printer.startGcode, vars) +
+      ((primaryFil?.chamberTemp ?? 0) > 0 ? `\nM141 S${primaryFil.chamberTemp}` : "") +
       "\n\n"
   );
 
@@ -395,6 +409,8 @@ export function writeGcodeFromBuffers(input: WriteGcodeFromBuffersInput): string
       if (!isTravel && slot !== currentSlot) {
         const prevSlot = currentSlot;
         currentSlot = slot;
+        const prevFil = filaments[prevSlot] ?? primaryFil;
+        const nextFil = filaments[currentSlot] ?? primaryFil;
         layerStr +=
           "; CP TOOLCHANGE START\n" +
           substituteTemplate(printer.toolChangeGcode || "T{next_extruder}", {
@@ -402,7 +418,10 @@ export function writeGcodeFromBuffers(input: WriteGcodeFromBuffersInput): string
             previous_extruder: prevSlot,
             next_extruder: currentSlot,
           }) +
-          "\n; CP TOOLCHANGE END\nG92 E0\n";
+          "\n; CP TOOLCHANGE END\nG92 E0\n" +
+          (nextFil && prevFil && nextFil.nozzleTemp !== prevFil.nozzleTemp
+            ? `M104 S${nextFil.nozzleTemp}\n`
+            : "");
         eTotal = 0;
         retracted = false;
       }
@@ -478,6 +497,8 @@ export function writeGcodeFromBuffers(input: WriteGcodeFromBuffersInput): string
     chunks.push(layerStr);
   }
 
-  chunks.push(`\n${substituteTemplate(printer.endGcode, vars)}\nM73 P100\n; EXECUTABLE_BLOCK_END\n`);
+  chunks.push(
+    `\n${(primaryFil?.chamberTemp ?? 0) > 0 ? "M141 S0\n" : ""}${substituteTemplate(printer.endGcode, vars)}\nM73 P100\n; EXECUTABLE_BLOCK_END\n`
+  );
   return chunks.join("");
 }

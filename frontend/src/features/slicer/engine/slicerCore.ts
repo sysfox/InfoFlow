@@ -426,6 +426,22 @@ export function preparePlateContext(
   const usedSlots = Array.from(
     new Set(transformed.map((p) => Math.min(Math.max(0, p.obj.filamentSlot), Math.max(0, filaments.length - 1))))
   ).sort((a, b) => a - b);
+  for (const slot of usedSlots) {
+    const fil = filaments[slot] ?? filaments[0];
+    if (!fil) continue;
+    const maxNozzle = Math.max(fil.nozzleTemp, fil.nozzleTempFirstLayer);
+    if (maxNozzle > printer.maxNozzleTemp) {
+      warnings.push(
+        `Filament "${fil.name}" nozzle temp (${maxNozzle}°C) exceeds printer max (${printer.maxNozzleTemp}°C)`
+      );
+    }
+    const maxBed = Math.max(fil.bedTemp, fil.bedTempFirstLayer);
+    if (maxBed > printer.maxBedTemp) {
+      warnings.push(
+        `Filament "${fil.name}" bed temp (${maxBed}°C) exceeds printer max (${printer.maxBedTemp}°C)`
+      );
+    }
+  }
   const wipeTowerActive = usedSlots.length > 1 && process.others.wipeTowerEnabled;
 
   const plateBBox: [number, number, number, number] = [

@@ -92,8 +92,18 @@ export interface PrinterProfile {
   toolChangeGcode: string;
 }
 
+export type FilamentCategory =
+  | "pla"
+  | "petg"
+  | "abs_asa"
+  | "flexible"
+  | "engineering"
+  | "support";
+
 export interface FilamentProfile {
   id: string;
+  profileId?: string;
+  category?: FilamentCategory;
   name: string;
   material: string;
   color: string;
