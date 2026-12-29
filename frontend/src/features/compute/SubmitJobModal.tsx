@@ -596,10 +596,11 @@ export function SubmitJobModal({
               {envPresets.length === 0 && <option value="">{t("submit.envDefault")}</option>}
               {envPresets.map((preset) => {
                 const sv = formatShortEnvVersion(preset.version);
+                const showVer = Boolean(sv) && !preset.name.toLowerCase().includes(sv.toLowerCase());
                 return (
                   <option key={preset.id} value={preset.id}>
                     {preset.name}
-                    {sv ? ` ${sv}` : ""} — {getPresetTag(preset)}
+                    {showVer ? ` ${sv}` : ""} — {getPresetTag(preset)}
                   </option>
                 );
               })}

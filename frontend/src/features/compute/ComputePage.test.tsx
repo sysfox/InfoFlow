@@ -692,6 +692,18 @@ describe("Compute Center", () => {
       ...SAMPLE_NODE,
       agent_version: "0.3.1",
       available_version: "0.3.2",
+      compute_capabilities: {
+        ...SAMPLE_NODE.compute_capabilities,
+        envs: [
+          {
+            id: "matlab-2026b",
+            kind: "matlab",
+            name: "MATLAB R2026b",
+            version: "R2026b",
+            read_only: true,
+          },
+        ],
+      },
     };
     render(
       <ComputeNodeCard
@@ -701,6 +713,8 @@ describe("Compute Center", () => {
     );
     expect(screen.getByText(/v0\.3\.1/)).toBeInTheDocument();
     expect(screen.getByText("Update to v0.3.2")).toBeInTheDocument();
+    expect(screen.getByText("MATLAB R2026b")).toBeInTheDocument();
+    expect(screen.queryByText("MATLAB R2026b R2026b")).not.toBeInTheDocument();
   });
 
   it("supports remote Check & Update and manual compatible release push in ComputeNodeSettingsDrawer for system admin", async () => {

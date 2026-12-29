@@ -212,15 +212,16 @@ export function ComputeNodeCard({
                     ? "info"
                     : "neutral";
             const shortVer = formatShortEnvVersion(env.version);
+            const showVer = Boolean(shortVer) && !env.name.toLowerCase().includes(shortVer.toLowerCase());
             return (
               <Badge
                 key={env.id}
                 variant={variant}
-                title={env.path || `${env.name}${env.version ? ` ${env.version}` : ""}`}
+                title={env.path || `${env.name}${showVer ? ` ${env.version}` : ""}`}
                 className="max-w-[160px] truncate"
               >
                 {env.name}
-                {shortVer ? ` ${shortVer}` : ""}
+                {showVer ? ` ${shortVer}` : ""}
               </Badge>
             );
           })}
