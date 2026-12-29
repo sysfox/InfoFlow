@@ -40,6 +40,11 @@ func ChannelForWorkspace(wsID uuid.UUID) string {
 	return "if:events:ws:" + wsID.String()
 }
 
+type subscriber struct {
+	ch    chan Event
+	dirty atomic.Bool
+}
+
 // Broker provides hybrid realtime SSE delivery:
 // - Events always fan out immediately to local in-process subscribers (works with Redis down/disabled).
 // - When Redis is available, events are also broadcast across peer replicas via a single shared PSubscribe loop.
@@ -48,17 +53,22 @@ type Broker struct {
 	db         *db.Manager
 	instanceID string
 
+	keepaliveInterval time.Duration
+	verifyPrincipalFn func(ctx context.Context, p auth.Principal) (bool, error)
+	loadACLFn         func(ctx context.Context, wsID, userID uuid.UUID) (map[uuid.UUID]struct{}, bool, string, error)
+
 	mu          sync.RWMutex
-	subs        map[uuid.UUID]map[chan Event]struct{}
+	subs        map[uuid.UUID]map[*subscriber]struct{}
 	activeCount atomic.Int64
 }
 
 func NewBroker(redis *redisx.Client, db *db.Manager) *Broker {
 	return &Broker{
-		redis:      redis,
-		db:         db,
-		instanceID: id.New().String(),
-		subs:       make(map[uuid.UUID]map[chan Event]struct{}),
+		redis:             redis,
+		db:                db,
+		instanceID:        id.New().String(),
+		keepaliveInterval: 20 * time.Second,
+		subs:              make(map[uuid.UUID]map[*subscriber]struct{}),
 	}
 }
 
@@ -148,15 +158,15 @@ func (b *Broker) Start(ctx context.Context) {
 	}
 }
 
-func (b *Broker) subscribe(wsID uuid.UUID) (chan Event, func()) {
-	ch := make(chan Event, subChannelBuf)
+func (b *Broker) subscribe(wsID uuid.UUID) (*subscriber, func()) {
+	sub := &subscriber{ch: make(chan Event, subChannelBuf)}
 	b.mu.Lock()
 	set, ok := b.subs[wsID]
 	if !ok {
-		set = make(map[chan Event]struct{})
+		set = make(map[*subscriber]struct{})
 		b.subs[wsID] = set
 	}
-	set[ch] = struct{}{}
+	set[sub] = struct{}{}
 	b.mu.Unlock()
 	b.activeCount.Add(1)
 
@@ -165,7 +175,7 @@ func (b *Broker) subscribe(wsID uuid.UUID) (chan Event, func()) {
 		once.Do(func() {
 			b.mu.Lock()
 			if set, ok := b.subs[wsID]; ok {
-				delete(set, ch)
+				delete(set, sub)
 				if len(set) == 0 {
 					delete(b.subs, wsID)
 				}
@@ -174,7 +184,7 @@ func (b *Broker) subscribe(wsID uuid.UUID) (chan Event, func()) {
 			b.activeCount.Add(-1)
 		})
 	}
-	return ch, unsubscribe
+	return sub, unsubscribe
 }
 
 func (b *Broker) fanOutLocal(ev Event) {
@@ -184,17 +194,20 @@ func (b *Broker) fanOutLocal(ev Event) {
 		b.mu.RUnlock()
 		return
 	}
-	targets := make([]chan Event, 0, len(set))
-	for ch := range set {
-		targets = append(targets, ch)
+	targets := make([]*subscriber, 0, len(set))
+	for sub := range set {
+		targets = append(targets, sub)
 	}
 	b.mu.RUnlock()
 
-	for _, ch := range targets {
+	for _, sub := range targets {
 		select {
-		case ch <- ev:
+		case sub.ch <- ev:
 		default:
-			// Slow subscriber: drop instead of blocking publishers.
+			// Slow subscriber: mark dirty so ServeSSE reloads ACLs and emits a resync
+			// before delivering any further events (preventing stale-ACL leaks on dropped
+			// member.*/project.* updates).
+			sub.dirty.Store(true)
 		}
 	}
 }
@@ -239,6 +252,57 @@ func (b *Broker) Publish(ctx context.Context, ev Event) {
 	}
 }
 
+func shouldDeliverEvent(ev Event, wsRole string, userID uuid.UUID, allowedIDs map[uuid.UUID]struct{}, allProjects bool) bool {
+	// Project-scoped events require access to the specific project.
+	if ev.ProjectID != nil {
+		if allProjects {
+			return true
+		}
+		_, canSee := allowedIDs[*ev.ProjectID]
+		return canSee
+	}
+
+	// Workspace-level events: guests may only observe workspace lifecycle updates and
+	// their own membership events; hide other members' member.*, page.*, node.*, etc.
+	if wsRole == auth.RoleGuest {
+		if strings.HasPrefix(ev.Type, "workspace.") {
+			return true
+		}
+		if strings.HasPrefix(ev.Type, "member.") {
+			return ev.EntityID != nil && *ev.EntityID == userID
+		}
+		return false
+	}
+	return true
+}
+
+func (b *Broker) verifyPrincipalDB(ctx context.Context, p auth.Principal) (bool, error) {
+	if b.db == nil {
+		return false, fmt.Errorf("database manager not configured")
+	}
+	var active bool
+	if p.AuthKind == auth.AuthCookie && p.SessionHash != "" {
+		err := b.db.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1
+				FROM user_sessions s
+				JOIN users u ON u.id = s.user_id
+				WHERE s.token_hash = $1
+				  AND s.user_id = $2
+				  AND s.expires_at > NOW()
+				  AND u.is_active = TRUE
+			)
+		`, p.SessionHash, p.UserID).Scan(&active)
+		return active, err
+	}
+	err := b.db.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM users WHERE id = $1 AND is_active = TRUE
+		)
+	`, p.UserID).Scan(&active)
+	return active, err
+}
+
 func (b *Broker) ServeSSE(w http.ResponseWriter, r *http.Request) {
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
 	if err != nil {
@@ -247,7 +311,18 @@ func (b *Broker) ServeSSE(w http.ResponseWriter, r *http.Request) {
 	}
 	principal := auth.MustPrincipal(r.Context())
 
-	allowedIDs, allProjects, wsRole, err := auth.AccessibleProjectIDs(r.Context(), b.db, wsID, principal.UserID)
+	loadACL := b.loadACLFn
+	if loadACL == nil {
+		loadACL = func(ctx context.Context, wsID, userID uuid.UUID) (map[uuid.UUID]struct{}, bool, string, error) {
+			return auth.AccessibleProjectIDs(ctx, b.db, wsID, userID)
+		}
+	}
+	verifyPrincipal := b.verifyPrincipalFn
+	if verifyPrincipal == nil {
+		verifyPrincipal = b.verifyPrincipalDB
+	}
+
+	allowedIDs, allProjects, wsRole, err := loadACL(r.Context(), wsID, principal.UserID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -264,34 +339,72 @@ func (b *Broker) ServeSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
+	emitResync := func() {
+		_, _ = fmt.Fprintf(w, "event: resync\ndata: {\"workspace_id\":%q}\n\n", wsID.String())
+		flusher.Flush()
+	}
+
 	// Emit resync on every connect/reconnect so clients refresh active queries cleanly.
-	_, _ = fmt.Fprintf(w, "event: resync\ndata: {\"workspace_id\":%q}\n\n", wsID.String())
-	flusher.Flush()
+	emitResync()
 
 	ctx := r.Context()
-	evCh, unsubscribe := b.subscribe(wsID)
+	sub, unsubscribe := b.subscribe(wsID)
 	defer unsubscribe()
 
-	ticker := time.NewTicker(20 * time.Second)
+	interval := b.keepaliveInterval
+	if interval <= 0 {
+		interval = 20 * time.Second
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+
+	refreshAndVerify := func() bool {
+		valid, vErr := verifyPrincipal(ctx, principal)
+		if vErr != nil || !valid {
+			return false
+		}
+		refreshedIDs, refreshedAll, refreshedRole, aclErr := loadACL(ctx, wsID, principal.UserID)
+		if aclErr != nil {
+			return false
+		}
+		allowedIDs, allProjects, wsRole = refreshedIDs, refreshedAll, refreshedRole
+		return true
+	}
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if !refreshAndVerify() {
+				return
+			}
+			if sub.dirty.Swap(false) {
+				emitResync()
+			}
 			_, _ = fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()
-		case ev := <-evCh:
+		case ev := <-sub.ch:
+			// If any events were dropped due to channel backpressure, immediately reload ACLs
+			// and re-verify the session BEFORE delivering buffered events, and force a resync.
+			if sub.dirty.Swap(false) {
+				if !refreshAndVerify() {
+					return
+				}
+				emitResync()
+			}
+
 			if ev.Type == eventTypeResync {
-				_, _ = fmt.Fprintf(w, "event: resync\ndata: {\"workspace_id\":%q}\n\n", wsID.String())
-				flusher.Flush()
+				if !refreshAndVerify() {
+					return
+				}
+				emitResync()
 				continue
 			}
 
 			// Refresh subscriber ACL cache when membership or project visibility changes.
 			if strings.HasPrefix(ev.Type, "project.") || strings.HasPrefix(ev.Type, "member.") {
-				refreshedIDs, refreshedAll, refreshedRole, aclErr := auth.AccessibleProjectIDs(ctx, b.db, wsID, principal.UserID)
+				refreshedIDs, refreshedAll, refreshedRole, aclErr := loadACL(ctx, wsID, principal.UserID)
 				if aclErr != nil {
 					// User may have been removed from workspace; close stream.
 					return
@@ -299,14 +412,7 @@ func (b *Broker) ServeSSE(w http.ResponseWriter, r *http.Request) {
 				allowedIDs, allProjects, wsRole = refreshedIDs, refreshedAll, refreshedRole
 			}
 
-			// Filter project-scoped events so guests/non-members never observe inaccessible project IDs.
-			if ev.ProjectID != nil && !allProjects {
-				if _, canSee := allowedIDs[*ev.ProjectID]; !canSee {
-					continue
-				}
-			}
-			// Workspace-level page events are hidden from guests.
-			if ev.ProjectID == nil && strings.HasPrefix(ev.Type, "page.") && wsRole == auth.RoleGuest {
+			if !shouldDeliverEvent(ev, wsRole, principal.UserID, allowedIDs, allProjects) {
 				continue
 			}
 
@@ -316,6 +422,10 @@ func (b *Broker) ServeSSE(w http.ResponseWriter, r *http.Request) {
 			}
 			_, _ = fmt.Fprintf(w, "id: %s\nevent: update\ndata: %s\n\n", ev.EventID, string(payload))
 			flusher.Flush()
+
+			if ev.Type == "workspace.deleted" {
+				return
+			}
 		}
 	}
 }

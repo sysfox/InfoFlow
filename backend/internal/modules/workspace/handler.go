@@ -400,6 +400,12 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.broker.Publish(r.Context(), realtime.Event{
+		Type:        "workspace.deleted",
+		WorkspaceID: wsID,
+		EntityID:    &wsID,
+	})
+
 	w.WriteHeader(http.StatusNoContent)
 }
 
