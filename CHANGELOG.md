@@ -6,6 +6,24 @@ InfoFlow 的所有重要变更均记录于此文件。
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-29
+
+### Added
+- **浏览器端 STEP 模型解析与导入进度条**：
+  - 在 3D 切片工作台引入 `occt-import-js`（OpenCASCADE WebAssembly），通过独立按需加载的 Web Worker 在浏览器内直接将 `.step` / `.stp` 三角化为可渲染、可变换、可切片的 3D 网格（主包零体积膨胀）。
+  - 导入 `.step` / `.stp` 时顶部居中展示语义化 `<progress>` 实时进度条（覆盖读取文件、加载 CAD 内核、三角化解析与生成网格阶段），并在提交至计算节点或外部 OrcaSlicer Worker 切片前自动导出为二进制 `.stl`（正确应用旋转、缩放与奇数镜像绕序修正）。
+  - 补充中英文双语 `importProgress` 文案与单元测试（`meshLoader.test.ts`、`SlicerPage.test.tsx`）；Vercel CSP `script-src` 最小化放行 `'wasm-unsafe-eval'` 并同步更新静态部署守卫。
+
+### Fixed
+- **OrcaSlicer CLI 切片兼容修复（Compute Agent 与伴生 Worker）**：
+  - 拦截并明确拒绝直接向 OrcaSlicer CLI 传递原始 `.step` / `.stp` 文件，解决 `Unknown file format: input file must have .stl, .obj, or .amf(.xml) extension.` 报错。
+  - 按工作台打印机、工艺与耗材参数自动生成 `machine.json`、`process.json` 与 `filament.json`（强制确保 `layer_change_gcode` 包含 `G92 E0`），通过 `--load-settings`、`--load-filaments` 与 `--arrange 1` 调用 OrcaSlicer CLI，修复缺失重置挤出机指令导致的退出码 `-51` 错误。
+  - 修复 `--export-3mf` 与 `--outputdir` 同时传完整路径时的路径拼接错误（改为仅传文件名 `plate_1.gcode.3mf`）。
+- **Windows 被控端启动与子进程无黑窗加固**：
+  - `detect_orcaslicer` 改为优先读取 `managed-manifest.json` 并在 Windows 上彻底禁止启动 `orca-slicer.exe --version`（OrcaSlicer 2.x 不支持该参数且 GUI 子系统可能闪窗）。
+  - 在 Windows 上使用原生 Win32 `CreateProcessW`（`CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` + `STARTF_USESHOWWINDOW` / `SW_HIDE` + Job Object）隐藏执行 OrcaSlicer CLI；在伴生 Worker 中补充 `windowsHide: true`。
+  - 启动与托盘菜单打开本地 Web GUI 改用 Win32 `ShellExecuteW`，彻底移除 `cmd /C start` 调用；为 `executor.rs` 的 `pip`/`uv` 安装命令补充 `CREATE_NO_WINDOW`，并为后台探测命令统一关闭 stdin。
+
 ## [0.4.1] - 2026-12-29
 
 ### Added
@@ -141,7 +159,9 @@ InfoFlow 的所有重要变更均记录于此文件。
 - **前端**：搭建独立 Vitest + Testing Library 测试环境，覆盖 API 客户端、SSE、认证、实时同步、组件与安全回归测试，以及中英语言包一致性、语言切换与格式化测试。
 - **基础设施、E2E 与 CI**：新增隔离测试 Docker Compose 栈、黑盒 HTTP/SSE/安全 E2E 回归套件、静态部署与配置守卫（`tests/e2e/deploy_config_suite.py`）与跨平台统一测试入口 `tests/run-all.{sh,ps1}`；GitHub Actions CI 配置有界并发、保留标准输出、执行 `go vet`、`version-check` 门禁并在 `master` 触发。
 
-[Unreleased]: https://github.com/sysfox/InfoFlow/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/sysfox/InfoFlow/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/sysfox/InfoFlow/compare/v0.4.1...v0.4.2
+[0.4.1]: https://github.com/sysfox/InfoFlow/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/sysfox/InfoFlow/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/sysfox/InfoFlow/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/sysfox/InfoFlow/compare/v0.2.0...v0.3.0

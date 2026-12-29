@@ -1,6 +1,6 @@
 [package]
 name = "infoflow-compute-agent"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2021"
 license = "MIT"
 description = "Cross-platform compute sub-node daemon with local Web GUI for InfoFlow"
