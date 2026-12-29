@@ -98,18 +98,46 @@ struct ReleaseMeta {
     release_notes: String,
 }
 
+#[cfg_attr(windows, allow(dead_code))]
+fn staged_windows_update_path_from_str(raw: &str) -> PathBuf {
+    let (dir, file_name) = match raw.rfind(|c| c == '/' || c == '\\') {
+        Some(idx) => {
+            let dir = &raw[..idx];
+            let sep = &raw[idx..idx + 1];
+            let parent = if dir.is_empty() || dir.ends_with(':') {
+                format!("{}{}", dir, sep)
+            } else {
+                dir.to_string()
+            };
+            (parent, &raw[idx + 1..])
+        }
+        None => (".".to_string(), raw),
+    };
+    let stem = Path::new(file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("infoflow-compute-agent");
+    Path::new(&dir).join(format!("{}.update.exe", stem))
+}
+
 /// Computes the staged binary path next to `current_exe`.
 /// On Windows, preserves the `.exe` suffix (`{stem}.update.exe`) so the OS can execute it.
 pub fn staged_update_path_for(current_exe: &Path, is_windows: bool) -> PathBuf {
-    let parent = current_exe.parent().unwrap_or_else(|| Path::new("."));
     if is_windows {
-        let stem = current_exe
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("infoflow-compute-agent");
-        parent.join(format!("{}.update.exe", stem))
+        if cfg!(windows) {
+            let parent = current_exe.parent().unwrap_or_else(|| Path::new("."));
+            let stem = current_exe
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("infoflow-compute-agent");
+            parent.join(format!("{}.update.exe", stem))
+        } else {
+            staged_windows_update_path_from_str(&current_exe.to_string_lossy())
+        }
     } else {
+        let parent = current_exe.parent().unwrap_or_else(|| Path::new("."));
         parent.join(format!(
             ".infoflow-compute-agent.update.{}",
             uuid::Uuid::new_v4()
@@ -1448,6 +1476,24 @@ mod tests {
         let name = staged.file_name().unwrap().to_string_lossy();
         assert_eq!(name, "infoflow-compute-agent.update.exe");
         assert!(name.ends_with(".exe"));
+
+        let cross_nested = staged_windows_update_path_from_str(
+            r"C:\Users\demo\AppData\Local\InfoFlowCompute\infoflow-compute-agent.exe",
+        );
+        assert_eq!(
+            cross_nested.file_name().unwrap().to_string_lossy(),
+            "infoflow-compute-agent.update.exe"
+        );
+        assert!(cross_nested
+            .to_string_lossy()
+            .starts_with(r"C:\Users\demo\AppData\Local\InfoFlowCompute"));
+
+        let cross_root = staged_windows_update_path_from_str(r"C:\infoflow-compute-agent.exe");
+        assert_eq!(
+            cross_root.file_name().unwrap().to_string_lossy(),
+            "infoflow-compute-agent.update.exe"
+        );
+        assert!(cross_root.to_string_lossy().starts_with(r"C:\"));
 
         let unix_exe = Path::new("/usr/local/bin/infoflow-compute-agent");
         let staged_unix = staged_update_path_for(unix_exe, false);

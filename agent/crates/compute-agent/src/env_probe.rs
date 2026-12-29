@@ -259,22 +259,26 @@ fn detect_matlab(
 }
 
 fn extract_matlab_release(path: &Path) -> String {
+    let raw = path.to_string_lossy();
     let mut saw_matlab = false;
-    for comp in path.components() {
-        let s = comp.as_os_str().to_string_lossy();
-        if s.len() == 6
-            && (s.starts_with('R') || s.starts_with('r'))
-            && s[1..5].chars().all(|c| c.is_ascii_digit())
-            && matches!(s.as_bytes()[5], b'a' | b'b' | b'A' | b'B')
+    for s in raw
+        .split(|c| c == '/' || c == '\\')
+        .filter(|seg| !seg.is_empty())
+    {
+        let bytes = s.as_bytes();
+        if bytes.len() == 6
+            && matches!(bytes[0], b'R' | b'r')
+            && bytes[1..5].iter().all(u8::is_ascii_digit)
+            && matches!(bytes[5], b'a' | b'b' | b'A' | b'B')
         {
-            return format!("R{}{}", &s[1..5], s[5..6].to_ascii_lowercase());
+            return format!("R{}{}", &s[1..5], (bytes[5] as char).to_ascii_lowercase());
         }
         if saw_matlab
-            && s.len() == 5
-            && s[0..4].chars().all(|c| c.is_ascii_digit())
-            && matches!(s.as_bytes()[4], b'a' | b'b' | b'A' | b'B')
+            && bytes.len() == 5
+            && bytes[0..4].iter().all(u8::is_ascii_digit)
+            && matches!(bytes[4], b'a' | b'b' | b'A' | b'B')
         {
-            return format!("R{}{}", &s[0..4], s[4..5].to_ascii_lowercase());
+            return format!("R{}{}", &s[0..4], (bytes[4] as char).to_ascii_lowercase());
         }
         saw_matlab = s.eq_ignore_ascii_case("matlab");
     }
