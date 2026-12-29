@@ -273,6 +273,9 @@ func TestCORSMiddlewareAllowsComputeBundleHeader(t *testing.T) {
 	if allowHeaders == "" || !containsHeaderToken(allowHeaders, "X-Bundle-Size") {
 		t.Fatalf("expected Access-Control-Allow-Headers to include X-Bundle-Size, got %q", allowHeaders)
 	}
+	if !containsHeaderToken(allowHeaders, "Cache-Control") {
+		t.Fatalf("expected Access-Control-Allow-Headers to include Cache-Control for SSE preflights, got %q", allowHeaders)
+	}
 }
 
 func containsHeaderToken(headerList, target string) bool {
