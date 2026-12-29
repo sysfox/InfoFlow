@@ -303,6 +303,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			pr.Post("/workspaces/{wsId}/nodes/alerts/events/{eventId}/resolve", nodeH.ResolveAlertEvent)
 
 			pr.Get("/workspaces/{wsId}/nodes/releases", nodeH.ListReleases)
+			pr.Get("/workspaces/{wsId}/nodes/releases/{releaseId}/download-url", nodeH.GetWorkspaceReleaseDownloadURL)
 			pr.With(auth.RequireSessionOnly, auth.RequireSystemOwner(pool)).Post("/workspaces/{wsId}/nodes/releases", nodeH.UploadRelease)
 			pr.With(auth.RequireSystemOwner(pool)).Get("/workspaces/{wsId}/nodes/releases/ota", nodeH.GetAgentOTAStatus)
 			pr.With(auth.RequireSessionOnly, auth.RequireSystemOwner(pool)).Patch("/workspaces/{wsId}/nodes/releases/ota/settings", nodeH.UpdateAgentOTASettings)

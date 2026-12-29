@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/db"
+	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/ota"
 )
 
@@ -754,4 +756,125 @@ func TestEnsureLatestReleasesSyncedForTargetsComputePlatforms(t *testing.T) {
 	if hits.Load() != 1 {
 		t.Fatalf("expected 1 remote manifest check, got %d", hits.Load())
 	}
+}
+
+func TestEffectiveReleaseDownloadFilename(t *testing.T) {
+	cases := []struct {
+		name     string
+		filename string
+		osName   string
+		want     string
+	}{
+		{"windows appends exe", "infoflow-compute-agent-v0.4.0-windows-amd64", "windows", "infoflow-compute-agent-v0.4.0-windows-amd64.exe"},
+		{"windows preserves exe", "infoflow-compute-agent-v0.4.0-windows-amd64.exe", "windows", "infoflow-compute-agent-v0.4.0-windows-amd64.exe"},
+		{"windows preserves uppercase EXE", "agent.EXE", "WINDOWS", "agent.EXE"},
+		{"linux untouched", "infoflow-compute-agent-v0.4.0-linux-amd64", "linux", "infoflow-compute-agent-v0.4.0-linux-amd64"},
+		{"strips path traversal", "../../evil.exe", "windows", "evil.exe"},
+		{"empty fallback windows", "   ", "windows", "infoflow-agent.exe"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := effectiveReleaseDownloadFilename(tc.filename, tc.osName); got != tc.want {
+				t.Fatalf("effectiveReleaseDownloadFilename(%q, %q) = %q, want %q", tc.filename, tc.osName, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGetWorkspaceReleaseDownloadURL(t *testing.T) {
+	origRole := requireWorkspaceRoleFn
+	origLookup := lookupReleaseByIDFn
+	t.Cleanup(func() {
+		requireWorkspaceRoleFn = origRole
+		lookupReleaseByIDFn = origLookup
+	})
+
+	wsID := uuid.New()
+	relID := uuid.New()
+	userID := uuid.New()
+	tmpBin := filepath.Join(t.TempDir(), "infoflow-compute-agent.exe")
+	if err := os.WriteFile(tmpBin, []byte("MZdemo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewHandler(nil, nil, nil, Options{
+		PublicURL:     "https://master.example.com",
+		SigningSecret: "test-signing-secret",
+	})
+	r := chi.NewRouter()
+	r.Get("/workspaces/{wsId}/nodes/releases/{releaseId}/download-url", h.GetWorkspaceReleaseDownloadURL)
+
+	t.Run("rejects guest or unauthorized role", func(t *testing.T) {
+		requireWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID, _ uuid.UUID, _ ...string) (string, error) {
+			return "", httpx.Forbidden("FORBIDDEN", "insufficient workspace role")
+		}
+		req := httptest.NewRequest(http.MethodGet, "/workspaces/"+wsID.String()+"/nodes/releases/"+relID.String()+"/download-url", nil)
+		req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{UserID: userID}))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("returns 404 when binary missing on disk", func(t *testing.T) {
+		requireWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID, _ uuid.UUID, _ ...string) (string, error) {
+			return auth.RoleMember, nil
+		}
+		lookupReleaseByIDFn = func(_ *Handler, _ context.Context, _ uuid.UUID) (NodeReleaseDTO, string, error) {
+			return NodeReleaseDTO{ID: relID, AgentKind: NodeKindCompute, OS: "windows", Arch: "amd64"}, filepath.Join(t.TempDir(), "missing.exe"), nil
+		}
+		req := httptest.NewRequest(http.MethodGet, "/workspaces/"+wsID.String()+"/nodes/releases/"+relID.String()+"/download-url", nil)
+		req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{UserID: userID}))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("returns verifiable signed download url", func(t *testing.T) {
+		requireWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID, _ uuid.UUID, _ ...string) (string, error) {
+			return auth.RoleMember, nil
+		}
+		lookupReleaseByIDFn = func(_ *Handler, _ context.Context, _ uuid.UUID) (NodeReleaseDTO, string, error) {
+			return NodeReleaseDTO{
+				ID:        relID,
+				AgentKind: NodeKindCompute,
+				Version:   "0.4.0",
+				OS:        "windows",
+				Arch:      "amd64",
+				Filename:  "infoflow-compute-agent-v0.4.0-windows-amd64.exe",
+				SizeBytes: 6,
+			}, tmpBin, nil
+		}
+		req := httptest.NewRequest(http.MethodGet, "/workspaces/"+wsID.String()+"/nodes/releases/"+relID.String()+"/download-url", nil)
+		req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{UserID: userID}))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("expected Cache-Control: no-store, got %q", cc)
+		}
+		var env struct {
+			Data struct {
+				Release     NodeReleaseDTO `json:"release"`
+				DownloadURL string         `json:"download_url"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("invalid json: %v", err)
+		}
+		parsed, err := url.Parse(env.Data.DownloadURL)
+		if err != nil {
+			t.Fatalf("invalid download_url %q: %v", env.Data.DownloadURL, err)
+		}
+		exp := parsed.Query().Get("exp")
+		sig := parsed.Query().Get("sig")
+		if !h.verifyInstallerDownload(relID, exp, sig) {
+			t.Fatalf("returned signed url failed verification: %s", env.Data.DownloadURL)
+		}
+	})
 }

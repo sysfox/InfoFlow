@@ -48,6 +48,9 @@ var (
 	resolveReleaseForNodeFn = func(h *Handler, r *http.Request, dto NodeDTO, releaseID *uuid.UUID) (NodeReleaseDTO, error) {
 		return h.resolveReleaseForNode(r, dto, releaseID)
 	}
+	lookupReleaseByIDFn = func(h *Handler, ctx context.Context, relID uuid.UUID) (NodeReleaseDTO, string, error) {
+		return h.lookupReleaseByID(ctx, relID)
+	}
 	ensureLatestReleasesSyncedForTargetsFn = func(h *Handler, ctx context.Context, actorUserID *uuid.UUID, targets []releaseTarget) (string, error) {
 		return h.ensureLatestReleasesSyncedForTargets(ctx, actorUserID, targets)
 	}
@@ -578,6 +581,86 @@ func (h *Handler) GetLatestReleaseForAgent(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+func effectiveReleaseDownloadFilename(filename, osName string) string {
+	name := filepath.Base(strings.TrimSpace(filename))
+	if name == "" || name == "." || name == "/" {
+		name = "infoflow-agent"
+	}
+	if strings.EqualFold(strings.TrimSpace(osName), "windows") && !strings.HasSuffix(strings.ToLower(name), ".exe") {
+		name += ".exe"
+	}
+	return name
+}
+
+func (h *Handler) lookupReleaseByID(ctx context.Context, relID uuid.UUID) (NodeReleaseDTO, string, error) {
+	var dto NodeReleaseDTO
+	var storagePath string
+	err := h.db.QueryRow(ctx, `
+		SELECT id, agent_kind, version, os, arch, filename, storage_path, sha256, signature, size_bytes, release_notes, is_latest, uploaded_by, created_at
+		FROM node_releases
+		WHERE id = $1
+	`, relID).Scan(
+		&dto.ID, &dto.AgentKind, &dto.Version, &dto.OS, &dto.Arch, &dto.Filename, &storagePath,
+		&dto.SHA256, &dto.Signature, &dto.SizeBytes, &dto.ReleaseNotes,
+		&dto.IsLatest, &dto.UploadedBy, &dto.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return NodeReleaseDTO{}, "", httpx.NotFound("release not found")
+		}
+		return NodeReleaseDTO{}, "", err
+	}
+	dto.AgentKind = normalizeNodeKind(dto.AgentKind)
+	return dto, storagePath, nil
+}
+
+// GetWorkspaceReleaseDownloadURL returns a short-lived signed download URL for any workspace non-guest member.
+func (h *Handler) GetWorkspaceReleaseDownloadURL(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	relID, err := httpx.ParseUUIDParam(r, "releaseId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+	if _, err := requireWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin, auth.RoleMember); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	dto, storagePath, err := lookupReleaseByIDFn(h, r.Context(), relID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if _, statErr := os.Stat(storagePath); statErr != nil {
+		httpx.WriteError(w, httpx.NotFound("release binary missing on disk"))
+		return
+	}
+
+	expUnix := time.Now().Add(15 * time.Minute).Unix()
+	sig := h.signInstallerDownload(dto.ID, expUnix)
+	masterURL := h.resolvePublicURL(r)
+	downloadURL := fmt.Sprintf("%s/api/v1/agent/releases/%s/download?exp=%d&sig=%s", masterURL, dto.ID.String(), expUnix, sig)
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(map[string]any{
+		"data": map[string]any{
+			"release":      dto,
+			"download_url": downloadURL,
+		},
+	})
+}
+
 // DownloadRelease serves an agent binary authenticated either by node bearer token or signed installer URL.
 func (h *Handler) DownloadRelease(w http.ResponseWriter, r *http.Request) {
 	relID, err := httpx.ParseUUIDParam(r, "releaseId")
@@ -602,12 +685,12 @@ func (h *Handler) DownloadRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var storagePath, filename, shaHex string
+	var storagePath, filename, osName, shaHex string
 	var sizeBytes int64
 	err = h.db.QueryRow(r.Context(), `
-		SELECT storage_path, filename, sha256, size_bytes
+		SELECT storage_path, filename, os, sha256, size_bytes
 		FROM node_releases WHERE id = $1
-	`, relID).Scan(&storagePath, &filename, &shaHex, &sizeBytes)
+	`, relID).Scan(&storagePath, &filename, &osName, &shaHex, &sizeBytes)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.WriteError(w, httpx.NotFound("release not found"))
@@ -624,8 +707,9 @@ func (h *Handler) DownloadRelease(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
+	downloadFilename := effectiveReleaseDownloadFilename(filename, osName)
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", formatAttachmentDisposition(filename, "infoflow-agent"))
+	w.Header().Set("Content-Disposition", formatAttachmentDisposition(downloadFilename, "infoflow-agent"))
 	w.Header().Set("Content-Length", strconv.FormatInt(sizeBytes, 10))
 	w.Header().Set("X-InfoFlow-SHA256", shaHex)
 	w.WriteHeader(http.StatusOK)

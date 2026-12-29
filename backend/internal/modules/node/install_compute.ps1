@@ -387,7 +387,7 @@ Write-Info "Binding compute node '$NodeName' to $MasterUrl..."
 $prevAuthEnv = $env:INFOFLOW_AUTH_CODE
 try {
     $env:INFOFLOW_AUTH_CODE = $authCode
-    & $InstallExe enroll --master $MasterUrl --name $NodeName --config $ConfigPath
+    & $InstallExe enroll --master $MasterUrl --name $NodeName --config $ConfigPath | Out-Host
     if ($LASTEXITCODE -ne 0) {
         throw "Enrollment with master failed (exit code $LASTEXITCODE). Verify your authorization code is valid, unexpired, and unused."
     }
