@@ -37,6 +37,7 @@ const (
 
 type computeService interface {
 	CheckUserActive(ctx context.Context, userID uuid.UUID) (bool, error)
+	AuthorizeWorkspaceMember(ctx context.Context, wsID, userID uuid.UUID) (string, error)
 	AuthorizeComputeAccess(ctx context.Context, wsID, nodeID, userID uuid.UUID, requireAdmin bool) (compute.ComputeAccess, error)
 	ListComputeNodesForMCP(ctx context.Context, wsID, userID uuid.UUID) ([]compute.ComputeNodeDTO, error)
 	GetNodeQueueEntries(ctx context.Context, wsID, nodeID, userID uuid.UUID, isAdmin bool) ([]any, error)
@@ -104,6 +105,7 @@ type initializeParams struct {
 type toolsCallParams struct {
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
+	Meta      json.RawMessage `json:"_meta,omitempty"`
 }
 
 type toolTextContent struct {

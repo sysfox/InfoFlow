@@ -23,6 +23,7 @@ import (
 const (
 	maxMCPInlineBytes       = int64(5 << 20) // 5 MiB total raw content size
 	maxMCPInlineFiles       = 1000
+	maxInlinePathLen        = 1024
 	maxMCPLogBytes          = 64 << 10 // 64 KiB
 	defaultMCPLogLines      = 200
 	maxMCPLogLines          = 2000
@@ -246,6 +247,9 @@ func validateInlineFilePath(raw string) (string, error) {
 		}
 	}
 	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) > maxInlinePathLen {
+		return "", newInvalidParams("inline_files path is too long")
+	}
 	if trimmed == "" || trimmed == "." {
 		return "", newInvalidParams("inline_files path is required")
 	}
@@ -344,6 +348,14 @@ func (h *Handler) authorizeActiveUser(ctx context.Context, userID uuid.UUID) err
 	return nil
 }
 
+func (h *Handler) authorizeMCPWorkspace(ctx context.Context, wsID, userID uuid.UUID) error {
+	if err := h.authorizeActiveUser(ctx, userID); err != nil {
+		return err
+	}
+	_, err := h.svc.AuthorizeWorkspaceMember(ctx, wsID, userID)
+	return err
+}
+
 func (h *Handler) authorizeMCPNode(ctx context.Context, wsID, nodeID, userID uuid.UUID, requireSubmit bool) (compute.ComputeAccess, error) {
 	if err := h.authorizeActiveUser(ctx, userID); err != nil {
 		return compute.ComputeAccess{}, err
@@ -382,7 +394,7 @@ func (h *Handler) auditMCP(ctx context.Context, wsID uuid.UUID, nodeID *uuid.UUI
 
 func (h *Handler) auditMCPDenied(ctx context.Context, wsID uuid.UUID, nodeID *uuid.UUID, userID uuid.UUID, toolName string, err error, sourceIP string) {
 	var apiErr *httpx.APIError
-	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden {
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code == "USER_DISABLED" {
 		return
 	}
 	h.auditMCP(ctx, wsID, nodeID, userID, toolName, "", map[string]any{
@@ -593,7 +605,7 @@ func (h *Handler) toolGetComputeJob(ctx context.Context, p auth.Principal, sourc
 	if err != nil {
 		return nil, err
 	}
-	if err := h.authorizeActiveUser(ctx, p.UserID); err != nil {
+	if err := h.authorizeMCPWorkspace(ctx, wsID, p.UserID); err != nil {
 		h.auditMCPDenied(ctx, wsID, nil, p.UserID, "get_compute_job", err, sourceIP)
 		return nil, err
 	}
@@ -643,7 +655,7 @@ func (h *Handler) toolGetComputeJobLogs(ctx context.Context, p auth.Principal, s
 		}
 	}
 
-	if err := h.authorizeActiveUser(ctx, p.UserID); err != nil {
+	if err := h.authorizeMCPWorkspace(ctx, wsID, p.UserID); err != nil {
 		h.auditMCPDenied(ctx, wsID, nil, p.UserID, "get_compute_job_logs", err, sourceIP)
 		return nil, err
 	}
@@ -694,7 +706,7 @@ func (h *Handler) toolCancelComputeJob(ctx context.Context, p auth.Principal, so
 	if err != nil {
 		return nil, err
 	}
-	if err := h.authorizeActiveUser(ctx, p.UserID); err != nil {
+	if err := h.authorizeMCPWorkspace(ctx, wsID, p.UserID); err != nil {
 		h.auditMCPDenied(ctx, wsID, nil, p.UserID, "cancel_compute_job", err, sourceIP)
 		return nil, err
 	}
@@ -742,7 +754,7 @@ func (h *Handler) toolListComputeJobArtifacts(ctx context.Context, p auth.Princi
 	if err != nil {
 		return nil, err
 	}
-	if err := h.authorizeActiveUser(ctx, p.UserID); err != nil {
+	if err := h.authorizeMCPWorkspace(ctx, wsID, p.UserID); err != nil {
 		h.auditMCPDenied(ctx, wsID, nil, p.UserID, "list_compute_job_artifacts", err, sourceIP)
 		return nil, err
 	}
@@ -803,7 +815,7 @@ func (h *Handler) toolReadComputeArtifactText(ctx context.Context, p auth.Princi
 		}
 	}
 
-	if err := h.authorizeActiveUser(ctx, p.UserID); err != nil {
+	if err := h.authorizeMCPWorkspace(ctx, wsID, p.UserID); err != nil {
 		h.auditMCPDenied(ctx, wsID, nil, p.UserID, "read_compute_artifact_text", err, sourceIP)
 		return nil, err
 	}
@@ -864,7 +876,7 @@ func (h *Handler) toolGetComputeArtifactDownloadURL(ctx context.Context, p auth.
 		return nil, err
 	}
 
-	if err := h.authorizeActiveUser(ctx, p.UserID); err != nil {
+	if err := h.authorizeMCPWorkspace(ctx, wsID, p.UserID); err != nil {
 		h.auditMCPDenied(ctx, wsID, nil, p.UserID, "get_compute_artifact_download_url", err, sourceIP)
 		return nil, err
 	}

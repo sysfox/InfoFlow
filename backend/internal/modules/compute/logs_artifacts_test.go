@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -896,5 +897,89 @@ doneDrain:
 	ring, _ := h.snapshotJobRing(j1)
 	if len(ring) == 0 || !ring[len(ring)-1].EOF {
 		t.Fatalf("expected EOF marker to remain at tail of ring buffer, got %+v", ring)
+	}
+}
+
+func TestTruncateLogTailAndReadArtifactTextHonorMaxBytesWithInvalidUTF8(t *testing.T) {
+	saveComputeTestHooks(t)
+
+	// Interleaved invalid UTF-8 bytes expand 2 -> 4 bytes each under U+FFFD replacement
+	// (consecutive invalid bytes collapse to a single U+FFFD in Go's strings.ToValidUTF8).
+	invalid := strings.Repeat("a\xff", 32)
+	sliced, truncated := sliceLogTail(invalid, 200, 64)
+	if !utf8.ValidString(sliced) {
+		t.Fatalf("sliceLogTail produced invalid UTF-8")
+	}
+	if len(sliced) > 64 {
+		t.Fatalf("sliceLogTail len = %d, want <= 64", len(sliced))
+	}
+	if !truncated {
+		t.Fatalf("expected sliceLogTail truncated=true when sanitized bytes exceed maxBytes")
+	}
+
+	tail := TruncateLogTail(invalid, 64)
+	if !utf8.ValidString(tail) || len(tail) > 64 {
+		t.Fatalf("TruncateLogTail len=%d valid=%v, want <= 64 and valid UTF-8", len(tail), utf8.ValidString(tail))
+	}
+	if tiny := TruncateLogTail("\xff", 2); !utf8.ValidString(tiny) || len(tiny) > 2 {
+		t.Fatalf("TruncateLogTail tiny len=%d valid=%v, want <= 2 and valid UTF-8", len(tiny), utf8.ValidString(tiny))
+	}
+
+	wsID := uuid.New()
+	nodeID := uuid.New()
+	jobID := uuid.New()
+	userID := uuid.New()
+
+	getWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, gotWS, gotUser uuid.UUID) (string, error) {
+		if gotWS == wsID && gotUser == userID {
+			return auth.RoleMember, nil
+		}
+		return "", httpx.NotFound("workspace not found")
+	}
+	isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) { return false, nil }
+	loadBindingFn = func(_ context.Context, _ *db.Manager, gotWS, gotNode uuid.UUID) (WorkspaceBindingDTO, error) {
+		if gotWS == wsID && gotNode == nodeID {
+			return WorkspaceBindingDTO{ID: uuid.New(), NodeID: nodeID, WorkspaceID: wsID, Enabled: true}, nil
+		}
+		return WorkspaceBindingDTO{}, httpx.NotFound("compute node not found")
+	}
+	isMemberAuthorizedFn = func(_ context.Context, _ *db.Manager, gotWS, gotNode, gotUser uuid.UUID) (bool, error) {
+		return gotWS == wsID && gotNode == nodeID && gotUser == userID, nil
+	}
+	loadJobForArtifactFn = func(_ *Handler, _ context.Context, gotWS, gotJob uuid.UUID) (JobDTO, error) {
+		return JobDTO{ID: gotJob, WorkspaceID: gotWS, NodeID: nodeID, SubmittedBy: &userID, Status: "succeeded"}, nil
+	}
+	nodeIsOnlineFn = func(_ *Handler, _ uuid.UUID) bool { return true }
+
+	h := NewHandler(nil, node.NewHub(), nil, Options{SigningSecret: "test-secret"})
+	router := newComputeLogArtifactTestRouter(h)
+
+	// Send exactly limit bytes (100) with interleaved invalid UTF-8 bytes so U+FFFD expansion hits 200 bytes.
+	const limit = int64(100)
+	rawPayload := bytes.Repeat([]byte{'a', 0xff}, int(limit)/2)
+	sendNodeEnvelopeFn = func(_ *Handler, _ uuid.UUID, env node.Envelope) error {
+		var p struct {
+			Ticket string `json:"ticket"`
+		}
+		if err := json.Unmarshal(env.Payload, &p); err != nil {
+			return err
+		}
+		go func() {
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/agent/compute/transfers/"+p.Ticket, bytes.NewReader(rawPayload))
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+		}()
+		return nil
+	}
+
+	got, err := h.ReadArtifactText(context.Background(), wsID, jobID, userID, "out.log", limit)
+	if err != nil {
+		t.Fatalf("ReadArtifactText unexpected error (false 413?): %v", err)
+	}
+	if !utf8.ValidString(got) {
+		t.Fatalf("ReadArtifactText returned invalid UTF-8")
+	}
+	if int64(len(got)) > limit {
+		t.Fatalf("ReadArtifactText len = %d, want <= %d", len(got), limit)
 	}
 }

@@ -461,15 +461,24 @@ func (h *Handler) queryComputeNodes(ctx context.Context, wsID, userID uuid.UUID,
 	return items, nil
 }
 
+// AuthorizeWorkspaceMember verifies that userID belongs to wsID with a non-guest role.
+func (h *Handler) AuthorizeWorkspaceMember(ctx context.Context, wsID, userID uuid.UUID) (string, error) {
+	wsRole, err := getWorkspaceRoleFn(ctx, h.db, wsID, userID)
+	if err != nil {
+		return "", err
+	}
+	if wsRole != auth.RoleOwner && wsRole != auth.RoleAdmin && wsRole != auth.RoleMember {
+		return "", httpx.Forbidden("FORBIDDEN", "guests cannot access compute nodes")
+	}
+	return wsRole, nil
+}
+
 // ListComputeNodesForMCP lists compute nodes visible to the caller in the workspace
 // with both enabled=true and allow_mcp=true (and explicit member ACL for non-admins).
 func (h *Handler) ListComputeNodesForMCP(ctx context.Context, wsID, userID uuid.UUID) ([]ComputeNodeDTO, error) {
-	wsRole, err := getWorkspaceRoleFn(ctx, h.db, wsID, userID)
+	wsRole, err := h.AuthorizeWorkspaceMember(ctx, wsID, userID)
 	if err != nil {
 		return nil, err
-	}
-	if wsRole != auth.RoleOwner && wsRole != auth.RoleAdmin && wsRole != auth.RoleMember {
-		return nil, httpx.Forbidden("FORBIDDEN", "guests cannot access compute nodes")
 	}
 	return h.queryComputeNodes(ctx, wsID, userID, auth.IsWorkspaceManager(wsRole), true)
 }

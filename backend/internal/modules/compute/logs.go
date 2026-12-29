@@ -383,7 +383,8 @@ func sliceLogTail(raw string, tailLines, maxBytes int) (string, bool) {
 		return "", false
 	}
 	truncated := false
-	out := raw
+	// Sanitize invalid UTF-8 before slicing so replacement runes cannot expand past maxBytes.
+	out := strings.ToValidUTF8(raw, "\uFFFD")
 
 	if tailLines > 0 {
 		hasTrailingNL := strings.HasSuffix(out, "\n")
@@ -406,7 +407,7 @@ func sliceLogTail(raw string, tailLines, maxBytes int) (string, bool) {
 		out = truncateLogTail(out, maxBytes)
 		truncated = true
 	}
-	return strings.ToValidUTF8(out, "\uFFFD"), truncated
+	return out, truncated
 }
 
 func extractLogRPCPayload(raw json.RawMessage) (logs string, truncated bool) {
@@ -437,9 +438,9 @@ type JobLogsDTO struct {
 	Source    string    `json:"source"`
 }
 
-// TruncateLogTail returns the last maxBytes bytes of s starting on a valid UTF-8 rune boundary.
+// TruncateLogTail sanitizes invalid UTF-8 and returns the last maxBytes bytes on a valid rune boundary.
 func TruncateLogTail(s string, maxBytes int) string {
-	return strings.ToValidUTF8(truncateLogTail(s, maxBytes), "\uFFFD")
+	return truncateLogTail(strings.ToValidUTF8(s, "\uFFFD"), maxBytes)
 }
 
 // GetJobLogsData authorizes access and returns up to 64 KiB of tail logs for a compute job.

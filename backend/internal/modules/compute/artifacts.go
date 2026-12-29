@@ -543,7 +543,11 @@ func (h *Handler) ReadArtifactText(ctx context.Context, wsID, jobID, userID uuid
 	if err != nil {
 		return "", err
 	}
-	return strings.ToValidUTF8(string(data), "\uFFFD"), nil
+	sanitized := strings.ToValidUTF8(string(data), "\uFFFD")
+	if int64(len(sanitized)) > limit {
+		sanitized = truncateUTF8Prefix(sanitized, int(limit))
+	}
+	return sanitized, nil
 }
 
 func (h *Handler) streamArtifactDownload(w http.ResponseWriter, r *http.Request, job JobDTO, relPath, mode string) {

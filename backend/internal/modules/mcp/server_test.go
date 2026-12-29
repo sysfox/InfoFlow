@@ -61,8 +61,9 @@ type fakeComputeService struct {
 	lastCreateReq    compute.SubmitJobRequest
 	createCallCount  int
 
-	cancelCallCount int
-	audits          []recordedAudit
+	cancelCallCount  int
+	loadJobCallCount int
+	audits           []recordedAudit
 }
 
 func newFakeComputeService() *fakeComputeService {
@@ -95,6 +96,17 @@ func (f *fakeComputeService) CheckUserActive(_ context.Context, userID uuid.UUID
 		return false, nil
 	}
 	return active, nil
+}
+
+func (f *fakeComputeService) AuthorizeWorkspaceMember(_ context.Context, wsID, userID uuid.UUID) (string, error) {
+	role, ok := f.roles[keyWSUser(wsID, userID)]
+	if !ok {
+		return "", httpx.NotFound("workspace not found")
+	}
+	if role != auth.RoleOwner && role != auth.RoleAdmin && role != auth.RoleMember {
+		return "", httpx.Forbidden("FORBIDDEN", "guests cannot access compute nodes")
+	}
+	return role, nil
 }
 
 func (f *fakeComputeService) AuthorizeComputeAccess(_ context.Context, wsID, nodeID, userID uuid.UUID, requireAdmin bool) (compute.ComputeAccess, error) {
@@ -221,6 +233,7 @@ func (f *fakeComputeService) CreateJob(_ context.Context, wsID, nodeID, userID u
 }
 
 func (f *fakeComputeService) LoadJob(_ context.Context, wsID, jobID uuid.UUID) (compute.JobDTO, error) {
+	f.loadJobCallCount++
 	job, ok := f.jobs[jobID]
 	if !ok || job.WorkspaceID != wsID {
 		return compute.JobDTO{}, httpx.NotFound("compute job not found")
@@ -554,7 +567,7 @@ func TestMCPPermissionsRespectAllowMCPFlags(t *testing.T) {
 		return f
 	}
 
-	t.Run("disabled user rejected on every call", func(t *testing.T) {
+	t.Run("disabled user rejected on every call without audit noise", func(t *testing.T) {
 		f := setupFake(true, true)
 		h := newTestMCPHandler(f, "")
 		resp := callTool(t, h, auth.Principal{UserID: disabledID, AuthKind: auth.AuthPAT}, "list_compute_nodes", map[string]any{
@@ -562,6 +575,62 @@ func TestMCPPermissionsRespectAllowMCPFlags(t *testing.T) {
 		})
 		if resp.Error == nil {
 			t.Fatalf("expected error for disabled user, got result")
+		}
+		if len(f.audits) != 0 {
+			t.Fatalf("expected USER_DISABLED skipped by auditMCPDenied, got %+v", f.audits)
+		}
+	})
+
+	t.Run("guest and non-member rejected before LoadJob on all 6 job tools (no existence oracle)", func(t *testing.T) {
+		f := setupFake(true, true)
+		h := newTestMCPHandler(f, "")
+		outsiderID := uuid.New()
+		f.activeUsers[outsiderID] = true
+		missingJobID := uuid.New()
+
+		jobTools := []struct {
+			name  string
+			extra map[string]any
+		}{
+			{"get_compute_job", nil},
+			{"get_compute_job_logs", nil},
+			{"cancel_compute_job", nil},
+			{"list_compute_job_artifacts", nil},
+			{"read_compute_artifact_text", map[string]any{"path": "metrics.txt"}},
+			{"get_compute_artifact_download_url", nil},
+		}
+
+		for _, actor := range []struct {
+			label    string
+			userID   uuid.UUID
+			wantCode int
+		}{
+			{"guest", guestID, errCodeForbidden},
+			{"outsider", outsiderID, errCodeNotFound},
+		} {
+			p := auth.Principal{UserID: actor.userID, AuthKind: auth.AuthPAT}
+			for _, tc := range jobTools {
+				argsExisting := map[string]any{"workspace_id": wsID.String(), "job_id": jobID.String()}
+				argsMissing := map[string]any{"workspace_id": wsID.String(), "job_id": missingJobID.String()}
+				for k, v := range tc.extra {
+					argsExisting[k] = v
+					argsMissing[k] = v
+				}
+				rExist := callTool(t, h, p, tc.name, argsExisting)
+				rMiss := callTool(t, h, p, tc.name, argsMissing)
+				if rExist.Error == nil || rMiss.Error == nil {
+					t.Fatalf("%s %s expected error for both existing and missing job", actor.label, tc.name)
+				}
+				if rExist.Error.Code != actor.wantCode || rMiss.Error.Code != actor.wantCode {
+					t.Fatalf("%s %s codes existing=%d missing=%d, want %d", actor.label, tc.name, rExist.Error.Code, rMiss.Error.Code, actor.wantCode)
+				}
+				if rExist.Error.Message != rMiss.Error.Message {
+					t.Fatalf("%s %s existence oracle message mismatch: %q vs %q", actor.label, tc.name, rExist.Error.Message, rMiss.Error.Message)
+				}
+			}
+		}
+		if f.loadJobCallCount != 0 {
+			t.Fatalf("expected LoadJob never called for guest/outsider, got %d calls", f.loadJobCallCount)
 		}
 	})
 
@@ -731,8 +800,9 @@ func TestMCPSubmitInlineFilesEnforces5MiBLimit(t *testing.T) {
 		t.Fatalf("expected no bundle/job calls on oversized inline_files, got bundle=%d create=%d", f.bundleCallCount, f.createCallCount)
 	}
 
-	// Unsafe paths must fail with -32602.
-	for _, badPath := range []string{"../escape.py", "a/../b.py", "/etc/passwd", "C:/evil.py", `a\b.py`, "a\x00b.py", "", "."} {
+	// Unsafe paths (including >1024 bytes) must fail with -32602.
+	tooLongPath := strings.Repeat("a", 1025)
+	for _, badPath := range []string{"../escape.py", "a/../b.py", "/etc/passwd", "C:/evil.py", `a\b.py`, "a\x00b.py", "", ".", tooLongPath} {
 		resp := callTool(t, h, p, "submit_compute_job", map[string]any{
 			"workspace_id": wsID.String(),
 			"node_id":      nodeID.String(),
@@ -951,6 +1021,28 @@ func TestMCPReadArtifactCaps256KiBAndAuditLogsSourceMCP(t *testing.T) {
 	}
 	if len(logPayload.Logs) > 64<<10 || !logPayload.Truncated {
 		t.Fatalf("expected logs truncated to <= 64 KiB, got len=%d truncated=%v", len(logPayload.Logs), logPayload.Truncated)
+	}
+
+	// tools/call with _meta must be accepted.
+	metaRec := callMCPRaw(t, h, &p, http.MethodPost, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "list_compute_nodes",
+			"arguments": map[string]any{"workspace_id": wsID.String()},
+			"_meta":     map[string]any{"progressToken": "tok-1"},
+		},
+	})
+	if metaRec.Code != http.StatusOK {
+		t.Fatalf("tools/call with _meta HTTP %d: %s", metaRec.Code, metaRec.Body.String())
+	}
+	var metaResp jsonRPCResponse
+	if err := json.Unmarshal(metaRec.Body.Bytes(), &metaResp); err != nil {
+		t.Fatalf("unmarshal metaResp: %v", err)
+	}
+	if metaResp.Error != nil {
+		t.Fatalf("tools/call with _meta unexpected error: %+v", metaResp.Error)
 	}
 
 	// get_compute_artifact_download_url prepends publicURL and does not log the token in audit details.
