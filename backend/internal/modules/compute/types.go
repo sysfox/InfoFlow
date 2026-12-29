@@ -223,3 +223,68 @@ func BuildQueueEntry(row QueueJobRow, viewerWSID, viewerUserID uuid.UUID, isAdmi
 		IsMine:                  isMine,
 	}
 }
+
+// BundleDTO represents an input code/project bundle cached on a compute node (zero disk on master).
+type BundleDTO struct {
+	ID          uuid.UUID  `json:"id"`
+	WorkspaceID uuid.UUID  `json:"workspace_id"`
+	NodeID      uuid.UUID  `json:"node_id"`
+	UploadedBy  *uuid.UUID `json:"uploaded_by,omitempty"`
+	Filename    string     `json:"filename"`
+	SizeBytes   int64      `json:"size_bytes"`
+	SHA256      string     `json:"sha256"`
+	StorageMode string     `json:"storage_mode"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+}
+
+// JobDTO represents a compute job returned by job CRUD endpoints.
+type JobDTO struct {
+	ID                      uuid.UUID         `json:"id"`
+	WorkspaceID             uuid.UUID         `json:"workspace_id"`
+	NodeID                  uuid.UUID         `json:"node_id"`
+	NodeName                string            `json:"node_name,omitempty"`
+	SubmittedBy             *uuid.UUID        `json:"submitted_by,omitempty"`
+	SubmitterName           string            `json:"submitter_name,omitempty"`
+	Source                  string            `json:"source"`
+	Name                    string            `json:"name"`
+	Command                 string            `json:"command"`
+	EnvPreset               string            `json:"env_preset"`
+	AutoInstallRequirements bool              `json:"auto_install_requirements"`
+	ExtraEnv                map[string]string `json:"extra_env"`
+	BundleID                *uuid.UUID        `json:"bundle_id,omitempty"`
+	WorkingSubdir           string            `json:"working_subdir"`
+	OutputSubdir            string            `json:"output_subdir"`
+	Status                  string            `json:"status"`
+	Priority                int               `json:"priority"`
+	TimeoutSec              int               `json:"timeout_sec"`
+	ExitCode                *int              `json:"exit_code,omitempty"`
+	ErrorMessage            string            `json:"error_message"`
+	LogTail                 string            `json:"log_tail"`
+	ArtifactsPurged         bool              `json:"artifacts_purged"`
+	ArtifactsSummary        map[string]any    `json:"artifacts_summary"`
+	GPUPeakUtil             *float64          `json:"gpu_peak_util,omitempty"`
+	GPUPeakMemMB            *int64            `json:"gpu_peak_mem_mb,omitempty"`
+	QueuedAt                time.Time         `json:"queued_at"`
+	StartedAt               *time.Time        `json:"started_at,omitempty"`
+	FinishedAt              *time.Time        `json:"finished_at,omitempty"`
+	CreatedAt               time.Time         `json:"created_at"`
+	UpdatedAt               time.Time         `json:"updated_at"`
+	IsMine                  bool              `json:"is_mine"`
+}
+
+// LogChunk represents a streaming stdout/stderr/system log chunk from a compute agent.
+type LogChunk struct {
+	JobID     uuid.UUID `json:"job_id"`
+	Stream    string    `json:"stream"`
+	Data      string    `json:"data"`
+	Offset    int64     `json:"offset,omitempty"`
+	Timestamp time.Time `json:"ts,omitempty"`
+	EOF       bool      `json:"eof,omitempty"`
+	Overflow  bool      `json:"overflow,omitempty"`
+}
+
+// LogSink receives live compute job log chunks forwarded by HandleAgentMessage.
+type LogSink interface {
+	Publish(jobID uuid.UUID, chunk LogChunk)
+}

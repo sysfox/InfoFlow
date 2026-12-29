@@ -261,7 +261,9 @@ func runServe() {
 		Addr:              cfg.Addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
+		// Streaming compute bundle uploads and agent transfers clear per-request read deadlines
+		// via http.NewResponseController(w).SetReadDeadline(time.Time{}) so ReadTimeout does not kill large streams.
+		ReadTimeout: 30 * time.Second,
 		// WriteTimeout kept 0 so long-lived SSE streams are not terminated prematurely.
 		IdleTimeout: 120 * time.Second,
 	}

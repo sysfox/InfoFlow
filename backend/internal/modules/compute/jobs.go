@@ -1,0 +1,778 @@
+package compute
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/httpx"
+	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/modules/node"
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	DefaultJobTimeoutSec = 86400  // 24 hours
+	MinJobTimeoutSec     = 60     // 60 seconds
+	MaxJobTimeoutSec     = 604800 // 7 days
+
+	minJobPriority   = -1000
+	maxJobPriority   = 1000
+	maxJobNameLen    = 200
+	maxJobCommandLen = 32768
+	maxEnvPresetLen  = 200
+	maxExtraEnvVars  = 64
+	maxEnvKeyLen     = 128
+	maxEnvValLen     = 4096
+	maxSubdirLen     = 512
+)
+
+var (
+	envKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+	forbiddenEnvKeys = map[string]struct{}{
+		"PATH":                  {},
+		"LD_PRELOAD":            {},
+		"LD_LIBRARY_PATH":       {},
+		"LD_AUDIT":              {},
+		"DYLD_INSERT_LIBRARIES": {},
+		"BASH_ENV":              {},
+		"ENV":                   {},
+		"PROMPT_COMMAND":        {},
+		"IFS":                   {},
+		"COMSPEC":               {},
+		"PATHEXT":               {},
+	}
+
+	validJobStatuses = map[string]struct{}{
+		"queued":     {},
+		"preparing":  {},
+		"running":    {},
+		"cancelling": {},
+		"succeeded":  {},
+		"failed":     {},
+		"cancelled":  {},
+		"timeout":    {},
+	}
+)
+
+type submitJobRequest struct {
+	NodeID                  *uuid.UUID        `json:"node_id"`
+	Name                    string            `json:"name"`
+	Command                 string            `json:"command"`
+	EnvPreset               string            `json:"env_preset"`
+	AutoInstallRequirements bool              `json:"auto_install_requirements"`
+	ExtraEnv                map[string]string `json:"extra_env"`
+	BundleID                *uuid.UUID        `json:"bundle_id"`
+	WorkingSubdir           string            `json:"working_subdir"`
+	OutputSubdir            string            `json:"output_subdir"`
+	Priority                int               `json:"priority"`
+	TimeoutSec              *int              `json:"timeout_sec"`
+}
+
+type validatedJobSubmission struct {
+	Name                    string
+	Command                 string
+	EnvPreset               string
+	AutoInstallRequirements bool
+	ExtraEnv                map[string]string
+	BundleID                *uuid.UUID
+	WorkingSubdir           string
+	OutputSubdir            string
+	Priority                int
+	TimeoutSec              int
+}
+
+func validateSafeRelSubdir(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	if strings.ContainsRune(raw, 0) {
+		return "", httpx.BadRequest("INVALID_PATH", "subdirectory must not contain NUL bytes")
+	}
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) > maxSubdirLen {
+		return "", httpx.BadRequest("INVALID_PATH", "subdirectory path is too long")
+	}
+	normalized := strings.ReplaceAll(trimmed, "\\", "/")
+	if strings.HasPrefix(normalized, "/") {
+		return "", httpx.BadRequest("INVALID_PATH", "subdirectory must be relative")
+	}
+	// Reject Windows drive letters like C:/ or C:foo.
+	if len(normalized) >= 2 && ((normalized[0] >= 'A' && normalized[0] <= 'Z') || (normalized[0] >= 'a' && normalized[0] <= 'z')) && normalized[1] == ':' {
+		return "", httpx.BadRequest("INVALID_PATH", "subdirectory must be relative")
+	}
+	parts := strings.Split(normalized, "/")
+	clean := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			return "", httpx.BadRequest("INVALID_PATH", "subdirectory must not contain parent traversal")
+		}
+		clean = append(clean, seg)
+	}
+	return strings.Join(clean, "/"), nil
+}
+
+func isForbiddenEnvKey(key string) bool {
+	upper := strings.ToUpper(key)
+	if strings.HasPrefix(upper, "INFOFLOW_") {
+		return true
+	}
+	_, blocked := forbiddenEnvKeys[upper]
+	return blocked
+}
+
+func validateJobSubmission(req submitJobRequest) (validatedJobSubmission, error) {
+	name := strings.TrimSpace(req.Name)
+	if name == "" || utf8.RuneCountInString(name) > maxJobNameLen {
+		return validatedJobSubmission{}, httpx.BadRequest("INVALID_NAME", "name must be between 1 and 200 characters")
+	}
+	cmd := strings.TrimSpace(req.Command)
+	if cmd == "" || len(cmd) > maxJobCommandLen {
+		return validatedJobSubmission{}, httpx.BadRequest("INVALID_COMMAND", "command must be between 1 and 32768 bytes")
+	}
+	envPreset := strings.TrimSpace(req.EnvPreset)
+	if len(envPreset) > maxEnvPresetLen {
+		return validatedJobSubmission{}, httpx.BadRequest("INVALID_ENV_PRESET", "env_preset is too long")
+	}
+	for _, r := range envPreset {
+		if unicode.IsControl(r) {
+			return validatedJobSubmission{}, httpx.BadRequest("INVALID_ENV_PRESET", "env_preset must not contain control characters")
+		}
+	}
+
+	timeoutSec := DefaultJobTimeoutSec
+	if req.TimeoutSec != nil {
+		timeoutSec = *req.TimeoutSec
+	}
+	if timeoutSec < MinJobTimeoutSec || timeoutSec > MaxJobTimeoutSec {
+		return validatedJobSubmission{}, httpx.BadRequest("INVALID_TIMEOUT", "timeout_sec must be between 60 and 604800 seconds")
+	}
+	if req.Priority < minJobPriority || req.Priority > maxJobPriority {
+		return validatedJobSubmission{}, httpx.BadRequest("INVALID_PRIORITY", "priority must be between -1000 and 1000")
+	}
+
+	if len(req.ExtraEnv) > maxExtraEnvVars {
+		return validatedJobSubmission{}, httpx.BadRequest("TOO_MANY_ENV_VARS", fmt.Sprintf("extra_env supports at most %d entries", maxExtraEnvVars))
+	}
+	cleanEnv := make(map[string]string, len(req.ExtraEnv))
+	for k, v := range req.ExtraEnv {
+		if len(k) == 0 || len(k) > maxEnvKeyLen || !envKeyPattern.MatchString(k) {
+			return validatedJobSubmission{}, httpx.BadRequest("INVALID_ENV_KEY", fmt.Sprintf("invalid environment variable key %q", k))
+		}
+		if isForbiddenEnvKey(k) {
+			return validatedJobSubmission{}, httpx.BadRequest("INVALID_ENV_KEY", fmt.Sprintf("environment variable key %q is reserved", k))
+		}
+		if len(v) > maxEnvValLen || strings.ContainsRune(v, 0) {
+			return validatedJobSubmission{}, httpx.BadRequest("INVALID_ENV_VALUE", fmt.Sprintf("invalid value for environment variable %q", k))
+		}
+		cleanEnv[k] = v
+	}
+
+	workingSubdir, err := validateSafeRelSubdir(req.WorkingSubdir)
+	if err != nil {
+		return validatedJobSubmission{}, err
+	}
+	outputSubdir, err := validateSafeRelSubdir(req.OutputSubdir)
+	if err != nil {
+		return validatedJobSubmission{}, err
+	}
+	if outputSubdir == "" {
+		outputSubdir = "outputs"
+	}
+
+	return validatedJobSubmission{
+		Name:                    name,
+		Command:                 cmd,
+		EnvPreset:               envPreset,
+		AutoInstallRequirements: req.AutoInstallRequirements,
+		ExtraEnv:                cleanEnv,
+		BundleID:                req.BundleID,
+		WorkingSubdir:           workingSubdir,
+		OutputSubdir:            outputSubdir,
+		Priority:                req.Priority,
+		TimeoutSec:              timeoutSec,
+	}, nil
+}
+
+const jobSelectCols = `
+	j.id, j.workspace_id, j.node_id, n.name, j.submitted_by, COALESCE(u.name, ''),
+	j.source, j.name, j.command, j.env_preset, j.auto_install_requirements,
+	j.extra_env, j.bundle_id, j.working_subdir, j.output_subdir,
+	j.status, j.priority, j.timeout_sec, j.exit_code, j.error_message,
+	j.log_tail, j.artifacts_purged, j.artifacts_summary,
+	j.gpu_peak_util, j.gpu_peak_mem_mb,
+	j.queued_at, j.started_at, j.finished_at, j.created_at, j.updated_at
+`
+
+const insertJobSQL = `
+	WITH inserted AS (
+		INSERT INTO compute_jobs (
+			id, workspace_id, node_id, submitted_by, source, name, command,
+			env_preset, auto_install_requirements, extra_env, bundle_id,
+			working_subdir, output_subdir, status, priority, timeout_sec
+		) VALUES (
+			$1, $2, $3, $4, $5, $6, $7,
+			$8, $9, $10::jsonb, $11,
+			$12, $13, 'queued', $14, $15
+		)
+		RETURNING *
+	)
+	SELECT ` + jobSelectCols + `
+	FROM inserted j
+	JOIN nodes n ON n.id = j.node_id
+	LEFT JOIN users u ON u.id = j.submitted_by
+`
+
+const cancelQueuedJobSQL = `
+	WITH updated AS (
+		UPDATE compute_jobs
+		SET status = 'cancelled', finished_at = NOW(), updated_at = NOW()
+		WHERE id = $1 AND workspace_id = $2 AND status = 'queued'
+		RETURNING *
+	)
+	SELECT ` + jobSelectCols + `
+	FROM updated j
+	JOIN nodes n ON n.id = j.node_id
+	LEFT JOIN users u ON u.id = j.submitted_by
+`
+
+const cancelActiveJobSQL = `
+	WITH updated AS (
+		UPDATE compute_jobs
+		SET status = 'cancelling', updated_at = NOW()
+		WHERE id = $1 AND workspace_id = $2 AND status IN ('preparing', 'running')
+		RETURNING *
+	)
+	SELECT ` + jobSelectCols + `
+	FROM updated j
+	JOIN nodes n ON n.id = j.node_id
+	LEFT JOIN users u ON u.id = j.submitted_by
+`
+
+const updateJobPrioritySQL = `
+	WITH updated AS (
+		UPDATE compute_jobs
+		SET priority = $3, updated_at = NOW()
+		WHERE id = $1 AND workspace_id = $2 AND status = 'queued'
+		RETURNING *
+	)
+	SELECT ` + jobSelectCols + `
+	FROM updated j
+	JOIN nodes n ON n.id = j.node_id
+	LEFT JOIN users u ON u.id = j.submitted_by
+`
+
+func scanJobDTO(row interface{ Scan(dest ...any) error }) (JobDTO, error) {
+	var dto JobDTO
+	var envRaw, summaryRaw []byte
+	err := row.Scan(
+		&dto.ID, &dto.WorkspaceID, &dto.NodeID, &dto.NodeName, &dto.SubmittedBy, &dto.SubmitterName,
+		&dto.Source, &dto.Name, &dto.Command, &dto.EnvPreset, &dto.AutoInstallRequirements,
+		&envRaw, &dto.BundleID, &dto.WorkingSubdir, &dto.OutputSubdir,
+		&dto.Status, &dto.Priority, &dto.TimeoutSec, &dto.ExitCode, &dto.ErrorMessage,
+		&dto.LogTail, &dto.ArtifactsPurged, &summaryRaw,
+		&dto.GPUPeakUtil, &dto.GPUPeakMemMB,
+		&dto.QueuedAt, &dto.StartedAt, &dto.FinishedAt, &dto.CreatedAt, &dto.UpdatedAt,
+	)
+	if err != nil {
+		return dto, err
+	}
+	if len(envRaw) > 0 {
+		_ = json.Unmarshal(envRaw, &dto.ExtraEnv)
+	}
+	if dto.ExtraEnv == nil {
+		dto.ExtraEnv = map[string]string{}
+	}
+	if len(summaryRaw) > 0 {
+		_ = json.Unmarshal(summaryRaw, &dto.ArtifactsSummary)
+	}
+	if dto.ArtifactsSummary == nil {
+		dto.ArtifactsSummary = map[string]any{}
+	}
+	return dto, nil
+}
+
+func redactJobForViewer(dto JobDTO, viewerUserID uuid.UUID, isAdmin bool) JobDTO {
+	dto.IsMine = dto.SubmittedBy != nil && *dto.SubmittedBy == viewerUserID
+	if !isAdmin && !dto.IsMine {
+		dto.Command = ""
+		dto.AutoInstallRequirements = false
+		dto.ExtraEnv = map[string]string{}
+		dto.BundleID = nil
+		dto.WorkingSubdir = ""
+		dto.OutputSubdir = ""
+		dto.ErrorMessage = ""
+		dto.LogTail = ""
+		dto.ArtifactsSummary = map[string]any{}
+	}
+	return dto
+}
+
+func (h *Handler) queryJobInWorkspace(ctx context.Context, wsID, jobID uuid.UUID) (JobDTO, error) {
+	row := h.db.QueryRow(ctx, `
+		SELECT `+jobSelectCols+`
+		FROM compute_jobs j
+		JOIN nodes n ON n.id = j.node_id
+		LEFT JOIN users u ON u.id = j.submitted_by
+		WHERE j.id = $1 AND j.workspace_id = $2
+	`, jobID, wsID)
+	dto, err := scanJobDTO(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return JobDTO{}, httpx.NotFound("compute job not found")
+		}
+		return JobDTO{}, err
+	}
+	return dto, nil
+}
+
+func (h *Handler) authorizeJobNode(ctx context.Context, wsID, nodeID, userID uuid.UUID, requireAdmin bool) (ComputeAccess, error) {
+	access, err := h.AuthorizeComputeAccess(ctx, wsID, nodeID, userID, requireAdmin)
+	if err == nil || requireAdmin {
+		return access, err
+	}
+	var apiErr *httpx.APIError
+	if errors.As(err, &apiErr) && apiErr.Code == "NODE_DISABLED" {
+		if adminAccess, adminErr := h.AuthorizeComputeAccess(ctx, wsID, nodeID, userID, true); adminErr == nil {
+			return adminAccess, nil
+		}
+	}
+	return ComputeAccess{}, err
+}
+
+func (h *Handler) validateBundleForJob(ctx context.Context, wsID, nodeID, bundleID uuid.UUID) error {
+	var storageMode string
+	err := h.db.QueryRow(ctx, `
+		SELECT storage_mode
+		FROM compute_bundles
+		WHERE id = $1 AND workspace_id = $2 AND node_id = $3
+	`, bundleID, wsID, nodeID).Scan(&storageMode)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpx.NotFound("bundle not found on this compute node")
+		}
+		return err
+	}
+	if storageMode != "node_cached" {
+		return httpx.NewError(http.StatusGone, "BUNDLE_PURGED", "bundle has been purged from the compute node cache")
+	}
+	return nil
+}
+
+// SubmitJob validates and enqueues a compute job for a bound compute node.
+// Queued jobs may be submitted while the target node is offline (e.g. referencing a cached bundle).
+func (h *Handler) SubmitJob(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+
+	var urlNodeID uuid.UUID
+	if rawNode := strings.TrimSpace(chi.URLParam(r, "nodeId")); rawNode != "" {
+		parsed, pErr := id.Parse(rawNode)
+		if pErr != nil {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_ID", "invalid nodeId identifier"))
+			return
+		}
+		urlNodeID = parsed
+	}
+
+	var req submitJobRequest
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	nodeID := urlNodeID
+	if nodeID == uuid.Nil && req.NodeID != nil {
+		nodeID = *req.NodeID
+	}
+	if nodeID == uuid.Nil {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_NODE_ID", "node_id is required"))
+		return
+	}
+	if urlNodeID != uuid.Nil && req.NodeID != nil && *req.NodeID != uuid.Nil && *req.NodeID != urlNodeID {
+		httpx.WriteError(w, httpx.BadRequest("NODE_MISMATCH", "node_id does not match URL parameter"))
+		return
+	}
+
+	if _, err := h.AuthorizeComputeAccess(r.Context(), wsID, nodeID, p.UserID, false); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	valid, err := validateJobSubmission(req)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if valid.BundleID != nil {
+		if err := h.validateBundleForJob(r.Context(), wsID, nodeID, *valid.BundleID); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+	}
+
+	source := "web"
+	if p.AuthKind == auth.AuthPAT {
+		source = "api"
+	}
+
+	envJSON, err := json.Marshal(valid.ExtraEnv)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	jobID := id.New()
+	dto, err := scanJobDTO(h.db.QueryRow(r.Context(), insertJobSQL,
+		jobID, wsID, nodeID, p.UserID, source, valid.Name, valid.Command,
+		valid.EnvPreset, valid.AutoInstallRequirements, envJSON, valid.BundleID,
+		valid.WorkingSubdir, valid.OutputSubdir, valid.Priority, valid.TimeoutSec,
+	))
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	dto.IsMine = true
+
+	// Never log extra_env values in audit details.
+	auditDetails := map[string]any{
+		"job_id":                    dto.ID.String(),
+		"source":                    dto.Source,
+		"env_preset":                dto.EnvPreset,
+		"auto_install_requirements": dto.AutoInstallRequirements,
+		"timeout_sec":               dto.TimeoutSec,
+		"priority":                  dto.Priority,
+	}
+	if dto.BundleID != nil {
+		auditDetails["bundle_id"] = dto.BundleID.String()
+	}
+	h.recordAudit(r.Context(), wsID, &nodeID, &p.UserID, "compute.job.submit", dto.Name, auditDetails, httpx.ClientIP(r))
+
+	if h.hub != nil && h.hub.IsOnline(nodeID) {
+		go func() {
+			dispatchCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = h.TryDispatchNode(dispatchCtx, nodeID)
+		}()
+	}
+
+	httpx.WriteJSON(w, http.StatusCreated, dto)
+}
+
+// ListJobs lists compute jobs in a workspace. Non-admin members only see jobs on nodes they
+// are authorized to access, with sensitive fields redacted for other members' jobs.
+func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+	wsRole, err := getWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if wsRole != auth.RoleOwner && wsRole != auth.RoleAdmin && wsRole != auth.RoleMember {
+		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "guests cannot access compute jobs"))
+		return
+	}
+	isAdmin := auth.IsWorkspaceManager(wsRole)
+
+	var nodeFilter *uuid.UUID
+	if raw := strings.TrimSpace(r.URL.Query().Get("node_id")); raw != "" {
+		parsed, pErr := id.Parse(raw)
+		if pErr != nil {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_ID", "invalid node_id identifier"))
+			return
+		}
+		nodeFilter = &parsed
+	}
+	statusFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
+	if statusFilter != "" {
+		if _, ok := validJobStatuses[statusFilter]; !ok {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_STATUS", "invalid job status filter"))
+			return
+		}
+	}
+	mineOnly := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("mine")), "true") || strings.TrimSpace(r.URL.Query().Get("mine")) == "1"
+	limit, offset := httpx.ParsePagination(r, 50, 200)
+
+	args := []any{wsID, nodeFilter, statusFilter, mineOnly, p.UserID}
+	whereACL := ""
+	if !isAdmin {
+		whereACL = `
+		  AND EXISTS (
+			SELECT 1 FROM node_workspace_bindings b
+			JOIN compute_node_members m
+			  ON m.workspace_id = b.workspace_id AND m.node_id = b.node_id AND m.user_id = $5
+			WHERE b.workspace_id = j.workspace_id AND b.node_id = j.node_id AND b.enabled = TRUE
+		  )`
+	}
+
+	countSQL := `
+		SELECT COUNT(*)
+		FROM compute_jobs j
+		WHERE j.workspace_id = $1
+		  AND ($2::uuid IS NULL OR j.node_id = $2::uuid)
+		  AND ($3 = '' OR j.status = $3)
+		  AND (NOT $4::boolean OR j.submitted_by = $5)` + whereACL
+
+	var total int64
+	if err := h.db.QueryRow(r.Context(), countSQL, args...).Scan(&total); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	listSQL := `
+		SELECT ` + jobSelectCols + `
+		FROM compute_jobs j
+		JOIN nodes n ON n.id = j.node_id
+		LEFT JOIN users u ON u.id = j.submitted_by
+		WHERE j.workspace_id = $1
+		  AND ($2::uuid IS NULL OR j.node_id = $2::uuid)
+		  AND ($3 = '' OR j.status = $3)
+		  AND (NOT $4::boolean OR j.submitted_by = $5)` + whereACL + `
+		ORDER BY j.created_at DESC, j.id DESC
+		LIMIT $6 OFFSET $7`
+
+	listArgs := append(args, limit, offset)
+	rows, err := h.db.Query(r.Context(), listSQL, listArgs...)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	defer rows.Close()
+
+	items := make([]JobDTO, 0)
+	for rows.Next() {
+		dto, scanErr := scanJobDTO(rows)
+		if scanErr != nil {
+			httpx.WriteError(w, scanErr)
+			return
+		}
+		items = append(items, redactJobForViewer(dto, p.UserID, isAdmin))
+	}
+	if err := rows.Err(); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteList(w, http.StatusOK, items, total, limit, offset)
+}
+
+// GetJob returns one compute job scoped to the workspace, redacting sensitive fields for other members.
+func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	jobID, err := httpx.ParseUUIDParam(r, "jobId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+
+	dto, err := h.queryJobInWorkspace(r.Context(), wsID, jobID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	access, err := h.authorizeJobNode(r.Context(), wsID, dto.NodeID, p.UserID, false)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	httpx.WriteJSON(w, http.StatusOK, redactJobForViewer(dto, p.UserID, access.IsAdmin))
+}
+
+func isTerminalJobStatus(status string) bool {
+	switch status {
+	case "succeeded", "failed", "cancelled", "timeout":
+		return true
+	default:
+		return false
+	}
+}
+
+// CancelJob cancels a queued job directly or transitions preparing/running jobs to cancelling
+// and sends compute.job_cancel to the compute agent.
+func (h *Handler) CancelJob(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	jobID, err := httpx.ParseUUIDParam(r, "jobId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+
+	for attempt := 0; attempt < 2; attempt++ {
+		job, err := h.queryJobInWorkspace(r.Context(), wsID, jobID)
+		if err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		access, err := h.authorizeJobNode(r.Context(), wsID, job.NodeID, p.UserID, false)
+		if err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		isOwner := job.SubmittedBy != nil && *job.SubmittedBy == p.UserID
+		if !access.IsAdmin && !isOwner {
+			httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "only the submitter or workspace admin can cancel this job"))
+			return
+		}
+
+		if isTerminalJobStatus(job.Status) {
+			httpx.WriteError(w, httpx.Conflict("JOB_ALREADY_FINISHED", "compute job has already finished"))
+			return
+		}
+		if job.Status == "cancelling" {
+			job.IsMine = isOwner
+			httpx.WriteJSON(w, http.StatusOK, job)
+			return
+		}
+
+		if job.Status == "queued" {
+			updated, uErr := scanJobDTO(h.db.QueryRow(r.Context(), cancelQueuedJobSQL, jobID, wsID))
+			if errors.Is(uErr, pgx.ErrNoRows) {
+				continue
+			}
+			if uErr != nil {
+				httpx.WriteError(w, uErr)
+				return
+			}
+			updated.IsMine = isOwner
+			h.untrackActiveJob(jobID)
+			h.emitLog(jobID, LogChunk{JobID: jobID, Stream: "system", Data: "job cancelled\n", Timestamp: time.Now().UTC(), EOF: true})
+			h.recordAudit(r.Context(), wsID, &updated.NodeID, &p.UserID, "compute.job.cancel", updated.Name, map[string]any{
+				"job_id": updated.ID.String(),
+				"prev":   "queued",
+				"status": updated.Status,
+			}, httpx.ClientIP(r))
+			h.publishEvent(r.Context(), wsID, "compute.job.finished", updated.ID, updated.SubmittedBy)
+			httpx.WriteJSON(w, http.StatusOK, updated)
+			return
+		}
+
+		updated, uErr := scanJobDTO(h.db.QueryRow(r.Context(), cancelActiveJobSQL, jobID, wsID))
+		if errors.Is(uErr, pgx.ErrNoRows) {
+			continue
+		}
+		if uErr != nil {
+			httpx.WriteError(w, uErr)
+			return
+		}
+		updated.IsMine = isOwner
+		h.sendJobCancel(updated.NodeID, updated.WorkspaceID, updated.ID)
+		h.recordAudit(r.Context(), wsID, &updated.NodeID, &p.UserID, "compute.job.cancel", updated.Name, map[string]any{
+			"job_id": updated.ID.String(),
+			"prev":   job.Status,
+			"status": updated.Status,
+		}, httpx.ClientIP(r))
+		httpx.WriteJSON(w, http.StatusOK, updated)
+		return
+	}
+
+	httpx.WriteError(w, httpx.Conflict("JOB_STATE_CHANGED", "job state changed concurrently, please retry"))
+}
+
+func (h *Handler) sendJobCancel(nodeID, wsID, jobID uuid.UUID) {
+	if h.hub == nil || !h.hub.IsOnline(nodeID) {
+		return
+	}
+	raw, err := json.Marshal(map[string]string{
+		"job_id":       jobID.String(),
+		"workspace_id": wsID.String(),
+	})
+	if err != nil {
+		return
+	}
+	_ = h.hub.SendEnvelope(nodeID, node.Envelope{
+		Type:    "compute.job_cancel",
+		ID:      jobID.String(),
+		Payload: raw,
+	})
+}
+
+type updateJobPriorityRequest struct {
+	Priority *int `json:"priority"`
+}
+
+// UpdateJobPriority adjusts a queued job's scheduling priority (workspace owner/admin only).
+func (h *Handler) UpdateJobPriority(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	jobID, err := httpx.ParseUUIDParam(r, "jobId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+
+	var req updateJobPriorityRequest
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if req.Priority == nil || *req.Priority < minJobPriority || *req.Priority > maxJobPriority {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_PRIORITY", "priority must be between -1000 and 1000"))
+		return
+	}
+
+	job, err := h.queryJobInWorkspace(r.Context(), wsID, jobID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if _, err := h.AuthorizeComputeAccess(r.Context(), wsID, job.NodeID, p.UserID, true); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	updated, err := scanJobDTO(h.db.QueryRow(r.Context(), updateJobPrioritySQL, jobID, wsID, *req.Priority))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.Conflict("JOB_NOT_QUEUED", "only queued jobs can have their priority updated"))
+			return
+		}
+		httpx.WriteError(w, err)
+		return
+	}
+	updated.IsMine = updated.SubmittedBy != nil && *updated.SubmittedBy == p.UserID
+
+	h.recordAudit(r.Context(), wsID, &updated.NodeID, &p.UserID, "compute.job.priority", updated.Name, map[string]any{
+		"job_id":   updated.ID.String(),
+		"priority": updated.Priority,
+	}, httpx.ClientIP(r))
+
+	httpx.WriteJSON(w, http.StatusOK, updated)
+}

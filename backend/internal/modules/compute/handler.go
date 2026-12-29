@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
@@ -17,22 +18,108 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Handler serves compute node discovery, multi-workspace bindings, member ACL, and masked queue endpoints.
+const maxJobOwnerCache = 4096
+
+type activeJobRef struct {
+	nodeID      uuid.UUID
+	workspaceID uuid.UUID
+	submittedBy *uuid.UUID
+}
+
+// Handler serves compute node discovery, multi-workspace bindings, member ACL,
+// streaming transfers, job CRUD, and masked queue endpoints.
 type Handler struct {
-	db     *db.Manager
-	hub    *node.Hub
-	broker *realtime.Broker
-	opts   Options
+	db        *db.Manager
+	hub       *node.Hub
+	broker    *realtime.Broker
+	opts      Options
+	transfers *TransferRegistry
+	logSink   LogSink
+
+	bundleAcksMu sync.Mutex
+	bundleAcks   map[uuid.UUID]pendingBundleAck
+
+	jobOwnersMu sync.RWMutex
+	jobOwners   map[uuid.UUID]activeJobRef
+
+	dispatchLocks [64]sync.Mutex
 }
 
 // NewHandler constructs a compute Handler wired to the shared node hub and realtime broker.
 func NewHandler(dbMgr *db.Manager, hub *node.Hub, broker *realtime.Broker, opts Options) *Handler {
 	return &Handler{
-		db:     dbMgr,
-		hub:    hub,
-		broker: broker,
-		opts:   opts,
+		db:         dbMgr,
+		hub:        hub,
+		broker:     broker,
+		opts:       opts,
+		transfers:  NewTransferRegistry(opts.SigningSecret, defaultMaxTransfers),
+		bundleAcks: make(map[uuid.UUID]pendingBundleAck),
+		jobOwners:  make(map[uuid.UUID]activeJobRef),
 	}
+}
+
+// Transfers returns the handler's in-memory zero-disk transfer registry.
+func (h *Handler) Transfers() *TransferRegistry {
+	return h.transfers
+}
+
+// WithTransfers overrides the handler's transfer registry.
+func (h *Handler) WithTransfers(reg *TransferRegistry) *Handler {
+	if reg != nil {
+		h.transfers = reg
+	}
+	return h
+}
+
+// WithLogSink wires a live log sink (e.g. Task 5's LogHub) to receive compute.job_log chunks.
+func (h *Handler) WithLogSink(sink LogSink) *Handler {
+	h.logSink = sink
+	return h
+}
+
+func (h *Handler) emitLog(jobID uuid.UUID, chunk LogChunk) {
+	if h.logSink == nil {
+		return
+	}
+	if chunk.JobID == uuid.Nil {
+		chunk.JobID = jobID
+	}
+	h.logSink.Publish(jobID, chunk)
+}
+
+func (h *Handler) trackActiveJob(jobID, nodeID, wsID uuid.UUID, submittedBy *uuid.UUID) {
+	var subCopy *uuid.UUID
+	if submittedBy != nil {
+		u := *submittedBy
+		subCopy = &u
+	}
+	h.jobOwnersMu.Lock()
+	if len(h.jobOwners) >= maxJobOwnerCache {
+		// Evict one arbitrary entry to keep cache strictly bounded.
+		for k := range h.jobOwners {
+			delete(h.jobOwners, k)
+			break
+		}
+	}
+	h.jobOwners[jobID] = activeJobRef{
+		nodeID:      nodeID,
+		workspaceID: wsID,
+		submittedBy: subCopy,
+	}
+	h.jobOwnersMu.Unlock()
+}
+
+func (h *Handler) untrackActiveJob(jobID uuid.UUID) {
+	h.jobOwnersMu.Lock()
+	delete(h.jobOwners, jobID)
+	h.jobOwnersMu.Unlock()
+}
+
+func (h *Handler) getTrackedJobOwner(jobID uuid.UUID) (activeJobRef, bool) {
+	h.jobOwnersMu.RLock()
+	ref, ok := h.jobOwners[jobID]
+	h.jobOwnersMu.RUnlock()
+	return ref, ok
 }
 
 var (
