@@ -103,7 +103,7 @@ export function WorkspaceOverviewPage() {
   const docsCount = pagesQuery.data?.length ?? 0;
 
   return (
-    <div className="p-6 lg:p-8 max-w-6xl mx-auto space-y-6">
+    <div className="p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto space-y-5 sm:space-y-6">
       {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-20 font-semibold tracking-tight text-primary truncate">
@@ -281,38 +281,38 @@ export function WorkspaceOverviewPage() {
                   )}
                 </Link>
 
-                <div className="flex items-center gap-1 border-t border-subtle bg-layer-1/50 px-2 py-1.5 overflow-x-auto scrollbar-sm">
+                <div className="flex items-center gap-1 border-t border-subtle bg-layer-1/50 px-2 py-1.5 overflow-x-auto scrollbar-none">
                   <Link
                     to={`/w/${wsId}/projects/${p.id}/issues`}
-                    className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
+                    className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1.5 sm:py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
                   >
                     <CircleDot className="h-3 w-3" />
                     <span>{t("nav.issues")}</span>
                   </Link>
                   <Link
                     to={`/w/${wsId}/projects/${p.id}/cycles`}
-                    className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
+                    className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1.5 sm:py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
                   >
                     <Contrast className="h-3 w-3" />
                     <span>{t("nav.cycles")}</span>
                   </Link>
                   <Link
                     to={`/w/${wsId}/projects/${p.id}/modules`}
-                    className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
+                    className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1.5 sm:py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
                   >
                     <Layers className="h-3 w-3" />
                     <span>{t("nav.modules")}</span>
                   </Link>
                   <Link
                     to={`/w/${wsId}/projects/${p.id}/pages`}
-                    className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
+                    className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1.5 sm:py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
                   >
                     <FileText className="h-3 w-3" />
                     <span>{t("nav.pages")}</span>
                   </Link>
                   <Link
                     to={`/w/${wsId}/projects/${p.id}/settings`}
-                    className="ml-auto inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
+                    className="ml-auto inline-flex shrink-0 items-center gap-1 rounded px-2 py-1.5 sm:py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
                     aria-label={t("nav.settings")}
                     title={t("nav.settings")}
                   >

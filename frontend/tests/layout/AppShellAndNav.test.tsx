@@ -449,4 +449,34 @@ describe("AppShell, WorkspaceOverviewPage, CommandPalette & URL-synced tabs", ()
     expect(screen.getByTestId("location-probe")).toHaveTextContent("/w/ws-1/printers?tab=cloud");
     expect(cloudBtn).toHaveAttribute("aria-current", "page");
   });
+
+  it("opens mobile navigation drawer always expanded even when desktop sidebar is collapsed and closes on Escape", async () => {
+    localStorage.setItem("infoflow-sidebar-collapsed", "1");
+    mockWorkspaceApi({ role: "owner" });
+    const user = userEvent.setup();
+
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={["/w/ws-1"]}>
+            <Routes>
+              <Route path="/w/:wsId" element={<AppShell />}>
+                <Route index element={<LocationProbe />} />
+              </Route>
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </QueryClientProvider>
+    );
+
+    const openBtn = await screen.findByRole("button", { name: "Open navigation" });
+    await user.click(openBtn);
+
+    const drawer = screen.getByRole("dialog", { name: "Navigation menu" });
+    expect(within(drawer).getByText("Workspace")).toBeInTheDocument();
+    expect(within(drawer).getByRole("link", { name: "Overview" })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Navigation menu" })).not.toBeInTheDocument();
+  });
 });

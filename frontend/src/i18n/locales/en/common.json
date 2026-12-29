@@ -140,6 +140,7 @@
     "createWorkspace": "Create workspace",
     "openNavigation": "Open navigation",
     "closeNavigation": "Close navigation",
+    "navigationDrawer": "Navigation menu",
     "collapseSidebar": "Collapse sidebar",
     "expandSidebar": "Expand sidebar",
     "searchTooltip": "Search (Ctrl+K)",
