@@ -178,14 +178,6 @@
     "themeLabel": "Theme",
     "languageLabel": "Language"
   },
-  "realtime": {
-    "title": "Realtime status: {{status}}",
-    "connected": "connected",
-    "connecting": "connecting",
-    "disconnected": "disconnected",
-    "idle": "idle",
-    "error": "error"
-  },
   "home": {
     "noWorkspacesTitle": "No workspaces yet",
     "overviewTitle": "Workspace Overview",

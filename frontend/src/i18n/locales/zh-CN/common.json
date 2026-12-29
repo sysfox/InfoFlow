@@ -178,14 +178,6 @@
     "themeLabel": "主题",
     "languageLabel": "语言"
   },
-  "realtime": {
-    "title": "实时连接状态：{{status}}",
-    "connected": "已连接",
-    "connecting": "连接中",
-    "disconnected": "已断开",
-    "idle": "空闲",
-    "error": "异常"
-  },
   "home": {
     "noWorkspacesTitle": "暂无工作区",
     "overviewTitle": "工作区概览",

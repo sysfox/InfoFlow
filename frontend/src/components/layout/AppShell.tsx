@@ -126,7 +126,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
     }, 10_000);
   };
 
-  const { status: realtimeStatus } = useRealtime(wsId, {
+  useRealtime(wsId, {
     onComputeJobFinished: handleComputeJobFinished,
   });
 
@@ -316,13 +316,6 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
     await logout();
     navigate("/login", { replace: true });
   };
-
-  const realtimeColor =
-    realtimeStatus === "connected"
-      ? "bg-success-primary"
-      : realtimeStatus === "connecting"
-        ? "bg-warning-primary"
-        : "bg-icon-placeholder";
 
   const pathname = location.pathname;
   const isNodesRoute = Boolean(wsId && pathname.startsWith(`/w/${wsId}/nodes`));
@@ -1043,31 +1036,16 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
           )}
 
           {/* Right utility cluster */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex sm:hidden items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => onOpenCommandPalette?.()}
               aria-label={t("nav.openCommandPalette")}
               title={t("nav.searchTooltip")}
-              className="sm:hidden inline-flex h-8 w-8 items-center justify-center rounded-md text-icon-secondary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-icon-secondary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors"
             >
               <Search className="h-4 w-4" />
             </button>
-            {wsId && (
-              <span
-                className="inline-flex items-center gap-1.5 text-11 text-tertiary px-1"
-                title={t("realtime.title", {
-                  status: t(`realtime.${realtimeStatus}` as const, { defaultValue: realtimeStatus }),
-                })}
-              >
-                <span className={cn("h-1.5 w-1.5 rounded-full", realtimeColor)} />
-                {realtimeStatus !== "connected" && (
-                  <span className="hidden sm:inline">
-                    {t(`realtime.${realtimeStatus}` as const, { defaultValue: realtimeStatus })}
-                  </span>
-                )}
-              </span>
-            )}
           </div>
         </header>
 
