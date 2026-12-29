@@ -14,12 +14,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/backup"
 	"github.com/infoflow/infoflow/backend/internal/buildinfo"
 	"github.com/infoflow/infoflow/backend/internal/config"
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
+	"github.com/infoflow/infoflow/backend/internal/modules/compute"
 	"github.com/infoflow/infoflow/backend/internal/modules/node"
 	"github.com/infoflow/infoflow/backend/internal/ota"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
@@ -244,9 +246,29 @@ func runServe() {
 		MaxBinaryBytes:    cfg.AgentMaxBinaryMB * 1024 * 1024,
 	})
 	nodeH.WithOTA(otaSvc)
+	computeH := compute.NewHandler(dbMgr, nodeH.Hub(), broker, compute.Options{
+		PublicURL:     cfg.PublicURL,
+		SigningSecret: cfg.SigningSecret,
+	})
+	logHub := compute.NewLogHub()
+	computeH.WithLogSink(logHub)
+	nodeH.WithComputeMessageHandler(computeH.HandleAgentMessage)
+	nodeH.WithComputeLifecycleHooks(
+		func(_ context.Context, nodeID uuid.UUID) {
+			go func() {
+				dispatchCtx, cancel := context.WithTimeout(workerCtx, 10*time.Second)
+				defer cancel()
+				if err := computeH.TryDispatchNode(dispatchCtx, nodeID); err != nil {
+					slog.Warn("compute dispatch on node online failed", "node_id", nodeID, "err", err)
+				}
+			}()
+		},
+		nil,
+	)
 	startWorker(nodeH.StartSweeper)
 	startWorker(nodeH.StartTaskScheduler)
 	startWorker(otaSvc.StartScheduler)
+	startWorker(computeH.StartScheduler)
 
 	handler := router.NewWithRuntime(cfg, dbMgr, rdb, store, router.RuntimeDeps{
 		Sessions:      sessions,
@@ -255,6 +277,7 @@ func runServe() {
 		HTTPCollector: httpCollector,
 		Reporter:      reporter,
 		Nodes:         nodeH,
+		Compute:       computeH,
 		OTA:           otaSvc,
 	})
 	srv := &http.Server{

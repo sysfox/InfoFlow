@@ -2,6 +2,9 @@ package compute
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -29,12 +32,14 @@ type activeJobRef struct {
 // Handler serves compute node discovery, multi-workspace bindings, member ACL,
 // streaming transfers, job CRUD, and masked queue endpoints.
 type Handler struct {
-	db        *db.Manager
-	hub       *node.Hub
-	broker    *realtime.Broker
-	opts      Options
-	transfers *TransferRegistry
-	logSink   LogSink
+	db          *db.Manager
+	hub         *node.Hub
+	broker      *realtime.Broker
+	opts        Options
+	transfers   *TransferRegistry
+	logSink     LogSink
+	logHub      *LogHub
+	artifactKey []byte
 
 	bundleAcksMu sync.Mutex
 	bundleAcks   map[uuid.UUID]pendingBundleAck
@@ -45,17 +50,39 @@ type Handler struct {
 	dispatchLocks [64]sync.Mutex
 }
 
+func deriveArtifactSigningKey(secret string) []byte {
+	if secret == "" {
+		key := make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			panic("crypto/rand unavailable: " + err.Error())
+		}
+		return key
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("infoflow:compute:artifact-download:v1"))
+	return mac.Sum(nil)
+}
+
 // NewHandler constructs a compute Handler wired to the shared node hub and realtime broker.
 func NewHandler(dbMgr *db.Manager, hub *node.Hub, broker *realtime.Broker, opts Options) *Handler {
+	lh := NewLogHub()
 	return &Handler{
-		db:         dbMgr,
-		hub:        hub,
-		broker:     broker,
-		opts:       opts,
-		transfers:  NewTransferRegistry(opts.SigningSecret, defaultMaxTransfers),
-		bundleAcks: make(map[uuid.UUID]pendingBundleAck),
-		jobOwners:  make(map[uuid.UUID]activeJobRef),
+		db:          dbMgr,
+		hub:         hub,
+		broker:      broker,
+		opts:        opts,
+		transfers:   NewTransferRegistry(opts.SigningSecret, defaultMaxTransfers),
+		logSink:     lh,
+		logHub:      lh,
+		artifactKey: deriveArtifactSigningKey(opts.SigningSecret),
+		bundleAcks:  make(map[uuid.UUID]pendingBundleAck),
+		jobOwners:   make(map[uuid.UUID]activeJobRef),
 	}
+}
+
+// LogHub returns the handler's per-job live log subscription hub.
+func (h *Handler) LogHub() *LogHub {
+	return h.logHub
 }
 
 // Transfers returns the handler's in-memory zero-disk transfer registry.
@@ -71,9 +98,12 @@ func (h *Handler) WithTransfers(reg *TransferRegistry) *Handler {
 	return h
 }
 
-// WithLogSink wires a live log sink (e.g. Task 5's LogHub) to receive compute.job_log chunks.
+// WithLogSink wires a live log sink (e.g. LogHub) to receive compute.job_log chunks.
 func (h *Handler) WithLogSink(sink LogSink) *Handler {
 	h.logSink = sink
+	if lh, ok := sink.(*LogHub); ok {
+		h.logHub = lh
+	}
 	return h
 }
 

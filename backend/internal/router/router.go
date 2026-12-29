@@ -16,6 +16,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/modules/admin"
 	"github.com/infoflow/infoflow/backend/internal/modules/attachment"
 	authmod "github.com/infoflow/infoflow/backend/internal/modules/auth"
+	"github.com/infoflow/infoflow/backend/internal/modules/compute"
 	"github.com/infoflow/infoflow/backend/internal/modules/cycle"
 	"github.com/infoflow/infoflow/backend/internal/modules/issue"
 	"github.com/infoflow/infoflow/backend/internal/modules/module"
@@ -43,6 +44,8 @@ type RuntimeDeps struct {
 	HTTPCollector *telemetry.HTTPCollector
 	Reporter      *telemetry.Reporter
 	Nodes         *node.Handler
+	Compute       *compute.Handler
+	MCP           http.Handler
 	OTA           *ota.Service
 }
 
@@ -114,6 +117,13 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 	if deps.OTA != nil {
 		nodeH.WithOTA(deps.OTA)
 	}
+	computeH := deps.Compute
+	if computeH == nil {
+		computeH = compute.NewHandler(pool, nodeH.Hub(), broker, compute.Options{
+			PublicURL:     cfg.PublicURL,
+			SigningSecret: cfg.SigningSecret,
+		})
+	}
 
 	// Health checks
 	r.Get("/healthz", sysH.Healthz)
@@ -137,10 +147,17 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 
 		// Sub-node agent public/agent-token endpoints
 		api.Get("/agent/install.sh", nodeH.ServeInstallScript)
+		api.Get("/agent/install-compute.sh", nodeH.ServeComputeInstallSh)
+		api.Get("/agent/install-compute.ps1", nodeH.ServeComputeInstallPs1)
+		api.Get("/agent/compute/transfers/{ticket}", computeH.ServeAgentTransfer)
+		api.Put("/agent/compute/transfers/{ticket}", computeH.ServeAgentTransfer)
 		api.Get("/agent/releases/latest", nodeH.GetLatestReleaseForAgent)
 		api.Get("/agent/releases/{releaseId}/download", nodeH.DownloadRelease)
 		api.Post("/agent/enroll", nodeH.Enroll)
 		api.Get("/agent/ws", nodeH.AgentWS)
+
+		// Short-lived HMAC-SHA256 signed artifact download (never exposes PAT in URL)
+		api.Get("/workspaces/{wsId}/compute/jobs/{jobId}/artifacts/signed", computeH.ServeSignedArtifactDownload)
 
 		// WebSSH terminal WS supports single-use ticket OR cookie session (Origin strictly checked inside handler)
 		api.With(authenticator.OptionalAuth).Get("/workspaces/{wsId}/nodes/{nodeId}/terminal/ws", nodeH.TerminalWS)
@@ -152,6 +169,11 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			pr.Use(authenticator.RequireAuth)
 
 			pr.Get("/auth/me", authH.Me)
+
+			// Optional Streamable HTTP MCP endpoint (wired in Task 6)
+			if deps.MCP != nil {
+				pr.Handle("/mcp", deps.MCP)
+			}
 
 			// Session-only sensitive account routes (PAT rejected with 403 SESSION_REQUIRED)
 			pr.Group(func(so chi.Router) {
@@ -314,6 +336,36 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			pr.Post("/workspaces/{wsId}/nodes/{nodeId}/processes/{pid}/signal", nodeH.SignalProcess)
 			pr.Get("/workspaces/{wsId}/nodes/{nodeId}/services", nodeH.ListServices)
 			pr.Post("/workspaces/{wsId}/nodes/{nodeId}/services/{name}/{action}", nodeH.ControlService)
+
+			// Cross-workspace compute node bindings (system admin + SessionOnly)
+			pr.With(auth.RequireSessionOnly, auth.RequireSystemOwner(pool)).Get("/workspaces/{wsId}/nodes/{nodeId}/bindings", computeH.ListNodeBindings)
+			pr.With(auth.RequireSessionOnly, auth.RequireSystemOwner(pool)).Post("/workspaces/{wsId}/nodes/{nodeId}/bindings", computeH.UpsertNodeBinding)
+			pr.With(auth.RequireSessionOnly, auth.RequireSystemOwner(pool)).Put("/workspaces/{wsId}/nodes/{nodeId}/bindings/{targetWsId}", computeH.UpsertNodeBinding)
+			pr.With(auth.RequireSessionOnly, auth.RequireSystemOwner(pool)).Delete("/workspaces/{wsId}/nodes/{nodeId}/bindings/{targetWsId}", computeH.DeleteNodeBinding)
+
+			// Compute nodes, queues, bundles, jobs, live logs & artifacts
+			pr.Get("/workspaces/{wsId}/compute/nodes", computeH.ListComputeNodes)
+			pr.Get("/workspaces/{wsId}/compute/nodes/{nodeId}", computeH.GetComputeNode)
+			pr.With(auth.RequireSessionOnly).Patch("/workspaces/{wsId}/compute/nodes/{nodeId}/binding", computeH.UpdateWorkspaceBinding)
+			pr.With(auth.RequireSessionOnly).Get("/workspaces/{wsId}/compute/nodes/{nodeId}/members", computeH.ListNodeMembers)
+			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/compute/nodes/{nodeId}/members", computeH.GrantNodeMember)
+			pr.With(auth.RequireSessionOnly).Delete("/workspaces/{wsId}/compute/nodes/{nodeId}/members/{userId}", computeH.RevokeNodeMember)
+			pr.Get("/workspaces/{wsId}/compute/nodes/{nodeId}/queue", computeH.GetNodeQueue)
+			pr.Get("/workspaces/{wsId}/compute/nodes/{nodeId}/bundles", computeH.ListBundles)
+			pr.Post("/workspaces/{wsId}/compute/nodes/{nodeId}/bundles", computeH.UploadBundle)
+			pr.Post("/workspaces/{wsId}/compute/nodes/{nodeId}/jobs", computeH.SubmitJob)
+
+			pr.Get("/workspaces/{wsId}/compute/jobs", computeH.ListJobs)
+			pr.Post("/workspaces/{wsId}/compute/jobs", computeH.SubmitJob)
+			pr.Get("/workspaces/{wsId}/compute/jobs/{jobId}", computeH.GetJob)
+			pr.Post("/workspaces/{wsId}/compute/jobs/{jobId}/cancel", computeH.CancelJob)
+			pr.Patch("/workspaces/{wsId}/compute/jobs/{jobId}/priority", computeH.UpdateJobPriority)
+			pr.Get("/workspaces/{wsId}/compute/jobs/{jobId}/logs", computeH.GetJobLogs)
+			pr.Get("/workspaces/{wsId}/compute/jobs/{jobId}/logs/stream", computeH.StreamJobLogsSSE)
+			pr.Get("/workspaces/{wsId}/compute/jobs/{jobId}/artifacts", computeH.ListArtifacts)
+			pr.Get("/workspaces/{wsId}/compute/jobs/{jobId}/artifacts/preview", computeH.PreviewArtifact)
+			pr.Get("/workspaces/{wsId}/compute/jobs/{jobId}/artifacts/download", computeH.DownloadArtifact)
+			pr.Get("/workspaces/{wsId}/compute/jobs/{jobId}/artifacts/archive", computeH.DownloadArtifactArchive)
 
 			// 3D Printer management (proxied over sub-node agents)
 			pr.Get("/workspaces/{wsId}/printers", nodeH.ListPrinters)
