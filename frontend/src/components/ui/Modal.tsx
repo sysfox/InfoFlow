@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
 import { cn } from "./cn";
 
@@ -32,6 +33,7 @@ export function Modal({
   footer,
   className,
 }: ModalProps) {
+  const { t } = useTranslation("common");
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const descId = useId();
@@ -115,7 +117,7 @@ export function Modal({
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close dialog"
+              aria-label={t("actions.closeDialog")}
               className="rounded-md p-1 text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors shrink-0"
             >
               <X className="h-4 w-4" />

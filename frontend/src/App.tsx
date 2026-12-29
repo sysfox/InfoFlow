@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { FolderKanban } from "lucide-react";
 import { api } from "./api/client";
 import { useAuth } from "./hooks/useAuth";
@@ -17,9 +18,10 @@ import { ProjectSettingsPage, WorkspaceSettingsPage } from "./features/settings"
 import { NodeDetailPage, NodesPage } from "./features/nodes";
 
 function FullPageLoader() {
+  const { t } = useTranslation("common");
   return (
     <div className="min-h-screen flex items-center justify-center bg-canvas text-primary">
-      <Spinner size="lg" label="Loading InfoFlow" />
+      <Spinner size="lg" label={t("loadingApp")} />
     </div>
   );
 }
@@ -37,6 +39,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
 }
 
 function HomeRedirect() {
+  const { t } = useTranslation("common");
   const { isLoading, isAuthenticated, status } = useAuth();
 
   const workspacesQuery = useQuery({
@@ -64,8 +67,8 @@ function HomeRedirect() {
       <div className="p-8 max-w-3xl mx-auto">
         <EmptyState
           icon={<FolderKanban className="h-5 w-5" />}
-          title="No workspaces yet"
-          description="Use the workspace switcher in the top-left sidebar to create your first workspace."
+          title={t("home.noWorkspacesTitle")}
+          description={t("home.noWorkspacesDescription")}
         />
       </div>
     </AppShell>
@@ -73,6 +76,7 @@ function HomeRedirect() {
 }
 
 function WorkspaceOverview() {
+  const { t } = useTranslation("common");
   const { wsId } = useParams<{ wsId: string }>();
   const projectsQuery = useQuery({
     queryKey: ["projects", wsId],
@@ -88,17 +92,17 @@ function WorkspaceOverview() {
   return (
     <div className="p-6 lg:p-8 max-w-5xl mx-auto space-y-6">
       <div>
-        <h1 className="text-20 font-semibold text-primary">Workspace Overview</h1>
+        <h1 className="text-20 font-semibold text-primary">{t("home.overviewTitle")}</h1>
         <p className="mt-1 text-13 text-secondary">
-          Select a project from the sidebar to manage issues, cycles, modules, and pages.
+          {t("home.overviewDescription")}
         </p>
       </div>
 
       {projects.length === 0 && !projectsQuery.isLoading ? (
         <EmptyState
           icon={<FolderKanban className="h-5 w-5" />}
-          title="No projects in this workspace"
-          description="Click the + button next to Projects in the sidebar to create your first project."
+          title={t("home.noProjectsTitle")}
+          description={t("home.noProjectsDescription")}
         />
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">

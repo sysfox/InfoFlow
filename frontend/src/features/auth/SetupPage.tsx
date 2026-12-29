@@ -1,13 +1,19 @@
-import { useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useRef, useState, type FormEvent } from "react";
+import { Navigate, useNavigate } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { ApiError } from "../../api/client";
-import { useAuth } from "../../hooks/useAuth";
-import { Button, Input } from "../../components/ui";
+import { authQueryKeys, useAuth } from "../../hooks/useAuth";
+import type { SystemStatus } from "../../types/api";
+import { Button, Input, Spinner } from "../../components/ui";
 import { AuthLayout } from "./AuthLayout";
 
 export function SetupPage() {
+  const { t } = useTranslation("auth");
   const navigate = useNavigate();
-  const { setup } = useAuth();
+  const queryClient = useQueryClient();
+  const { status, statusLoading, statusError, isAuthenticated, refetchAuth, setup } = useAuth();
+  const completedRef = useRef(false);
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -21,7 +27,7 @@ export function SetupPage() {
     e.preventDefault();
     setError("");
     if (password.length < 8) {
-      setError("Password must be at least 8 characters.");
+      setError(t("setup.passwordMinLength"));
       return;
     }
     setSubmitting(true);
@@ -33,28 +39,67 @@ export function SetupPage() {
         workspace_name: workspaceName.trim() || undefined,
         workspace_slug: workspaceSlug.trim() || undefined,
       });
+      completedRef.current = true;
       if (auth.workspace?.id) {
         navigate(`/w/${auth.workspace.id}`, { replace: true });
       } else {
         navigate("/", { replace: true });
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Setup failed. Please check the server logs.");
+      if (err instanceof ApiError && err.code === "ALREADY_INITIALIZED") {
+        queryClient.setQueryData<SystemStatus>(authQueryKeys.status, (prev) =>
+          prev
+            ? { ...prev, initialized: true }
+            : { name: "InfoFlow", initialized: true, registration_open: false, ui_embedded: false }
+        );
+        void queryClient.invalidateQueries({ queryKey: authQueryKeys.status });
+        completedRef.current = true;
+        navigate(isAuthenticated ? "/" : "/login", { replace: true });
+        return;
+      }
+      setError(err instanceof ApiError ? err.message : t("setup.failed"));
     } finally {
       setSubmitting(false);
     }
   };
 
+  if (!submitting && !completedRef.current && status?.initialized) {
+    return <Navigate to={isAuthenticated ? "/" : "/login"} replace />;
+  }
+
+  if (!submitting && !completedRef.current && statusLoading) {
+    return (
+      <AuthLayout title={t("setup.checkingTitle")}>
+        <div className="flex justify-center py-8">
+          <Spinner size="lg" label={t("setup.checkingTitle")} />
+        </div>
+      </AuthLayout>
+    );
+  }
+
+  if (!submitting && !completedRef.current && (statusError || !status)) {
+    return (
+      <AuthLayout
+        title={t("setup.unavailableTitle")}
+        subtitle={t("setup.unavailableSubtitle")}
+      >
+        <Button type="button" variant="secondary" onClick={() => void refetchAuth()} className="w-full">
+          {t("setup.retry")}
+        </Button>
+      </AuthLayout>
+    );
+  }
+
   return (
     <AuthLayout
-      title="Welcome to InfoFlow"
-      subtitle="Create the initial owner account and workspace to get started."
+      title={t("setup.title")}
+      subtitle={t("setup.subtitle")}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         <Input
           id="setup-name"
-          label="Full name"
-          placeholder="Alex Rivera"
+          label={t("setup.nameLabel")}
+          placeholder={t("setup.namePlaceholder")}
           value={name}
           onChange={(e) => setName(e.target.value)}
           required
@@ -63,8 +108,8 @@ export function SetupPage() {
         <Input
           id="setup-email"
           type="email"
-          label="Work email"
-          placeholder="alex@company.com"
+          label={t("setup.emailLabel")}
+          placeholder={t("setup.emailPlaceholder")}
           autoComplete="email"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
@@ -73,8 +118,8 @@ export function SetupPage() {
         <Input
           id="setup-password"
           type="password"
-          label="Password"
-          placeholder="At least 8 characters"
+          label={t("setup.passwordLabel")}
+          placeholder={t("setup.passwordPlaceholder")}
           autoComplete="new-password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
@@ -84,8 +129,8 @@ export function SetupPage() {
         <div className="pt-2 border-t border-subtle space-y-3">
           <Input
             id="setup-ws-name"
-            label="Initial workspace"
-            placeholder="My Workspace"
+            label={t("setup.workspaceNameLabel")}
+            placeholder={t("setup.workspaceNamePlaceholder")}
             value={workspaceName}
             onChange={(e) => {
               const val = e.target.value;
@@ -101,8 +146,8 @@ export function SetupPage() {
           />
           <Input
             id="setup-ws-slug"
-            label="Workspace slug"
-            placeholder="my-workspace"
+            label={t("setup.workspaceSlugLabel")}
+            placeholder={t("setup.workspaceSlugPlaceholder")}
             value={workspaceSlug}
             onChange={(e) =>
               setWorkspaceSlug(
@@ -119,7 +164,7 @@ export function SetupPage() {
         )}
 
         <Button type="submit" variant="primary" size="lg" loading={submitting} className="w-full">
-          Initialize InfoFlow
+          {t("setup.submit")}
         </Button>
       </form>
     </AuthLayout>

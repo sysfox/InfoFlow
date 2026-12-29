@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { Command } from "cmdk";
 import {
   Check,
@@ -8,6 +9,8 @@ import {
   Contrast,
   FileText,
   FolderKanban,
+  Globe,
+  Languages,
   Layers,
   Lock,
   Monitor,
@@ -18,6 +21,8 @@ import {
 } from "lucide-react";
 import { api } from "../../api/client";
 import { useTheme, type ThemePreference } from "../../hooks/useTheme";
+import { useLanguage } from "../../i18n/useLanguage";
+import type { LanguagePreference } from "../../i18n/types";
 import type { Project } from "../../types/api";
 import { Spinner, cn } from "../../components/ui";
 
@@ -57,28 +62,16 @@ interface SearchApiResponse {
   pages: SearchPageHit[];
 }
 
-const PRIORITY_LABEL: Record<string, string> = {
-  urgent: "紧急",
-  high: "高",
-  medium: "中",
-  low: "低",
-  none: "无",
-};
-
-const THEME_OPTIONS: { value: ThemePreference; label: string; keywords: string; icon: typeof Sun }[] = [
-  { value: "light", label: "浅色模式", keywords: "light theme 浅色 明亮", icon: Sun },
-  { value: "dark", label: "深色模式", keywords: "dark theme 深色 暗黑", icon: Moon },
-  { value: "system", label: "跟随系统", keywords: "system theme 自动 系统", icon: Monitor },
-];
-
 export function CommandPalette({
   open,
   onClose,
   workspaceId,
   projectId,
 }: CommandPaletteProps) {
+  const { t } = useTranslation("common");
   const navigate = useNavigate();
   const { theme, setTheme } = useTheme();
+  const { language, setLanguage } = useLanguage();
 
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -160,36 +153,36 @@ export function CommandPalette({
       items.push(
         {
           id: "proj-issues",
-          label: "当前项目 · 任务",
-          keywords: "issues tasks 任务 看板",
+          label: t("commandPalette.items.currentProjectIssues"),
+          keywords: t("commandPalette.keywords.issues"),
           icon: CircleDot,
           to: `/w/${workspaceId}/projects/${projectId}/issues`,
         },
         {
           id: "proj-cycles",
-          label: "当前项目 · 迭代",
-          keywords: "cycles sprints 迭代 冲刺",
+          label: t("commandPalette.items.currentProjectCycles"),
+          keywords: t("commandPalette.keywords.cycles"),
           icon: Contrast,
           to: `/w/${workspaceId}/projects/${projectId}/cycles`,
         },
         {
           id: "proj-modules",
-          label: "当前项目 · 模块",
-          keywords: "modules features 模块",
+          label: t("commandPalette.items.currentProjectModules"),
+          keywords: t("commandPalette.keywords.modules"),
           icon: Layers,
           to: `/w/${workspaceId}/projects/${projectId}/modules`,
         },
         {
           id: "proj-pages",
-          label: "当前项目 · 文档",
-          keywords: "pages docs wiki 项目文档",
+          label: t("commandPalette.items.currentProjectPages"),
+          keywords: t("commandPalette.keywords.projectPages"),
           icon: FileText,
           to: `/w/${workspaceId}/projects/${projectId}/pages`,
         },
         {
           id: "proj-settings",
-          label: "当前项目 · 设置",
-          keywords: "project settings 项目设置",
+          label: t("commandPalette.items.currentProjectSettings"),
+          keywords: t("commandPalette.keywords.projectSettings"),
           icon: Settings,
           to: `/w/${workspaceId}/projects/${projectId}/settings`,
         }
@@ -201,7 +194,7 @@ export function CommandPalette({
         id: `project-${p.id}`,
         label: p.name,
         sub: p.identifier,
-        keywords: `${p.name} ${p.identifier} project 项目`,
+        keywords: `${p.name} ${p.identifier} ${t("commandPalette.keywords.project")}`,
         icon: FolderKanban,
         to: `/w/${workspaceId}/projects/${p.id}/issues`,
       });
@@ -210,15 +203,15 @@ export function CommandPalette({
     items.push(
       {
         id: "ws-pages",
-        label: "工作区文档",
-        keywords: "workspace pages docs wiki 文档",
+        label: t("commandPalette.items.workspacePages"),
+        keywords: t("commandPalette.keywords.workspacePages"),
         icon: FileText,
         to: `/w/${workspaceId}/pages`,
       },
       {
         id: "ws-settings",
-        label: "工作区设置",
-        keywords: "workspace settings 成员 令牌 设置",
+        label: t("commandPalette.items.workspaceSettings"),
+        keywords: t("commandPalette.keywords.workspaceSettings"),
         icon: Settings,
         to: `/w/${workspaceId}/settings`,
       }
@@ -231,16 +224,43 @@ export function CommandPalette({
         (item.sub && item.sub.toLowerCase().includes(qLower)) ||
         item.keywords.toLowerCase().includes(qLower)
     );
-  }, [projectsQuery.data, workspaceId, projectId, qLower]);
+  }, [projectsQuery.data, workspaceId, projectId, qLower, t]);
+
+  const themeOptions = useMemo<{ value: ThemePreference; label: string; keywords: string; icon: typeof Sun }[]>(
+    () => [
+      { value: "light", label: t("theme.lightMode"), keywords: t("commandPalette.keywords.light"), icon: Sun },
+      { value: "dark", label: t("theme.darkMode"), keywords: t("commandPalette.keywords.dark"), icon: Moon },
+      { value: "system", label: t("theme.followSystem"), keywords: t("commandPalette.keywords.system"), icon: Monitor },
+    ],
+    [t]
+  );
+
+  const languageOptions = useMemo<{ value: LanguagePreference; label: string; keywords: string; icon: typeof Globe }[]>(
+    () => [
+      { value: "zh-CN", label: t("language.zhCN"), keywords: t("language.keywords.zhCN"), icon: Languages },
+      { value: "en", label: t("language.english"), keywords: t("language.keywords.en"), icon: Globe },
+      { value: "system", label: t("language.followSystem"), keywords: t("language.keywords.system"), icon: Monitor },
+    ],
+    [t]
+  );
 
   const themeItems = useMemo(() => {
-    if (!qLower) return THEME_OPTIONS;
-    return THEME_OPTIONS.filter(
+    if (!qLower) return themeOptions;
+    return themeOptions.filter(
       (opt) =>
         opt.label.toLowerCase().includes(qLower) ||
         opt.keywords.toLowerCase().includes(qLower)
     );
-  }, [qLower]);
+  }, [qLower, themeOptions]);
+
+  const languageItems = useMemo(() => {
+    if (!qLower) return languageOptions;
+    return languageOptions.filter(
+      (opt) =>
+        opt.label.toLowerCase().includes(qLower) ||
+        opt.keywords.toLowerCase().includes(qLower)
+    );
+  }, [qLower, languageOptions]);
 
   const issueHits = debouncedQuery ? (searchQuery.data?.issues ?? []) : [];
   const pageHits = debouncedQuery ? (searchQuery.data?.pages ?? []) : [];
@@ -251,7 +271,8 @@ export function CommandPalette({
     quickJumpItems.length > 0 ||
     issueHits.length > 0 ||
     pageHits.length > 0 ||
-    themeItems.length > 0;
+    themeItems.length > 0 ||
+    languageItems.length > 0;
 
   if (!open) return null;
 
@@ -265,7 +286,7 @@ export function CommandPalette({
       className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4"
       role="dialog"
       aria-modal="true"
-      aria-label="命令面板"
+      aria-label={t("commandPalette.ariaLabel")}
     >
       {/* Backdrop */}
       <div
@@ -284,10 +305,10 @@ export function CommandPalette({
               autoFocus
               value={query}
               onValueChange={setQuery}
-              placeholder="搜索任务、文档、项目或输入命令..."
+              placeholder={t("commandPalette.placeholder")}
               className="flex-1 bg-transparent text-14 text-primary placeholder:text-placeholder outline-none"
             />
-            {isSearching && <Spinner size="xs" label="搜索中" />}
+            {isSearching && <Spinner size="xs" label={t("commandPalette.searching")} />}
             {projectId && (
               <button
                 type="button"
@@ -298,9 +319,9 @@ export function CommandPalette({
                     ? "border-accent-strong/50 bg-accent-subtle text-accent-primary"
                     : "border-subtle bg-layer-1 text-secondary hover:text-primary"
                 )}
-                title="切换搜索范围"
+                title={t("commandPalette.toggleScope")}
               >
-                {scopeToProject ? "当前项目" : "全部工作区"}
+                {scopeToProject ? t("commandPalette.scopeProject") : t("commandPalette.scopeWorkspace")}
               </button>
             )}
             <kbd className="hidden sm:inline-flex items-center rounded border border-subtle bg-layer-1 px-1.5 py-0.5 text-10 font-code text-tertiary">
@@ -312,14 +333,14 @@ export function CommandPalette({
           <Command.List className="max-h-[60vh] overflow-y-auto scrollbar-sm p-2 space-y-2">
             {!hasAnyResults && !isSearching && (
               <div className="py-10 text-center text-13 text-tertiary">
-                未找到与 “{query.trim()}” 匹配的内容
+                {t("commandPalette.noResults", { query: query.trim() })}
               </div>
             )}
 
             {/* Quick Jump */}
             {quickJumpItems.length > 0 && (
               <Command.Group
-                heading="快速跳转"
+                heading={t("commandPalette.groups.quickJump")}
                 className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-11 [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-tertiary"
               >
                 {quickJumpItems.map((item) => {
@@ -349,7 +370,7 @@ export function CommandPalette({
             {/* Matching Issues */}
             {issueHits.length > 0 && (
               <Command.Group
-                heading="任务"
+                heading={t("commandPalette.groups.issues")}
                 className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-11 [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-tertiary"
               >
                 {issueHits.map((issue) => (
@@ -381,7 +402,9 @@ export function CommandPalette({
                         {issue.state_name}
                       </span>
                       <span className="rounded bg-layer-2 px-1.5 py-0.5 text-10 text-secondary">
-                        {PRIORITY_LABEL[issue.priority] ?? issue.priority}
+                        {t(`priorities.${issue.priority}` as "priorities.none", {
+                          defaultValue: issue.priority,
+                        })}
                       </span>
                     </div>
                   </Command.Item>
@@ -392,7 +415,7 @@ export function CommandPalette({
             {/* Matching Pages */}
             {pageHits.length > 0 && (
               <Command.Group
-                heading="文档"
+                heading={t("commandPalette.groups.pages")}
                 className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-11 [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-tertiary"
               >
                 {pageHits.map((page) => (
@@ -418,7 +441,9 @@ export function CommandPalette({
                           <Lock className="h-3 w-3 text-warning-primary shrink-0" />
                         )}
                         <span className="rounded bg-layer-2 px-1.5 py-0.5 text-10 text-tertiary shrink-0">
-                          {page.project_id ? "项目" : "工作区"}
+                          {page.project_id
+                            ? t("commandPalette.scopeBadges.project")
+                            : t("commandPalette.scopeBadges.workspace")}
                         </span>
                       </div>
                       {page.snippet && (
@@ -435,7 +460,7 @@ export function CommandPalette({
             {/* Theme switcher */}
             {themeItems.length > 0 && (
               <Command.Group
-                heading="外观"
+                heading={t("commandPalette.groups.appearance")}
                 className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-11 [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-tertiary"
               >
                 {themeItems.map((opt) => {
@@ -450,7 +475,34 @@ export function CommandPalette({
                     >
                       <div className="flex items-center gap-2.5">
                         <Icon className="h-4 w-4 text-icon-tertiary shrink-0" />
-                        <span>切换为{opt.label}</span>
+                        <span>{t("theme.switchTo", { label: opt.label })}</span>
+                      </div>
+                      {active && <Check className="h-4 w-4 text-accent-primary shrink-0" />}
+                    </Command.Item>
+                  );
+                })}
+              </Command.Group>
+            )}
+
+            {/* Language switcher */}
+            {languageItems.length > 0 && (
+              <Command.Group
+                heading={t("commandPalette.groups.language")}
+                className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-11 [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-tertiary"
+              >
+                {languageItems.map((opt) => {
+                  const Icon = opt.icon;
+                  const active = language === opt.value;
+                  return (
+                    <Command.Item
+                      key={`lang-${opt.value}`}
+                      value={`lang-${opt.value}`}
+                      onSelect={() => runAndClose(() => setLanguage(opt.value))}
+                      className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-13 text-primary cursor-pointer transition-colors data-[selected=true]:bg-accent-subtle data-[selected=true]:text-accent-primary"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <Icon className="h-4 w-4 text-icon-tertiary shrink-0" />
+                        <span>{t("language.switchCommand", { label: opt.label })}</span>
                       </div>
                       {active && <Check className="h-4 w-4 text-accent-primary shrink-0" />}
                     </Command.Item>
@@ -467,24 +519,27 @@ export function CommandPalette({
                 <kbd className="rounded border border-subtle bg-surface-1 px-1 py-0.5 font-code text-10">
                   ↑↓
                 </kbd>
-                <span>选择</span>
+                <span>{t("commandPalette.hints.select")}</span>
               </span>
               <span className="inline-flex items-center gap-1">
                 <kbd className="rounded border border-subtle bg-surface-1 px-1 py-0.5 font-code text-10">
                   ↵
                 </kbd>
-                <span>打开</span>
+                <span>{t("commandPalette.hints.open")}</span>
               </span>
               <span className="inline-flex items-center gap-1">
                 <kbd className="rounded border border-subtle bg-surface-1 px-1 py-0.5 font-code text-10">
                   ESC
                 </kbd>
-                <span>关闭</span>
+                <span>{t("commandPalette.hints.close")}</span>
               </span>
             </div>
             {debouncedQuery && (
               <span>
-                找到 {issueHits.length} 个任务 · {pageHits.length} 篇文档
+                {t("commandPalette.hints.resultSummary", {
+                  issues: issueHits.length,
+                  pages: pageHits.length,
+                })}
               </span>
             )}
           </div>

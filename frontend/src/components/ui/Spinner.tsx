@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { cn } from "./cn";
 
 export interface SpinnerProps {
@@ -13,11 +14,12 @@ const sizeClasses: Record<NonNullable<SpinnerProps["size"]>, string> = {
   lg: "h-7 w-7 border-[2.5px]",
 };
 
-export function Spinner({ size = "md", className, label = "Loading" }: SpinnerProps) {
+export function Spinner({ size = "md", className, label }: SpinnerProps) {
+  const { t } = useTranslation("common");
   return (
     <span
       role="status"
-      aria-label={label}
+      aria-label={label ?? t("loading")}
       className={cn(
         "inline-block rounded-full border-current border-r-transparent animate-spin text-accent-primary",
         sizeClasses[size],

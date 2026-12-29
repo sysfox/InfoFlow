@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../../api/client";
 import { authQueryKeys, useAuth } from "../../hooks/useAuth";
 import type { AcceptInviteResponse, InvitePreview } from "../../types/api";
@@ -8,10 +9,11 @@ import { Badge, Button, Input, Spinner } from "../../components/ui";
 import { AuthLayout } from "./AuthLayout";
 
 export function InviteAcceptPage() {
+  const { t } = useTranslation("auth");
   const { token } = useParams<{ token: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { user, isAuthenticated, setSessionUser } = useAuth();
+  const { user, isAuthenticated, status, setSessionUser } = useAuth();
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -40,7 +42,7 @@ export function InviteAcceptPage() {
       await queryClient.invalidateQueries({ queryKey: ["workspaces"] });
       navigate(res?.workspace_id ? `/w/${res.workspace_id}` : "/", { replace: true });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to accept invite.");
+      setError(err instanceof ApiError ? err.message : t("invite.acceptFailed"));
     } finally {
       setSubmitting(false);
     }
@@ -51,7 +53,7 @@ export function InviteAcceptPage() {
     if (!token) return;
     setError("");
     if (password.length < 8) {
-      setError("Password must be at least 8 characters.");
+      setError(t("invite.passwordMinLength"));
       return;
     }
     setSubmitting(true);
@@ -79,15 +81,19 @@ export function InviteAcceptPage() {
       await queryClient.invalidateQueries({ queryKey: ["workspaces"] });
       navigate(res?.workspace_id ? `/w/${res.workspace_id}` : "/", { replace: true });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not accept invite.");
+      setError(err instanceof ApiError ? err.message : t("invite.signupAcceptFailed"));
     } finally {
       setSubmitting(false);
     }
   };
 
+  if (status && !status.initialized) {
+    return <Navigate to="/setup" replace />;
+  }
+
   if (previewQuery.isLoading) {
     return (
-      <AuthLayout title="Loading invitation...">
+      <AuthLayout title={t("invite.loadingTitle")}>
         <div className="flex justify-center py-8">
           <Spinner size="lg" />
         </div>
@@ -98,16 +104,16 @@ export function InviteAcceptPage() {
   if (previewQuery.isError || !invite) {
     return (
       <AuthLayout
-        title="Invitation unavailable"
-        subtitle="This invite link may have expired, reached its usage limit, or been revoked."
+        title={t("invite.unavailableTitle")}
+        subtitle={t("invite.unavailableSubtitle")}
         footer={
           <Link to="/login" className="text-link-primary font-medium hover:underline">
-            Go to sign in
+            {t("invite.goToSignIn")}
           </Link>
         }
       >
         <p className="text-13 text-secondary">
-          Ask your workspace administrator to generate a new invite link.
+          {t("invite.unavailableBody")}
         </p>
       </AuthLayout>
     );
@@ -115,18 +121,18 @@ export function InviteAcceptPage() {
 
   return (
     <AuthLayout
-      title={`Join ${invite.workspace_name}`}
-      subtitle="You've been invited to collaborate on InfoFlow."
+      title={t("invite.joinTitle", { workspace: invite.workspace_name })}
+      subtitle={t("invite.joinSubtitle")}
       footer={
         !isAuthenticated ? (
           <span>
-            Already have an account?{" "}
+            {t("invite.alreadyHave")}{" "}
             <Link
               to="/login"
               state={{ from: `/invite/${token}` }}
               className="text-link-primary font-medium hover:underline"
             >
-              Sign in first
+              {t("invite.signInFirst")}
             </Link>
           </span>
         ) : undefined
@@ -144,9 +150,9 @@ export function InviteAcceptPage() {
 
       {invite.email_required && (
         <div className="mb-4 rounded-md bg-layer-1 border border-subtle px-3 py-2 text-12 text-secondary">
-          This invitation is restricted to{" "}
+          {t("invite.restrictedPrefix")}{" "}
           <span className="font-medium font-code text-primary">
-            {invite.email_hint || "a specific email address"}
+            {invite.email_hint || t("invite.specificEmailFallback")}
           </span>
           .
         </div>
@@ -155,7 +161,7 @@ export function InviteAcceptPage() {
       {isAuthenticated ? (
         <div className="space-y-4">
           <p className="text-13 text-secondary">
-            Signed in as <span className="font-medium text-primary">{user?.email}</span>.
+            {t("invite.signedInAsPrefix")} <span className="font-medium text-primary">{user?.email}</span>.
           </p>
           {error && (
             <div className="rounded-md bg-danger-subtle px-3 py-2 text-12 text-danger-primary">
@@ -169,15 +175,15 @@ export function InviteAcceptPage() {
             onClick={() => void handleAcceptAuthenticated()}
             className="w-full"
           >
-            Accept invitation
+            {t("invite.acceptButton")}
           </Button>
         </div>
       ) : (
         <form onSubmit={handleSignupAndAccept} className="space-y-4">
           <Input
             id="invite-name"
-            label="Full name"
-            placeholder="Your name"
+            label={t("invite.nameLabel")}
+            placeholder={t("invite.namePlaceholder")}
             value={name}
             onChange={(e) => setName(e.target.value)}
             required
@@ -186,11 +192,11 @@ export function InviteAcceptPage() {
           <Input
             id="invite-email"
             type="email"
-            label="Email"
-            placeholder={invite.email_hint || "you@company.com"}
+            label={t("invite.emailLabel")}
+            placeholder={invite.email_hint || t("invite.emailPlaceholder")}
             hint={
               invite.email_required && invite.email_hint
-                ? `Use the invited email (${invite.email_hint})`
+                ? t("invite.emailHint", { hint: invite.email_hint })
                 : undefined
             }
             value={email}
@@ -200,8 +206,8 @@ export function InviteAcceptPage() {
           <Input
             id="invite-password"
             type="password"
-            label="Password"
-            placeholder="At least 8 characters"
+            label={t("invite.passwordLabel")}
+            placeholder={t("invite.passwordPlaceholder")}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
@@ -213,7 +219,7 @@ export function InviteAcceptPage() {
             </div>
           )}
           <Button type="submit" variant="primary" size="lg" loading={submitting} className="w-full">
-            Create account &amp; join
+            {t("invite.createAndJoin")}
           </Button>
         </form>
       )}

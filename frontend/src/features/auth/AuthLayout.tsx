@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
-import { Moon, Sun } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { Globe, Moon, Sun } from "lucide-react";
 import { useTheme } from "../../hooks/useTheme";
+import { useLanguage } from "../../i18n/useLanguage";
 
 export function AuthLayout({
   title,
@@ -13,7 +15,9 @@ export function AuthLayout({
   children: ReactNode;
   footer?: ReactNode;
 }) {
+  const { t } = useTranslation("common");
   const { isDark, toggleTheme } = useTheme();
+  const { toggleLanguage } = useLanguage();
 
   return (
     <div className="min-h-screen flex flex-col bg-canvas text-primary">
@@ -22,16 +26,27 @@ export function AuthLayout({
           <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent-primary text-on-color text-13 font-bold shadow-raised-100">
             IF
           </div>
-          <span className="text-15 font-semibold tracking-tight text-primary">InfoFlow</span>
+          <span className="text-15 font-semibold tracking-tight text-primary">{t("appName")}</span>
         </div>
-        <button
-          type="button"
-          onClick={toggleTheme}
-          aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-subtle bg-surface-1 text-icon-secondary hover:text-icon-primary hover:bg-layer-1 transition-colors"
-        >
-          {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleLanguage}
+            aria-label={t("language.toggleAria")}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-subtle bg-surface-1 px-2.5 text-12 font-medium text-icon-secondary hover:text-icon-primary hover:bg-layer-1 transition-colors"
+          >
+            <Globe className="h-3.5 w-3.5" />
+            <span>{t("language.toggleLabel")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={isDark ? t("theme.switchToLight") : t("theme.switchToDark")}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-subtle bg-surface-1 text-icon-secondary hover:text-icon-primary hover:bg-layer-1 transition-colors"
+          >
+            {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </button>
+        </div>
       </header>
 
       <main className="flex-1 flex items-center justify-center px-4 py-10">

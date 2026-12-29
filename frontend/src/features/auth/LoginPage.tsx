@@ -1,22 +1,34 @@
-import { useState, type FormEvent } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useRef, useState, type FormEvent } from "react";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { useTranslation } from "react-i18next";
 import { ApiError } from "../../api/client";
 import { useAuth } from "../../hooks/useAuth";
 import { Button, Input } from "../../components/ui";
 import { AuthLayout } from "./AuthLayout";
+
+const AUTH_ONLY_PREFIXES = ["/setup", "/login", "/register"] as const;
 
 function getSafeRedirectPath(raw: unknown): string {
   if (typeof raw !== "string") return "/";
   if (!raw.startsWith("/") || raw.startsWith("//") || raw.startsWith("/\\")) {
     return "/";
   }
+  if (/[\u0000-\u001f\u007f]/.test(raw)) {
+    return "/";
+  }
+  const pathname = raw.split(/[?#]/, 1)[0];
+  if (AUTH_ONLY_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))) {
+    return "/";
+  }
   return raw;
 }
 
 export function LoginPage() {
+  const { t } = useTranslation("auth");
   const navigate = useNavigate();
   const location = useLocation();
-  const { login, status } = useAuth();
+  const { login, status, isAuthenticated } = useAuth();
+  const completedRef = useRef(false);
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -31,28 +43,37 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       await login({ email: email.trim(), password });
+      completedRef.current = true;
       navigate(from, { replace: true });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Invalid email or password.");
+      setError(err instanceof ApiError ? err.message : t("login.invalidCredentials"));
     } finally {
       setSubmitting(false);
     }
   };
 
+  if (!submitting && !completedRef.current && status && !status.initialized) {
+    return <Navigate to="/setup" replace />;
+  }
+
+  if (!submitting && !completedRef.current && isAuthenticated) {
+    return <Navigate to={from} replace />;
+  }
+
   return (
     <AuthLayout
-      title="Sign in to InfoFlow"
-      subtitle="Enter your credentials to access your workspaces."
+      title={t("login.title")}
+      subtitle={t("login.subtitle")}
       footer={
         status?.registration_open ? (
           <span>
-            New to InfoFlow?{" "}
+            {t("login.newTo")}{" "}
             <Link to="/register" className="text-link-primary font-medium hover:underline">
-              Create an account
+              {t("login.createAccountLink")}
             </Link>
           </span>
         ) : (
-          <span>Need access? Ask a workspace admin for an invite link.</span>
+          <span>{t("login.needAccess")}</span>
         )
       }
     >
@@ -60,8 +81,8 @@ export function LoginPage() {
         <Input
           id="login-email"
           type="email"
-          label="Email"
-          placeholder="you@company.com"
+          label={t("login.emailLabel")}
+          placeholder={t("login.emailPlaceholder")}
           autoComplete="email"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
@@ -71,8 +92,8 @@ export function LoginPage() {
         <Input
           id="login-password"
           type="password"
-          label="Password"
-          placeholder="Enter your password"
+          label={t("login.passwordLabel")}
+          placeholder={t("login.passwordPlaceholder")}
           autoComplete="current-password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
@@ -86,7 +107,7 @@ export function LoginPage() {
         )}
 
         <Button type="submit" variant="primary" size="lg" loading={submitting} className="w-full">
-          Sign in
+          {t("login.submit")}
         </Button>
       </form>
     </AuthLayout>

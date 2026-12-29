@@ -1,13 +1,18 @@
-import { useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useRef, useState, type FormEvent } from "react";
+import { Link, Navigate, useNavigate } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { ApiError } from "../../api/client";
-import { useAuth } from "../../hooks/useAuth";
-import { Button, Input } from "../../components/ui";
+import { authQueryKeys, useAuth } from "../../hooks/useAuth";
+import { Button, Input, Spinner } from "../../components/ui";
 import { AuthLayout } from "./AuthLayout";
 
 export function RegisterPage() {
+  const { t } = useTranslation("auth");
   const navigate = useNavigate();
-  const { register, status } = useAuth();
+  const queryClient = useQueryClient();
+  const { register, status, statusLoading, statusError, isAuthenticated, refetchAuth } = useAuth();
+  const completedRef = useRef(false);
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -15,51 +20,97 @@ export function RegisterPage() {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  if (status && !status.registration_open) {
-    return (
-      <AuthLayout
-        title="Registration disabled"
-        subtitle="Public signup is currently closed on this InfoFlow instance."
-        footer={
-          <Link to="/login" className="text-link-primary font-medium hover:underline">
-            Back to sign in
-          </Link>
-        }
-      >
-        <p className="text-13 text-secondary">
-          Contact a workspace administrator to receive an invite link to join.
-        </p>
-      </AuthLayout>
-    );
-  }
-
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError("");
     if (password.length < 8) {
-      setError("Password must be at least 8 characters.");
+      setError(t("register.passwordMinLength"));
       return;
     }
     setSubmitting(true);
     try {
       await register({ name: name.trim(), email: email.trim(), password });
+      completedRef.current = true;
       navigate("/", { replace: true });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Registration failed.");
+      if (err instanceof ApiError && err.code === "NOT_INITIALIZED") {
+        void queryClient.invalidateQueries({ queryKey: authQueryKeys.status });
+        completedRef.current = true;
+        navigate("/setup", { replace: true });
+        return;
+      }
+      if (err instanceof ApiError && err.code === "REGISTRATION_DISABLED") {
+        void queryClient.invalidateQueries({ queryKey: authQueryKeys.status });
+      }
+      setError(err instanceof ApiError ? err.message : t("register.failed"));
     } finally {
       setSubmitting(false);
     }
   };
 
+  if (!submitting && !completedRef.current && statusLoading) {
+    return (
+      <AuthLayout title={t("register.checkingTitle")}>
+        <div className="flex justify-center py-8">
+          <Spinner size="lg" label={t("register.checkingTitle")} />
+        </div>
+      </AuthLayout>
+    );
+  }
+
+  if (!submitting && !completedRef.current && (statusError || !status)) {
+    return (
+      <AuthLayout
+        title={t("register.unavailableTitle")}
+        subtitle={t("register.unavailableSubtitle")}
+        footer={
+          <Link to="/login" className="text-link-primary font-medium hover:underline">
+            {t("register.backToSignIn")}
+          </Link>
+        }
+      >
+        <Button type="button" variant="secondary" onClick={() => void refetchAuth()} className="w-full">
+          {t("register.retry")}
+        </Button>
+      </AuthLayout>
+    );
+  }
+
+  if (!submitting && !completedRef.current && status && !status.initialized) {
+    return <Navigate to="/setup" replace />;
+  }
+
+  if (!submitting && !completedRef.current && isAuthenticated) {
+    return <Navigate to="/" replace />;
+  }
+
+  if (!submitting && !completedRef.current && status && !status.registration_open) {
+    return (
+      <AuthLayout
+        title={t("register.disabledTitle")}
+        subtitle={t("register.disabledSubtitle")}
+        footer={
+          <Link to="/login" className="text-link-primary font-medium hover:underline">
+            {t("register.backToSignIn")}
+          </Link>
+        }
+      >
+        <p className="text-13 text-secondary">
+          {t("register.disabledBody")}
+        </p>
+      </AuthLayout>
+    );
+  }
+
   return (
     <AuthLayout
-      title="Create your account"
-      subtitle="Sign up to collaborate with your team on InfoFlow."
+      title={t("register.title")}
+      subtitle={t("register.subtitle")}
       footer={
         <span>
-          Already have an account?{" "}
+          {t("register.alreadyHave")}{" "}
           <Link to="/login" className="text-link-primary font-medium hover:underline">
-            Sign in
+            {t("register.signInLink")}
           </Link>
         </span>
       }
@@ -67,8 +118,8 @@ export function RegisterPage() {
       <form onSubmit={handleSubmit} className="space-y-4">
         <Input
           id="register-name"
-          label="Full name"
-          placeholder="Jordan Lee"
+          label={t("register.nameLabel")}
+          placeholder={t("register.namePlaceholder")}
           value={name}
           onChange={(e) => setName(e.target.value)}
           required
@@ -77,8 +128,8 @@ export function RegisterPage() {
         <Input
           id="register-email"
           type="email"
-          label="Email"
-          placeholder="you@company.com"
+          label={t("register.emailLabel")}
+          placeholder={t("register.emailPlaceholder")}
           autoComplete="email"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
@@ -87,8 +138,8 @@ export function RegisterPage() {
         <Input
           id="register-password"
           type="password"
-          label="Password"
-          placeholder="At least 8 characters"
+          label={t("register.passwordLabel")}
+          placeholder={t("register.passwordPlaceholder")}
           autoComplete="new-password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
@@ -103,7 +154,7 @@ export function RegisterPage() {
         )}
 
         <Button type="submit" variant="primary" size="lg" loading={submitting} className="w-full">
-          Create account
+          {t("register.submit")}
         </Button>
       </form>
     </AuthLayout>

@@ -4,9 +4,11 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { getBearerToken, setBearerToken } from "../../../src/api/client";
-import { AuthProvider } from "../../../src/hooks/useAuth";
+import { AuthProvider, authQueryKeys } from "../../../src/hooks/useAuth";
 import { InviteAcceptPage } from "../../../src/features/auth/InviteAcceptPage";
 import { LoginPage } from "../../../src/features/auth/LoginPage";
+import { RegisterPage } from "../../../src/features/auth/RegisterPage";
+import { SetupPage } from "../../../src/features/auth/SetupPage";
 import type { AcceptInviteResponse, InvitePreview, SystemStatus, User } from "../../../src/types/api";
 
 const STATUS_OPEN: SystemStatus = {
@@ -376,5 +378,397 @@ describe("LoginPage", () => {
       unmount();
       vi.restoreAllMocks();
     }
+  });
+
+  it("redirects to /setup when instance is not initialized", async () => {
+    const qc = createQueryClient();
+    const statusUninitialized: SystemStatus = { ...STATUS_CLOSED, initialized: false };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) return okJson(statusUninitialized);
+      if (url.endsWith("/api/v1/auth/me")) return errJson("UNAUTHORIZED", "unauth", 401);
+      return errJson("NOT_FOUND", "unexpected", 404);
+    });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={["/login"]}>
+            <Routes>
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/setup" element={<LocationDisplay />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByTestId("dest-path")).toHaveTextContent("/setup");
+  });
+
+  it("redirects already-authenticated users to /", async () => {
+    const qc = createQueryClient();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) return okJson(STATUS_OPEN);
+      if (url.endsWith("/api/v1/auth/me")) return okJson(SIGNED_IN_USER);
+      return errJson("NOT_FOUND", "unexpected", 404);
+    });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={["/login"]}>
+            <Routes>
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/" element={<LocationDisplay />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByTestId("dest-path")).toHaveTextContent("/");
+  });
+
+  it("blocks auth-route redirect loops (/setup, /login, /register) in router state", async () => {
+    for (const authTarget of ["/setup", "/setup/extra", "/login", "/register?next=1"]) {
+      const qc = createQueryClient();
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/system/status")) return okJson(STATUS_OPEN);
+        if (url.endsWith("/api/v1/auth/me")) return errJson("UNAUTHORIZED", "unauth", 401);
+        if (url.endsWith("/api/v1/auth/login")) return okJson({ user: SIGNED_IN_USER });
+        return errJson("NOT_FOUND", "unexpected", 404);
+      });
+
+      const user = userEvent.setup();
+      const { unmount } = render(
+        <QueryClientProvider client={qc}>
+          <AuthProvider>
+            <MemoryRouter initialEntries={[{ pathname: "/login", state: { from: authTarget } }]}>
+              <Routes>
+                <Route path="/login" element={<LoginPage />} />
+                <Route path="*" element={<LocationDisplay />} />
+              </Routes>
+            </MemoryRouter>
+          </AuthProvider>
+        </QueryClientProvider>
+      );
+
+      await user.type(screen.getByLabelText("Email"), "alice@example.com");
+      await user.type(screen.getByLabelText("Password"), "validpassword");
+      await user.click(screen.getByRole("button", { name: "Sign in" }));
+
+      expect(await screen.findByTestId("dest-path")).toHaveTextContent("/");
+      unmount();
+      vi.restoreAllMocks();
+    }
+  });
+});
+
+describe("SetupPage", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    delete window.__INFOFLOW_CONFIG__;
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+    delete window.__INFOFLOW_CONFIG__;
+    vi.restoreAllMocks();
+  });
+
+  it("redirects unauthenticated user from /setup to /login when already initialized", async () => {
+    const qc = createQueryClient();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) return okJson(STATUS_CLOSED);
+      if (url.endsWith("/api/v1/auth/me")) return errJson("UNAUTHORIZED", "unauth", 401);
+      return errJson("NOT_FOUND", "unexpected", 404);
+    });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={["/setup"]}>
+            <Routes>
+              <Route path="/setup" element={<SetupPage />} />
+              <Route path="/login" element={<LocationDisplay />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByTestId("dest-path")).toHaveTextContent("/login");
+    expect(screen.queryByRole("button", { name: "Initialize InfoFlow" })).not.toBeInTheDocument();
+  });
+
+  it("redirects authenticated user from /setup to / when already initialized", async () => {
+    const qc = createQueryClient();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) return okJson(STATUS_CLOSED);
+      if (url.endsWith("/api/v1/auth/me")) return okJson(SIGNED_IN_USER);
+      return errJson("NOT_FOUND", "unexpected", 404);
+    });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={["/setup"]}>
+            <Routes>
+              <Route path="/setup" element={<SetupPage />} />
+              <Route path="/" element={<LocationDisplay />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByTestId("dest-path")).toHaveTextContent("/");
+    expect(screen.queryByRole("button", { name: "Initialize InfoFlow" })).not.toBeInTheDocument();
+  });
+
+  it("fails closed with retry screen when /api/v1/system/status fails", async () => {
+    const qc = createQueryClient();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) return errJson("INTERNAL_ERROR", "db down", 500);
+      if (url.endsWith("/api/v1/auth/me")) return errJson("UNAUTHORIZED", "unauth", 401);
+      return errJson("NOT_FOUND", "unexpected", 404);
+    });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={["/setup"]}>
+            <Routes>
+              <Route path="/setup" element={<SetupPage />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </QueryClientProvider>
+    );
+
+    expect(
+      await screen.findByText("Unable to verify setup status", undefined, { timeout: 3000 })
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Initialize InfoFlow" })).not.toBeInTheDocument();
+  });
+
+  it("renders setup form when uninitialized, updates status cache, and navigates to /w/:wsId", async () => {
+    const qc = createQueryClient();
+    let initialized = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) {
+        return okJson({ ...STATUS_CLOSED, initialized });
+      }
+      if (url.endsWith("/api/v1/auth/me")) {
+        return initialized ? okJson(SIGNED_IN_USER) : errJson("UNAUTHORIZED", "unauth", 401);
+      }
+      if (url.endsWith("/api/v1/auth/setup") && init?.method === "POST") {
+        initialized = true;
+        return okJson({
+          user: { ...SIGNED_IN_USER, is_system_admin: true },
+          workspace: {
+            id: "ws-init-1",
+            name: "Acme",
+            slug: "acme",
+            description: "",
+            owner_id: SIGNED_IN_USER.id,
+            created_at: "",
+            updated_at: "",
+          },
+        }, 201);
+      }
+      return errJson("NOT_FOUND", `unexpected ${url}`, 404);
+    });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={qc}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={["/setup"]}>
+            <Routes>
+              <Route path="/setup" element={<SetupPage />} />
+              <Route path="/w/:wsId" element={<LocationDisplay />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </QueryClientProvider>
+    );
+
+    await user.type(await screen.findByLabelText("Full name"), "Alice Admin");
+    await user.type(screen.getByLabelText("Work email"), "alice@example.com");
+    await user.type(screen.getByLabelText("Password"), "strongpass123");
+    await user.click(screen.getByRole("button", { name: "Initialize InfoFlow" }));
+
+    expect(await screen.findByTestId("dest-path")).toHaveTextContent("/w/ws-init-1");
+    expect(qc.getQueryData<SystemStatus>(authQueryKeys.status)?.initialized).toBe(true);
+  });
+
+  it("redirects to /login when setup submit hits 409 ALREADY_INITIALIZED race", async () => {
+    const qc = createQueryClient();
+    let initialized = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) {
+        return okJson({ ...STATUS_CLOSED, initialized });
+      }
+      if (url.endsWith("/api/v1/auth/me")) return errJson("UNAUTHORIZED", "unauth", 401);
+      if (url.endsWith("/api/v1/auth/setup") && init?.method === "POST") {
+        initialized = true;
+        return errJson("ALREADY_INITIALIZED", "instance has already been initialized", 409);
+      }
+      return errJson("NOT_FOUND", `unexpected ${url}`, 404);
+    });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={qc}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={["/setup"]}>
+            <Routes>
+              <Route path="/setup" element={<SetupPage />} />
+              <Route path="/login" element={<LocationDisplay />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </QueryClientProvider>
+    );
+
+    await user.type(await screen.findByLabelText("Full name"), "Alice Admin");
+    await user.type(screen.getByLabelText("Work email"), "alice@example.com");
+    await user.type(screen.getByLabelText("Password"), "strongpass123");
+    await user.click(screen.getByRole("button", { name: "Initialize InfoFlow" }));
+
+    expect(await screen.findByTestId("dest-path")).toHaveTextContent("/login");
+    expect(qc.getQueryData<SystemStatus>(authQueryKeys.status)?.initialized).toBe(true);
+  });
+});
+
+describe("RegisterPage", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    delete window.__INFOFLOW_CONFIG__;
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+    delete window.__INFOFLOW_CONFIG__;
+    vi.restoreAllMocks();
+  });
+
+  it("redirects to /setup when instance is not initialized", async () => {
+    const qc = createQueryClient();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) {
+        return okJson({ ...STATUS_CLOSED, initialized: false });
+      }
+      if (url.endsWith("/api/v1/auth/me")) return errJson("UNAUTHORIZED", "unauth", 401);
+      return errJson("NOT_FOUND", "unexpected", 404);
+    });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={["/register"]}>
+            <Routes>
+              <Route path="/register" element={<RegisterPage />} />
+              <Route path="/setup" element={<LocationDisplay />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByTestId("dest-path")).toHaveTextContent("/setup");
+  });
+
+  it("redirects already-authenticated users to /", async () => {
+    const qc = createQueryClient();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) return okJson(STATUS_OPEN);
+      if (url.endsWith("/api/v1/auth/me")) return okJson(SIGNED_IN_USER);
+      return errJson("NOT_FOUND", "unexpected", 404);
+    });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={["/register"]}>
+            <Routes>
+              <Route path="/register" element={<RegisterPage />} />
+              <Route path="/" element={<LocationDisplay />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByTestId("dest-path")).toHaveTextContent("/");
+  });
+
+  it("fails closed when /api/v1/system/status returns 500", async () => {
+    const qc = createQueryClient();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) return errJson("INTERNAL_ERROR", "db down", 500);
+      if (url.endsWith("/api/v1/auth/me")) return errJson("UNAUTHORIZED", "unauth", 401);
+      return errJson("NOT_FOUND", "unexpected", 404);
+    });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={["/register"]}>
+            <Routes>
+              <Route path="/register" element={<RegisterPage />} />
+              <Route path="/login" element={<LocationDisplay />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </QueryClientProvider>
+    );
+
+    expect(
+      await screen.findByText("Unable to verify registration status", undefined, { timeout: 3000 })
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create account" })).not.toBeInTheDocument();
+  });
+
+  it("renders disabled screen when registration_open is false", async () => {
+    const qc = createQueryClient();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/status")) return okJson(STATUS_CLOSED);
+      if (url.endsWith("/api/v1/auth/me")) return errJson("UNAUTHORIZED", "unauth", 401);
+      return errJson("NOT_FOUND", "unexpected", 404);
+    });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={["/register"]}>
+            <Routes>
+              <Route path="/register" element={<RegisterPage />} />
+              <Route path="/login" element={<LocationDisplay />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText("Registration disabled")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create account" })).not.toBeInTheDocument();
   });
 });

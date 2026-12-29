@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import {
   Check,
   ChevronDown,
@@ -10,6 +11,7 @@ import {
   Contrast,
   FileText,
   FolderKanban,
+  Globe,
   Home,
   Layers,
   LogOut,
@@ -28,6 +30,7 @@ import { api, ApiError } from "../../api/client";
 import { useAuth } from "../../hooks/useAuth";
 import { useRealtime } from "../../hooks/useRealtime";
 import { useTheme } from "../../hooks/useTheme";
+import { useLanguage } from "../../i18n/useLanguage";
 import type { Project, Workspace } from "../../types/api";
 import { Avatar, Button, cn, Input, Modal } from "../ui";
 
@@ -39,12 +42,14 @@ export interface AppShellProps {
 }
 
 export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
+  const { t } = useTranslation("common");
   const { wsId, projId } = useParams<{ wsId: string; projId?: string }>();
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { user, logout } = useAuth();
   const { isDark, toggleTheme } = useTheme();
+  const { resolvedLanguage, toggleLanguage } = useLanguage();
   const { status: realtimeStatus } = useRealtime(wsId);
 
   const [collapsed, setCollapsed] = useState<boolean>(() => {
@@ -163,7 +168,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
       navigate(`/w/${wsId}/projects/${project.id}/issues`);
     },
     onError: (err) => {
-      setNewProjError(err instanceof ApiError ? err.message : "Failed to create project");
+      setNewProjError(err instanceof ApiError ? err.message : t("modals.createProject.failed"));
     },
   });
 
@@ -180,7 +185,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
       navigate(`/w/${ws.id}`);
     },
     onError: (err) => {
-      setNewWsError(err instanceof ApiError ? err.message : "Failed to create workspace");
+      setNewWsError(err instanceof ApiError ? err.message : t("modals.createWorkspace.failed"));
     },
   });
 
@@ -210,10 +215,10 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
               collapsed && "justify-center px-0"
             )}
             aria-expanded={wsMenuOpen}
-            aria-label="Switch workspace"
+            aria-label={t("nav.switchWorkspace")}
           >
             <Avatar
-              name={activeWorkspace?.name ?? "InfoFlow"}
+              name={activeWorkspace?.name ?? t("appName")}
               color="var(--bg-accent-primary)"
               size="md"
               shape="square"
@@ -221,7 +226,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
             {!collapsed && (
               <>
                 <span className="truncate text-13 font-semibold text-primary flex-1">
-                  {activeWorkspace?.name ?? "InfoFlow"}
+                  {activeWorkspace?.name ?? t("appName")}
                 </span>
                 <ChevronsUpDown className="h-3.5 w-3.5 text-icon-tertiary shrink-0" />
               </>
@@ -231,7 +236,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
           {wsMenuOpen && (
             <div className="absolute left-0 top-full z-40 mt-1 w-60 rounded-lg bg-surface-1 border border-subtle shadow-overlay-200 p-1">
               <div className="px-2 py-1.5 text-11 font-medium text-tertiary uppercase tracking-wider">
-                Workspaces
+                {t("nav.workspaces")}
               </div>
               <div className="max-h-56 overflow-y-auto scrollbar-sm">
                 {workspaces.map((ws) => (
@@ -262,7 +267,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                 className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-13 text-secondary hover:text-primary hover:bg-layer-transparent-hover transition-colors"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>Create workspace</span>
+                <span>{t("nav.createWorkspace")}</span>
               </button>
             </div>
           )}
@@ -271,7 +276,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
         <button
           type="button"
           onClick={() => setMobileOpen(false)}
-          aria-label="Close navigation"
+          aria-label={t("nav.closeNavigation")}
           className="lg:hidden rounded-md p-1 text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover"
         >
           <X className="h-4 w-4" />
@@ -281,8 +286,8 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
           <button
             type="button"
             onClick={toggleCollapsed}
-            title="Collapse sidebar"
-            aria-label="Collapse sidebar"
+            title={t("nav.collapseSidebar")}
+            aria-label={t("nav.collapseSidebar")}
             className="hidden lg:inline-flex rounded-md p-1 text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors"
           >
             <PanelLeftClose className="h-4 w-4" />
@@ -300,13 +305,13 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
             "hover:border-strong hover:text-secondary transition-colors",
             collapsed && "justify-center px-0"
           )}
-          title="Search (Ctrl+K)"
-          aria-label="Open command palette"
+          title={t("nav.searchTooltip")}
+          aria-label={t("nav.openCommandPalette")}
         >
           <Search className="h-3.5 w-3.5 shrink-0" />
           {!collapsed && (
             <>
-              <span className="flex-1 text-left truncate">Search...</span>
+              <span className="flex-1 text-left truncate">{t("nav.searchPlaceholder")}</span>
               <kbd className="rounded border border-subtle bg-surface-1 px-1 py-0.5 text-10 font-code text-tertiary">
                 Ctrl K
               </kbd>
@@ -319,20 +324,20 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
       <nav className="flex-1 overflow-y-auto scrollbar-sm px-2 py-1.5 space-y-4">
         {wsId && (
           <div className="space-y-0.5">
-            <SidebarLink to={`/w/${wsId}`} end collapsed={collapsed} icon={<Home className="h-4 w-4" />} label="Overview" />
+            <SidebarLink to={`/w/${wsId}`} end collapsed={collapsed} icon={<Home className="h-4 w-4" />} label={t("nav.overview")} />
             {canAccessWorkspaceTools && (
               <>
                 <SidebarLink
                   to={`/w/${wsId}/nodes`}
                   collapsed={collapsed}
                   icon={<Server className="h-4 w-4" />}
-                  label="Nodes"
+                  label={t("nav.nodes")}
                 />
                 <SidebarLink
                   to={`/w/${wsId}/pages`}
                   collapsed={collapsed}
                   icon={<FileText className="h-4 w-4" />}
-                  label="Pages"
+                  label={t("nav.pages")}
                 />
               </>
             )}
@@ -340,7 +345,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
               to={`/w/${wsId}/settings`}
               collapsed={collapsed}
               icon={<Settings className="h-4 w-4" />}
-              label="Settings"
+              label={t("nav.settings")}
             />
           </div>
         )}
@@ -351,14 +356,14 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
             {!collapsed && (
               <div className="flex items-center justify-between px-2 mb-1">
                 <span className="text-11 font-medium text-tertiary uppercase tracking-wider">
-                  Projects
+                  {t("nav.projects")}
                 </span>
                 {canAccessWorkspaceTools && (
                   <button
                     type="button"
                     onClick={() => setCreateProjectOpen(true)}
-                    title="New project"
-                    aria-label="New project"
+                    title={t("nav.newProject")}
+                    aria-label={t("nav.newProject")}
                     className="rounded p-0.5 text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors"
                   >
                     <Plus className="h-3.5 w-3.5" />
@@ -417,35 +422,35 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                           to={`/w/${wsId}/projects/${project.id}/issues`}
                           collapsed={false}
                           icon={<CircleDot className="h-3.5 w-3.5" />}
-                          label="Issues"
+                          label={t("nav.issues")}
                           compact
                         />
                         <SidebarLink
                           to={`/w/${wsId}/projects/${project.id}/cycles`}
                           collapsed={false}
                           icon={<Contrast className="h-3.5 w-3.5" />}
-                          label="Cycles"
+                          label={t("nav.cycles")}
                           compact
                         />
                         <SidebarLink
                           to={`/w/${wsId}/projects/${project.id}/modules`}
                           collapsed={false}
                           icon={<Layers className="h-3.5 w-3.5" />}
-                          label="Modules"
+                          label={t("nav.modules")}
                           compact
                         />
                         <SidebarLink
                           to={`/w/${wsId}/projects/${project.id}/pages`}
                           collapsed={false}
                           icon={<FileText className="h-3.5 w-3.5" />}
-                          label="Pages"
+                          label={t("nav.pages")}
                           compact
                         />
                         <SidebarLink
                           to={`/w/${wsId}/projects/${project.id}/settings`}
                           collapsed={false}
                           icon={<Settings className="h-3.5 w-3.5" />}
-                          label="Settings"
+                          label={t("nav.settings")}
                           compact
                         />
                       </div>
@@ -462,10 +467,10 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                     className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-12 text-tertiary hover:text-primary hover:bg-layer-transparent-hover border border-dashed border-subtle transition-colors"
                   >
                     <FolderKanban className="h-3.5 w-3.5 shrink-0" />
-                    <span>Create your first project</span>
+                    <span>{t("nav.createFirstProject")}</span>
                   </button>
                 ) : (
-                  <p className="px-2 py-2 text-12 text-tertiary">No accessible projects</p>
+                  <p className="px-2 py-2 text-12 text-tertiary">{t("nav.noAccessibleProjects")}</p>
                 )
               )}
             </div>
@@ -479,8 +484,8 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
           <button
             type="button"
             onClick={toggleCollapsed}
-            title="Expand sidebar"
-            aria-label="Expand sidebar"
+            title={t("nav.expandSidebar")}
+            aria-label={t("nav.expandSidebar")}
             className="hidden lg:flex w-full items-center justify-center rounded-md h-8 text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors"
           >
             <PanelLeftOpen className="h-4 w-4" />
@@ -497,7 +502,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                 collapsed && "justify-center px-0"
               )}
               aria-expanded={userMenuOpen}
-              aria-label="User menu"
+              aria-label={t("nav.userMenu")}
             >
               <Avatar name={user?.name} color={user?.avatar_color} size="md" />
               {!collapsed && (
@@ -525,7 +530,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                     className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-13 text-secondary hover:text-primary hover:bg-layer-transparent-hover transition-colors"
                   >
                     <Settings className="h-3.5 w-3.5" />
-                    <span>Account &amp; settings</span>
+                    <span>{t("nav.accountAndSettings")}</span>
                   </Link>
                 )}
                 <button
@@ -534,7 +539,19 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                   className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-13 text-secondary hover:text-primary hover:bg-layer-transparent-hover transition-colors"
                 >
                   {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-                  <span>Switch to {isDark ? "light" : "dark"} mode</span>
+                  <span>{isDark ? t("theme.switchToLight") : t("theme.switchToDark")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleLanguage}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-13 text-secondary hover:text-primary hover:bg-layer-transparent-hover transition-colors"
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                  <span>
+                    {t("language.switchTo", {
+                      label: resolvedLanguage === "zh-CN" ? t("language.english") : t("language.zhCN"),
+                    })}
+                  </span>
                 </button>
                 <div className="my-1 border-t border-subtle" />
                 <button
@@ -543,7 +560,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                   className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-13 text-danger-primary hover:bg-danger-subtle transition-colors"
                 >
                   <LogOut className="h-3.5 w-3.5" />
-                  <span>Sign out</span>
+                  <span>{t("nav.signOut")}</span>
                 </button>
               </div>
             )}
@@ -552,8 +569,8 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
           <button
             type="button"
             onClick={toggleTheme}
-            title={isDark ? "Switch to light mode" : "Switch to dark mode"}
-            aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
+            title={isDark ? t("theme.switchToLight") : t("theme.switchToDark")}
+            aria-label={isDark ? t("theme.switchToLight") : t("theme.switchToDark")}
             className="inline-flex h-8 w-8 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors shrink-0"
           >
             {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
@@ -595,14 +612,14 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
-              aria-label="Open navigation"
+              aria-label={t("nav.openNavigation")}
               className="lg:hidden rounded-md p-1.5 text-icon-secondary hover:bg-layer-transparent-hover"
             >
               <Menu className="h-4 w-4" />
             </button>
             <div className="flex items-center gap-1.5 text-13 min-w-0">
               <span className="font-medium text-secondary truncate">
-                {activeWorkspace?.name ?? "InfoFlow"}
+                {activeWorkspace?.name ?? t("appName")}
               </span>
               {activeProject && (
                 <>
@@ -617,13 +634,27 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={toggleLanguage}
+              aria-label={t("language.toggleAria")}
+              title={t("language.toggleAria")}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-subtle bg-layer-1 px-2 text-11 font-medium text-secondary hover:text-primary hover:bg-layer-2 transition-colors"
+            >
+              <Globe className="h-3.5 w-3.5 text-icon-tertiary" />
+              <span>{t("language.toggleLabel")}</span>
+            </button>
             {wsId && (
               <span
                 className="inline-flex items-center gap-1.5 text-11 text-tertiary"
-                title={`Realtime status: ${realtimeStatus}`}
+                title={t("realtime.title", {
+                  status: t(`realtime.${realtimeStatus}` as const, { defaultValue: realtimeStatus }),
+                })}
               >
                 <span className={cn("h-1.5 w-1.5 rounded-full", realtimeColor)} />
-                <span className="hidden sm:inline capitalize">{realtimeStatus}</span>
+                <span className="hidden sm:inline">
+                  {t(`realtime.${realtimeStatus}` as const, { defaultValue: realtimeStatus })}
+                </span>
               </span>
             )}
           </div>
@@ -638,12 +669,12 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
       <Modal
         open={createProjectOpen}
         onClose={closeCreateProjectModal}
-        title="Create project"
-        description="Projects organize issues, cycles, modules, and pages."
+        title={t("modals.createProject.title")}
+        description={t("modals.createProject.description")}
         footer={
           <>
             <Button variant="ghost" onClick={closeCreateProjectModal}>
-              Cancel
+              {t("actions.cancel")}
             </Button>
             <Button
               variant="primary"
@@ -651,7 +682,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
               onClick={() => {
                 setNewProjError("");
                 if (!newProjName.trim() || !newProjIdent.trim()) {
-                  setNewProjError("Project name and identifier are required.");
+                  setNewProjError(t("modals.createProject.validationError"));
                   return;
                 }
                 createProjectMutation.mutate({
@@ -660,7 +691,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                 });
               }}
             >
-              Create project
+              {t("modals.createProject.submit")}
             </Button>
           </>
         }
@@ -668,8 +699,8 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
         <div className="space-y-4">
           <Input
             id="new-proj-name"
-            label="Project name"
-            placeholder="Core Platform"
+            label={t("modals.createProject.nameLabel")}
+            placeholder={t("modals.createProject.namePlaceholder")}
             value={newProjName}
             autoFocus
             onChange={(e) => {
@@ -686,9 +717,9 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
           />
           <Input
             id="new-proj-ident"
-            label="Identifier"
-            placeholder="INF"
-            hint="2–8 uppercase letters or digits used for issue keys (e.g. INF-12)."
+            label={t("modals.createProject.identifierLabel")}
+            placeholder={t("modals.createProject.identifierPlaceholder")}
+            hint={t("modals.createProject.identifierHint")}
             maxLength={8}
             value={newProjIdent}
             onChange={(e) => {
@@ -705,12 +736,12 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
       <Modal
         open={createWsOpen}
         onClose={() => setCreateWsOpen(false)}
-        title="Create workspace"
-        description="A workspace holds your team's projects, members, and pages."
+        title={t("modals.createWorkspace.title")}
+        description={t("modals.createWorkspace.description")}
         footer={
           <>
             <Button variant="ghost" onClick={() => setCreateWsOpen(false)}>
-              Cancel
+              {t("actions.cancel")}
             </Button>
             <Button
               variant="primary"
@@ -718,7 +749,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
               onClick={() => {
                 setNewWsError("");
                 if (!newWsName.trim() || !newWsSlug.trim()) {
-                  setNewWsError("Workspace name and slug are required.");
+                  setNewWsError(t("modals.createWorkspace.validationError"));
                   return;
                 }
                 createWorkspaceMutation.mutate({
@@ -727,7 +758,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                 });
               }}
             >
-              Create workspace
+              {t("modals.createWorkspace.submit")}
             </Button>
           </>
         }
@@ -735,8 +766,8 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
         <div className="space-y-4">
           <Input
             id="new-ws-name"
-            label="Workspace name"
-            placeholder="Acme Engineering"
+            label={t("modals.createWorkspace.nameLabel")}
+            placeholder={t("modals.createWorkspace.namePlaceholder")}
             value={newWsName}
             autoFocus
             onChange={(e) => {
@@ -753,8 +784,8 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
           />
           <Input
             id="new-ws-slug"
-            label="URL slug"
-            placeholder="acme-engineering"
+            label={t("modals.createWorkspace.slugLabel")}
+            placeholder={t("modals.createWorkspace.slugPlaceholder")}
             value={newWsSlug}
             onChange={(e) =>
               setNewWsSlug(

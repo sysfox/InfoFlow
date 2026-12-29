@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { cn } from "./cn";
 
 export type AvatarSize = "xs" | "sm" | "md" | "lg";
@@ -32,11 +33,12 @@ export function Avatar({
   shape = "circle",
   className,
 }: AvatarProps) {
+  const { t } = useTranslation("common");
   const bg = color || "var(--bg-accent-primary)";
   return (
     <span
       title={name || undefined}
-      aria-label={name || "User avatar"}
+      aria-label={name || t("labels.userAvatar")}
       className={cn(
         "inline-flex items-center justify-center font-semibold text-white shrink-0 select-none uppercase",
         shape === "circle" ? "rounded-full" : "rounded-md",
