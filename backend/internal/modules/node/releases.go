@@ -512,18 +512,11 @@ func (h *Handler) ensureLatestReleasesSynced(ctx context.Context, actorUserID *u
 		}
 	}
 
-	lastChecked := h.otaSvc.LastCheckedAt()
-	if missingLocal || lastChecked == nil || time.Since(*lastChecked) > 60*time.Second {
-		checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		_, checkErr := h.otaSvc.CheckNow(checkCtx)
-		cancel()
-		if checkErr != nil {
-			if missingLocal {
-				return "", checkErr
-			}
-			// Offline or mirror temporarily unreachable, but local binaries already exist.
-			return "", nil
-		}
+	checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	_, checkErr := h.otaSvc.CheckNow(checkCtx)
+	cancel()
+	if checkErr != nil {
+		return "", fmt.Errorf("remote update check failed: %w", checkErr)
 	}
 
 	needSync := missingLocal
@@ -546,6 +539,26 @@ func (h *Handler) ensureLatestReleasesSynced(ctx context.Context, actorUserID *u
 		return "", err
 	}
 	return res.Version, nil
+}
+
+// evaluateNodeUpdateDecision returns "dispatch", "up_to_date", or "error" for a node
+// against a resolved release. When explicitRelease is false and remote sync failed,
+// it never reports "up_to_date" (so callers surface the failure instead of lying),
+// while still allowing dispatch if a strictly newer local release is already cached (air-gapped).
+func evaluateNodeUpdateDecision(nodeVersion, releaseVersion string, explicitRelease bool, syncErr error) string {
+	var isUpToDate bool
+	if explicitRelease {
+		isUpToDate = strings.TrimPrefix(strings.TrimSpace(nodeVersion), "v") == strings.TrimPrefix(strings.TrimSpace(releaseVersion), "v")
+	} else {
+		isUpToDate = strings.TrimSpace(nodeVersion) != "" && !ota.IsNewer(releaseVersion, nodeVersion)
+	}
+	if !isUpToDate {
+		return "dispatch"
+	}
+	if !explicitRelease && syncErr != nil {
+		return "error"
+	}
+	return "up_to_date"
 }
 
 // TriggerNodeUpdate instructs a connected node to download, verify, smoke-test, and apply an agent update.
@@ -580,7 +593,11 @@ func (h *Handler) TriggerNodeUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.ReleaseID == nil && strings.TrimPrefix(strings.TrimSpace(dto.AgentVersion), "v") == strings.TrimPrefix(strings.TrimSpace(rel.Version), "v") {
+	switch evaluateNodeUpdateDecision(dto.AgentVersion, rel.Version, req.ReleaseID != nil, syncErr) {
+	case "error":
+		httpx.WriteError(w, httpx.Conflict("OTA_SYNC_FAILED", syncErr.Error()))
+		return
+	case "up_to_date":
 		h.hub.SetUpdateStatus(dto.ID, NodeUpdateStatus{
 			TargetVersion: rel.Version,
 			Stage:         "up_to_date",
@@ -696,7 +713,17 @@ func (h *Handler) BatchUpdate(w http.ResponseWriter, r *http.Request) {
 			results = append(results, map[string]any{"node_id": n.ID, "name": n.Name, "status": "no_release", "error": errText})
 			continue
 		}
-		if strings.TrimPrefix(strings.TrimSpace(n.AgentVersion), "v") == strings.TrimPrefix(strings.TrimSpace(rel.Version), "v") {
+		switch evaluateNodeUpdateDecision(n.AgentVersion, rel.Version, req.ReleaseID != nil, syncErr) {
+		case "error":
+			results = append(results, map[string]any{
+				"node_id": n.ID,
+				"name":    n.Name,
+				"status":  "error",
+				"version": n.AgentVersion,
+				"error":   syncErr.Error(),
+			})
+			continue
+		case "up_to_date":
 			results = append(results, map[string]any{"node_id": n.ID, "name": n.Name, "status": "up_to_date", "version": rel.Version})
 			continue
 		}

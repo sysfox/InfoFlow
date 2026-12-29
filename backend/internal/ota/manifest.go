@@ -170,6 +170,8 @@ func fetchAgentManifest(baseURL string, allowInsecureHTTP bool, timeout time.Dur
 		return AgentManifest{}, err
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Cache-Control", "no-cache")
+	req.Header.Set("Pragma", "no-cache")
 	req.Header.Set("User-Agent", "InfoFlow-Agent-OTA")
 
 	resp, err := client.Do(req)

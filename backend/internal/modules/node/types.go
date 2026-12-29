@@ -419,9 +419,13 @@ type FleetSummaryDTO struct {
 	TotalNetOutSpeed int64 `json:"total_net_out_speed"`
 	TotalNetIn         int64   `json:"total_net_in"`
 	TotalNetOut        int64   `json:"total_net_out"`
-	FiringAlerts       int     `json:"firing_alerts"`
-	OutdatedNodes      int     `json:"outdated_nodes"`
-	LatestAgentVersion string  `json:"latest_agent_version,omitempty"`
+	FiringAlerts       int        `json:"firing_alerts"`
+	OutdatedNodes      int        `json:"outdated_nodes"`
+	LatestAgentVersion string     `json:"latest_agent_version,omitempty"`
+	RemoteAgentVersion string     `json:"remote_agent_version,omitempty"`
+	ServerVersion      string     `json:"server_version,omitempty"`
+	OTALastCheckedAt   *time.Time `json:"ota_last_checked_at,omitempty"`
+	OTACheckFailed     bool       `json:"ota_check_failed,omitempty"`
 }
 
 // Camera streaming payloads exchanged over /api/v1/agent/ws.

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/buildinfo"
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/ota"
@@ -300,6 +301,12 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 
 	latestByArch := h.latestAvailableVersionsByArch(r.Context())
 	summary.LatestAgentVersion = newestVersionFromMap(latestByArch)
+	summary.ServerVersion = buildinfo.Version
+	if h.otaSvc != nil {
+		summary.RemoteAgentVersion = h.otaSvc.CachedRemoteVersion()
+		summary.OTALastCheckedAt = h.otaSvc.LastCheckedAt()
+		summary.OTACheckFailed = strings.TrimSpace(h.otaSvc.LastCheckError()) != ""
+	}
 
 	for rows.Next() {
 		dto, scanErr := h.scanNodeDTO(rows)

@@ -227,6 +227,58 @@ func TestCheckAndSyncAgentsFlow(t *testing.T) {
 	if svc.LastCheckedAt() == nil {
 		t.Fatal("expected LastCheckedAt to be populated")
 	}
+	if got := svc.LastCheckError(); got != "" {
+		t.Fatalf("expected empty LastCheckError after healthy check, got %q", got)
+	}
+
+	// Verify LastCheckError records failures and clears on subsequent success.
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream down", http.StatusBadGateway)
+	}))
+	defer failSrv.Close()
+
+	failSvc := NewService(nil, imp, Options{
+		DefaultBaseURL:    failSrv.URL,
+		AllowInsecureHTTP: true,
+		MaxBinaryBytes:    1024 * 1024,
+	})
+	if _, err := failSvc.CheckNow(context.Background()); err == nil {
+		t.Fatal("expected CheckNow to fail against 502 server")
+	}
+	if failSvc.LastCheckError() == "" {
+		t.Fatal("expected LastCheckError to be non-empty after failed check")
+	}
+	failSvc.opts.DefaultBaseURL = srv.URL
+	if _, err := failSvc.CheckNow(context.Background()); err != nil {
+		t.Fatalf("expected CheckNow recovery to succeed, got %v", err)
+	}
+	if got := failSvc.LastCheckError(); got != "" {
+		t.Fatalf("expected LastCheckError to clear after successful check, got %q", got)
+	}
+}
+
+func TestFetchAgentManifestSendsNoCacheHeaders(t *testing.T) {
+	var gotCacheControl, gotPragma string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCacheControl = r.Header.Get("Cache-Control")
+		gotPragma = r.Header.Get("Pragma")
+		_ = json.NewEncoder(w).Encode(AgentManifest{
+			Version: "0.3.1",
+			Tag:     "v0.3.1",
+			Assets:  map[string]AgentAsset{},
+		})
+	}))
+	defer srv.Close()
+
+	if _, err := fetchAgentManifest(srv.URL, true, defaultManifestFetchTimout); err != nil {
+		t.Fatalf("fetchAgentManifest failed: %v", err)
+	}
+	if gotCacheControl != "no-cache" {
+		t.Fatalf("expected Cache-Control: no-cache, got %q", gotCacheControl)
+	}
+	if gotPragma != "no-cache" {
+		t.Fatalf("expected Pragma: no-cache, got %q", gotPragma)
+	}
 }
 
 func TestPublicURLContextRoundTrip(t *testing.T) {

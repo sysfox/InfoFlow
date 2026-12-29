@@ -362,6 +362,13 @@ func (s *Service) LastCheckedAt() *time.Time {
 	return &cp
 }
 
+// LastCheckError returns the error from the most recent remote manifest check, if any.
+func (s *Service) LastCheckError() string {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.lastCheckError
+}
+
 // CheckNow fetches agent-manifest.json from the configured effective update base URL.
 func (s *Service) CheckNow(ctx context.Context) (StatusSnapshot, error) {
 	settings, err := s.LoadSettings(ctx)
