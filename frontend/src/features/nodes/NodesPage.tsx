@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import {
   Activity,
   ArrowUpCircle,
@@ -21,6 +22,7 @@ import {
 } from "lucide-react";
 import { api } from "../../api/client";
 import { useAuth } from "../../hooks/useAuth";
+import { formatDateTime } from "../../i18n/format";
 import { nodesApi } from "./api";
 import { copyText, formatBytes, formatSpeed, formatTimeAgo, formatUptime, usageBarColor } from "./utils";
 import type { ManagedNode, NodeAlertRule, NodeAuthCodeCreateResult, NodeTaskRun, Workspace } from "../../types/api";
@@ -33,6 +35,7 @@ function errorMessage(err: unknown, fallback: string): string {
 }
 
 export function NodesPage() {
+  const { t } = useTranslation("nodes");
   const { wsId = "" } = useParams<{ wsId: string }>();
   const { user } = useAuth();
   const [tab, setTab] = useState<HubTab>("fleet");
@@ -50,19 +53,19 @@ export function NodesPage() {
   const isSystemAdmin = Boolean(user?.is_system_admin);
 
   const tabs: { id: HubTab; label: string; icon: typeof Server }[] = [
-    { id: "fleet", label: "Fleet", icon: Server },
-    { id: "auth-codes", label: "Auth Codes & Install", icon: KeyRound },
-    { id: "tasks", label: "Batch & Cron Tasks", icon: Terminal },
-    { id: "monitors", label: "Monitors", icon: Activity },
-    { id: "alerts", label: "Alerts", icon: Bell },
-    { id: "releases", label: "Releases", icon: ArrowUpCircle },
-    { id: "audit", label: "Audit Logs", icon: FileSearch },
+    { id: "fleet", label: t("hub.tabs.fleet"), icon: Server },
+    { id: "auth-codes", label: t("hub.tabs.authCodes"), icon: KeyRound },
+    { id: "tasks", label: t("hub.tabs.tasks"), icon: Terminal },
+    { id: "monitors", label: t("hub.tabs.monitors"), icon: Activity },
+    { id: "alerts", label: t("hub.tabs.alerts"), icon: Bell },
+    { id: "releases", label: t("hub.tabs.releases"), icon: ArrowUpCircle },
+    { id: "audit", label: t("hub.tabs.audit"), icon: FileSearch },
   ];
 
   if (workspaceQuery.isLoading) {
     return (
       <div className="py-12 flex justify-center">
-        <Spinner size="md" label="Loading workspace permissions..." />
+        <Spinner size="md" label={t("hub.loadingPermissions")} />
       </div>
     );
   }
@@ -71,7 +74,7 @@ export function NodesPage() {
     return (
       <div className="p-5 lg:p-6 max-w-7xl mx-auto">
         <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-4 py-3 text-13 text-danger-primary">
-          {errorMessage(workspaceQuery.error, "Failed to load workspace permissions.")}
+          {errorMessage(workspaceQuery.error, t("hub.loadPermissionsFailed"))}
         </div>
       </div>
     );
@@ -82,8 +85,8 @@ export function NodesPage() {
       <div className="p-5 lg:p-6 max-w-7xl mx-auto">
         <EmptyState
           icon={<Server className="h-5 w-5" />}
-          title="Sub-node management unavailable"
-          description="Guest members do not have access to workspace sub-nodes."
+          title={t("hub.guestTitle")}
+          description={t("hub.guestDescription")}
         />
       </div>
     );
@@ -93,15 +96,15 @@ export function NodesPage() {
     <div className="p-5 lg:p-6 max-w-7xl mx-auto space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-20 font-semibold text-primary">Sub-Node Management</h1>
+          <h1 className="text-20 font-semibold text-primary">{t("hub.title")}</h1>
           <p className="text-12 text-secondary mt-0.5">
-            Authorize, monitor, remotely manage, and auto-update Linux sub-nodes.
+            {t("hub.subtitle")}
           </p>
         </div>
         {canManage && (
           <Button size="sm" variant="primary" onClick={() => setTab("auth-codes")}>
             <KeyRound className="h-3.5 w-3.5" />
-            Add Node
+            {t("hub.addNode")}
           </Button>
         )}
       </div>
@@ -142,6 +145,7 @@ export function NodesPage() {
 // --- 1. Fleet Overview ---
 
 function FleetTab({ wsId, canManage, onAddNode }: { wsId: string; canManage: boolean; onAddNode: () => void }) {
+  const { t } = useTranslation("nodes");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
@@ -161,13 +165,13 @@ function FleetTab({ wsId, canManage, onAddNode }: { wsId: string; canManage: boo
     <div className="space-y-4">
       {/* KPI strip */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-        <KpiCard label="Online / Total" value={`${summary?.online_nodes ?? 0} / ${summary?.total_nodes ?? 0}`} />
-        <KpiCard label="Avg CPU" value={`${(summary?.avg_cpu_percent ?? 0).toFixed(1)}%`} />
-        <KpiCard label="Avg Memory" value={`${(summary?.avg_mem_percent ?? 0).toFixed(1)}%`} />
-        <KpiCard label="Net RX Speed" value={formatSpeed(summary?.total_net_in_speed)} />
-        <KpiCard label="Net TX Speed" value={formatSpeed(summary?.total_net_out_speed)} />
+        <KpiCard label={t("fleet.kpi.onlineTotal")} value={`${summary?.online_nodes ?? 0} / ${summary?.total_nodes ?? 0}`} />
+        <KpiCard label={t("fleet.kpi.avgCpu")} value={`${(summary?.avg_cpu_percent ?? 0).toFixed(1)}%`} />
+        <KpiCard label={t("fleet.kpi.avgMem")} value={`${(summary?.avg_mem_percent ?? 0).toFixed(1)}%`} />
+        <KpiCard label={t("fleet.kpi.netRx")} value={formatSpeed(summary?.total_net_in_speed)} />
+        <KpiCard label={t("fleet.kpi.netTx")} value={formatSpeed(summary?.total_net_out_speed)} />
         <KpiCard
-          label="Firing Alerts"
+          label={t("fleet.kpi.firingAlerts")}
           value={String(summary?.firing_alerts ?? 0)}
           accent={(summary?.firing_alerts ?? 0) > 0 ? "danger" : undefined}
         />
@@ -179,7 +183,7 @@ function FleetTab({ wsId, canManage, onAddNode }: { wsId: string; canManage: boo
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search node, hostname, IP..."
+            placeholder={t("fleet.searchPlaceholder")}
             className="h-8 w-60 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 text-primary"
           />
           <select
@@ -187,23 +191,23 @@ function FleetTab({ wsId, canManage, onAddNode }: { wsId: string; canManage: boo
             onChange={(e) => setStatusFilter(e.target.value)}
             className="h-8 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 text-primary"
           >
-            <option value="">All statuses</option>
-            <option value="online">Online</option>
-            <option value="offline">Offline</option>
-            <option value="revoked">Revoked</option>
+            <option value="">{t("fleet.allStatuses")}</option>
+            <option value="online">{t("fleet.statuses.online")}</option>
+            <option value="offline">{t("fleet.statuses.offline")}</option>
+            <option value="revoked">{t("fleet.statuses.revoked")}</option>
           </select>
         </div>
         <div className="flex items-center gap-1.5">
           {totalNodes > nodes.length && (
             <span className="text-11 text-warning-primary mr-2">
-              Showing {nodes.length} of {totalNodes} nodes
+              {t("fleet.showingCount", { shown: nodes.length, total: totalNodes })}
             </span>
           )}
           <button
             type="button"
             onClick={() => setViewMode("cards")}
             className={cn("p-1.5 rounded-md", viewMode === "cards" ? "bg-accent-subtle text-accent-primary" : "text-tertiary hover:text-primary")}
-            aria-label="Card view"
+            aria-label={t("fleet.cardViewAria")}
           >
             <LayoutGrid className="h-4 w-4" />
           </button>
@@ -211,7 +215,7 @@ function FleetTab({ wsId, canManage, onAddNode }: { wsId: string; canManage: boo
             type="button"
             onClick={() => setViewMode("table")}
             className={cn("p-1.5 rounded-md", viewMode === "table" ? "bg-accent-subtle text-accent-primary" : "text-tertiary hover:text-primary")}
-            aria-label="Table view"
+            aria-label={t("fleet.tableViewAria")}
           >
             <List className="h-4 w-4" />
           </button>
@@ -220,28 +224,28 @@ function FleetTab({ wsId, canManage, onAddNode }: { wsId: string; canManage: boo
 
       {nodesQuery.isLoading ? (
         <div className="py-12 flex justify-center">
-          <Spinner size="md" label="Loading nodes..." />
+          <Spinner size="md" label={t("fleet.loading")} />
         </div>
       ) : nodesQuery.isError ? (
         <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-4 py-3 text-12 text-danger-primary flex items-center justify-between gap-3">
-          <span>{errorMessage(nodesQuery.error, "Failed to load sub-nodes.")}</span>
+          <span>{errorMessage(nodesQuery.error, t("fleet.loadFailed"))}</span>
           <Button size="sm" variant="secondary" onClick={() => void nodesQuery.refetch()}>
-            Retry
+            {t("fleet.retry")}
           </Button>
         </div>
       ) : nodes.length === 0 ? (
         <EmptyState
           icon={<Server className="h-5 w-5" />}
-          title="No sub-nodes enrolled yet"
+          title={t("fleet.emptyTitle")}
           description={
             canManage
-              ? "Generate an authorization code and run the guided one-click installer on any Linux host."
-              : "Ask a workspace admin to enroll sub-nodes into this workspace."
+              ? t("fleet.emptyDescriptionAdmin")
+              : t("fleet.emptyDescriptionMember")
           }
           action={
             canManage ? (
               <Button variant="primary" size="sm" onClick={onAddNode}>
-                Generate Auth Code
+                {t("fleet.generateAuthCode")}
               </Button>
             ) : undefined
           }
@@ -257,14 +261,14 @@ function FleetTab({ wsId, canManage, onAddNode }: { wsId: string; canManage: boo
           <table className="w-full text-12">
             <thead className="bg-surface-2 text-tertiary border-b border-subtle">
               <tr>
-                <th className="text-left px-3 py-2 font-medium">Node</th>
-                <th className="text-left px-3 py-2 font-medium">Status</th>
-                <th className="text-left px-3 py-2 font-medium">CPU</th>
-                <th className="text-left px-3 py-2 font-medium">Mem</th>
-                <th className="text-left px-3 py-2 font-medium">Disk</th>
-                <th className="text-left px-3 py-2 font-medium">Net (RX/TX)</th>
-                <th className="text-left px-3 py-2 font-medium">Uptime</th>
-                <th className="text-left px-3 py-2 font-medium">Ver</th>
+                <th className="text-left px-3 py-2 font-medium">{t("fleet.columns.node")}</th>
+                <th className="text-left px-3 py-2 font-medium">{t("fleet.columns.status")}</th>
+                <th className="text-left px-3 py-2 font-medium">{t("fleet.columns.cpu")}</th>
+                <th className="text-left px-3 py-2 font-medium">{t("fleet.columns.mem")}</th>
+                <th className="text-left px-3 py-2 font-medium">{t("fleet.columns.disk")}</th>
+                <th className="text-left px-3 py-2 font-medium">{t("fleet.columns.net")}</th>
+                <th className="text-left px-3 py-2 font-medium">{t("fleet.columns.uptime")}</th>
+                <th className="text-left px-3 py-2 font-medium">{t("fleet.columns.ver")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-subtle/60">
@@ -283,7 +287,7 @@ function FleetTab({ wsId, canManage, onAddNode }: { wsId: string; canManage: boo
                         variant={n.status === "online" ? "success" : n.status === "revoked" ? "danger" : "neutral"}
                         dotColor={n.status === "online" ? "var(--bg-success-primary)" : n.status === "revoked" ? "var(--bg-danger-primary)" : undefined}
                       >
-                        {n.status}
+                        {t(`fleet.statuses.${n.status}`)}
                       </Badge>
                     </td>
                     <td className="px-3 py-2 font-code">{m ? `${m.cpu_percent.toFixed(1)}%` : "-"}</td>
@@ -315,6 +319,7 @@ function KpiCard({ label, value, accent }: { label: string; value: string; accen
 }
 
 function NodeCard({ wsId, node }: { wsId: string; node: ManagedNode }) {
+  const { t } = useTranslation("nodes");
   const m = node.latest_metrics;
   const online = node.status === "online";
 
@@ -344,7 +349,7 @@ function NodeCard({ wsId, node }: { wsId: string; node: ManagedNode }) {
 
       <div className="pt-2 border-t border-subtle/60 flex items-center justify-between text-11 font-code text-secondary">
         <span>↓ {formatSpeed(m?.net_in_speed)} · ↑ {formatSpeed(m?.net_out_speed)}</span>
-        <span className="text-tertiary">{online ? `Up ${formatUptime(m?.uptime_sec)}` : formatTimeAgo(node.last_seen_at)}</span>
+        <span className="text-tertiary">{online ? t("fleet.upPrefix", { uptime: formatUptime(m?.uptime_sec) }) : formatTimeAgo(node.last_seen_at)}</span>
       </div>
     </Link>
   );
@@ -367,6 +372,7 @@ function MiniBar({ label, pct, right }: { label: string; pct: number; right: str
 // --- 2. Auth Codes & Guided Installer ---
 
 function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
+  const { t } = useTranslation("nodes");
   const qc = useQueryClient();
   const [label, setLabel] = useState("");
   const [group, setGroup] = useState("default");
@@ -405,40 +411,40 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
     <div className="space-y-4">
       {canManage ? (
         <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
-          <div className="text-13 font-semibold text-primary">Generate Node Authorization Code</div>
+          <div className="text-13 font-semibold text-primary">{t("authCodes.title")}</div>
           <p className="text-12 text-secondary">
-            Sub-nodes must present a valid authorization code from this master to enroll and receive their own per-node credentials.
+            {t("authCodes.description")}
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
             <div className="lg:col-span-2">
-              <Input id="ac-label" label="Label" placeholder="prod-sg-01" value={label} onChange={(e) => setLabel(e.target.value)} />
+              <Input id="ac-label" label={t("authCodes.labelField")} placeholder="prod-sg-01" value={label} onChange={(e) => setLabel(e.target.value)} />
             </div>
-            <Input id="ac-group" label="Group" value={group} onChange={(e) => setGroup(e.target.value)} />
-            <Input id="ac-uses" type="number" label="Max Uses" value={maxUses} onChange={(e) => setMaxUses(Number(e.target.value) || 1)} />
-            <Input id="ac-exp" type="number" label="Expires (h)" value={expiresHours} onChange={(e) => setExpiresHours(Number(e.target.value) || 24)} />
+            <Input id="ac-group" label={t("authCodes.groupField")} value={group} onChange={(e) => setGroup(e.target.value)} />
+            <Input id="ac-uses" type="number" label={t("authCodes.maxUsesField")} value={maxUses} onChange={(e) => setMaxUses(Number(e.target.value) || 1)} />
+            <Input id="ac-exp" type="number" label={t("authCodes.expiresField")} value={expiresHours} onChange={(e) => setExpiresHours(Number(e.target.value) || 24)} />
           </div>
           <div className="flex items-center gap-3">
             <Button variant="primary" size="sm" disabled={!label.trim()} loading={createMut.isPending} onClick={() => createMut.mutate()}>
               <Plus className="h-3.5 w-3.5" />
-              Generate Code
+              {t("authCodes.generateButton")}
             </Button>
-            {createMut.isError && <span className="text-12 text-danger-primary">{errorMessage(createMut.error, "Failed to create code.")}</span>}
+            {createMut.isError && <span className="text-12 text-danger-primary">{errorMessage(createMut.error, t("authCodes.createFailed"))}</span>}
           </div>
         </div>
       ) : (
         <div className="rounded-lg border border-subtle bg-surface-2 px-3.5 py-2.5 text-12 text-secondary">
-          Read-only view: workspace admins and owners can generate or revoke node authorization codes.
+          {t("authCodes.readOnlyNotice")}
         </div>
       )}
 
       {codesQuery.isError && (
         <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary">
-          {errorMessage(codesQuery.error, "Failed to load authorization codes.")}
+          {errorMessage(codesQuery.error, t("authCodes.loadFailed"))}
         </div>
       )}
       {revokeMut.isError && (
         <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary">
-          {errorMessage(revokeMut.error, "Failed to revoke authorization code.")}
+          {errorMessage(revokeMut.error, t("authCodes.revokeFailed"))}
         </div>
       )}
 
@@ -446,13 +452,13 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
         <table className="w-full text-12">
           <thead className="bg-surface-2 text-tertiary border-b border-subtle">
             <tr>
-              <th className="text-left px-3 py-2 font-medium">Label</th>
-              <th className="text-left px-3 py-2 font-medium">Prefix</th>
-              <th className="text-left px-3 py-2 font-medium">Group</th>
-              <th className="text-left px-3 py-2 font-medium">Uses</th>
-              <th className="text-left px-3 py-2 font-medium">Expires</th>
-              <th className="text-left px-3 py-2 font-medium">Status</th>
-              <th className="text-right px-3 py-2 font-medium">Actions</th>
+              <th className="text-left px-3 py-2 font-medium">{t("authCodes.columns.label")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("authCodes.columns.prefix")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("authCodes.columns.group")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("authCodes.columns.uses")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("authCodes.columns.expires")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("authCodes.columns.status")}</th>
+              <th className="text-right px-3 py-2 font-medium">{t("authCodes.columns.actions")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-subtle/60">
@@ -466,14 +472,14 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
                   <td className="px-3 py-2 font-code text-secondary">{c.code_prefix}...</td>
                   <td className="px-3 py-2 text-tertiary">{c.node_group}</td>
                   <td className="px-3 py-2 font-code">{c.used_count} / {c.max_uses}</td>
-                  <td className="px-3 py-2 text-tertiary">{new Date(c.expires_at).toLocaleString()}</td>
+                  <td className="px-3 py-2 text-tertiary">{formatDateTime(c.expires_at)}</td>
                   <td className="px-3 py-2">
-                    <Badge variant={status === "active" ? "success" : status === "revoked" ? "danger" : "neutral"}>{status}</Badge>
+                    <Badge variant={status === "active" ? "success" : status === "revoked" ? "danger" : "neutral"}>{t(`authCodes.status.${status}`)}</Badge>
                   </td>
                   <td className="px-3 py-2 text-right">
                     {canManage && !c.revoked_at && (
                       <Button size="sm" variant="ghost" onClick={() => revokeMut.mutate(c.id)}>
-                        Revoke
+                        {t("authCodes.revoke")}
                       </Button>
                     )}
                   </td>
@@ -484,12 +490,12 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
         </table>
       </div>
 
-      <Modal open={Boolean(created)} onClose={() => setCreated(null)} title="Authorization Code Created" description="Copy this code now — for security it will not be shown again.">
+      <Modal open={Boolean(created)} onClose={() => setCreated(null)} title={t("authCodes.modalTitle")} description={t("authCodes.modalDescription")}>
         {created && (
           <div className="space-y-4">
-            <CopyBlock label="Authorization Code" value={created.code} copied={copiedKey === "code"} onCopy={() => void doCopy("code", created.code)} />
-            <CopyBlock label="Guided One-Click Installer (Interactive)" value={created.install_cmd_guided} copied={copiedKey === "guided"} onCopy={() => void doCopy("guided", created.install_cmd_guided)} />
-            <CopyBlock label="Headless One-Click Installer (Non-Interactive)" value={created.install_cmd_headless} copied={copiedKey === "headless"} onCopy={() => void doCopy("headless", created.install_cmd_headless)} />
+            <CopyBlock label={t("authCodes.copyCodeLabel")} value={created.code} copied={copiedKey === "code"} onCopy={() => void doCopy("code", created.code)} />
+            <CopyBlock label={t("authCodes.copyGuidedLabel")} value={created.install_cmd_guided} copied={copiedKey === "guided"} onCopy={() => void doCopy("guided", created.install_cmd_guided)} />
+            <CopyBlock label={t("authCodes.copyHeadlessLabel")} value={created.install_cmd_headless} copied={copiedKey === "headless"} onCopy={() => void doCopy("headless", created.install_cmd_headless)} />
           </div>
         )}
       </Modal>
@@ -498,13 +504,14 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
 }
 
 function CopyBlock({ label, value, copied, onCopy }: { label: string; value: string; copied: boolean; onCopy: () => void }) {
+  const { t } = useTranslation("nodes");
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between text-11 text-secondary">
         <span>{label}</span>
         <button type="button" onClick={onCopy} className="inline-flex items-center gap-1 text-accent-primary hover:underline">
           {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-          {copied ? "Copied" : "Copy"}
+          {copied ? t("authCodes.copied") : t("authCodes.copy")}
         </button>
       </div>
       <pre className="rounded-lg bg-[#0d1117] text-[#e6edf3] p-2.5 text-11 font-code overflow-x-auto whitespace-pre-wrap break-all">{value}</pre>
@@ -515,6 +522,7 @@ function CopyBlock({ label, value, copied, onCopy }: { label: string; value: str
 // --- 3. Batch & Cron Tasks ---
 
 function TasksTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
+  const { t } = useTranslation("nodes");
   const qc = useQueryClient();
   const [batchCmd, setBatchCmd] = useState("uptime");
   const [batchGroup, setBatchGroup] = useState("");
@@ -570,16 +578,16 @@ function TasksTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
       {canManage ? (
         <>
           <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
-            <div className="text-13 font-semibold text-primary">Ad-Hoc Batch Command</div>
+            <div className="text-13 font-semibold text-primary">{t("tasks.batchTitle")}</div>
             <div className="flex flex-wrap gap-2">
               <input value={batchCmd} onChange={(e) => setBatchCmd(e.target.value)} className="flex-1 min-w-[240px] h-8 rounded-md border border-subtle bg-layer-1 px-2.5 font-code text-12 text-primary" />
-              <input value={batchGroup} onChange={(e) => setBatchGroup(e.target.value)} placeholder="Group (all if empty)" className="w-44 h-8 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 text-primary" />
+              <input value={batchGroup} onChange={(e) => setBatchGroup(e.target.value)} placeholder={t("tasks.groupPlaceholder")} className="w-44 h-8 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 text-primary" />
               <Button size="sm" variant="primary" loading={batchMut.isPending} onClick={() => batchMut.mutate()}>
                 <Play className="h-3.5 w-3.5" />
-                Run on Fleet
+                {t("tasks.runOnFleet")}
               </Button>
             </div>
-            {batchMut.isError && <p className="text-12 text-danger-primary">{errorMessage(batchMut.error, "Batch command failed.")}</p>}
+            {batchMut.isError && <p className="text-12 text-danger-primary">{errorMessage(batchMut.error, t("tasks.batchFailed"))}</p>}
             {batchResults.length > 0 && (
               <div className="space-y-2 pt-2">
                 {batchResults.map((r) => (
@@ -598,31 +606,31 @@ function TasksTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
           </div>
 
           <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
-            <div className="text-13 font-semibold text-primary">Create Scheduled Task (Cron / @every)</div>
+            <div className="text-13 font-semibold text-primary">{t("tasks.createTitle")}</div>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
-              <Input id="t-name" label="Task Name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Disk cleanup" />
-              <Input id="t-cmd" label="Command" value={command} onChange={(e) => setCommand(e.target.value)} placeholder="df -h" />
-              <Input id="t-cron" label="Schedule" value={cronExpr} onChange={(e) => setCronExpr(e.target.value)} placeholder="0 3 * * * or @every 1h" />
-              <Input id="t-grp" label="Target Group" value={targetGroup} onChange={(e) => setTargetGroup(e.target.value)} placeholder="(all nodes)" />
+              <Input id="t-name" label={t("tasks.nameField")} value={name} onChange={(e) => setName(e.target.value)} placeholder={t("tasks.namePlaceholder")} />
+              <Input id="t-cmd" label={t("tasks.commandField")} value={command} onChange={(e) => setCommand(e.target.value)} placeholder={t("tasks.commandPlaceholder")} />
+              <Input id="t-cron" label={t("tasks.scheduleField")} value={cronExpr} onChange={(e) => setCronExpr(e.target.value)} placeholder={t("tasks.schedulePlaceholder")} />
+              <Input id="t-grp" label={t("tasks.targetGroupField")} value={targetGroup} onChange={(e) => setTargetGroup(e.target.value)} placeholder={t("tasks.targetGroupPlaceholder")} />
             </div>
             <Button size="sm" variant="secondary" disabled={!name.trim() || !command.trim()} loading={createTaskMut.isPending} onClick={() => createTaskMut.mutate()}>
-              Create Task
+              {t("tasks.createButton")}
             </Button>
-            {createTaskMut.isError && <p className="text-12 text-danger-primary">{errorMessage(createTaskMut.error, "Failed to create task.")}</p>}
+            {createTaskMut.isError && <p className="text-12 text-danger-primary">{errorMessage(createTaskMut.error, t("tasks.createFailed"))}</p>}
           </div>
         </>
       ) : (
         <div className="rounded-lg border border-subtle bg-surface-2 px-3.5 py-2.5 text-12 text-secondary">
-          Read-only view: workspace admins and owners can execute batch commands or manage scheduled tasks.
+          {t("tasks.readOnlyNotice")}
         </div>
       )}
 
       {(tasksQuery.isError || runsQuery.isError || runTaskMut.isError || delTaskMut.isError) && (
         <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary space-y-1">
-          {tasksQuery.isError && <p>{errorMessage(tasksQuery.error, "Failed to load scheduled tasks.")}</p>}
-          {runsQuery.isError && <p>{errorMessage(runsQuery.error, "Failed to load task runs.")}</p>}
-          {runTaskMut.isError && <p>{errorMessage(runTaskMut.error, "Failed to run task.")}</p>}
-          {delTaskMut.isError && <p>{errorMessage(delTaskMut.error, "Failed to delete task.")}</p>}
+          {tasksQuery.isError && <p>{errorMessage(tasksQuery.error, t("tasks.loadTasksFailed"))}</p>}
+          {runsQuery.isError && <p>{errorMessage(runsQuery.error, t("tasks.loadRunsFailed"))}</p>}
+          {runTaskMut.isError && <p>{errorMessage(runTaskMut.error, t("tasks.runFailed"))}</p>}
+          {delTaskMut.isError && <p>{errorMessage(delTaskMut.error, t("tasks.deleteFailed"))}</p>}
         </div>
       )}
 
@@ -630,25 +638,25 @@ function TasksTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
         <table className="w-full text-12">
           <thead className="bg-surface-2 text-tertiary border-b border-subtle">
             <tr>
-              <th className="text-left px-3 py-2 font-medium">Name</th>
-              <th className="text-left px-3 py-2 font-medium">Schedule</th>
-              <th className="text-left px-3 py-2 font-medium">Command</th>
-              <th className="text-left px-3 py-2 font-medium">Next Run</th>
-              <th className="text-right px-3 py-2 font-medium">Actions</th>
+              <th className="text-left px-3 py-2 font-medium">{t("tasks.columns.name")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("tasks.columns.schedule")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("tasks.columns.command")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("tasks.columns.nextRun")}</th>
+              <th className="text-right px-3 py-2 font-medium">{t("tasks.columns.actions")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-subtle/60">
-            {(tasksQuery.data?.data ?? []).map((t) => (
-              <tr key={t.id}>
-                <td className="px-3 py-2 font-medium text-primary">{t.name}</td>
-                <td className="px-3 py-2 font-code text-secondary">{t.cron_expr || "manual"}</td>
-                <td className="px-3 py-2 font-code text-tertiary max-w-xs truncate">{t.command}</td>
-                <td className="px-3 py-2 text-tertiary">{t.next_run_at ? new Date(t.next_run_at).toLocaleString() : "-"}</td>
+            {(tasksQuery.data?.data ?? []).map((task) => (
+              <tr key={task.id}>
+                <td className="px-3 py-2 font-medium text-primary">{task.name}</td>
+                <td className="px-3 py-2 font-code text-secondary">{task.cron_expr || t("tasks.manual")}</td>
+                <td className="px-3 py-2 font-code text-tertiary max-w-xs truncate">{task.command}</td>
+                <td className="px-3 py-2 text-tertiary">{task.next_run_at ? formatDateTime(task.next_run_at) : "-"}</td>
                 <td className="px-3 py-2 text-right space-x-1">
                   {canManage && (
                     <>
-                      <Button size="sm" variant="ghost" onClick={() => runTaskMut.mutate(t.id)}>Run</Button>
-                      <Button size="sm" variant="ghost" onClick={() => delTaskMut.mutate(t.id)}>Delete</Button>
+                      <Button size="sm" variant="ghost" onClick={() => runTaskMut.mutate(task.id)}>{t("tasks.run")}</Button>
+                      <Button size="sm" variant="ghost" onClick={() => delTaskMut.mutate(task.id)}>{t("tasks.delete")}</Button>
                     </>
                   )}
                 </td>
@@ -660,11 +668,15 @@ function TasksTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
 
       <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
         <div className="px-3 py-2 border-b border-subtle flex flex-wrap items-center justify-between gap-2">
-          <span className="text-12 font-semibold text-primary">Recent Task Runs</span>
+          <span className="text-12 font-semibold text-primary">{t("tasks.recentRuns")}</span>
           {runsTotal > runsPageSize && (
             <div className="flex items-center gap-2 text-11 text-secondary">
               <span>
-                Showing {runs.length === 0 ? 0 : runsOffset + 1}–{runsOffset + runs.length} of {runsTotal}
+                {t("tasks.pagination", {
+                  from: runs.length === 0 ? 0 : runsOffset + 1,
+                  to: runsOffset + runs.length,
+                  total: runsTotal,
+                })}
               </span>
               <Button
                 size="xs"
@@ -672,7 +684,7 @@ function TasksTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
                 disabled={runsOffset === 0}
                 onClick={() => setRunsOffset((o) => Math.max(0, o - runsPageSize))}
               >
-                Prev
+                {t("tasks.prev")}
               </Button>
               <Button
                 size="xs"
@@ -680,7 +692,7 @@ function TasksTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
                 disabled={runsOffset + runs.length >= runsTotal}
                 onClick={() => setRunsOffset((o) => o + runsPageSize)}
               >
-                Next
+                {t("tasks.next")}
               </Button>
             </div>
           )}
@@ -705,6 +717,7 @@ function TasksTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
 // --- 4. Monitors ---
 
 function MonitorsTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
+  const { t } = useTranslation("nodes");
   const qc = useQueryClient();
   const [name, setName] = useState("");
   const [mType, setMType] = useState<"tcp" | "http">("tcp");
@@ -733,38 +746,38 @@ function MonitorsTab({ wsId, canManage }: { wsId: string; canManage: boolean }) 
     <div className="space-y-4">
       {canManage ? (
         <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
-          <div className="text-13 font-semibold text-primary">Add Service Probe</div>
+          <div className="text-13 font-semibold text-primary">{t("monitors.title")}</div>
           <div className="grid grid-cols-1 md:grid-cols-5 gap-2 items-end">
-            <Input id="m-name" label="Name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Master Health" />
+            <Input id="m-name" label={t("monitors.nameField")} value={name} onChange={(e) => setName(e.target.value)} placeholder={t("monitors.namePlaceholder")} />
             <div>
-              <label className="block text-12 font-medium text-secondary mb-1">Type</label>
+              <label className="block text-12 font-medium text-secondary mb-1">{t("monitors.typeField")}</label>
               <select value={mType} onChange={(e) => setMType(e.target.value as "tcp" | "http")} className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary">
                 <option value="tcp">TCP</option>
                 <option value="http">HTTP(S)</option>
               </select>
             </div>
             <div className="md:col-span-2">
-              <Input id="m-target" label="Target" value={target} onChange={(e) => setTarget(e.target.value)} placeholder={mType === "tcp" ? "example.com:443" : "https://example.com/healthz"} />
+              <Input id="m-target" label={t("monitors.targetField")} value={target} onChange={(e) => setTarget(e.target.value)} placeholder={mType === "tcp" ? "example.com:443" : "https://example.com/healthz"} />
             </div>
-            <Input id="m-int" type="number" label="Interval (s)" value={intervalSec} onChange={(e) => setIntervalSec(Number(e.target.value) || 30)} />
+            <Input id="m-int" type="number" label={t("monitors.intervalField")} value={intervalSec} onChange={(e) => setIntervalSec(Number(e.target.value) || 30)} />
           </div>
           <div className="flex items-center gap-3">
             <Button size="sm" variant="primary" disabled={!name.trim() || !target.trim()} loading={createMut.isPending} onClick={() => createMut.mutate()}>
-              Create Monitor
+              {t("monitors.createButton")}
             </Button>
-            {createMut.isError && <span className="text-12 text-danger-primary">{errorMessage(createMut.error, "Failed to create monitor.")}</span>}
+            {createMut.isError && <span className="text-12 text-danger-primary">{errorMessage(createMut.error, t("monitors.createFailed"))}</span>}
           </div>
         </div>
       ) : (
         <div className="rounded-lg border border-subtle bg-surface-2 px-3.5 py-2.5 text-12 text-secondary">
-          Read-only view: workspace admins and owners can create or delete service monitors.
+          {t("monitors.readOnlyNotice")}
         </div>
       )}
 
       {(listQuery.isError || delMut.isError) && (
         <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary space-y-1">
-          {listQuery.isError && <p>{errorMessage(listQuery.error, "Failed to load monitors.")}</p>}
-          {delMut.isError && <p>{errorMessage(delMut.error, "Failed to delete monitor.")}</p>}
+          {listQuery.isError && <p>{errorMessage(listQuery.error, t("monitors.loadFailed"))}</p>}
+          {delMut.isError && <p>{errorMessage(delMut.error, t("monitors.deleteFailed"))}</p>}
         </div>
       )}
 
@@ -772,13 +785,13 @@ function MonitorsTab({ wsId, canManage }: { wsId: string; canManage: boolean }) 
         <table className="w-full text-12">
           <thead className="bg-surface-2 text-tertiary border-b border-subtle">
             <tr>
-              <th className="text-left px-3 py-2 font-medium">Name</th>
-              <th className="text-left px-3 py-2 font-medium">Type</th>
-              <th className="text-left px-3 py-2 font-medium">Target</th>
-              <th className="text-left px-3 py-2 font-medium">24h Uptime</th>
-              <th className="text-left px-3 py-2 font-medium">Avg Latency</th>
-              <th className="text-left px-3 py-2 font-medium">Last Check</th>
-              <th className="text-right px-3 py-2 font-medium">Actions</th>
+              <th className="text-left px-3 py-2 font-medium">{t("monitors.columns.name")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("monitors.columns.type")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("monitors.columns.target")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("monitors.columns.uptime24h")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("monitors.columns.avgLatency")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("monitors.columns.lastCheck")}</th>
+              <th className="text-right px-3 py-2 font-medium">{t("monitors.columns.actions")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-subtle/60">
@@ -791,13 +804,13 @@ function MonitorsTab({ wsId, canManage }: { wsId: string; canManage: boolean }) 
                 <td className="px-3 py-2 font-code">{m.avg_latency_ms.toFixed(0)} ms</td>
                 <td className="px-3 py-2">
                   {m.last_success == null ? (
-                    <span className="text-tertiary">Pending</span>
+                    <span className="text-tertiary">{t("monitors.pending")}</span>
                   ) : (
-                    <Badge variant={m.last_success ? "success" : "danger"}>{m.last_success ? "UP" : "DOWN"}</Badge>
+                    <Badge variant={m.last_success ? "success" : "danger"}>{m.last_success ? t("monitors.up") : t("monitors.down")}</Badge>
                   )}
                 </td>
                 <td className="px-3 py-2 text-right">
-                  {canManage && <Button size="sm" variant="ghost" onClick={() => delMut.mutate(m.id)}>Delete</Button>}
+                  {canManage && <Button size="sm" variant="ghost" onClick={() => delMut.mutate(m.id)}>{t("monitors.delete")}</Button>}
                 </td>
               </tr>
             ))}
@@ -811,6 +824,7 @@ function MonitorsTab({ wsId, canManage }: { wsId: string; canManage: boolean }) 
 // --- 5. Alerts ---
 
 function AlertsTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
+  const { t } = useTranslation("nodes");
   const qc = useQueryClient();
   const [name, setName] = useState("");
   const [metric, setMetric] = useState<NodeAlertRule["metric"]>("cpu");
@@ -846,68 +860,68 @@ function AlertsTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
     <div className="space-y-4">
       {canManage ? (
         <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
-          <div className="text-13 font-semibold text-primary">Create Alert Rule</div>
+          <div className="text-13 font-semibold text-primary">{t("alerts.createTitle")}</div>
           <div className="grid grid-cols-1 md:grid-cols-6 gap-2 items-end">
             <div className="md:col-span-2">
-              <Input id="a-name" label="Rule Name" value={name} onChange={(e) => setName(e.target.value)} placeholder="High CPU Usage" />
+              <Input id="a-name" label={t("alerts.nameField")} value={name} onChange={(e) => setName(e.target.value)} placeholder={t("alerts.namePlaceholder")} />
             </div>
             <div>
-              <label className="block text-12 font-medium text-secondary mb-1">Metric</label>
+              <label className="block text-12 font-medium text-secondary mb-1">{t("alerts.metricField")}</label>
               <select value={metric} onChange={(e) => setMetric(e.target.value as NodeAlertRule["metric"])} className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary">
-                <option value="cpu">CPU %</option>
-                <option value="memory">Memory %</option>
-                <option value="disk">Disk %</option>
-                <option value="load1">Load 1m</option>
-                <option value="net_traffic">Net Traffic (B)</option>
-                <option value="offline">Node Offline</option>
+                <option value="cpu">{t("alerts.metrics.cpu")}</option>
+                <option value="memory">{t("alerts.metrics.memory")}</option>
+                <option value="disk">{t("alerts.metrics.disk")}</option>
+                <option value="load1">{t("alerts.metrics.load1")}</option>
+                <option value="net_traffic">{t("alerts.metrics.net_traffic")}</option>
+                <option value="offline">{t("alerts.metrics.offline")}</option>
               </select>
             </div>
             <div>
-              <label className="block text-12 font-medium text-secondary mb-1">Op</label>
+              <label className="block text-12 font-medium text-secondary mb-1">{t("alerts.opField")}</label>
               <select value={operator} onChange={(e) => setOperator(e.target.value as NodeAlertRule["operator"])} className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary">
                 <option value="gt">&gt;</option>
                 <option value="lt">&lt;</option>
                 <option value="eq">=</option>
               </select>
             </div>
-            <Input id="a-thr" type="number" label="Threshold" value={threshold} onChange={(e) => setThreshold(Number(e.target.value))} />
-            <Input id="a-dur" type="number" label="Sustain (s)" value={durationSec} onChange={(e) => setDurationSec(Number(e.target.value))} />
+            <Input id="a-thr" type="number" label={t("alerts.thresholdField")} value={threshold} onChange={(e) => setThreshold(Number(e.target.value))} />
+            <Input id="a-dur" type="number" label={t("alerts.sustainField")} value={durationSec} onChange={(e) => setDurationSec(Number(e.target.value))} />
           </div>
           <div className="flex flex-wrap gap-2 items-end">
             <div className="flex-1 min-w-[240px]">
-              <Input id="a-wh" label="Webhook URL (optional)" value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} placeholder="https://hooks.example.com/alert" />
+              <Input id="a-wh" label={t("alerts.webhookField")} value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} placeholder="https://hooks.example.com/alert" />
             </div>
             <Button size="sm" variant="primary" disabled={!name.trim()} loading={createMut.isPending} onClick={() => createMut.mutate()}>
-              Create Rule
+              {t("alerts.createButton")}
             </Button>
           </div>
-          {createMut.isError && <p className="text-12 text-danger-primary">{errorMessage(createMut.error, "Failed to create alert rule.")}</p>}
+          {createMut.isError && <p className="text-12 text-danger-primary">{errorMessage(createMut.error, t("alerts.createFailed"))}</p>}
         </div>
       ) : (
         <div className="rounded-lg border border-subtle bg-surface-2 px-3.5 py-2.5 text-12 text-secondary">
-          Read-only view: workspace admins and owners can manage alert rules and resolve alert events.
+          {t("alerts.readOnlyNotice")}
         </div>
       )}
 
       {(rulesQuery.isError || eventsQuery.isError || delMut.isError || resolveMut.isError) && (
         <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary space-y-1">
-          {rulesQuery.isError && <p>{errorMessage(rulesQuery.error, "Failed to load alert rules.")}</p>}
-          {eventsQuery.isError && <p>{errorMessage(eventsQuery.error, "Failed to load alert events.")}</p>}
-          {delMut.isError && <p>{errorMessage(delMut.error, "Failed to delete alert rule.")}</p>}
-          {resolveMut.isError && <p>{errorMessage(resolveMut.error, "Failed to resolve alert event.")}</p>}
+          {rulesQuery.isError && <p>{errorMessage(rulesQuery.error, t("alerts.loadRulesFailed"))}</p>}
+          {eventsQuery.isError && <p>{errorMessage(eventsQuery.error, t("alerts.loadEventsFailed"))}</p>}
+          {delMut.isError && <p>{errorMessage(delMut.error, t("alerts.deleteRuleFailed"))}</p>}
+          {resolveMut.isError && <p>{errorMessage(resolveMut.error, t("alerts.resolveFailed"))}</p>}
         </div>
       )}
 
       <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
-        <div className="px-3 py-2 border-b border-subtle text-12 font-semibold text-primary">Alert Rules</div>
+        <div className="px-3 py-2 border-b border-subtle text-12 font-semibold text-primary">{t("alerts.rulesTitle")}</div>
         <table className="w-full text-12">
           <tbody className="divide-y divide-subtle/60">
             {(rulesQuery.data?.data ?? []).map((r) => (
               <tr key={r.id}>
                 <td className="px-3 py-2 font-medium text-primary">{r.name}</td>
-                <td className="px-3 py-2 font-code text-secondary">{r.metric} {r.operator} {r.threshold} (for {r.duration_sec}s)</td>
+                <td className="px-3 py-2 font-code text-secondary">{r.metric} {r.operator} {r.threshold} {t("alerts.durationSuffix", { sec: r.duration_sec })}</td>
                 <td className="px-3 py-2 text-right">
-                  {canManage && <Button size="sm" variant="ghost" onClick={() => delMut.mutate(r.id)}>Delete</Button>}
+                  {canManage && <Button size="sm" variant="ghost" onClick={() => delMut.mutate(r.id)}>{t("alerts.delete")}</Button>}
                 </td>
               </tr>
             ))}
@@ -916,7 +930,7 @@ function AlertsTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
       </div>
 
       <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
-        <div className="px-3 py-2 border-b border-subtle text-12 font-semibold text-primary">Alert Events</div>
+        <div className="px-3 py-2 border-b border-subtle text-12 font-semibold text-primary">{t("alerts.eventsTitle")}</div>
         <table className="w-full text-12">
           <tbody className="divide-y divide-subtle/60">
             {(eventsQuery.data?.data ?? []).map((ev) => (
@@ -926,7 +940,7 @@ function AlertsTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
                 <td className="px-3 py-2 text-tertiary">{formatTimeAgo(ev.triggered_at)}</td>
                 <td className="px-3 py-2 text-right">
                   {canManage && ev.status === "firing" && (
-                    <Button size="sm" variant="ghost" onClick={() => resolveMut.mutate(ev.id)}>Resolve</Button>
+                    <Button size="sm" variant="ghost" onClick={() => resolveMut.mutate(ev.id)}>{t("alerts.resolve")}</Button>
                   )}
                 </td>
               </tr>
@@ -949,6 +963,7 @@ function ReleasesTab({
   canManage: boolean;
   isSystemAdmin: boolean;
 }) {
+  const { t } = useTranslation("nodes");
   const qc = useQueryClient();
   const [version, setVersion] = useState("0.1.0");
   const [arch, setArch] = useState<"amd64" | "arm64">("amd64");
@@ -968,7 +983,7 @@ function ReleasesTab({
   });
   const batchUpdMut = useMutation({
     mutationFn: () => nodesApi.batchUpdate(wsId),
-    onSuccess: () => setMsg("Batch auto-update dispatched to online nodes."),
+    onSuccess: () => setMsg(t("releases.batchDispatched")),
   });
 
   const handleUpload = async () => {
@@ -983,11 +998,11 @@ function ReleasesTab({
     fd.append("binary", f);
     try {
       await nodesApi.uploadRelease(wsId, fd);
-      setMsg(`Uploaded infoflow-agent v${version} (${arch})`);
+      setMsg(t("releases.uploadedMessage", { version, arch }));
       if (fileRef.current) fileRef.current.value = "";
       void qc.invalidateQueries({ queryKey: ["node-releases", wsId] });
     } catch (e) {
-      setMsg(`Upload failed: ${(e as Error).message}`);
+      setMsg(t("releases.uploadFailed", { message: (e as Error).message }));
     }
   };
 
@@ -996,48 +1011,48 @@ function ReleasesTab({
       {isSystemAdmin ? (
         <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
           <div className="flex items-center justify-between">
-            <div className="text-13 font-semibold text-primary">Upload Linux Agent Binary</div>
+            <div className="text-13 font-semibold text-primary">{t("releases.uploadTitle")}</div>
             {canManage && (
               <Button size="sm" variant="secondary" loading={batchUpdMut.isPending} onClick={() => batchUpdMut.mutate()}>
                 <ArrowUpCircle className="h-3.5 w-3.5" />
-                Update All Online Nodes
+                {t("releases.updateAll")}
               </Button>
             )}
           </div>
           <div className="grid grid-cols-1 md:grid-cols-4 gap-2 items-end">
-            <Input id="rel-ver" label="Version" value={version} onChange={(e) => setVersion(e.target.value)} placeholder="0.2.0" />
+            <Input id="rel-ver" label={t("releases.versionField")} value={version} onChange={(e) => setVersion(e.target.value)} placeholder="0.2.0" />
             <div>
-              <label className="block text-12 font-medium text-secondary mb-1">Arch</label>
+              <label className="block text-12 font-medium text-secondary mb-1">{t("releases.archField")}</label>
               <select value={arch} onChange={(e) => setArch(e.target.value as "amd64" | "arm64")} className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary">
                 <option value="amd64">linux/amd64</option>
                 <option value="arm64">linux/arm64</option>
               </select>
             </div>
-            <Input id="rel-notes" label="Release Notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Bug fixes..." />
+            <Input id="rel-notes" label={t("releases.notesField")} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={t("releases.notesPlaceholder")} />
             <div>
-              <label className="block text-12 font-medium text-secondary mb-1">Binary</label>
+              <label className="block text-12 font-medium text-secondary mb-1">{t("releases.binaryField")}</label>
               <input ref={fileRef} type="file" className="text-11 text-secondary w-full" />
             </div>
           </div>
           <div className="flex items-center gap-4">
             <label className="inline-flex items-center gap-1.5 text-12 text-secondary">
               <input type="checkbox" checked={isLatest} onChange={(e) => setIsLatest(e.target.checked)} />
-              Mark as latest
+              {t("releases.markLatest")}
             </label>
             <Button size="sm" variant="primary" onClick={() => void handleUpload()}>
               <Upload className="h-3.5 w-3.5" />
-              Upload Release
+              {t("releases.uploadButton")}
             </Button>
             {msg && <span className="text-12 text-secondary">{msg}</span>}
           </div>
         </div>
       ) : (
         <div className="rounded-lg border border-subtle bg-surface-2 px-3.5 py-2.5 text-12 text-secondary flex flex-wrap items-center justify-between gap-2">
-          <span>Only instance system admins can upload, promote, or delete global agent releases.</span>
+          <span>{t("releases.sysAdminOnlyNotice")}</span>
           {canManage && (
             <Button size="sm" variant="secondary" loading={batchUpdMut.isPending} onClick={() => batchUpdMut.mutate()}>
               <ArrowUpCircle className="h-3.5 w-3.5" />
-              Update All Online Nodes
+              {t("releases.updateAll")}
             </Button>
           )}
         </div>
@@ -1047,10 +1062,10 @@ function ReleasesTab({
 
       {(listQuery.isError || delMut.isError || latestMut.isError || batchUpdMut.isError) && (
         <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary space-y-1">
-          {listQuery.isError && <p>{errorMessage(listQuery.error, "Failed to load releases.")}</p>}
-          {delMut.isError && <p>{errorMessage(delMut.error, "Failed to delete release.")}</p>}
-          {latestMut.isError && <p>{errorMessage(latestMut.error, "Failed to set latest release.")}</p>}
-          {batchUpdMut.isError && <p>{errorMessage(batchUpdMut.error, "Failed to dispatch batch update.")}</p>}
+          {listQuery.isError && <p>{errorMessage(listQuery.error, t("releases.loadFailed"))}</p>}
+          {delMut.isError && <p>{errorMessage(delMut.error, t("releases.deleteFailed"))}</p>}
+          {latestMut.isError && <p>{errorMessage(latestMut.error, t("releases.setLatestFailed"))}</p>}
+          {batchUpdMut.isError && <p>{errorMessage(batchUpdMut.error, t("releases.batchFailed"))}</p>}
         </div>
       )}
 
@@ -1058,18 +1073,18 @@ function ReleasesTab({
         <table className="w-full text-12">
           <thead className="bg-surface-2 text-tertiary border-b border-subtle">
             <tr>
-              <th className="text-left px-3 py-2 font-medium">Version</th>
-              <th className="text-left px-3 py-2 font-medium">Platform</th>
-              <th className="text-left px-3 py-2 font-medium">Size</th>
-              <th className="text-left px-3 py-2 font-medium">SHA-256</th>
-              <th className="text-right px-3 py-2 font-medium">Actions</th>
+              <th className="text-left px-3 py-2 font-medium">{t("releases.columns.version")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("releases.columns.platform")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("releases.columns.size")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("releases.columns.sha256")}</th>
+              <th className="text-right px-3 py-2 font-medium">{t("releases.columns.actions")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-subtle/60">
             {(listQuery.data?.data ?? []).map((rel) => (
               <tr key={rel.id}>
                 <td className="px-3 py-2 font-code font-medium text-primary">
-                  v{rel.version} {rel.is_latest && <Badge variant="success">latest</Badge>}
+                  v{rel.version} {rel.is_latest && <Badge variant="success">{t("releases.latestBadge")}</Badge>}
                 </td>
                 <td className="px-3 py-2 font-code text-secondary">{rel.os}/{rel.arch}</td>
                 <td className="px-3 py-2 font-code text-tertiary">{formatBytes(rel.size_bytes)}</td>
@@ -1077,7 +1092,7 @@ function ReleasesTab({
                 <td className="px-3 py-2 text-right space-x-1">
                   {isSystemAdmin && (
                     <>
-                      {!rel.is_latest && <Button size="sm" variant="ghost" onClick={() => latestMut.mutate(rel.id)}>Set Latest</Button>}
+                      {!rel.is_latest && <Button size="sm" variant="ghost" onClick={() => latestMut.mutate(rel.id)}>{t("releases.setLatest")}</Button>}
                       <Button size="sm" variant="ghost" onClick={() => delMut.mutate(rel.id)}>
                         <Trash2 className="h-3.5 w-3.5 text-danger-primary" />
                       </Button>
@@ -1096,6 +1111,7 @@ function ReleasesTab({
 // --- 7. Audit Logs ---
 
 function AuditTab({ wsId }: { wsId: string }) {
+  const { t } = useTranslation("nodes");
   const [action, setAction] = useState("");
   const [offset, setOffset] = useState(0);
   const pageSize = 100;
@@ -1116,18 +1132,22 @@ function AuditTab({ wsId }: { wsId: string }) {
               setAction(e.target.value);
               setOffset(0);
             }}
-            placeholder="Filter by action (e.g. enroll, exec, terminal)..."
+            placeholder={t("audit.filterPlaceholder")}
             className="h-8 w-72 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 text-primary"
           />
           <Button size="sm" variant="secondary" onClick={() => void logsQuery.refetch()}>
             <RefreshCw className="h-3.5 w-3.5" />
-            Refresh
+            {t("audit.refresh")}
           </Button>
         </div>
         {logsTotal > pageSize && (
           <div className="flex items-center gap-2 text-11 text-secondary">
             <span>
-              Showing {logs.length === 0 ? 0 : offset + 1}–{offset + logs.length} of {logsTotal}
+              {t("audit.pagination", {
+                from: logs.length === 0 ? 0 : offset + 1,
+                to: offset + logs.length,
+                total: logsTotal,
+              })}
             </span>
             <Button
               size="xs"
@@ -1135,7 +1155,7 @@ function AuditTab({ wsId }: { wsId: string }) {
               disabled={offset === 0}
               onClick={() => setOffset((o) => Math.max(0, o - pageSize))}
             >
-              Prev
+              {t("audit.prev")}
             </Button>
             <Button
               size="xs"
@@ -1143,36 +1163,36 @@ function AuditTab({ wsId }: { wsId: string }) {
               disabled={offset + logs.length >= logsTotal}
               onClick={() => setOffset((o) => o + pageSize)}
             >
-              Next
+              {t("audit.next")}
             </Button>
           </div>
         )}
       </div>
       {logsQuery.isError && (
         <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary">
-          {errorMessage(logsQuery.error, "Failed to load audit logs.")}
+          {errorMessage(logsQuery.error, t("audit.loadFailed"))}
         </div>
       )}
       <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
         <table className="w-full text-12">
           <thead className="bg-surface-2 text-tertiary border-b border-subtle">
             <tr>
-              <th className="text-left px-3 py-2 font-medium">Time</th>
-              <th className="text-left px-3 py-2 font-medium">Action</th>
-              <th className="text-left px-3 py-2 font-medium">Node</th>
-              <th className="text-left px-3 py-2 font-medium">Target</th>
-              <th className="text-left px-3 py-2 font-medium">Actor</th>
-              <th className="text-left px-3 py-2 font-medium">IP</th>
+              <th className="text-left px-3 py-2 font-medium">{t("audit.columns.time")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("audit.columns.action")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("audit.columns.node")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("audit.columns.target")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("audit.columns.actor")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("audit.columns.ip")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-subtle/60">
             {(logsQuery.data?.data ?? []).map((log) => (
               <tr key={log.id}>
-                <td className="px-3 py-1.5 text-tertiary whitespace-nowrap">{new Date(log.created_at).toLocaleString()}</td>
+                <td className="px-3 py-1.5 text-tertiary whitespace-nowrap">{formatDateTime(log.created_at)}</td>
                 <td className="px-3 py-1.5 font-code text-accent-primary">{log.action}</td>
                 <td className="px-3 py-1.5 text-primary">{log.node_name || "-"}</td>
                 <td className="px-3 py-1.5 font-code text-secondary max-w-xs truncate">{log.target}</td>
-                <td className="px-3 py-1.5 text-tertiary">{log.actor_name || "system/agent"}</td>
+                <td className="px-3 py-1.5 text-tertiary">{log.actor_name || t("audit.systemActor")}</td>
                 <td className="px-3 py-1.5 font-code text-tertiary">{log.source_ip || "-"}</td>
               </tr>
             ))}

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { RefreshCw, Trash2 } from "lucide-react";
+import i18n from "../../i18n";
 import { buildWsUrl, nodesApi } from "./api";
 import { Button, Badge } from "../../components/ui";
 
@@ -35,6 +37,7 @@ export function NodeTerminal({
   nodeName: string;
   disabled?: boolean;
 }) {
+  const { t } = useTranslation("nodes");
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -71,8 +74,10 @@ export function NodeTerminal({
 
     const connect = async () => {
       setStatus("connecting");
-      setStatusMsg("Requesting terminal ticket...");
-      term.writeln(`\x1b[36mConnecting to ${nodeNameRef.current}...\x1b[0m`);
+      setStatusMsg(i18n.t("nodes:terminal.requestingTicket"));
+      term.writeln(
+        `\x1b[36m${i18n.t("nodes:terminal.connectingLine", { name: nodeNameRef.current })}\x1b[0m`
+      );
       try {
         const { ticket } = await nodesApi.createTerminalTicket(wsId, nodeId);
         if (cancelled) return;
@@ -107,7 +112,10 @@ export function NodeTerminal({
               term.write(base64ToBytes(msg.data));
             } else if (msg.type === "exit") {
               term.writeln(
-                `\r\n\x1b[33m[session closed: exit=${msg.exit_code ?? 0} ${msg.reason ?? ""}]\x1b[0m`
+                `\r\n\x1b[33m${i18n.t("nodes:terminal.sessionClosedLine", {
+                  code: msg.exit_code ?? 0,
+                  reason: msg.reason ?? "",
+                })}\x1b[0m`
               );
               setStatus("closed");
               setStatusMsg(msg.reason || `exit ${msg.exit_code ?? 0}`);
@@ -120,7 +128,7 @@ export function NodeTerminal({
         ws.onerror = () => {
           if (cancelled) return;
           setStatus("error");
-          setStatusMsg("WebSocket connection error");
+          setStatusMsg(i18n.t("nodes:terminal.wsError"));
         };
 
         ws.onclose = () => {
@@ -135,10 +143,10 @@ export function NodeTerminal({
         });
       } catch (err) {
         if (cancelled) return;
-        const message = err instanceof Error ? err.message : "Failed to open terminal";
+        const message = err instanceof Error ? err.message : i18n.t("nodes:terminal.openFailed");
         setStatus("error");
         setStatusMsg(message);
-        term.writeln(`\x1b[31mError: ${message}\x1b[0m`);
+        term.writeln(`\x1b[31m${i18n.t("nodes:terminal.errorLine", { message })}\x1b[0m`);
       }
     };
 
@@ -187,24 +195,24 @@ export function NodeTerminal({
               status === "connected" ? "var(--bg-success-primary)" : status === "connecting" ? "var(--bg-warning-primary)" : undefined
             }
           >
-            {status}
+            {t(`terminal.status.${status}`)}
           </Badge>
           {statusMsg && <span className="text-11 text-tertiary truncate">{statusMsg}</span>}
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           <Button size="sm" variant="ghost" onClick={() => termRef.current?.clear()}>
             <Trash2 className="h-3.5 w-3.5" />
-            Clear
+            {t("terminal.clear")}
           </Button>
           <Button size="sm" variant="secondary" disabled={disabled} onClick={() => setConnectSeq((s) => s + 1)}>
             <RefreshCw className="h-3.5 w-3.5" />
-            Reconnect
+            {t("terminal.reconnect")}
           </Button>
         </div>
       </div>
       {disabled ? (
         <div className="p-8 text-center text-13 text-secondary">
-          Terminal is unavailable (node is offline or terminal access is disabled).
+          {t("terminal.unavailable")}
         </div>
       ) : (
         <div ref={containerRef} className="w-full h-[520px] bg-[#0d1117] p-2" />

@@ -1,3 +1,6 @@
+import i18n from "../../i18n";
+import { getActiveLocale } from "../../i18n/format";
+
 export function formatBytes(bytes: number | undefined | null): string {
   if (!bytes || bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB", "PB"];
@@ -19,19 +22,21 @@ export function formatUptime(sec: number | undefined | null): string {
   const d = Math.floor(sec / 86400);
   const h = Math.floor((sec % 86400) / 3600);
   const m = Math.floor((sec % 3600) / 60);
-  if (d > 0) return `${d}d ${h}h`;
-  if (h > 0) return `${h}h ${m}m`;
-  return `${m}m`;
+  const lng = getActiveLocale();
+  if (d > 0) return i18n.t("common:time.uptimeDaysHours", { days: d, hours: h, lng });
+  if (h > 0) return i18n.t("common:time.uptimeHoursMinutes", { hours: h, minutes: m, lng });
+  return i18n.t("common:time.uptimeMinutes", { minutes: m, lng });
 }
 
 export function formatTimeAgo(iso: string | null | undefined): string {
-  if (!iso) return "Never";
+  const lng = getActiveLocale();
+  if (!iso) return i18n.t("common:time.never", { lng });
   const diff = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
-  if (diff < 5) return "Just now";
-  if (diff < 60) return `${diff}s ago`;
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  return `${Math.floor(diff / 86400)}d ago`;
+  if (diff < 5) return i18n.t("common:time.justNow", { lng });
+  if (diff < 60) return i18n.t("common:time.secondsAgo", { count: diff, lng });
+  if (diff < 3600) return i18n.t("common:time.minutesAgo", { count: Math.floor(diff / 60), lng });
+  if (diff < 86400) return i18n.t("common:time.hoursAgo", { count: Math.floor(diff / 3600), lng });
+  return i18n.t("common:time.daysAgo", { count: Math.floor(diff / 86400), lng });
 }
 
 export function usageBarColor(pct: number): string {

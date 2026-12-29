@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import type { NodeMetricPoint } from "../../types/api";
 
 interface SeriesSpec {
@@ -19,6 +20,7 @@ export function MetricChart({
   maxValue?: number;
   formatValue: (v: number) => string;
 }) {
+  const { t } = useTranslation("nodes");
   const width = 560;
   const height = 150;
   const padL = 44;
@@ -73,7 +75,7 @@ export function MetricChart({
 
       {points.length === 0 ? (
         <div className="h-[150px] flex items-center justify-center text-12 text-tertiary">
-          Waiting for telemetry history...
+          {t("detail.waitingTelemetry")}
         </div>
       ) : (
         <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-[150px]" preserveAspectRatio="none">

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import {
   Activity,
   ArrowLeft,
@@ -36,6 +37,7 @@ function errorMessage(err: unknown, fallback: string): string {
 }
 
 export function NodeDetailPage() {
+  const { t } = useTranslation("nodes");
   const { wsId = "", nodeId = "" } = useParams<{ wsId: string; nodeId: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -78,19 +80,19 @@ export function NodeDetailPage() {
   const updateMutation = useMutation({
     mutationFn: () => nodesApi.triggerUpdate(wsId, nodeId),
     onSuccess: () => {
-      setFeedback("Auto-update command dispatched to agent.");
+      setFeedback(t("detail.updateDispatched"));
       void queryClient.invalidateQueries({ queryKey: ["node", wsId, nodeId] });
     },
-    onError: (e: Error) => setFeedback(`Update error: ${e.message}`),
+    onError: (e: Error) => setFeedback(t("detail.updateError", { message: e.message })),
   });
 
   const powerMutation = useMutation({
     mutationFn: (action: "restart_agent" | "reboot" | "shutdown" | "uninstall") =>
       nodesApi.powerAction(wsId, nodeId, action),
     onSuccess: (_d, action) => {
-      setFeedback(`Power action '${action}' dispatched.`);
+      setFeedback(t("detail.powerDispatched", { action }));
     },
-    onError: (e: Error) => setFeedback(`Power error: ${e.message}`),
+    onError: (e: Error) => setFeedback(t("detail.powerError", { message: e.message })),
   });
 
   const revokeMutation = useMutation({
@@ -98,9 +100,9 @@ export function NodeDetailPage() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["node", wsId, nodeId] });
       void queryClient.invalidateQueries({ queryKey: ["nodes", wsId] });
-      setFeedback("Node credentials revoked.");
+      setFeedback(t("detail.revokedMessage"));
     },
-    onError: (e: Error) => setFeedback(`Revoke error: ${e.message}`),
+    onError: (e: Error) => setFeedback(t("detail.revokeError", { message: e.message })),
   });
 
   const deleteMutation = useMutation({
@@ -109,7 +111,7 @@ export function NodeDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ["nodes", wsId] });
       navigate(`/w/${wsId}/nodes`, { replace: true });
     },
-    onError: (e: Error) => setFeedback(`Delete error: ${e.message}`),
+    onError: (e: Error) => setFeedback(t("detail.deleteError", { message: e.message })),
   });
 
   const node = nodeQuery.data;
@@ -117,7 +119,7 @@ export function NodeDetailPage() {
   if (workspaceQuery.isLoading || nodeQuery.isLoading) {
     return (
       <div className="p-12 flex justify-center">
-        <Spinner size="lg" label="Loading node..." />
+        <Spinner size="lg" label={t("detail.loading")} />
       </div>
     );
   }
@@ -126,10 +128,10 @@ export function NodeDetailPage() {
       <div className="p-8 max-w-4xl mx-auto space-y-4">
         <Link to={`/w/${wsId}/nodes`} className="inline-flex items-center gap-1.5 text-13 text-secondary hover:text-primary">
           <ArrowLeft className="h-4 w-4" />
-          Back to nodes
+          {t("detail.backToNodes")}
         </Link>
         <p className="text-14 text-danger-primary">
-          {errorMessage(workspaceQuery.error, "Failed to load workspace permissions.")}
+          {errorMessage(workspaceQuery.error, t("detail.loadPermissionsFailed"))}
         </p>
       </div>
     );
@@ -139,9 +141,9 @@ export function NodeDetailPage() {
       <div className="p-8 max-w-4xl mx-auto space-y-4">
         <Link to={`/w/${wsId}`} className="inline-flex items-center gap-1.5 text-13 text-secondary hover:text-primary">
           <ArrowLeft className="h-4 w-4" />
-          Back to workspace
+          {t("detail.backToWorkspace")}
         </Link>
-        <p className="text-14 text-danger-primary">Guest members do not have access to workspace sub-nodes.</p>
+        <p className="text-14 text-danger-primary">{t("detail.guestBlocked")}</p>
       </div>
     );
   }
@@ -150,10 +152,10 @@ export function NodeDetailPage() {
       <div className="p-8 max-w-4xl mx-auto space-y-4">
         <Link to={`/w/${wsId}/nodes`} className="inline-flex items-center gap-1.5 text-13 text-secondary hover:text-primary">
           <ArrowLeft className="h-4 w-4" />
-          Back to nodes
+          {t("detail.backToNodes")}
         </Link>
         <p className="text-14 text-danger-primary">
-          {nodeQuery.isError ? errorMessage(nodeQuery.error, "Failed to load node.") : "Node not found."}
+          {nodeQuery.isError ? errorMessage(nodeQuery.error, t("detail.loadFailed")) : t("detail.notFound")}
         </p>
       </div>
     );
@@ -169,7 +171,7 @@ export function NodeDetailPage() {
         <div className="space-y-1 min-w-0">
           <Link to={`/w/${wsId}/nodes`} className="inline-flex items-center gap-1 text-12 text-tertiary hover:text-primary">
             <ArrowLeft className="h-3.5 w-3.5" />
-            All nodes
+            {t("detail.allNodes")}
           </Link>
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-20 font-semibold text-primary truncate">{node.name}</h1>
@@ -177,7 +179,7 @@ export function NodeDetailPage() {
               variant={statusVariant}
               dotColor={node.status === "online" ? "var(--bg-success-primary)" : node.status === "revoked" ? "var(--bg-danger-primary)" : undefined}
             >
-              {node.status}
+              {t(`fleet.statuses.${node.status}`)}
             </Badge>
             <span className="rounded bg-layer-2 px-1.5 py-0.5 text-11 font-code text-secondary">
               v{node.agent_version || "?"}
@@ -187,7 +189,7 @@ export function NodeDetailPage() {
             </span>
           </div>
           <p className="text-12 text-secondary">
-            {node.hostname} · {node.os_name || "Linux"} · {node.public_ip || node.ip_addresses?.[0] || "-"} · Last seen {formatTimeAgo(node.last_seen_at)}
+            {node.hostname} · {node.os_name || "Linux"} · {node.public_ip || node.ip_addresses?.[0] || "-"} · {t("detail.lastSeen", { time: formatTimeAgo(node.last_seen_at) })}
           </p>
         </div>
 
@@ -201,7 +203,7 @@ export function NodeDetailPage() {
               onClick={() => updateMutation.mutate()}
             >
               <ArrowUpCircle className="h-3.5 w-3.5" />
-              Update Agent
+              {t("detail.updateAgent")}
             </Button>
             <Button
               size="sm"
@@ -210,41 +212,41 @@ export function NodeDetailPage() {
               onClick={() => powerMutation.mutate("restart_agent")}
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              Restart Agent
+              {t("detail.restartAgent")}
             </Button>
             <Button
               size="sm"
               variant="ghost"
               disabled={node.status !== "online"}
               onClick={() => {
-                if (window.confirm(`Reboot node '${node.name}'?`)) powerMutation.mutate("reboot");
+                if (window.confirm(t("detail.confirmReboot", { name: node.name }))) powerMutation.mutate("reboot");
               }}
             >
               <Power className="h-3.5 w-3.5" />
-              Reboot
+              {t("detail.reboot")}
             </Button>
             <Button
               size="sm"
               variant="ghost"
               disabled={node.status === "revoked"}
               onClick={() => {
-                if (window.confirm(`Revoke credentials for '${node.name}'? It will be disconnected immediately.`)) {
+                if (window.confirm(t("detail.confirmRevoke", { name: node.name }))) {
                   revokeMutation.mutate();
                 }
               }}
             >
               <ShieldOff className="h-3.5 w-3.5" />
-              Revoke
+              {t("detail.revoke")}
             </Button>
             <Button
               size="sm"
               variant="danger"
               onClick={() => {
-                if (window.confirm(`Permanently delete '${node.name}'?`)) deleteMutation.mutate();
+                if (window.confirm(t("detail.confirmDelete", { name: node.name }))) deleteMutation.mutate();
               }}
             >
               <Trash2 className="h-3.5 w-3.5" />
-              Delete
+              {t("detail.delete")}
             </Button>
           </div>
         )}
@@ -254,7 +256,7 @@ export function NodeDetailPage() {
         <div className="rounded-lg border border-subtle bg-surface-2 px-3 py-2 text-12 text-secondary flex items-center justify-between">
           <span>{feedback}</span>
           <button type="button" className="text-tertiary hover:text-primary" onClick={() => setFeedback("")}>
-            Dismiss
+            {t("detail.dismiss")}
           </button>
         </div>
       )}
@@ -263,11 +265,11 @@ export function NodeDetailPage() {
       <div className="flex items-center gap-1 border-b border-subtle overflow-x-auto">
         {(
           [
-            { id: "overview", label: "Overview", icon: Activity, adminOnly: false },
-            { id: "terminal", label: "WebSSH Terminal", icon: Terminal, adminOnly: true },
-            { id: "exec", label: "Remote Exec", icon: Play, adminOnly: true },
-            { id: "files", label: "Files", icon: Folder, adminOnly: true },
-            { id: "processes", label: "Processes & Services", icon: Cpu, adminOnly: true },
+            { id: "overview", label: t("detail.tabs.overview"), icon: Activity, adminOnly: false },
+            { id: "terminal", label: t("detail.tabs.terminal"), icon: Terminal, adminOnly: true },
+            { id: "exec", label: t("detail.tabs.exec"), icon: Play, adminOnly: true },
+            { id: "files", label: t("detail.tabs.files"), icon: Folder, adminOnly: true },
+            { id: "processes", label: t("detail.tabs.processes"), icon: Cpu, adminOnly: true },
           ] as const
         )
           .filter((t) => !t.adminOnly || canManage)
@@ -296,31 +298,42 @@ export function NodeDetailPage() {
         <div className="space-y-5">
           {/* Quick live bars */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <StatBar label="CPU Usage" pct={m?.cpu_percent ?? 0} detail={`${node.cpu_cores} vCPU · Load ${m ? `${m.load1.toFixed(2)} / ${m.load5.toFixed(2)}` : "-"}`} />
             <StatBar
-              label="Memory"
+              label={t("detail.stats.cpuUsage")}
+              pct={m?.cpu_percent ?? 0}
+              detail={t("detail.stats.cpuDetail", {
+                cores: node.cpu_cores,
+                load: m ? `${m.load1.toFixed(2)} / ${m.load5.toFixed(2)}` : "-",
+              })}
+            />
+            <StatBar
+              label={t("detail.stats.memory")}
               pct={m?.mem_percent ?? 0}
               detail={`${formatBytes(m?.mem_used_bytes)} / ${formatBytes(node.mem_total_bytes)}`}
             />
             <StatBar
-              label="Disk (/)"
+              label={t("detail.stats.diskRoot")}
               pct={m?.disk_percent ?? 0}
               detail={`${formatBytes(m?.disk_used_bytes)} / ${formatBytes(node.disk_total_bytes)}`}
             />
             <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-1.5">
-              <div className="text-12 text-secondary">Network &amp; Uptime</div>
+              <div className="text-12 text-secondary">{t("detail.stats.netUptime")}</div>
               <div className="text-13 font-code text-primary">
                 ↓ {formatSpeed(m?.net_in_speed)} · ↑ {formatSpeed(m?.net_out_speed)}
               </div>
               <div className="text-11 text-tertiary">
-                Total ↓ {formatBytes(node.net_total_in)} / ↑ {formatBytes(node.net_total_out)} · Up {formatUptime(m?.uptime_sec)}
+                {t("detail.stats.totalUptime", {
+                  rx: formatBytes(node.net_total_in),
+                  tx: formatBytes(node.net_total_out),
+                  uptime: formatUptime(m?.uptime_sec),
+                })}
               </div>
             </div>
           </div>
 
           {/* Range selector + charts */}
           <div className="flex items-center justify-between">
-            <h2 className="text-14 font-semibold text-primary">Telemetry History</h2>
+            <h2 className="text-14 font-semibold text-primary">{t("detail.telemetryHistory")}</h2>
             <div className="flex items-center gap-1 rounded-lg bg-surface-2 p-0.5 border border-subtle">
               {(["15m", "1h", "6h", "24h", "7d"] as const).map((r) => (
                 <button
@@ -340,32 +353,32 @@ export function NodeDetailPage() {
 
           {metricsQuery.isError && (
             <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary">
-              {errorMessage(metricsQuery.error, "Failed to load telemetry history.")}
+              {errorMessage(metricsQuery.error, t("detail.telemetryLoadFailed"))}
             </div>
           )}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <MetricChart
-              title="CPU & Memory (%)"
+              title={t("detail.charts.cpuMemTitle")}
               points={metricsQuery.data ?? []}
               maxValue={100}
               formatValue={(v) => `${v.toFixed(0)}%`}
               series={[
-                { label: "CPU", color: "#3b82f6", accessor: (p) => p.cpu_percent },
-                { label: "Mem", color: "#10b981", accessor: (p) => p.mem_percent },
+                { label: t("detail.charts.cpu"), color: "#3b82f6", accessor: (p) => p.cpu_percent },
+                { label: t("detail.charts.mem"), color: "#10b981", accessor: (p) => p.mem_percent },
               ]}
             />
             <MetricChart
-              title="Network Speed"
+              title={t("detail.charts.netTitle")}
               points={metricsQuery.data ?? []}
               formatValue={(v) => formatSpeed(v)}
               series={[
-                { label: "RX", color: "#06b6d4", accessor: (p) => p.net_in_speed },
-                { label: "TX", color: "#f59e0b", accessor: (p) => p.net_out_speed },
+                { label: t("detail.charts.rx"), color: "#06b6d4", accessor: (p) => p.net_in_speed },
+                { label: t("detail.charts.tx"), color: "#f59e0b", accessor: (p) => p.net_out_speed },
               ]}
             />
             <MetricChart
-              title="Load Average"
+              title={t("detail.charts.loadTitle")}
               points={metricsQuery.data ?? []}
               formatValue={(v) => v.toFixed(2)}
               series={[
@@ -375,12 +388,12 @@ export function NodeDetailPage() {
               ]}
             />
             <MetricChart
-              title="Disk I/O Speed"
+              title={t("detail.charts.diskIoTitle")}
               points={metricsQuery.data ?? []}
               formatValue={(v) => formatSpeed(v)}
               series={[
-                { label: "Read", color: "#22c55e", accessor: (p) => p.disk_read_speed },
-                { label: "Write", color: "#ef4444", accessor: (p) => p.disk_write_speed },
+                { label: t("detail.charts.read"), color: "#22c55e", accessor: (p) => p.disk_read_speed },
+                { label: t("detail.charts.write"), color: "#ef4444", accessor: (p) => p.disk_write_speed },
               ]}
             />
           </div>
@@ -391,10 +404,10 @@ export function NodeDetailPage() {
             <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
               <div className="flex items-center gap-2 text-13 font-semibold text-primary">
                 <HardDrive className="h-4 w-4 text-accent-primary" />
-                Mounted Disks
+                {t("detail.mountedDisks")}
               </div>
               {(m?.disks ?? []).length === 0 ? (
-                <p className="text-12 text-tertiary">No disk mount telemetry reported yet.</p>
+                <p className="text-12 text-tertiary">{t("detail.noDisks")}</p>
               ) : (
                 <div className="space-y-2.5">
                   {(m?.disks ?? []).map((d) => (
@@ -449,22 +462,29 @@ function StatBar({ label, pct, detail }: { label: string; pct: number; detail: s
 }
 
 function NodeSpecsCard({ node }: { node: ManagedNode }) {
+  const { t } = useTranslation(["nodes", "common"]);
   const m = node.latest_metrics;
   const rows: [string, string][] = [
-    ["Hostname", node.hostname || "-"],
-    ["OS", `${node.os_name || "-"} ${node.os_version || ""}`.trim()],
-    ["Kernel", node.kernel_version || "-"],
-    ["CPU", `${node.cpu_model || "Unknown"} (${node.cpu_cores} cores)`],
-    ["Virtualization", node.virtualization || "-"],
-    ["Local IPs", node.ip_addresses?.join(", ") || "-"],
-    ["Public IP", node.public_ip || "-"],
-    ["TCP / UDP / Procs", `${m?.tcp_conns ?? 0} / ${m?.udp_conns ?? 0} / ${m?.process_count ?? 0}`],
-    ["Group", node.node_group],
-    ["Capabilities", [node.allow_remote_exec && "exec", node.allow_terminal && "pty", node.allow_file_manage && "files", node.auto_update && "auto-update"].filter(Boolean).join(", ") || "read-only"],
+    [t("detail.specs.hostname"), node.hostname || "-"],
+    [t("detail.specs.os"), `${node.os_name || "-"} ${node.os_version || ""}`.trim()],
+    [t("detail.specs.kernel"), node.kernel_version || "-"],
+    [
+      t("detail.specs.cpu"),
+      t("detail.specs.cpuFormat", {
+        model: node.cpu_model || t("common:labels.unknown"),
+        cores: node.cpu_cores,
+      }),
+    ],
+    [t("detail.specs.virtualization"), node.virtualization || "-"],
+    [t("detail.specs.localIps"), node.ip_addresses?.join(", ") || "-"],
+    [t("detail.specs.publicIp"), node.public_ip || "-"],
+    [t("detail.specs.socketsProcs"), `${m?.tcp_conns ?? 0} / ${m?.udp_conns ?? 0} / ${m?.process_count ?? 0}`],
+    [t("detail.specs.group"), node.node_group],
+    [t("detail.specs.capabilities"), [node.allow_remote_exec && "exec", node.allow_terminal && "pty", node.allow_file_manage && "files", node.auto_update && "auto-update"].filter(Boolean).join(", ") || t("detail.specs.readOnly")],
   ];
   return (
     <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-2.5">
-      <div className="text-13 font-semibold text-primary">Host Specifications</div>
+      <div className="text-13 font-semibold text-primary">{t("detail.specs.title")}</div>
       <dl className="divide-y divide-subtle/60 text-12">
         {rows.map(([k, v]) => (
           <div key={k} className="flex items-start justify-between gap-4 py-1.5">
@@ -478,6 +498,7 @@ function NodeSpecsCard({ node }: { node: ManagedNode }) {
 }
 
 function ExecPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; disabled: boolean }) {
+  const { t } = useTranslation("nodes");
   const [command, setCommand] = useState("uname -a && uptime && free -h");
   const [workingDir, setWorkingDir] = useState("");
   const [timeoutSec, setTimeoutSec] = useState(30);
@@ -500,25 +521,25 @@ function ExecPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; d
   return (
     <div className="space-y-4">
       <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
-        <div className="text-13 font-semibold text-primary">Execute Shell Command</div>
+        <div className="text-13 font-semibold text-primary">{t("exec.title")}</div>
         <textarea
           rows={3}
           value={command}
           onChange={(e) => setCommand(e.target.value)}
           disabled={disabled}
-          placeholder="Enter shell command..."
+          placeholder={t("exec.placeholder")}
           className="w-full rounded-lg border border-subtle bg-layer-1 px-3 py-2 font-code text-12 text-primary focus:outline-none focus:border-accent-primary"
         />
         <div className="flex flex-wrap items-end gap-3">
           <div className="w-60">
-            <Input id="exec-wd" label="Working dir (optional)" value={workingDir} onChange={(e) => setWorkingDir(e.target.value)} placeholder="/root" />
+            <Input id="exec-wd" label={t("exec.workingDir")} value={workingDir} onChange={(e) => setWorkingDir(e.target.value)} placeholder="/root" />
           </div>
           <div className="w-28">
-            <Input id="exec-timeout" type="number" label="Timeout (s)" value={timeoutSec} onChange={(e) => setTimeoutSec(Number(e.target.value) || 30)} />
+            <Input id="exec-timeout" type="number" label={t("exec.timeout")} value={timeoutSec} onChange={(e) => setTimeoutSec(Number(e.target.value) || 30)} />
           </div>
           <Button variant="primary" disabled={disabled || !command.trim()} loading={execMut.isPending} onClick={() => execMut.mutate()}>
             <Play className="h-3.5 w-3.5" />
-            Run Command
+            {t("exec.runButton")}
           </Button>
         </div>
         {execMut.isError && <p className="text-12 text-danger-primary">{(execMut.error as Error).message}</p>}
@@ -541,10 +562,10 @@ function ExecPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; d
       )}
 
       <div className="rounded-xl border border-subtle bg-surface-1 overflow-hidden">
-        <div className="px-4 py-2.5 border-b border-subtle text-12 font-semibold text-primary">Recent Executions</div>
+        <div className="px-4 py-2.5 border-b border-subtle text-12 font-semibold text-primary">{t("exec.recentTitle")}</div>
         {historyQuery.isError && (
           <div className="px-4 py-2.5 text-12 text-danger-primary bg-danger-subtle border-b border-danger-subtle">
-            {errorMessage(historyQuery.error, "Failed to load execution history.")}
+            {errorMessage(historyQuery.error, t("exec.loadHistoryFailed"))}
           </div>
         )}
         <div className="divide-y divide-subtle/60">
@@ -569,6 +590,7 @@ function ExecPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; d
 }
 
 function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; disabled: boolean }) {
+  const { t } = useTranslation("nodes");
   const [currentPath, setCurrentPath] = useState("/");
   const [pathInput, setPathInput] = useState("/");
   const [editing, setEditing] = useState<{ path: string; content: string } | null>(null);
@@ -605,21 +627,21 @@ function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; 
       if (res.is_text && typeof res.content_text === "string") {
         setEditing({ path: res.path, content: res.content_text });
       } else {
-        setMsg(`${entry.name} is binary (${formatBytes(res.size)}). Use Download instead.`);
+        setMsg(t("files.binaryNotice", { name: entry.name, size: formatBytes(res.size) }));
       }
     } catch (e) {
-      setMsg(`Failed to read file: ${(e as Error).message}`);
+      setMsg(t("files.readFailed", { message: (e as Error).message }));
     }
   };
 
   const saveMut = useMutation({
     mutationFn: () => nodesApi.writeFile(wsId, nodeId, { path: editing!.path, content: editing!.content }),
     onSuccess: () => {
-      setMsg(`Saved ${editing?.path}`);
+      setMsg(t("files.saved", { path: editing?.path ?? "" }));
       setEditing(null);
       void listQuery.refetch();
     },
-    onError: (e: Error) => setMsg(`Save error: ${e.message}`),
+    onError: (e: Error) => setMsg(t("files.saveError", { message: e.message })),
   });
 
   const mkdirMut = useMutation({
@@ -632,24 +654,24 @@ function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; 
       setMkdirName("");
       void listQuery.refetch();
     },
-    onError: (e: Error) => setMsg(`Create folder error: ${e.message}`),
+    onError: (e: Error) => setMsg(t("files.mkdirError", { message: e.message })),
   });
 
   const delMut = useMutation({
     mutationFn: (p: string) => nodesApi.deleteFile(wsId, nodeId, p),
     onSuccess: () => void listQuery.refetch(),
-    onError: (e: Error) => setMsg(`Delete error: ${e.message}`),
+    onError: (e: Error) => setMsg(t("files.deleteError", { message: e.message })),
   });
 
   if (disabled) {
-    return <div className="p-8 text-center text-13 text-secondary">File manager unavailable (node offline or disabled).</div>;
+    return <div className="p-8 text-center text-13 text-secondary">{t("files.unavailable")}</div>;
   }
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="secondary" onClick={goParent} disabled={currentPath === "/"}>
-          Up
+          {t("files.up")}
         </Button>
         <input
           value={pathInput}
@@ -658,15 +680,15 @@ function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; 
           className="flex-1 min-w-[200px] h-8 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 font-code text-primary"
         />
         <Button size="sm" variant="secondary" onClick={() => navigateTo(pathInput || "/")}>
-          Go
+          {t("files.go")}
         </Button>
         <Button size="sm" variant="secondary" onClick={() => void listQuery.refetch()}>
           <RefreshCw className="h-3.5 w-3.5" />
-          Refresh
+          {t("files.refresh")}
         </Button>
         <Button size="sm" variant="secondary" onClick={() => setMkdirOpen(true)}>
           <FolderPlus className="h-3.5 w-3.5" />
-          New Folder
+          {t("files.newFolder")}
         </Button>
         <input
           ref={fileInputRef}
@@ -678,24 +700,24 @@ function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; 
             const dest = currentPath === "/" ? `/${f.name}` : `${currentPath}/${f.name}`;
             try {
               await nodesApi.uploadFile(wsId, nodeId, dest, f);
-              setMsg(`Uploaded ${dest}`);
+              setMsg(t("files.uploaded", { path: dest }));
               void listQuery.refetch();
             } catch (err) {
-              setMsg(`Upload error: ${(err as Error).message}`);
+              setMsg(t("files.uploadError", { message: (err as Error).message }));
             }
             e.target.value = "";
           }}
         />
         <Button size="sm" variant="primary" onClick={() => fileInputRef.current?.click()}>
           <Upload className="h-3.5 w-3.5" />
-          Upload
+          {t("files.upload")}
         </Button>
       </div>
 
       {msg && <p className="text-12 text-secondary">{msg}</p>}
       {listQuery.isError && (
         <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary">
-          {errorMessage(listQuery.error, "Failed to list directory.")}
+          {errorMessage(listQuery.error, t("files.listFailed"))}
         </div>
       )}
 
@@ -703,10 +725,10 @@ function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; 
         <table className="w-full text-12">
           <thead className="bg-surface-2 text-tertiary border-b border-subtle">
             <tr>
-              <th className="text-left px-3 py-2 font-medium">Name</th>
-              <th className="text-left px-3 py-2 font-medium">Size</th>
-              <th className="text-left px-3 py-2 font-medium">Mode</th>
-              <th className="text-right px-3 py-2 font-medium">Actions</th>
+              <th className="text-left px-3 py-2 font-medium">{t("files.columns.name")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("files.columns.size")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("files.columns.mode")}</th>
+              <th className="text-right px-3 py-2 font-medium">{t("files.columns.actions")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-subtle/60">
@@ -730,19 +752,19 @@ function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; 
                       type="button"
                       onClick={() => {
                         void nodesApi.downloadFile(wsId, nodeId, entry.path, entry.name).catch((err) => {
-                          setMsg(`Download error: ${(err as Error).message}`);
+                          setMsg(t("files.downloadError", { message: (err as Error).message }));
                         });
                       }}
                       className="inline-flex items-center gap-1 rounded px-2 py-1 text-11 text-secondary hover:bg-layer-2"
                     >
                       <Download className="h-3 w-3" />
-                      Download
+                      {t("files.download")}
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={() => {
-                      if (window.confirm(`Delete ${entry.path}?`)) delMut.mutate(entry.path);
+                      if (window.confirm(t("files.confirmDelete", { path: entry.path }))) delMut.mutate(entry.path);
                     }}
                     className="inline-flex items-center gap-1 rounded px-2 py-1 text-11 text-danger-primary hover:bg-danger-subtle"
                   >
@@ -758,13 +780,13 @@ function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; 
       <Modal
         open={Boolean(editing)}
         onClose={() => setEditing(null)}
-        title={editing?.path ?? "Edit file"}
+        title={editing?.path ?? t("files.editTitleFallback")}
         footer={
           <>
-            <Button variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
+            <Button variant="ghost" onClick={() => setEditing(null)}>{t("files.cancel")}</Button>
             <Button variant="primary" loading={saveMut.isPending} onClick={() => saveMut.mutate()}>
               <Save className="h-3.5 w-3.5" />
-              Save File
+              {t("files.saveFile")}
             </Button>
           </>
         }
@@ -780,23 +802,24 @@ function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; 
       <Modal
         open={mkdirOpen}
         onClose={() => setMkdirOpen(false)}
-        title="Create Directory"
+        title={t("files.mkdirTitle")}
         footer={
           <>
-            <Button variant="ghost" onClick={() => setMkdirOpen(false)}>Cancel</Button>
+            <Button variant="ghost" onClick={() => setMkdirOpen(false)}>{t("files.cancel")}</Button>
             <Button variant="primary" loading={mkdirMut.isPending} disabled={!mkdirName.trim()} onClick={() => mkdirMut.mutate()}>
-              Create
+              {t("files.create")}
             </Button>
           </>
         }
       >
-        <Input id="mkdir-name" label="Folder name" value={mkdirName} onChange={(e) => setMkdirName(e.target.value)} autoFocus />
+        <Input id="mkdir-name" label={t("files.folderNameLabel")} value={mkdirName} onChange={(e) => setMkdirName(e.target.value)} autoFocus />
       </Modal>
     </div>
   );
 }
 
 function ProcessesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; disabled: boolean }) {
+  const { t } = useTranslation("nodes");
   const [filter, setFilter] = useState("");
   const procsQuery = useQuery({
     queryKey: ["node-procs", wsId, nodeId],
@@ -819,7 +842,7 @@ function ProcessesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: stri
   });
 
   if (disabled) {
-    return <div className="p-8 text-center text-13 text-secondary">Node is offline.</div>;
+    return <div className="p-8 text-center text-13 text-secondary">{t("processes.offline")}</div>;
   }
 
   const procs: RemoteProcess[] = (procsQuery.data ?? []).filter(
@@ -832,31 +855,31 @@ function ProcessesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: stri
   return (
     <div className="space-y-5">
       <div className="flex items-center gap-2">
-        <Input id="proc-filter" placeholder="Filter processes or services..." value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <Input id="proc-filter" placeholder={t("processes.filterPlaceholder")} value={filter} onChange={(e) => setFilter(e.target.value)} />
         <Button size="sm" variant="secondary" onClick={() => { void procsQuery.refetch(); void svcsQuery.refetch(); }}>
-          Refresh
+          {t("processes.refresh")}
         </Button>
       </div>
 
       {(procsQuery.isError || svcsQuery.isError || sigMut.isError || svcMut.isError) && (
         <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary space-y-1">
-          {procsQuery.isError && <p>{errorMessage(procsQuery.error, "Failed to load processes.")}</p>}
-          {svcsQuery.isError && <p>{errorMessage(svcsQuery.error, "Failed to load services.")}</p>}
-          {sigMut.isError && <p>{errorMessage(sigMut.error, "Failed to send signal.")}</p>}
-          {svcMut.isError && <p>{errorMessage(svcMut.error, "Failed to control service.")}</p>}
+          {procsQuery.isError && <p>{errorMessage(procsQuery.error, t("processes.loadProcsFailed"))}</p>}
+          {svcsQuery.isError && <p>{errorMessage(svcsQuery.error, t("processes.loadSvcsFailed"))}</p>}
+          {sigMut.isError && <p>{errorMessage(sigMut.error, t("processes.signalFailed"))}</p>}
+          {svcMut.isError && <p>{errorMessage(svcMut.error, t("processes.serviceFailed"))}</p>}
         </div>
       )}
 
       <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
-        <div className="px-4 py-2.5 border-b border-subtle text-12 font-semibold text-primary">Processes ({procs.length})</div>
+        <div className="px-4 py-2.5 border-b border-subtle text-12 font-semibold text-primary">{t("processes.procsTitle", { count: procs.length })}</div>
         <table className="w-full text-12">
           <thead className="bg-surface-2 text-tertiary border-b border-subtle">
             <tr>
-              <th className="text-left px-3 py-2 font-medium">PID</th>
-              <th className="text-left px-3 py-2 font-medium">Name</th>
-              <th className="text-left px-3 py-2 font-medium">RSS</th>
-              <th className="text-left px-3 py-2 font-medium">Command</th>
-              <th className="text-right px-3 py-2 font-medium">Signal</th>
+              <th className="text-left px-3 py-2 font-medium">{t("processes.procColumns.pid")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("processes.procColumns.name")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("processes.procColumns.rss")}</th>
+              <th className="text-left px-3 py-2 font-medium">{t("processes.procColumns.command")}</th>
+              <th className="text-right px-3 py-2 font-medium">{t("processes.procColumns.signal")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-subtle/60">
@@ -872,7 +895,7 @@ function ProcessesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: stri
                       <button type="button" onClick={() => sigMut.mutate({ pid: p.pid, signal: "SIGTERM" })} className="rounded px-1.5 py-0.5 text-10 text-warning-primary hover:bg-warning-subtle">
                         TERM
                       </button>
-                      <button type="button" onClick={() => window.confirm(`SIGKILL PID ${p.pid}?`) && sigMut.mutate({ pid: p.pid, signal: "SIGKILL" })} className="rounded px-1.5 py-0.5 text-10 text-danger-primary hover:bg-danger-subtle">
+                      <button type="button" onClick={() => window.confirm(t("processes.confirmKill", { pid: p.pid })) && sigMut.mutate({ pid: p.pid, signal: "SIGKILL" })} className="rounded px-1.5 py-0.5 text-10 text-danger-primary hover:bg-danger-subtle">
                         KILL
                       </button>
                     </>
@@ -886,14 +909,14 @@ function ProcessesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: stri
 
       {svcs.length > 0 && (
         <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
-          <div className="px-4 py-2.5 border-b border-subtle text-12 font-semibold text-primary">systemd Services ({svcs.length})</div>
+          <div className="px-4 py-2.5 border-b border-subtle text-12 font-semibold text-primary">{t("processes.svcsTitle", { count: svcs.length })}</div>
           <table className="w-full text-12">
             <thead className="bg-surface-2 text-tertiary border-b border-subtle">
               <tr>
-                <th className="text-left px-3 py-2 font-medium">Unit</th>
-                <th className="text-left px-3 py-2 font-medium">State</th>
-                <th className="text-left px-3 py-2 font-medium">Description</th>
-                <th className="text-right px-3 py-2 font-medium">Actions</th>
+                <th className="text-left px-3 py-2 font-medium">{t("processes.svcColumns.unit")}</th>
+                <th className="text-left px-3 py-2 font-medium">{t("processes.svcColumns.state")}</th>
+                <th className="text-left px-3 py-2 font-medium">{t("processes.svcColumns.description")}</th>
+                <th className="text-right px-3 py-2 font-medium">{t("processes.svcColumns.actions")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-subtle/60">
@@ -905,9 +928,9 @@ function ProcessesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: stri
                   </td>
                   <td className="px-3 py-1.5 text-tertiary truncate max-w-md">{s.description}</td>
                   <td className="px-3 py-1.5 text-right space-x-1 whitespace-nowrap">
-                    <button type="button" onClick={() => svcMut.mutate({ name: s.name, action: "start" })} className="rounded px-1.5 py-0.5 text-10 text-success-primary hover:bg-success-subtle">Start</button>
-                    <button type="button" onClick={() => svcMut.mutate({ name: s.name, action: "restart" })} className="rounded px-1.5 py-0.5 text-10 text-accent-primary hover:bg-accent-subtle">Restart</button>
-                    <button type="button" onClick={() => svcMut.mutate({ name: s.name, action: "stop" })} className="rounded px-1.5 py-0.5 text-10 text-danger-primary hover:bg-danger-subtle">Stop</button>
+                    <button type="button" onClick={() => svcMut.mutate({ name: s.name, action: "start" })} className="rounded px-1.5 py-0.5 text-10 text-success-primary hover:bg-success-subtle">{t("processes.start")}</button>
+                    <button type="button" onClick={() => svcMut.mutate({ name: s.name, action: "restart" })} className="rounded px-1.5 py-0.5 text-10 text-accent-primary hover:bg-accent-subtle">{t("processes.restart")}</button>
+                    <button type="button" onClick={() => svcMut.mutate({ name: s.name, action: "stop" })} className="rounded px-1.5 py-0.5 text-10 text-danger-primary hover:bg-danger-subtle">{t("processes.stop")}</button>
                   </td>
                 </tr>
               ))}
