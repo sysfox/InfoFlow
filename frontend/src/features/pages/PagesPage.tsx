@@ -36,7 +36,18 @@ import {
 import { api, ApiError, buildApiUrl, getApiBaseUrl } from "../../api/client";
 import { compareLocaleStrings, getActiveLocale } from "../../i18n/format";
 import type { Attachment, Page, Project, SignedAttachmentURL, Workspace } from "../../types/api";
-import { Badge, Button, EmptyState, Input, Modal, Spinner, cn } from "../../components/ui";
+import {
+  Badge,
+  Button,
+  Drawer,
+  EmptyState,
+  Input,
+  Modal,
+  Skeleton,
+  SkeletonText,
+  Spinner,
+  cn,
+} from "../../components/ui";
 
 const ATTACHMENT_IMG_PATH_RE = /^\/api\/v1\/workspaces\/([^/?#]+)\/attachments\/([^/?#]+)$/;
 
@@ -256,15 +267,28 @@ export function PagesPage() {
   const [selectedPageId, setSelectedPageId] = useState<string | null>(pageParam);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [treeSearch, setTreeSearch] = useState("");
+  const [isCompactViewport, setIsCompactViewport] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth < 768 : false
+  );
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 768 : true
   );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 767px)");
+    const onChange = (e: MediaQueryListEvent) => setIsCompactViewport(e.matches);
+    setIsCompactViewport(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   const [draftTitle, setDraftTitle] = useState("");
   const [draftContent, setDraftContent] = useState("");
   const [mode, setMode] = useState<EditorMode>(() =>
     typeof window !== "undefined" && window.innerWidth < 768 ? "preview" : "split"
   );
+  const effectiveMode: EditorMode = isCompactViewport && mode === "split" ? "edit" : mode;
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
   const [saveError, setSaveError] = useState("");
   const [uploading, setUploading] = useState(false);
@@ -849,92 +873,112 @@ export function PagesPage() {
     );
   }
 
+  const sidebarContent = (showMobileClose: boolean) => (
+    <>
+      <div className="flex items-center justify-between gap-2 px-3 py-3 border-b border-subtle shrink-0">
+        <div className="min-w-0">
+          <h2 className="text-13 font-semibold text-primary truncate">
+            {isProjectMode ? t("sidebar.projectDocs") : t("sidebar.workspaceDocs")}
+          </h2>
+          <p className="text-11 text-tertiary">{t("sidebar.count", { count: pages.length })}</p>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          {canWrite && (
+            <Button
+              variant="secondary"
+              size="xs"
+              onClick={() => openCreateModal(null)}
+              title={t("sidebar.newRootTitle")}
+            >
+              <FilePlus2 className="h-3.5 w-3.5" />
+              <span>{t("sidebar.newPage")}</span>
+            </Button>
+          )}
+          {showMobileClose && (
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(false)}
+              aria-label={t("toolbar.hideSidebar")}
+              className="if-touch-target inline-flex h-9 w-9 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="px-2.5 py-2 border-b border-subtle shrink-0">
+        <Input
+          placeholder={t("sidebar.filterPlaceholder")}
+          value={treeSearch}
+          onChange={(e) => setTreeSearch(e.target.value)}
+          leftIcon={<Search className="h-3.5 w-3.5" />}
+          className="h-9 md:h-7 text-12"
+        />
+      </div>
+
+      <div className="flex-1 overflow-y-auto overscroll-contain scrollbar-sm px-1.5 py-2 space-y-0.5">
+        {pagesQuery.isLoading ? (
+          <div className="space-y-1.5 px-1.5 py-1">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <Skeleton key={i} rounded="md" className="h-8 md:h-7 w-full" />
+            ))}
+          </div>
+        ) : pageTree.length === 0 ? (
+          <div className="px-3 py-8 text-center">
+            <p className="text-12 text-tertiary">
+              {treeSearch.trim() ? t("sidebar.noMatches") : t("sidebar.empty")}
+            </p>
+            {canWrite && !treeSearch.trim() && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="mt-2"
+                onClick={() => openCreateModal(null)}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{t("sidebar.createFirst")}</span>
+              </Button>
+            )}
+          </div>
+        ) : (
+          renderTreeNodes(pageTree)
+        )}
+      </div>
+    </>
+  );
+
   return (
     <div className="flex h-full min-h-0 overflow-hidden bg-canvas">
-      {/* Left Pages Tree Sidebar (overlay drawer on mobile, docked on md+) */}
-      {sidebarOpen && (
-        <div className="fixed inset-0 z-40 flex md:static md:z-auto md:h-full">
-          <div
-            className="fixed inset-0 bg-backdrop backdrop-blur-[1px] md:hidden"
-            onClick={() => setSidebarOpen(false)}
-            aria-hidden="true"
-          />
-          <aside className="relative z-10 flex w-72 max-w-[85dvw] md:w-64 shrink-0 flex-col border-r border-subtle bg-surface-1 h-full pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] md:pt-0 md:pb-0 shadow-overlay-200 md:shadow-none">
-            <div className="flex items-center justify-between gap-2 px-3 py-3 border-b border-subtle shrink-0">
-              <div className="min-w-0">
-                <h2 className="text-13 font-semibold text-primary truncate">
-                  {isProjectMode ? t("sidebar.projectDocs") : t("sidebar.workspaceDocs")}
-                </h2>
-                <p className="text-11 text-tertiary">{t("sidebar.count", { count: pages.length })}</p>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                {canWrite && (
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    onClick={() => openCreateModal(null)}
-                    title={t("sidebar.newRootTitle")}
-                  >
-                    <FilePlus2 className="h-3.5 w-3.5" />
-                    <span>{t("sidebar.newPage")}</span>
-                  </Button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setSidebarOpen(false)}
-                  aria-label={t("toolbar.hideSidebar")}
-                  className="md:hidden inline-flex h-8 w-8 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
+      {/* Desktop docked Pages Tree Sidebar */}
+      {sidebarOpen && !isCompactViewport && (
+        <aside className="hidden md:flex w-64 shrink-0 flex-col border-r border-subtle bg-surface-1 h-full">
+          {sidebarContent(false)}
+        </aside>
+      )}
 
-            <div className="px-2.5 py-2 border-b border-subtle shrink-0">
-              <Input
-                placeholder={t("sidebar.filterPlaceholder")}
-                value={treeSearch}
-                onChange={(e) => setTreeSearch(e.target.value)}
-                leftIcon={<Search className="h-3.5 w-3.5" />}
-                className="h-8 md:h-7 text-12"
-              />
-            </div>
-
-            <div className="flex-1 overflow-y-auto overscroll-contain scrollbar-sm px-1.5 py-2 space-y-0.5">
-              {pagesQuery.isLoading ? (
-                <div className="flex items-center justify-center py-10">
-                  <Spinner size="sm" label={t("sidebar.loadingTree")} />
-                </div>
-              ) : pageTree.length === 0 ? (
-                <div className="px-3 py-8 text-center">
-                  <p className="text-12 text-tertiary">
-                    {treeSearch.trim() ? t("sidebar.noMatches") : t("sidebar.empty")}
-                  </p>
-                  {canWrite && !treeSearch.trim() && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="mt-2"
-                      onClick={() => openCreateModal(null)}
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>{t("sidebar.createFirst")}</span>
-                    </Button>
-                  )}
-                </div>
-              ) : (
-                renderTreeNodes(pageTree)
-              )}
-            </div>
-          </aside>
-        </div>
+      {/* Mobile animated Drawer Pages Tree */}
+      {isCompactViewport && (
+        <Drawer
+          open={sidebarOpen}
+          onClose={() => setSidebarOpen(false)}
+          side="left"
+          size="sm"
+          mobilePlacement="side"
+          swipeToClose
+          ariaLabel={isProjectMode ? t("sidebar.projectDocs") : t("sidebar.workspaceDocs")}
+          header={null}
+          bodyClassName="flex flex-col overflow-hidden"
+        >
+          {sidebarContent(true)}
+        </Drawer>
       )}
 
       {/* Main Editor Pane */}
       <div className="flex flex-1 flex-col min-w-0 h-full">
-        {/* Top Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 border-b border-subtle bg-surface-1 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
+        {/* Top Toolbar (single compact row on mobile) */}
+        <div className="flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2 border-b border-subtle bg-surface-1 shrink-0 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             <Button
               variant="ghost"
               size="icon"
@@ -946,16 +990,16 @@ export function PagesPage() {
             </Button>
 
             {selectedPage && (
-              <div className="flex items-center gap-2 min-w-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
                 {selectedPage.is_locked && (
                   <Badge variant="warning" size="sm">
                     <Lock className="h-3 w-3" />
-                    <span>{t("toolbar.locked")}</span>
+                    <span className="hidden sm:inline">{t("toolbar.locked")}</span>
                   </Badge>
                 )}
-                <SaveStatusIndicator status={saveStatus} />
+                {!isCompactViewport && <SaveStatusIndicator status={saveStatus} />}
                 {selectedPage.updated_at && (
-                  <span className="hidden md:inline text-11 text-tertiary">
+                  <span className="hidden lg:inline text-11 text-tertiary">
                     {t("toolbar.updatedAt", { time: formatUpdatedAt(selectedPage.updated_at) })}
                   </span>
                 )}
@@ -964,8 +1008,8 @@ export function PagesPage() {
           </div>
 
           {selectedPage && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {/* Mode switcher */}
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+              {/* Mode switcher (Split hidden below md) */}
               <div
                 role="tablist"
                 aria-label={t("toolbar.editModeAria")}
@@ -979,23 +1023,26 @@ export function PagesPage() {
                   ] as const
                 ).map((item) => {
                   const Icon = item.icon;
-                  const active = mode === item.key;
+                  const active = effectiveMode === item.key;
                   return (
                     <button
                       key={item.key}
                       type="button"
                       role="tab"
                       aria-selected={active}
+                      aria-label={item.label}
+                      title={item.label}
                       onClick={() => setMode(item.key)}
                       className={cn(
-                        "inline-flex items-center gap-1 rounded px-2 h-6 text-11 font-medium transition-colors",
+                        "items-center gap-1 rounded px-2 h-8 sm:h-6 text-11 font-medium transition-colors whitespace-nowrap",
+                        item.key === "split" ? "hidden md:inline-flex" : "inline-flex",
                         active
                           ? "bg-surface-1 text-primary shadow-raised-100"
                           : "text-secondary hover:text-primary"
                       )}
                     >
-                      <Icon className="h-3 w-3" />
-                      <span>{item.label}</span>
+                      <Icon className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
+                      <span className="hidden sm:inline">{item.label}</span>
                     </button>
                   );
                 })}
@@ -1017,6 +1064,8 @@ export function PagesPage() {
                   loading={uploading}
                   onClick={() => fileInputRef.current?.click()}
                   title={t("toolbar.uploadImageTitle")}
+                  aria-label={t("toolbar.uploadImage")}
+                  className="px-2 sm:px-2.5"
                 >
                   <ImagePlus className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">{t("toolbar.uploadImage")}</span>
@@ -1035,6 +1084,8 @@ export function PagesPage() {
                     })
                   }
                   title={selectedPage.is_locked ? t("toolbar.unlockTitle") : t("toolbar.lockTitle")}
+                  aria-label={selectedPage.is_locked ? t("toolbar.unlock") : t("toolbar.lock")}
+                  className="px-2 sm:px-2.5"
                 >
                   {selectedPage.is_locked ? (
                     <>
@@ -1058,6 +1109,7 @@ export function PagesPage() {
                   loading={savePageMutation.isPending}
                   onClick={handleSave}
                   title={t("toolbar.saveTitle")}
+                  className="px-2.5"
                 >
                   <Save className="h-3.5 w-3.5" />
                   <span>{t("toolbar.save")}</span>
@@ -1088,7 +1140,13 @@ export function PagesPage() {
         )}
 
         {/* Content Area */}
-        {!selectedPage ? (
+        {pagesQuery.isLoading ? (
+          <div className="flex-1 p-5 sm:p-6 space-y-5 max-w-4xl">
+            <Skeleton rounded="md" className="h-7 w-1/2" />
+            <SkeletonText lines={6} />
+            <Skeleton rounded="lg" className="h-36 w-full" />
+          </div>
+        ) : !selectedPage ? (
           <div className="flex-1 flex items-center justify-center p-8">
             <EmptyState
               icon={<FileText className="h-5 w-5" />}
@@ -1104,7 +1162,7 @@ export function PagesPage() {
             />
           </div>
         ) : (
-          <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
+          <div key={selectedPage.id} className="if-tab-enter flex flex-1 flex-col min-h-0 overflow-hidden">
             {/* Document Title */}
             <div className="px-4 sm:px-6 pt-4 sm:pt-5 pb-3 border-b border-subtle bg-surface-1/40 shrink-0">
               <input
@@ -1120,25 +1178,33 @@ export function PagesPage() {
                   !canEditCurrent && "cursor-default"
                 )}
               />
-              {selectedPage.author && (
-                <p className="mt-1 text-11 text-tertiary">
-                  {t("editor.authorLine", { name: selectedPage.author.name })}
-                </p>
-              )}
+              <div className="mt-1 flex items-center justify-between gap-2 text-11 text-tertiary">
+                <span>
+                  {selectedPage.author
+                    ? t("editor.authorLine", { name: selectedPage.author.name })
+                    : ""}
+                </span>
+                {isCompactViewport && (
+                  <span className="shrink-0">
+                    <SaveStatusIndicator status={saveStatus} />
+                  </span>
+                )}
+              </div>
             </div>
 
             {/* Editor / Split / Preview panes */}
             <div
+              key={effectiveMode}
               className={cn(
-                "flex-1 min-h-0 grid",
-                mode === "split" ? "grid-cols-1 lg:grid-cols-2" : "grid-cols-1"
+                "if-tab-enter flex-1 min-h-0 grid",
+                effectiveMode === "split" ? "grid-cols-1 lg:grid-cols-2" : "grid-cols-1"
               )}
             >
-              {(mode === "edit" || mode === "split") && (
+              {(effectiveMode === "edit" || effectiveMode === "split") && (
                 <div
                   className={cn(
                     "flex flex-col min-h-0 h-full",
-                    mode === "split" && "border-b lg:border-b-0 lg:border-r border-subtle"
+                    effectiveMode === "split" && "border-b lg:border-b-0 lg:border-r border-subtle"
                   )}
                 >
                   <textarea
@@ -1153,15 +1219,15 @@ export function PagesPage() {
                     }
                     aria-label={t("editor.bodyAria")}
                     className={cn(
-                      "flex-1 w-full h-full resize-none bg-canvas px-4 sm:px-6 py-4 font-code text-13 leading-6 text-primary placeholder:text-placeholder outline-none scrollbar-sm",
+                      "flex-1 w-full h-full resize-none bg-canvas px-4 sm:px-6 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] font-code text-13 leading-6 text-primary placeholder:text-placeholder outline-none scrollbar-sm",
                       !canEditCurrent && "cursor-default opacity-90"
                     )}
                   />
                 </div>
               )}
 
-              {(mode === "preview" || mode === "split") && (
-                <div className="h-full overflow-y-auto scrollbar-sm px-4 sm:px-6 py-4 bg-surface-1/30">
+              {(effectiveMode === "preview" || effectiveMode === "split") && (
+                <div className="h-full overflow-y-auto scrollbar-sm px-4 sm:px-6 py-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] bg-surface-1/30">
                   {draftContent.trim() ? (
                     <article className="if-prose max-w-none">
                       <ReactMarkdown

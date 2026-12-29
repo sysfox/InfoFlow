@@ -27,7 +27,17 @@ import {
 } from "lucide-react";
 import { ApiError } from "../../api/client";
 import { useAuth } from "../../hooks/useAuth";
-import { Avatar, Badge, Button, Modal, Spinner, cn } from "../../components/ui";
+import {
+  Avatar,
+  Badge,
+  Button,
+  Drawer,
+  Modal,
+  Skeleton,
+  SkeletonText,
+  Spinner,
+  cn,
+} from "../../components/ui";
 import {
   addIssueToCycle,
   addIssueToModule,
@@ -310,29 +320,36 @@ export function IssueDetailDrawer({
   const [actionError, setActionError] = useState("");
   const [isDraggingFile, setIsDraggingFile] = useState(false);
 
+  const [displayIssueId, setDisplayIssueId] = useState<string | null>(issueId);
+  useEffect(() => {
+    if (issueId) setDisplayIssueId(issueId);
+  }, [issueId]);
+
+  const activeIssueId = issueId ?? displayIssueId;
+
   // Fallback queries when drawer is opened standalone without parent-supplied metadata
   const projectQuery = useQuery({
     queryKey: issueQueryKeys.project(wsId, projId),
     queryFn: () => fetchProjectDetail(wsId, projId),
-    enabled: Boolean(issueId && (!statesProp || !labelsProp || canWriteProp === undefined)),
+    enabled: Boolean(activeIssueId && (!statesProp || !labelsProp || canWriteProp === undefined)),
   });
 
   const membersQuery = useQuery({
     queryKey: issueQueryKeys.workspaceMembers(wsId),
     queryFn: () => fetchWorkspaceMembers(wsId),
-    enabled: Boolean(issueId && !membersProp),
+    enabled: Boolean(activeIssueId && !membersProp),
   });
 
   const cyclesQuery = useQuery({
     queryKey: issueQueryKeys.cycles(wsId, projId),
     queryFn: () => fetchProjectCycles(wsId, projId),
-    enabled: Boolean(issueId && !cyclesProp),
+    enabled: Boolean(activeIssueId && !cyclesProp),
   });
 
   const modulesQuery = useQuery({
     queryKey: issueQueryKeys.modules(wsId, projId),
     queryFn: () => fetchProjectModules(wsId, projId),
-    enabled: Boolean(issueId && !modulesProp),
+    enabled: Boolean(activeIssueId && !modulesProp),
   });
 
   const states = useMemo(
@@ -354,21 +371,21 @@ export function IssueDetailDrawer({
 
   // Issue detail query
   const issueQuery = useQuery({
-    queryKey: issueQueryKeys.issueDetail(wsId, issueId ?? ""),
-    queryFn: () => fetchIssueDetail(wsId, projId, issueId!),
-    enabled: Boolean(issueId && wsId && projId),
+    queryKey: issueQueryKeys.issueDetail(wsId, activeIssueId ?? ""),
+    queryFn: () => fetchIssueDetail(wsId, projId, activeIssueId!),
+    enabled: Boolean(activeIssueId && wsId && projId),
   });
 
   const commentsQuery = useQuery({
-    queryKey: issueQueryKeys.issueComments(wsId, issueId ?? ""),
-    queryFn: () => fetchIssueComments(wsId, projId, issueId!),
-    enabled: Boolean(issueId && wsId && projId),
+    queryKey: issueQueryKeys.issueComments(wsId, activeIssueId ?? ""),
+    queryFn: () => fetchIssueComments(wsId, projId, activeIssueId!),
+    enabled: Boolean(activeIssueId && wsId && projId),
   });
 
   const activitiesQuery = useQuery({
-    queryKey: issueQueryKeys.issueActivities(wsId, issueId ?? ""),
-    queryFn: () => fetchIssueActivities(wsId, projId, issueId!),
-    enabled: Boolean(issueId && wsId && projId),
+    queryKey: issueQueryKeys.issueActivities(wsId, activeIssueId ?? ""),
+    queryFn: () => fetchIssueActivities(wsId, projId, activeIssueId!),
+    enabled: Boolean(activeIssueId && wsId && projId),
   });
 
   const issue = issueQuery.data;
@@ -398,27 +415,21 @@ export function IssueDetailDrawer({
     );
   }, [issue?.id, issue?.title, issue?.description, issue?.estimate]);
 
-  // Escape key closes drawer (unless delete modal is open or inline edit is active)
-  useEffect(() => {
-    if (!issueId) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !confirmDeleteOpen) {
-        if (editingTitle) {
-          setEditingTitle(false);
-          if (issue) setTitleDraft(issue.title);
-          return;
-        }
-        if (editingDesc) {
-          setEditingDesc(false);
-          if (issue) setDescDraft(issue.description ?? "");
-          return;
-        }
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [issueId, confirmDeleteOpen, editingTitle, editingDesc, issue, onClose]);
+  // Keep inline edit Escape handling local so it cancels editing instead of closing Drawer
+  const handleDrawerRequestClose = useCallback(() => {
+    if (confirmDeleteOpen) return;
+    if (editingTitle) {
+      setEditingTitle(false);
+      if (issue) setTitleDraft(issue.title);
+      return;
+    }
+    if (editingDesc) {
+      setEditingDesc(false);
+      if (issue) setDescDraft(issue.description ?? "");
+      return;
+    }
+    onClose();
+  }, [confirmDeleteOpen, editingTitle, editingDesc, issue, onClose]);
 
   const invalidateIssueCaches = useCallback(() => {
     if (!issueId) return;
@@ -548,7 +559,7 @@ export function IssueDetailDrawer({
     },
   });
 
-  if (!issueId) return null;
+  const isOpen = Boolean(issueId);
 
   const commitTitle = () => {
     setEditingTitle(false);
@@ -663,100 +674,105 @@ export function IssueDetailDrawer({
   const completedSubIssues = subIssues.filter((s) => s.state?.state_group === "completed").length;
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={issue ? `${issue.identifier} ${issue.title}` : t("issues:drawer.dialogAriaFallback")}>
-      {/* Backdrop */}
-      <div
-        className="absolute inset-0 bg-black/40 backdrop-blur-[1px] transition-opacity"
-        onClick={onClose}
-        aria-hidden="true"
-      />
+    <>
+      <Drawer
+        open={isOpen}
+        onClose={handleDrawerRequestClose}
+        side="right"
+        size="full"
+        mobilePlacement="side"
+        swipeToClose
+        ariaLabel={issue ? `${issue.identifier} ${issue.title}` : t("issues:drawer.dialogAriaFallback")}
+        className="sm:max-w-[920px]"
+        bodyClassName="flex flex-col lg:flex-row lg:overflow-hidden"
+        header={
+          <header
+            data-drawer-handle
+            className="flex items-center justify-between gap-2 sm:gap-3 border-b border-subtle bg-layer-1 px-3 sm:px-4 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 shrink-0"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {issue?.parent_id && onSelectIssue && (
+                <button
+                  type="button"
+                  onClick={() => onSelectIssue(issue.parent_id!)}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-11 font-medium text-tertiary hover:text-primary hover:bg-layer-2 transition-colors shrink-0"
+                  title={t("issues:drawer.openParent")}
+                >
+                  <GitBranch className="h-3 w-3" />
+                  {t("issues:drawer.parentButton")}
+                </button>
+              )}
+              {issue ? (
+                <button
+                  type="button"
+                  onClick={() => void handleCopy("id")}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-layer-2 border border-subtle px-2 h-7 sm:h-6 font-mono text-12 font-semibold text-primary hover:bg-layer-2-hover transition-colors"
+                  title={t("issues:drawer.copyIdentifier")}
+                >
+                  <StateGroupIcon group={stateGroup} color={stateColor} className="h-3.5 w-3.5" />
+                  <span>{issue.identifier}</span>
+                  {copiedState === "id" ? (
+                    <Check className="h-3 w-3 text-success-primary" />
+                  ) : (
+                    <Copy className="h-3 w-3 text-icon-tertiary" />
+                  )}
+                </button>
+              ) : (
+                <Skeleton rounded="md" className="h-6 w-20" />
+              )}
+              {!canWrite && issue && (
+                <Badge variant="neutral" size="sm">
+                  {t("issues:drawer.readOnly")}
+                </Badge>
+              )}
+              {updateMutation.isPending && (
+                <span className="inline-flex items-center gap-1 text-11 text-tertiary">
+                  <Spinner size="xs" /> {t("issues:drawer.saving")}
+                </span>
+              )}
+            </div>
 
-      {/* Slide-over Panel */}
-      <aside className="relative z-10 flex h-full w-full max-w-[920px] flex-col bg-surface-1 border-l border-subtle shadow-overlay-200">
-        {/* Top Bar */}
-        <header className="flex items-center justify-between gap-2 sm:gap-3 border-b border-subtle bg-layer-1 px-3 sm:px-4 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            {issue?.parent_id && onSelectIssue && (
-              <button
-                type="button"
-                onClick={() => onSelectIssue(issue.parent_id!)}
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-11 font-medium text-tertiary hover:text-primary hover:bg-layer-2 transition-colors shrink-0"
-                title={t("issues:drawer.openParent")}
-              >
-                <GitBranch className="h-3 w-3" />
-                {t("issues:drawer.parentButton")}
-              </button>
-            )}
-            {issue ? (
-              <button
-                type="button"
-                onClick={() => void handleCopy("id")}
-                className="inline-flex items-center gap-1.5 rounded-md bg-layer-2 border border-subtle px-2 h-6 font-mono text-12 font-semibold text-primary hover:bg-layer-2-hover transition-colors"
-                title={t("issues:drawer.copyIdentifier")}
-              >
-                <StateGroupIcon group={stateGroup} color={stateColor} className="h-3.5 w-3.5" />
-                <span>{issue.identifier}</span>
-                {copiedState === "id" ? (
-                  <Check className="h-3 w-3 text-success-primary" />
-                ) : (
-                  <Copy className="h-3 w-3 text-icon-tertiary" />
-                )}
-              </button>
-            ) : (
-              <span className="text-12 text-tertiary">{t("issues:drawer.loadingIssue")}</span>
-            )}
-            {!canWrite && issue && (
-              <Badge variant="neutral" size="sm">
-                {t("issues:drawer.readOnly")}
-              </Badge>
-            )}
-            {updateMutation.isPending && (
-              <span className="inline-flex items-center gap-1 text-11 text-tertiary">
-                <Spinner size="xs" /> {t("issues:drawer.saving")}
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1 shrink-0">
-            {issue && (
+            <div className="flex items-center gap-1 shrink-0">
+              {issue && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => void handleCopy("link")}
+                  title={copiedState === "link" ? t("issues:drawer.copiedLink") : t("issues:drawer.copyDeepLink")}
+                  aria-label={t("issues:drawer.copyDeepLink")}
+                >
+                  {copiedState === "link" ? (
+                    <Check className="h-4 w-4 text-success-primary" />
+                  ) : (
+                    <Link2 className="h-4 w-4" />
+                  )}
+                </Button>
+              )}
+              {canWrite && issue && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setConfirmDeleteOpen(true)}
+                  title={t("issues:drawer.deleteIssue")}
+                  aria-label={t("issues:drawer.deleteIssue")}
+                  className="hover:text-danger-primary hover:bg-danger-subtle"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              )}
               <Button
                 variant="ghost"
                 size="icon"
-                onClick={() => void handleCopy("link")}
-                title={copiedState === "link" ? t("issues:drawer.copiedLink") : t("issues:drawer.copyDeepLink")}
-                aria-label={t("issues:drawer.copyDeepLink")}
+                onClick={onClose}
+                title={t("issues:drawer.closeEsc")}
+                aria-label={t("issues:drawer.closeDrawer")}
               >
-                {copiedState === "link" ? (
-                  <Check className="h-4 w-4 text-success-primary" />
-                ) : (
-                  <Link2 className="h-4 w-4" />
-                )}
+                <X className="h-4 w-4" />
               </Button>
-            )}
-            {canWrite && issue && (
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={() => setConfirmDeleteOpen(true)}
-                title={t("issues:drawer.deleteIssue")}
-                aria-label={t("issues:drawer.deleteIssue")}
-                className="hover:text-danger-primary hover:bg-danger-subtle"
-              >
-                <Trash2 className="h-4 w-4" />
-              </Button>
-            )}
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={onClose}
-              title={t("issues:drawer.closeEsc")}
-              aria-label={t("issues:drawer.closeDrawer")}
-            >
-              <X className="h-4 w-4" />
-            </Button>
-          </div>
-        </header>
-
+            </div>
+          </header>
+        }
+      >
         {/* Action Error Banner */}
         {actionError && (
           <div className="flex items-center justify-between gap-2 bg-danger-subtle border-b border-danger-subtle px-4 py-2 text-12 text-danger-primary shrink-0">
@@ -774,8 +790,27 @@ export function IssueDetailDrawer({
 
         {/* Body */}
         {issueQuery.isLoading ? (
-          <div className="flex flex-1 items-center justify-center">
-            <Spinner size="lg" />
+          <div className="flex flex-1 flex-col lg:flex-row min-h-0">
+            <div className="lg:flex-1 px-4 py-5 sm:px-5 space-y-6">
+              <Skeleton rounded="md" className="h-7 w-3/4" />
+              <div className="space-y-2.5">
+                <Skeleton rounded="sm" className="h-3.5 w-20" />
+                <SkeletonText lines={4} />
+              </div>
+              <div className="space-y-2.5 border-t border-subtle pt-5">
+                <Skeleton rounded="sm" className="h-3.5 w-24" />
+                <Skeleton rounded="md" className="h-10 w-full" />
+              </div>
+            </div>
+            <div className="w-full lg:w-[276px] lg:min-w-[276px] border-t lg:border-t-0 lg:border-l border-subtle bg-layer-1/60 p-4 space-y-4">
+              <Skeleton rounded="sm" className="h-3 w-16" />
+              {Array.from({ length: 6 }).map((_, i) => (
+                <div key={i} className="grid grid-cols-[88px_1fr] items-center gap-2">
+                  <Skeleton rounded="sm" className="h-3.5 w-14" />
+                  <Skeleton rounded="md" className="h-8 w-full" />
+                </div>
+              ))}
+            </div>
           </div>
         ) : issueQuery.isError || !issue ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
@@ -790,7 +825,7 @@ export function IssueDetailDrawer({
             </Button>
           </div>
         ) : (
-          <div className="flex flex-1 flex-col lg:flex-row min-h-0 overflow-y-auto overscroll-contain lg:overflow-hidden">
+          <div className="flex flex-1 flex-col lg:flex-row min-h-0">
             {/* Left Main Content Pane */}
             <div className="lg:flex-1 lg:overflow-y-auto scrollbar-sm px-4 py-4 sm:px-5 sm:py-5 space-y-5 sm:space-y-6 min-w-0 shrink-0 lg:shrink">
               {/* Title */}
@@ -1166,7 +1201,7 @@ export function IssueDetailDrawer({
                 </div>
 
                 {activeTab === "comments" ? (
-                  <div className="space-y-4">
+                  <div key="comments" className="if-tab-enter space-y-4">
                     {commentsQuery.isLoading ? (
                       <div className="py-4 flex justify-center">
                         <Spinner size="sm" />
@@ -1355,7 +1390,7 @@ export function IssueDetailDrawer({
                     )}
                   </div>
                 ) : (
-                  <div>
+                  <div key="activity" className="if-tab-enter">
                     {activitiesQuery.isLoading ? (
                       <div className="py-4 flex justify-center">
                         <Spinner size="sm" />
@@ -1702,7 +1737,7 @@ export function IssueDetailDrawer({
             </aside>
           </div>
         )}
-      </aside>
+      </Drawer>
 
       {/* Delete Confirmation Modal */}
       <Modal
@@ -1741,6 +1776,6 @@ export function IssueDetailDrawer({
           {t("issues:drawer.deleteModalBody")}
         </p>
       </Modal>
-    </div>
+    </>
   );
 }

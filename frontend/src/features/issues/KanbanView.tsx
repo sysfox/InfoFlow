@@ -299,18 +299,13 @@ function KanbanColumn({
     <section
       aria-label={state.name}
       className={cn(
-        "flex w-[min(85dvw,300px)] min-w-[min(85dvw,300px)] sm:w-[300px] sm:min-w-[300px] max-w-[300px] snap-center sm:snap-align-none flex-col rounded-xl bg-layer-1 border transition-colors h-full max-h-full",
+        "flex w-[min(80dvw,300px)] min-w-[min(80dvw,300px)] sm:w-[300px] sm:min-w-[300px] max-w-[300px] snap-start sm:snap-align-none flex-col rounded-xl bg-layer-1 border transition-colors h-full max-h-full",
         highlighted ? "border-accent-strong bg-accent-subtle/20" : "border-subtle"
       )}
     >
       {/* Column Header */}
       <header className="flex items-center justify-between gap-2 px-3 py-2.5 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <span
-            className="h-2 w-2 rounded-full shrink-0"
-            style={{ backgroundColor: dotColor }}
-            aria-hidden="true"
-          />
           <StateGroupIcon group={state.state_group} color={dotColor} className="h-3.5 w-3.5" />
           <h3 className="text-13 font-semibold text-primary truncate">{state.name}</h3>
           <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-layer-2 border border-subtle px-1.5 text-11 font-medium text-secondary tabular-nums shrink-0">
@@ -324,7 +319,7 @@ function KanbanColumn({
             onClick={() => onCreateIssueInState(state.id)}
             title={t("kanban.addToState", { state: state.name })}
             aria-label={t("kanban.addToState", { state: state.name })}
-            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors shrink-0"
+            className="inline-flex h-8 w-8 sm:h-6 sm:w-6 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors shrink-0"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
@@ -593,7 +588,7 @@ export function KanbanView({
       onDragEnd={handleDragEnd}
       onDragCancel={handleDragCancel}
     >
-      <div className="flex h-full w-full items-start gap-3 overflow-x-auto overflow-y-hidden overscroll-x-contain snap-x snap-mandatory sm:snap-none p-3 sm:p-4 scrollbar-sm">
+      <div className="flex h-full w-full items-start gap-3 overflow-x-auto overflow-y-hidden overscroll-x-contain snap-x snap-mandatory scroll-pl-3 sm:scroll-pl-0 sm:snap-none p-3 sm:p-4 scrollbar-sm">
         {sortedStates.map((state) => {
           const colIssues = (columns[state.id] ?? [])
             .map((id) => issueMap.get(id))

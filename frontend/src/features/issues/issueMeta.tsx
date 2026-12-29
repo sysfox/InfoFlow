@@ -6,9 +6,6 @@ import {
   Circle,
   CircleDashed,
   CircleDotDashed,
-  SignalHigh,
-  SignalLow,
-  SignalMedium,
 } from "lucide-react";
 import i18n from "../../i18n";
 import { formatDateShort, formatRelativeTime } from "../../i18n/format";
@@ -78,6 +75,54 @@ export function getPriorityMeta(priority?: string | null): PriorityMeta {
   return PRIORITY_MAP.none;
 }
 
+function PrioritySignalBars({
+  level,
+  className,
+}: {
+  level: 1 | 2 | 3;
+  className?: string;
+}) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      <line
+        x1="3"
+        y1="10"
+        x2="3"
+        y2="13.5"
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        opacity={level >= 1 ? 1 : 0.25}
+      />
+      <line
+        x1="8"
+        y1="6.5"
+        x2="8"
+        y2="13.5"
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        opacity={level >= 2 ? 1 : 0.25}
+      />
+      <line
+        x1="13"
+        y1="2.5"
+        x2="13"
+        y2="13.5"
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        opacity={level >= 3 ? 1 : 0.25}
+      />
+    </svg>
+  );
+}
+
 export function PriorityIcon({
   priority,
   className,
@@ -90,15 +135,15 @@ export function PriorityIcon({
 
   switch (meta.value) {
     case "urgent":
-      return <AlertCircle className={iconClass} aria-hidden="true" />;
+      return <AlertCircle className={iconClass} strokeWidth={2.1} aria-hidden="true" />;
     case "high":
-      return <SignalHigh className={iconClass} aria-hidden="true" />;
+      return <PrioritySignalBars level={3} className={iconClass} />;
     case "medium":
-      return <SignalMedium className={iconClass} aria-hidden="true" />;
+      return <PrioritySignalBars level={2} className={iconClass} />;
     case "low":
-      return <SignalLow className={iconClass} aria-hidden="true" />;
+      return <PrioritySignalBars level={1} className={iconClass} />;
     default:
-      return <Ban className={cn("h-3 w-3 shrink-0 text-icon-tertiary", className)} aria-hidden="true" />;
+      return <Ban className={cn("h-3.5 w-3.5 shrink-0 text-icon-tertiary", className)} strokeWidth={1.9} aria-hidden="true" />;
   }
 }
 

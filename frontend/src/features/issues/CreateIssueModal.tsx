@@ -192,7 +192,7 @@ export function CreateIssueModal({
                 type="button"
                 onClick={() => setDescTab("edit")}
                 className={cn(
-                  "inline-flex items-center gap-1 rounded px-2 py-0.5 text-11 font-medium transition-colors",
+                  "inline-flex items-center gap-1 rounded px-2.5 py-1 sm:px-2 sm:py-0.5 text-11 font-medium transition-colors",
                   descTab === "edit"
                     ? "bg-surface-1 text-primary shadow-raised-100"
                     : "text-tertiary hover:text-primary"
@@ -204,7 +204,7 @@ export function CreateIssueModal({
                 type="button"
                 onClick={() => setDescTab("preview")}
                 className={cn(
-                  "inline-flex items-center gap-1 rounded px-2 py-0.5 text-11 font-medium transition-colors",
+                  "inline-flex items-center gap-1 rounded px-2.5 py-1 sm:px-2 sm:py-0.5 text-11 font-medium transition-colors",
                   descTab === "preview"
                     ? "bg-surface-1 text-primary shadow-raised-100"
                     : "text-tertiary hover:text-primary"
@@ -247,7 +247,7 @@ export function CreateIssueModal({
               id="create-issue-state"
               value={stateId}
               onChange={(e) => setStateId(e.target.value)}
-              className="h-8 rounded-md bg-surface-1 border border-subtle px-2.5 text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
+              className="h-10 sm:h-8 rounded-md bg-surface-1 border border-subtle px-2.5 text-14 sm:text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
             >
               {sortedStates.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -265,7 +265,7 @@ export function CreateIssueModal({
               id="create-issue-priority"
               value={priority}
               onChange={(e) => setPriority(e.target.value as IssuePriority)}
-              className="h-8 rounded-md bg-surface-1 border border-subtle px-2.5 text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
+              className="h-10 sm:h-8 rounded-md bg-surface-1 border border-subtle px-2.5 text-14 sm:text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
             >
               {PRIORITY_OPTIONS.map((p) => (
                 <option key={p.value} value={p.value}>
@@ -283,7 +283,7 @@ export function CreateIssueModal({
               id="create-issue-assignee"
               value={assigneeId}
               onChange={(e) => setAssigneeId(e.target.value)}
-              className="h-8 rounded-md bg-surface-1 border border-subtle px-2.5 text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
+              className="h-10 sm:h-8 rounded-md bg-surface-1 border border-subtle px-2.5 text-14 sm:text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
             >
               <option value="">{t("issues:createModal.unassigned")}</option>
               {members.map((m) => (
@@ -336,7 +336,7 @@ export function CreateIssueModal({
                   id="create-issue-cycle"
                   value={cycleId}
                   onChange={(e) => setCycleId(e.target.value)}
-                  className="h-8 rounded-md bg-surface-1 border border-subtle px-2.5 text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
+                  className="h-10 sm:h-8 rounded-md bg-surface-1 border border-subtle px-2.5 text-14 sm:text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
                 >
                   <option value="">{t("issues:createModal.noCycle")}</option>
                   {cycles.map((c) => (
@@ -358,7 +358,7 @@ export function CreateIssueModal({
                   id="create-issue-module"
                   value={moduleId}
                   onChange={(e) => setModuleId(e.target.value)}
-                  className="h-8 rounded-md bg-surface-1 border border-subtle px-2.5 text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
+                  className="h-10 sm:h-8 rounded-md bg-surface-1 border border-subtle px-2.5 text-14 sm:text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
                 >
                   <option value="">{t("issues:createModal.noModule")}</option>
                   {modules.map((m) => (

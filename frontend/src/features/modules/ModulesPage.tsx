@@ -17,7 +17,19 @@ import {
 import { api, ApiError } from "../../api/client";
 import { formatDateRange } from "../../i18n/format";
 import type { Issue, Module, ModuleStatus, Project, WorkspaceMember } from "../../types/api";
-import { Avatar, Badge, Button, EmptyState, Input, Modal, Spinner, cn } from "../../components/ui";
+import {
+  Avatar,
+  Badge,
+  Button,
+  Drawer,
+  EmptyState,
+  Input,
+  Modal,
+  SkeletonCard,
+  SkeletonRow,
+  Spinner,
+  cn,
+} from "../../components/ui";
 
 interface ModuleWithStats extends Module {
   started_issues?: number;
@@ -104,6 +116,10 @@ export function ModulesPage() {
 
   const [filter, setFilter] = useState<ModuleFilter>("all");
   const [selectedModuleId, setSelectedModuleId] = useState<string | null>(null);
+  const [displayModuleId, setDisplayModuleId] = useState<string | null>(null);
+  useEffect(() => {
+    if (selectedModuleId) setDisplayModuleId(selectedModuleId);
+  }, [selectedModuleId]);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingModule, setEditingModule] = useState<ModuleWithStats | null>(null);
   const [form, setForm] = useState<ModuleFormState>(EMPTY_FORM);
@@ -172,26 +188,19 @@ export function ModulesPage() {
     [modules, selectedModuleId]
   );
 
-  useEffect(() => {
-    if (!selectedModuleId || modalOpen || deleteTarget) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setSelectedModuleId(null);
-        setAddPickerOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedModuleId, modalOpen, deleteTarget]);
+  const drawerModule = useMemo(
+    () => modules.find((m) => m.id === (selectedModuleId ?? displayModuleId)) ?? null,
+    [modules, selectedModuleId, displayModuleId]
+  );
 
   const moduleIssuesQuery = useQuery({
-    queryKey: ["issues", wsId, projId, "module", selectedModuleId],
+    queryKey: ["issues", wsId, projId, "module", drawerModule?.id ?? null],
     queryFn: () =>
       api.getList<Issue>(
         `/api/v1/workspaces/${wsId}/projects/${projId}/issues`,
-        { module_id: selectedModuleId, limit: 200 }
+        { module_id: drawerModule?.id, limit: 200 }
       ),
-    enabled: Boolean(wsId && projId && selectedModuleId),
+    enabled: Boolean(wsId && projId && drawerModule?.id),
   });
 
   const allIssuesQuery = useQuery({
@@ -412,7 +421,7 @@ export function ModulesPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 max-w-full">
-          <div className="overflow-x-auto scrollbar-none max-w-full">
+          <div className="if-scroll-fade-x overflow-x-auto scrollbar-none max-w-full pr-6 md:pr-0">
             <div
               role="tablist"
               aria-label={t("modules:filterAria")}
@@ -486,8 +495,10 @@ export function ModulesPage() {
         )}
 
         {modulesQuery.isLoading ? (
-          <div className="flex items-center justify-center py-20">
-            <Spinner size="lg" label={t("modules:loading")} />
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 max-w-7xl">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <SkeletonCard key={i} lines={2} hasFooter />
+            ))}
           </div>
         ) : modulesQuery.isError ? (
           <EmptyState
@@ -522,7 +533,7 @@ export function ModulesPage() {
             }
           />
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 max-w-7xl">
+          <div key={filter} className="if-tab-enter grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 max-w-7xl">
             {filteredModules.map((mod) => {
               const meta = STATUS_META[mod.status];
               const progress = getProgress(mod);
@@ -673,53 +684,59 @@ export function ModulesPage() {
       </div>
 
       {/* Module detail drawer */}
-      {selectedModule && (
-        <div className="fixed inset-0 z-40 flex justify-end">
-          <div
-            className="fixed inset-0 bg-backdrop backdrop-blur-[1px]"
-            onClick={() => {
-              setSelectedModuleId(null);
-              setAddPickerOpen(false);
-            }}
-            aria-hidden="true"
-          />
-          <aside
-            role="dialog"
-            aria-modal="true"
-            aria-label={t("modules:drawer.ariaLabel", { name: selectedModule.name })}
-            className="relative z-10 flex h-full w-full max-w-xl flex-col bg-surface-1 border-l border-subtle shadow-overlay-200"
-          >
-            <div className="flex items-start justify-between gap-3 px-4 sm:px-5 pt-[max(1rem,env(safe-area-inset-top))] pb-4 border-b border-subtle shrink-0">
+      <Drawer
+        open={Boolean(selectedModule)}
+        onClose={() => {
+          if (modalOpen || deleteTarget) return;
+          setSelectedModuleId(null);
+          setAddPickerOpen(false);
+        }}
+        side="right"
+        size="lg"
+        mobilePlacement="side"
+        swipeToClose
+        ariaLabel={
+          drawerModule
+            ? t("modules:drawer.ariaLabel", { name: drawerModule.name })
+            : t("modules:title")
+        }
+        bodyClassName="px-4 sm:px-5 py-4 space-y-5"
+        header={
+          drawerModule ? (
+            <div
+              data-drawer-handle
+              className="flex items-start justify-between gap-3 px-4 sm:px-5 pt-[max(1rem,env(safe-area-inset-top))] pb-4 border-b border-subtle shrink-0"
+            >
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2 flex-wrap">
                   <Badge
-                    variant={STATUS_META[selectedModule.status].badge}
-                    dotColor={STATUS_META[selectedModule.status].dot}
+                    variant={STATUS_META[drawerModule.status].badge}
+                    dotColor={STATUS_META[drawerModule.status].dot}
                     size="sm"
                   >
-                    {t(STATUS_META[selectedModule.status].labelKey)}
+                    {t(STATUS_META[drawerModule.status].labelKey)}
                   </Badge>
                   <span className="inline-flex items-center gap-1 text-11 font-code text-tertiary">
                     <Calendar className="h-3 w-3" />
-                    {formatDateRange(selectedModule.start_date, selectedModule.target_date)}
+                    {formatDateRange(drawerModule.start_date, drawerModule.target_date)}
                   </span>
                 </div>
                 <h2 className="mt-2 text-18 font-semibold text-primary break-words">
-                  {selectedModule.name}
+                  {drawerModule.name}
                 </h2>
-                {selectedModule.lead && (
+                {drawerModule.lead && (
                   <div className="mt-2 inline-flex items-center gap-1.5 text-12 text-secondary">
                     <Avatar
-                      name={selectedModule.lead.name}
-                      color={selectedModule.lead.avatar_color}
+                      name={drawerModule.lead.name}
+                      color={drawerModule.lead.avatar_color}
                       size="sm"
                     />
-                    <span>{t("modules:leadLabel", { name: selectedModule.lead.name })}</span>
+                    <span>{t("modules:leadLabel", { name: drawerModule.lead.name })}</span>
                   </div>
                 )}
-                {selectedModule.description && (
+                {drawerModule.description && (
                   <p className="mt-2 text-13 text-secondary whitespace-pre-wrap">
-                    {selectedModule.description}
+                    {drawerModule.description}
                   </p>
                 )}
               </div>
@@ -729,7 +746,7 @@ export function ModulesPage() {
                     <Button
                       variant="ghost"
                       size="icon"
-                      onClick={() => openEditModal(selectedModule)}
+                      onClick={() => openEditModal(drawerModule)}
                       title={t("modules:editModule")}
                       aria-label={t("modules:editModule")}
                     >
@@ -738,7 +755,7 @@ export function ModulesPage() {
                     <Button
                       variant="ghost"
                       size="icon"
-                      onClick={() => setDeleteTarget(selectedModule)}
+                      onClick={() => setDeleteTarget(drawerModule)}
                       title={t("modules:deleteModule")}
                       aria-label={t("modules:deleteModule")}
                       className="hover:text-danger-primary hover:bg-danger-subtle"
@@ -760,8 +777,11 @@ export function ModulesPage() {
                 </Button>
               </div>
             </div>
-
-            <div className="flex-1 overflow-y-auto overscroll-contain scrollbar-sm px-4 sm:px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-5">
+          ) : null
+        }
+      >
+        {drawerModule && (
+          <>
               {actionError && (
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-danger-strong/40 bg-danger-subtle px-3 py-2 text-12 text-danger-primary">
                   <span className="inline-flex items-center gap-2">
@@ -780,7 +800,7 @@ export function ModulesPage() {
 
               {/* Progress summary */}
               {(() => {
-                const progress = getProgress(selectedModule);
+                const progress = getProgress(drawerModule);
                 return (
                   <div className="rounded-xl bg-layer-1 border border-subtle p-4 space-y-3">
                     <div className="flex items-center justify-between">
@@ -907,7 +927,7 @@ export function ModulesPage() {
                               }
                               onClick={() =>
                                 addIssueMutation.mutate({
-                                  moduleId: selectedModule.id,
+                                  moduleId: drawerModule.id,
                                   issueId: issue.id,
                                 })
                               }
@@ -932,8 +952,10 @@ export function ModulesPage() {
                 )}
 
                 {moduleIssuesQuery.isLoading ? (
-                  <div className="flex items-center justify-center py-10">
-                    <Spinner size="md" label={t("modules:drawer.loadingIssues")} />
+                  <div className="rounded-lg border border-subtle bg-surface-1 overflow-hidden">
+                    {Array.from({ length: 4 }).map((_, i) => (
+                      <SkeletonRow key={i} columns={3} />
+                    ))}
                   </div>
                 ) : moduleIssues.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-subtle bg-layer-1/50 px-4 py-10 text-center">
@@ -996,7 +1018,7 @@ export function ModulesPage() {
                                 }
                                 onClick={() =>
                                   removeIssueMutation.mutate({
-                                    moduleId: selectedModule.id,
+                                    moduleId: drawerModule.id,
                                     issueId: issue.id,
                                   })
                                 }
@@ -1014,10 +1036,9 @@ export function ModulesPage() {
                   </div>
                 )}
               </div>
-            </div>
-          </aside>
-        </div>
-      )}
+          </>
+        )}
+      </Drawer>
 
       {/* Create / Edit Module Modal */}
       <Modal

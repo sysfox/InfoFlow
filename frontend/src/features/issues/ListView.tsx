@@ -94,11 +94,6 @@ export function ListView({
                 ) : (
                   <ChevronDown className="h-3.5 w-3.5 text-icon-tertiary shrink-0" />
                 )}
-                <span
-                  className="h-2 w-2 rounded-full shrink-0"
-                  style={{ backgroundColor: dotColor }}
-                  aria-hidden="true"
-                />
                 <StateGroupIcon group={state.state_group} color={dotColor} />
                 <span className="text-13 font-semibold text-primary truncate">{state.name}</span>
                 <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-layer-2 border border-subtle px-1.5 text-11 font-medium text-secondary tabular-nums">
@@ -112,7 +107,7 @@ export function ListView({
                   onClick={() => onCreateIssueInState(state.id)}
                   title={t("list.addToState", { state: state.name })}
                   aria-label={t("list.addToState", { state: state.name })}
-                  className="inline-flex items-center gap-1 rounded-md px-2 h-6 text-11 font-medium text-tertiary hover:text-primary hover:bg-layer-transparent-hover transition-colors shrink-0"
+                  className="inline-flex items-center gap-1 rounded-md px-2 h-8 sm:h-6 text-11 font-medium text-tertiary hover:text-primary hover:bg-layer-transparent-hover transition-colors shrink-0"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">{t("list.add")}</span>
@@ -152,7 +147,7 @@ export function ListView({
                         type="button"
                         onClick={() => onSelectIssue(issue.id)}
                         className={cn(
-                          "flex flex-col sm:flex-row w-full sm:items-center gap-1.5 sm:gap-3 px-3 sm:px-4 py-2.5 sm:py-2 text-left transition-colors",
+                          "flex flex-col sm:flex-row w-full sm:items-center gap-1.5 sm:gap-3 px-3 sm:px-4 py-3 sm:py-2 text-left transition-colors",
                           selected
                             ? "bg-accent-subtle/60"
                             : "hover:bg-layer-1"

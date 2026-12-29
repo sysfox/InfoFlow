@@ -18,7 +18,18 @@ import {
 import { api, ApiError } from "../../api/client";
 import { formatDateRange } from "../../i18n/format";
 import type { Cycle, CycleStatus, Issue, Project } from "../../types/api";
-import { Badge, Button, EmptyState, Input, Modal, Spinner, cn } from "../../components/ui";
+import {
+  Badge,
+  Button,
+  Drawer,
+  EmptyState,
+  Input,
+  Modal,
+  SkeletonCard,
+  SkeletonRow,
+  Spinner,
+  cn,
+} from "../../components/ui";
 
 interface CycleWithStats extends Cycle {
   started_issues?: number;
@@ -96,6 +107,10 @@ export function CyclesPage() {
 
   const [filter, setFilter] = useState<CycleFilter>("all");
   const [selectedCycleId, setSelectedCycleId] = useState<string | null>(null);
+  const [displayCycleId, setDisplayCycleId] = useState<string | null>(null);
+  useEffect(() => {
+    if (selectedCycleId) setDisplayCycleId(selectedCycleId);
+  }, [selectedCycleId]);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCycle, setEditingCycle] = useState<CycleWithStats | null>(null);
   const [form, setForm] = useState<CycleFormState>(EMPTY_FORM);
@@ -151,27 +166,19 @@ export function CyclesPage() {
     [cycles, selectedCycleId]
   );
 
-  // Close drawer on Escape when no modal is open
-  useEffect(() => {
-    if (!selectedCycleId || modalOpen || deleteTarget) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setSelectedCycleId(null);
-        setAddPickerOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedCycleId, modalOpen, deleteTarget]);
+  const drawerCycle = useMemo(
+    () => cycles.find((c) => c.id === (selectedCycleId ?? displayCycleId)) ?? null,
+    [cycles, selectedCycleId, displayCycleId]
+  );
 
   const cycleIssuesQuery = useQuery({
-    queryKey: ["issues", wsId, projId, "cycle", selectedCycleId],
+    queryKey: ["issues", wsId, projId, "cycle", drawerCycle?.id ?? null],
     queryFn: () =>
       api.getList<Issue>(
         `/api/v1/workspaces/${wsId}/projects/${projId}/issues`,
-        { cycle_id: selectedCycleId, limit: 200 }
+        { cycle_id: drawerCycle?.id, limit: 200 }
       ),
-    enabled: Boolean(wsId && projId && selectedCycleId),
+    enabled: Boolean(wsId && projId && drawerCycle?.id),
   });
 
   const allIssuesQuery = useQuery({
@@ -392,7 +399,7 @@ export function CyclesPage() {
 
         <div className="flex flex-wrap items-center gap-2.5 max-w-full">
           {/* Status filter tabs */}
-          <div className="overflow-x-auto scrollbar-none max-w-full">
+          <div className="if-scroll-fade-x overflow-x-auto scrollbar-none max-w-full pr-6 md:pr-0">
             <div
               role="tablist"
               aria-label={t("cycles:filterAria")}
@@ -458,8 +465,10 @@ export function CyclesPage() {
         )}
 
         {cyclesQuery.isLoading ? (
-          <div className="flex items-center justify-center py-20">
-            <Spinner size="lg" label={t("cycles:loading")} />
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 max-w-7xl">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <SkeletonCard key={i} lines={2} hasFooter />
+            ))}
           </div>
         ) : cyclesQuery.isError ? (
           <EmptyState
@@ -494,7 +503,7 @@ export function CyclesPage() {
             }
           />
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 max-w-7xl">
+          <div key={filter} className="if-tab-enter grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 max-w-7xl">
             {filteredCycles.map((cycle) => {
               const meta = STATUS_META[cycle.status];
               const StatusIcon = meta.icon;
@@ -638,40 +647,43 @@ export function CyclesPage() {
       </div>
 
       {/* Cycle detail slide-over drawer */}
-      {selectedCycle && (
-        <div className="fixed inset-0 z-40 flex justify-end">
-          <div
-            className="fixed inset-0 bg-backdrop backdrop-blur-[1px]"
-            onClick={() => {
-              setSelectedCycleId(null);
-              setAddPickerOpen(false);
-            }}
-            aria-hidden="true"
-          />
-          <aside
-            role="dialog"
-            aria-modal="true"
-            aria-label={t("cycles:drawer.ariaLabel", { name: selectedCycle.name })}
-            className="relative z-10 flex h-full w-full max-w-xl flex-col bg-surface-1 border-l border-subtle shadow-overlay-200"
-          >
-            {/* Drawer header */}
-            <div className="flex items-start justify-between gap-3 px-4 sm:px-5 pt-[max(1rem,env(safe-area-inset-top))] pb-4 border-b border-subtle shrink-0">
+      <Drawer
+        open={Boolean(selectedCycle)}
+        onClose={() => {
+          if (modalOpen || deleteTarget) return;
+          setSelectedCycleId(null);
+          setAddPickerOpen(false);
+        }}
+        side="right"
+        size="lg"
+        mobilePlacement="side"
+        swipeToClose
+        ariaLabel={
+          drawerCycle ? t("cycles:drawer.ariaLabel", { name: drawerCycle.name }) : t("cycles:title")
+        }
+        bodyClassName="px-4 sm:px-5 py-4 space-y-5"
+        header={
+          drawerCycle ? (
+            <div
+              data-drawer-handle
+              className="flex items-start justify-between gap-3 px-4 sm:px-5 pt-[max(1rem,env(safe-area-inset-top))] pb-4 border-b border-subtle shrink-0"
+            >
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <Badge variant={STATUS_META[selectedCycle.status].badge} size="sm">
-                    {t(STATUS_META[selectedCycle.status].labelKey)}
+                  <Badge variant={STATUS_META[drawerCycle.status].badge} size="sm">
+                    {t(STATUS_META[drawerCycle.status].labelKey)}
                   </Badge>
                   <span className="inline-flex items-center gap-1 text-11 font-code text-tertiary">
                     <Calendar className="h-3 w-3" />
-                    {formatDateRange(selectedCycle.start_date, selectedCycle.end_date)}
+                    {formatDateRange(drawerCycle.start_date, drawerCycle.end_date)}
                   </span>
                 </div>
                 <h2 className="mt-2 text-18 font-semibold text-primary break-words">
-                  {selectedCycle.name}
+                  {drawerCycle.name}
                 </h2>
-                {selectedCycle.description && (
+                {drawerCycle.description && (
                   <p className="mt-1 text-13 text-secondary whitespace-pre-wrap">
-                    {selectedCycle.description}
+                    {drawerCycle.description}
                   </p>
                 )}
               </div>
@@ -681,7 +693,7 @@ export function CyclesPage() {
                     <Button
                       variant="ghost"
                       size="icon"
-                      onClick={() => openEditModal(selectedCycle)}
+                      onClick={() => openEditModal(drawerCycle)}
                       title={t("cycles:editCycle")}
                       aria-label={t("cycles:editCycle")}
                     >
@@ -690,7 +702,7 @@ export function CyclesPage() {
                     <Button
                       variant="ghost"
                       size="icon"
-                      onClick={() => setDeleteTarget(selectedCycle)}
+                      onClick={() => setDeleteTarget(drawerCycle)}
                       title={t("cycles:deleteCycle")}
                       aria-label={t("cycles:deleteCycle")}
                       className="hover:text-danger-primary hover:bg-danger-subtle"
@@ -712,9 +724,11 @@ export function CyclesPage() {
                 </Button>
               </div>
             </div>
-
-            {/* Drawer body */}
-            <div className="flex-1 overflow-y-auto overscroll-contain scrollbar-sm px-4 sm:px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-5">
+          ) : null
+        }
+      >
+        {drawerCycle && (
+          <>
               {actionError && (
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-danger-strong/40 bg-danger-subtle px-3 py-2 text-12 text-danger-primary">
                   <span className="inline-flex items-center gap-2">
@@ -733,7 +747,7 @@ export function CyclesPage() {
 
               {/* Progress breakdown */}
               {(() => {
-                const progress = getProgress(selectedCycle);
+                const progress = getProgress(drawerCycle);
                 return (
                   <div className="rounded-xl bg-layer-1 border border-subtle p-4 space-y-3">
                     <div className="flex items-center justify-between">
@@ -861,7 +875,7 @@ export function CyclesPage() {
                               }
                               onClick={() =>
                                 addIssueMutation.mutate({
-                                  cycleId: selectedCycle.id,
+                                  cycleId: drawerCycle.id,
                                   issueId: issue.id,
                                 })
                               }
@@ -886,8 +900,10 @@ export function CyclesPage() {
                   </p>
                 )}
                 {cycleIssuesQuery.isLoading ? (
-                  <div className="flex items-center justify-center py-10">
-                    <Spinner size="md" label={t("cycles:drawer.loadingIssues")} />
+                  <div className="rounded-lg border border-subtle bg-surface-1 overflow-hidden">
+                    {Array.from({ length: 4 }).map((_, i) => (
+                      <SkeletonRow key={i} columns={3} />
+                    ))}
                   </div>
                 ) : cycleIssues.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-subtle bg-layer-1/50 px-4 py-10 text-center">
@@ -950,7 +966,7 @@ export function CyclesPage() {
                                 }
                                 onClick={() =>
                                   removeIssueMutation.mutate({
-                                    cycleId: selectedCycle.id,
+                                    cycleId: drawerCycle.id,
                                     issueId: issue.id,
                                   })
                                 }
@@ -968,10 +984,9 @@ export function CyclesPage() {
                   </div>
                 )}
               </div>
-            </div>
-          </aside>
-        </div>
-      )}
+          </>
+        )}
+      </Drawer>
 
       {/* Create / Edit Cycle Modal */}
       <Modal

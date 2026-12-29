@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type UIEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, ChevronsUpDown, GitBranch } from "lucide-react";
 import { Avatar, EmptyState, cn } from "../../components/ui";
@@ -46,6 +46,19 @@ export function TableView({
   const { t } = useTranslation(["issues", "common"]);
   const [sortKey, setSortKey] = useState<SortKey>("identifier");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
+  const [scrollState, setScrollState] = useState<{ left: boolean; right: boolean }>({
+    left: false,
+    right: true,
+  });
+
+  const handleScroll = (e: UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    const left = el.scrollLeft > 4;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    setScrollState((prev) =>
+      prev.left === left && prev.right === right ? prev : { left, right }
+    );
+  };
 
   const sortedStates = useMemo(() => sortStatesByPosition(states), [states]);
   const stateMap = useMemo(() => new Map(sortedStates.map((s) => [s.id, s])), [sortedStates]);
@@ -122,25 +135,32 @@ export function TableView({
   }
 
   return (
-    <div
-      tabIndex={0}
-      role="region"
-      aria-label={t("common:nav.issues")}
-      className="h-full overflow-auto overscroll-x-contain scrollbar-sm bg-canvas"
-    >
-      <table className="w-full min-w-[920px] border-collapse text-left">
-        <thead className="sticky top-0 z-20 bg-layer-1 border-b border-subtle">
-          <tr className="text-11 font-semibold uppercase tracking-wide text-tertiary">
-            <th className="sticky left-0 z-20 bg-layer-1 w-[100px] px-3 py-2 border-r border-subtle/60">
-              <button
-                type="button"
-                onClick={() => handleSort("identifier")}
-                className="inline-flex items-center gap-1 hover:text-primary transition-colors"
+    <div className="relative h-full min-h-0 bg-canvas">
+      <div
+        tabIndex={0}
+        role="region"
+        aria-label={t("common:nav.issues")}
+        onScroll={handleScroll}
+        className="h-full overflow-auto overscroll-x-contain scrollbar-sm bg-canvas"
+      >
+        <table className="w-full min-w-[860px] border-collapse text-left">
+          <thead className="sticky top-0 z-20 bg-layer-1 border-b border-subtle">
+            <tr className="text-11 font-semibold uppercase tracking-wide text-tertiary">
+              <th
+                className={cn(
+                  "sticky left-0 z-20 bg-layer-1 w-[78px] sm:w-[100px] px-2.5 sm:px-3 py-2.5 sm:py-2 border-r border-subtle/60 transition-shadow",
+                  scrollState.left && "shadow-[4px_0_8px_-4px_rgba(0,0,0,0.12)]"
+                )}
               >
-                {t("issues:table.columns.id")} {renderSortIcon("identifier")}
-              </button>
-            </th>
-            <th className="min-w-[260px] px-3 py-2 border-r border-subtle/60">
+                <button
+                  type="button"
+                  onClick={() => handleSort("identifier")}
+                  className="inline-flex items-center gap-1 hover:text-primary transition-colors whitespace-nowrap"
+                >
+                  {t("issues:table.columns.id")} {renderSortIcon("identifier")}
+                </button>
+              </th>
+              <th className="min-w-[230px] sm:min-w-[260px] px-3 py-2.5 sm:py-2 border-r border-subtle/60">
               <button
                 type="button"
                 onClick={() => handleSort("title")}
@@ -221,14 +241,15 @@ export function TableView({
               >
                 <td
                   className={cn(
-                    "sticky left-0 z-10 px-3 py-2.5 sm:py-2 border-r border-subtle/40 font-mono text-11 font-medium text-tertiary whitespace-nowrap",
-                    selected ? "bg-accent-subtle" : "bg-surface-1"
+                    "sticky left-0 z-10 px-2.5 sm:px-3 py-3 sm:py-2 border-r border-subtle/40 font-mono text-11 font-medium text-tertiary whitespace-nowrap transition-shadow",
+                    selected ? "bg-accent-subtle" : "bg-surface-1",
+                    scrollState.left && "shadow-[4px_0_8px_-4px_rgba(0,0,0,0.12)]"
                   )}
                 >
                   {issue.identifier}
                 </td>
 
-                <td className="px-3 py-2 border-r border-subtle/40">
+                <td className="px-3 py-3 sm:py-2 border-r border-subtle/40">
                   <div className="flex items-center gap-1.5 min-w-0">
                     {issue.parent_id && (
                       <GitBranch
@@ -368,6 +389,13 @@ export function TableView({
           })}
         </tbody>
       </table>
+      </div>
+      {scrollState.right && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 z-30 w-8 bg-gradient-to-l from-canvas/95 to-transparent sm:hidden"
+        />
+      )}
     </div>
   );
 }

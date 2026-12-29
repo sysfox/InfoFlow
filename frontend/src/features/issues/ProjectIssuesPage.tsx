@@ -13,7 +13,16 @@ import {
 } from "lucide-react";
 import { ApiError } from "../../api/client";
 import type { ListResponse } from "../../types/api";
-import { Badge, Button, EmptyState, Spinner, cn } from "../../components/ui";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  PageSkeleton,
+  Skeleton,
+  SkeletonBoard,
+  SkeletonRow,
+  cn,
+} from "../../components/ui";
 import {
   createIssue,
   fetchIssues,
@@ -455,8 +464,8 @@ export function ProjectIssuesPage() {
   // Loading & error states for project metadata
   if (projectQuery.isLoading) {
     return (
-      <div className="flex h-full w-full items-center justify-center bg-canvas">
-        <Spinner size="lg" />
+      <div className="h-full w-full overflow-hidden bg-canvas">
+        <PageSkeleton variant={viewMode === "board" ? "board" : "default"} />
       </div>
     );
   }
@@ -539,29 +548,43 @@ export function ProjectIssuesPage() {
     <div className="flex h-full min-h-0 w-full flex-col bg-canvas">
       {/* Compact Header Toolbar */}
       <header className="shrink-0 border-b border-subtle bg-surface-1 px-3 sm:px-4 py-2 space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          {/* Left: View Identity */}
-          <div className="flex items-center gap-2 min-w-0">
-            <h1 className="text-15 font-semibold text-primary truncate">{t("common:nav.issues")}</h1>
-            <span className="inline-flex h-5 items-center rounded-full bg-layer-1 border border-subtle px-2 text-11 font-medium text-tertiary tabular-nums shrink-0">
-              {totalIssues > issues.length ? `${issues.length} / ${totalIssues}` : totalIssues}
-            </span>
-            {totalIssues > issues.length && (
-              <span className="hidden sm:inline text-11 text-warning-primary shrink-0">
-                {t("issues:page.showingPartial", { shown: issues.length, total: totalIssues })}
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          {/* Row 1 on mobile (left side on sm+): View Identity + mobile CTA */}
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 className="text-15 font-semibold text-primary truncate">{t("common:nav.issues")}</h1>
+              <span className="inline-flex h-5 items-center rounded-full bg-layer-1 border border-subtle px-2 text-11 font-medium text-tertiary tabular-nums shrink-0">
+                {totalIssues > issues.length ? `${issues.length} / ${totalIssues}` : totalIssues}
               </span>
-            )}
-            {!canWrite && (
-              <Badge variant="neutral" size="sm">
-                {t("issues:page.readOnly")}
-              </Badge>
+              {totalIssues > issues.length && (
+                <span className="hidden lg:inline text-11 text-warning-primary shrink-0">
+                  {t("issues:page.showingPartial", { shown: issues.length, total: totalIssues })}
+                </span>
+              )}
+              {!canWrite && (
+                <Badge variant="neutral" size="sm">
+                  {t("issues:page.readOnly")}
+                </Badge>
+              )}
+            </div>
+
+            {canWrite && (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => openCreateModal(null)}
+                className="sm:hidden shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{t("issues:page.newIssue")}</span>
+              </Button>
             )}
           </div>
 
-          {/* Right: Search, View Switcher, Filters Toggle, Create Button */}
-          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          {/* Row 2 on mobile (right side on sm+): Search, Filters Toggle, View Switcher, Desktop CTA */}
+          <div className="flex items-center gap-1.5 sm:gap-2 w-full sm:w-auto min-w-0">
             {/* Search Box */}
-            <div className="relative flex items-center flex-1 min-w-[140px] sm:flex-initial">
+            <div className="relative flex items-center flex-1 min-w-0 sm:flex-initial">
               <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-icon-tertiary" />
               <input
                 type="search"
@@ -569,7 +592,7 @@ export function ProjectIssuesPage() {
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder={t("issues:page.searchPlaceholder")}
                 aria-label={t("issues:page.searchAria")}
-                className="h-8 sm:h-7 w-full sm:w-[210px] rounded-md border border-subtle bg-layer-1 pl-8 pr-7 text-12 text-primary placeholder:text-placeholder outline-none transition-colors focus:bg-surface-1 focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
+                className="h-9 sm:h-7 w-full sm:w-[190px] md:w-[210px] rounded-md border border-subtle bg-layer-1 pl-8 pr-7 text-12 text-primary placeholder:text-placeholder outline-none transition-colors focus:bg-surface-1 focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
               />
               {searchInput && (
                 <button
@@ -591,12 +614,14 @@ export function ProjectIssuesPage() {
               variant={filtersOpen || activeFilterCount > 0 ? "secondary" : "outline"}
               size="sm"
               onClick={() => setFiltersOpen((o) => !o)}
+              aria-label={t("issues:page.filters")}
               className={cn(
+                "shrink-0 px-2.5 sm:px-2.5",
                 activeFilterCount > 0 && "border-accent-strong text-accent-primary bg-accent-subtle/50"
               )}
             >
               <Filter className="h-3.5 w-3.5" />
-              <span>{t("issues:page.filters")}</span>
+              <span className="hidden sm:inline">{t("issues:page.filters")}</span>
               {activeFilterCount > 0 && (
                 <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent-primary px-1 text-[10px] font-semibold text-on-color tabular-nums">
                   {activeFilterCount}
@@ -608,7 +633,7 @@ export function ProjectIssuesPage() {
             <div
               role="group"
               aria-label={t("issues:page.viewModeAria")}
-              className="inline-flex items-center rounded-md border border-subtle bg-layer-1 p-0.5"
+              className="inline-flex items-center rounded-md border border-subtle bg-layer-1 p-0.5 shrink-0"
             >
               {(
                 [
@@ -627,7 +652,7 @@ export function ProjectIssuesPage() {
                     title={label}
                     onClick={() => handleViewChange(id)}
                     className={cn(
-                      "inline-flex h-7 sm:h-6 items-center gap-1.5 rounded-[5px] px-2.5 sm:px-2 text-12 font-medium transition-colors",
+                      "inline-flex h-8 sm:h-6 items-center gap-1.5 rounded-[5px] px-2.5 sm:px-2 text-12 font-medium transition-colors",
                       active
                         ? "bg-surface-1 text-primary shadow-raised-100"
                         : "text-tertiary hover:text-primary"
@@ -640,12 +665,18 @@ export function ProjectIssuesPage() {
               })}
             </div>
 
-            {/* Primary Create CTA (hidden for read-only guests/viewers) */}
+            {/* Primary Create CTA (sm+ inline; mobile lives in row 1) */}
             {canWrite && (
-              <Button variant="primary" size="sm" onClick={() => openCreateModal(null)}>
-                <Plus className="h-3.5 w-3.5" />
-                <span>{t("issues:page.newIssue")}</span>
-              </Button>
+              <span className="hidden sm:inline-flex shrink-0">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => openCreateModal(null)}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{t("issues:page.newIssue")}</span>
+                </Button>
+              </span>
             )}
           </div>
         </div>
@@ -752,11 +783,11 @@ export function ProjectIssuesPage() {
 
         {/* Active Filter Chips */}
         {activeChips.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="if-scroll-fade-x flex items-center gap-1.5 overflow-x-auto scrollbar-none pr-6 sm:pr-0 sm:flex-wrap">
             {activeChips.map((chip) => (
               <span
                 key={chip.key}
-                className="inline-flex h-5 items-center gap-1 rounded-full bg-accent-subtle border border-accent-subtle px-2 text-11 font-medium text-accent-primary"
+                className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-accent-subtle border border-accent-subtle px-2 text-11 font-medium text-accent-primary whitespace-nowrap"
               >
                 <span>{chip.label}</span>
                 <button
@@ -772,7 +803,7 @@ export function ProjectIssuesPage() {
             <button
               type="button"
               onClick={clearAllFilters}
-              className="text-11 font-medium text-tertiary hover:text-primary px-1"
+              className="shrink-0 whitespace-nowrap text-11 font-medium text-tertiary hover:text-primary px-1"
             >
               {t("issues:page.clearAll")}
             </button>
@@ -783,9 +814,40 @@ export function ProjectIssuesPage() {
       {/* Main Content Area */}
       <main className="relative flex-1 min-h-0 overflow-hidden">
         {issuesQuery.isLoading ? (
-          <div className="flex h-full items-center justify-center">
-            <Spinner size="lg" />
-          </div>
+          viewMode === "board" ? (
+            <div className="h-full overflow-hidden p-3 sm:p-4">
+              <SkeletonBoard columns={4} cardsPerColumn={3} />
+            </div>
+          ) : viewMode === "list" ? (
+            <div className="h-full overflow-y-auto p-3 sm:p-4 space-y-3">
+              {Array.from({ length: 3 }).map((_, g) => (
+                <div
+                  key={g}
+                  className="rounded-xl border border-subtle bg-surface-1 overflow-hidden shadow-raised-100"
+                >
+                  <div className="flex items-center gap-2 px-3 py-2.5 bg-layer-1 border-b border-subtle">
+                    <Skeleton rounded="full" className="h-3.5 w-3.5" />
+                    <Skeleton rounded="sm" className="h-3.5 w-24" />
+                    <Skeleton rounded="full" className="h-5 w-6" />
+                  </div>
+                  {Array.from({ length: g === 0 ? 4 : 2 }).map((__, r) => (
+                    <SkeletonRow key={r} columns={3} hasAvatar />
+                  ))}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="h-full overflow-hidden bg-surface-1">
+              <div className="flex items-center gap-3 px-4 py-2.5 bg-layer-1 border-b border-subtle">
+                <Skeleton rounded="sm" className="h-3 w-12" />
+                <Skeleton rounded="sm" className="h-3 w-24" />
+                <Skeleton rounded="sm" className="h-3 w-16 ml-auto hidden sm:block" />
+              </div>
+              {Array.from({ length: 8 }).map((_, i) => (
+                <SkeletonRow key={i} columns={5} hasAvatar />
+              ))}
+            </div>
+          )
         ) : issuesQuery.isError ? (
           <div className="flex h-full items-center justify-center p-6">
             <EmptyState
@@ -809,36 +871,40 @@ export function ProjectIssuesPage() {
               }
             />
           </div>
-        ) : viewMode === "board" ? (
-          <KanbanView
-            states={states}
-            issues={issues}
-            selectedIssueId={selectedIssueId}
-            canWrite={canWrite}
-            onSelectIssue={openIssueDrawer}
-            onCreateIssueInState={(stateId) => openCreateModal(stateId)}
-            onMoveIssue={(issueId, payload) => moveMutation.mutate({ issueId, payload })}
-          />
-        ) : viewMode === "list" ? (
-          <ListView
-            states={states}
-            issues={issues}
-            selectedIssueId={selectedIssueId}
-            canWrite={canWrite}
-            onSelectIssue={openIssueDrawer}
-            onCreateIssueInState={(stateId) => openCreateModal(stateId)}
-          />
         ) : (
-          <TableView
-            states={states}
-            issues={issues}
-            selectedIssueId={selectedIssueId}
-            canWrite={canWrite}
-            onSelectIssue={openIssueDrawer}
-            onQuickUpdateIssue={(issueId, payload) =>
-              quickUpdateMutation.mutate({ issueId, payload })
-            }
-          />
+          <div key={viewMode} className="if-tab-enter h-full min-h-0">
+            {viewMode === "board" ? (
+              <KanbanView
+                states={states}
+                issues={issues}
+                selectedIssueId={selectedIssueId}
+                canWrite={canWrite}
+                onSelectIssue={openIssueDrawer}
+                onCreateIssueInState={(stateId) => openCreateModal(stateId)}
+                onMoveIssue={(issueId, payload) => moveMutation.mutate({ issueId, payload })}
+              />
+            ) : viewMode === "list" ? (
+              <ListView
+                states={states}
+                issues={issues}
+                selectedIssueId={selectedIssueId}
+                canWrite={canWrite}
+                onSelectIssue={openIssueDrawer}
+                onCreateIssueInState={(stateId) => openCreateModal(stateId)}
+              />
+            ) : (
+              <TableView
+                states={states}
+                issues={issues}
+                selectedIssueId={selectedIssueId}
+                canWrite={canWrite}
+                onSelectIssue={openIssueDrawer}
+                onQuickUpdateIssue={(issueId, payload) =>
+                  quickUpdateMutation.mutate({ issueId, payload })
+                }
+              />
+            )}
+          </div>
         )}
 
         {/* Lightweight Toast */}
@@ -847,7 +913,7 @@ export function ProjectIssuesPage() {
             role="status"
             aria-live="polite"
             className={cn(
-              "fixed bottom-5 right-5 z-[60] rounded-lg border px-3.5 py-2 text-12 font-medium shadow-overlay-200 transition-all",
+              "if-toast-enter fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-4 sm:right-5 z-[60] rounded-lg border px-3.5 py-2 text-12 font-medium shadow-overlay-200",
               toast.kind === "error"
                 ? "bg-danger-subtle border-danger-strong text-danger-primary"
                 : "bg-surface-1 border-subtle text-primary"
