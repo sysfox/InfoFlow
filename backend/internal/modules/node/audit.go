@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
@@ -44,7 +45,7 @@ func (h *Handler) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
 
 	limit, offset := httpx.ParsePagination(r, 50, 200)
 	nodeFilter := r.URL.Query().Get("node_id")
-	actionFilter := r.URL.Query().Get("action")
+	actionFilter := escapeILIKE(strings.TrimSpace(r.URL.Query().Get("action")))
 
 	var nodeID *uuid.UUID
 	if nodeFilter != "" {
@@ -62,7 +63,7 @@ func (h *Handler) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
 		FROM node_audit_logs l
 		WHERE l.workspace_id = $1
 		  AND ($2::uuid IS NULL OR l.node_id = $2)
-		  AND ($3 = '' OR l.action ILIKE '%' || $3 || '%')
+		  AND ($3 = '' OR l.action ILIKE '%' || $3 || '%' ESCAPE '\')
 	`, wsID, nodeID, actionFilter).Scan(&total); err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -77,7 +78,7 @@ func (h *Handler) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
 		LEFT JOIN users u ON u.id = l.actor_user_id
 		WHERE l.workspace_id = $1
 		  AND ($2::uuid IS NULL OR l.node_id = $2)
-		  AND ($3 = '' OR l.action ILIKE '%' || $3 || '%')
+		  AND ($3 = '' OR l.action ILIKE '%' || $3 || '%' ESCAPE '\')
 		ORDER BY l.created_at DESC
 		LIMIT $4 OFFSET $5
 	`, wsID, nodeID, actionFilter, limit, offset)

@@ -383,3 +383,110 @@ func TestFormatAttachmentDisposition(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyInstallerDownloadRejectsEmptySecret(t *testing.T) {
+	h := NewHandler(nil, nil, nil, Options{SigningSecret: ""})
+	relID := uuid.New()
+	expUnix := time.Now().Add(5 * time.Minute).Unix()
+	expStr := strconv.FormatInt(expUnix, 10)
+	// Even if someone computes the HMAC with an empty key, verify must fail closed.
+	emptyKeySig := h.signInstallerDownload(relID, expUnix)
+	if h.verifyInstallerDownload(relID, expStr, emptyKeySig) {
+		t.Fatal("verifyInstallerDownload must fail closed when signingSecret is empty")
+	}
+}
+
+func TestReleaseArchNormalizationAndValidation(t *testing.T) {
+	if got := normalizeNodeArch("X86_64"); got != "amd64" {
+		t.Fatalf("expected X86_64 -> amd64, got %q", got)
+	}
+	if got := normalizeNodeArch("  AARCH64 "); got != "arm64" {
+		t.Fatalf("expected AARCH64 -> arm64, got %q", got)
+	}
+
+	amd64Rel := NodeReleaseDTO{OS: "linux", Arch: "amd64"}
+	arm64Node := NodeDTO{Arch: "aarch64"}
+	if err := validateReleaseForNode(amd64Rel, arm64Node); err == nil {
+		t.Fatal("expected arch mismatch (amd64 release on arm64 node) to be rejected")
+	}
+
+	amd64Node := NodeDTO{Arch: "X86_64"}
+	if err := validateReleaseForNode(amd64Rel, amd64Node); err != nil {
+		t.Fatalf("expected amd64 release on X86_64 node to succeed, got %v", err)
+	}
+
+	winRel := NodeReleaseDTO{OS: "windows", Arch: "amd64"}
+	if err := validateReleaseForNode(winRel, amd64Node); err == nil {
+		t.Fatal("expected non-linux release OS to be rejected")
+	}
+}
+
+func TestApplyTaskUpdateClearFieldsAndDisabledCronValidation(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	existing := NodeTaskDTO{
+		Name:        "backup",
+		Command:     "echo hi",
+		WorkingDir:  "/var/backups",
+		TimeoutSec:  120,
+		CronExpr:    "@every 5m",
+		TargetGroup: "prod",
+		Enabled:     true,
+	}
+
+	// Omitted (nil) pointer fields preserve existing values.
+	keep, err := applyTaskUpdate(existing, taskUpdateRequest{}, now)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if keep.WorkingDir != "/var/backups" || keep.CronExpr != "@every 5m" || keep.TargetGroup != "prod" {
+		t.Fatalf("nil fields must preserve existing values, got %+v", keep)
+	}
+	if keep.NextRunAt == nil {
+		t.Fatal("expected NextRunAt populated when enabled and cron is set")
+	}
+
+	// Explicit empty strings clear optional fields and NextRunAt.
+	empty := ""
+	cleared, err := applyTaskUpdate(existing, taskUpdateRequest{
+		WorkingDir:  &empty,
+		CronExpr:    &empty,
+		TargetGroup: &empty,
+	}, now)
+	if err != nil {
+		t.Fatalf("unexpected error clearing fields: %v", err)
+	}
+	if cleared.WorkingDir != "" || cleared.CronExpr != "" || cleared.TargetGroup != "" || cleared.NextRunAt != nil {
+		t.Fatalf("explicit empty strings must clear fields, got %+v", cleared)
+	}
+
+	// Invalid cron must be rejected even when enabled == false.
+	badCron := "not a cron"
+	disabled := false
+	if _, err := applyTaskUpdate(existing, taskUpdateRequest{
+		CronExpr: &badCron,
+		Enabled:  &disabled,
+	}, now); err == nil {
+		t.Fatal("expected invalid cron to be rejected even when enabled is false")
+	}
+
+	// Valid cron with enabled == false succeeds and clears NextRunAt.
+	goodCron := "0 * * * *"
+	paused, err := applyTaskUpdate(existing, taskUpdateRequest{
+		CronExpr: &goodCron,
+		Enabled:  &disabled,
+	}, now)
+	if err != nil {
+		t.Fatalf("unexpected error for disabled valid cron: %v", err)
+	}
+	if paused.NextRunAt != nil || paused.Enabled {
+		t.Fatalf("expected disabled task to have nil NextRunAt, got %+v", paused)
+	}
+}
+
+func TestEscapeILIKE(t *testing.T) {
+	got := escapeILIKE(`node_1%test\foo`)
+	want := `node\_1\%test\\foo`
+	if got != want {
+		t.Fatalf("escapeILIKE got %q, want %q", got, want)
+	}
+}

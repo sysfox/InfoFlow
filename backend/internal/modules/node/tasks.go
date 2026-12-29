@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -128,6 +129,61 @@ type taskUpsertRequest struct {
 	Enabled       *bool       `json:"enabled"`
 }
 
+type taskUpdateRequest struct {
+	Name          *string     `json:"name"`
+	Command       *string     `json:"command"`
+	WorkingDir    *string     `json:"working_dir"`
+	TimeoutSec    *int        `json:"timeout_sec"`
+	CronExpr      *string     `json:"cron_expr"`
+	TargetNodeIDs []uuid.UUID `json:"target_node_ids"`
+	TargetGroup   *string     `json:"target_group"`
+	Enabled       *bool       `json:"enabled"`
+}
+
+func applyTaskUpdate(existing NodeTaskDTO, req taskUpdateRequest, now time.Time) (NodeTaskDTO, error) {
+	updated := existing
+	if req.Name != nil {
+		if trimmed := strings.TrimSpace(*req.Name); trimmed != "" {
+			updated.Name = trimmed
+		}
+	}
+	if req.Command != nil {
+		if trimmed := strings.TrimSpace(*req.Command); trimmed != "" {
+			updated.Command = trimmed
+		}
+	}
+	if req.WorkingDir != nil {
+		updated.WorkingDir = strings.TrimSpace(*req.WorkingDir)
+	}
+	if req.TimeoutSec != nil && *req.TimeoutSec > 0 && *req.TimeoutSec <= 3600 {
+		updated.TimeoutSec = *req.TimeoutSec
+	}
+	if req.CronExpr != nil {
+		updated.CronExpr = strings.TrimSpace(*req.CronExpr)
+	}
+	if req.TargetNodeIDs != nil {
+		updated.TargetNodeIDs = req.TargetNodeIDs
+	}
+	if req.TargetGroup != nil {
+		updated.TargetGroup = strings.TrimSpace(*req.TargetGroup)
+	}
+	if req.Enabled != nil {
+		updated.Enabled = *req.Enabled
+	}
+
+	updated.NextRunAt = nil
+	if updated.CronExpr != "" {
+		nt, pErr := parseNextRun(updated.CronExpr, now)
+		if pErr != nil {
+			return NodeTaskDTO{}, httpx.BadRequest("INVALID_CRON", pErr.Error())
+		}
+		if updated.Enabled {
+			updated.NextRunAt = &nt
+		}
+	}
+	return updated, nil
+}
+
 func (h *Handler) ListTasks(w http.ResponseWriter, r *http.Request) {
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
 	if err != nil {
@@ -162,6 +218,10 @@ func (h *Handler) ListTasks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		list = append(list, dto)
+	}
+	if err := rows.Err(); err != nil {
+		httpx.WriteError(w, err)
+		return
 	}
 	httpx.WriteList(w, http.StatusOK, list, int64(len(list)), len(list), 0)
 }
@@ -273,7 +333,7 @@ func (h *Handler) UpdateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req taskUpsertRequest
+	var req taskUpdateRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -295,50 +355,16 @@ func (h *Handler) UpdateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	name := existing.Name
-	if strings.TrimSpace(req.Name) != "" {
-		name = strings.TrimSpace(req.Name)
-	}
-	cmd := existing.Command
-	if strings.TrimSpace(req.Command) != "" {
-		cmd = strings.TrimSpace(req.Command)
-	}
-	wd := existing.WorkingDir
-	if req.WorkingDir != "" {
-		wd = strings.TrimSpace(req.WorkingDir)
-	}
-	timeout := existing.TimeoutSec
-	if req.TimeoutSec > 0 && req.TimeoutSec <= 3600 {
-		timeout = req.TimeoutSec
-	}
-	cronExpr := existing.CronExpr
-	if req.CronExpr != "" {
-		cronExpr = strings.TrimSpace(req.CronExpr)
-	}
-	targets := existing.TargetNodeIDs
-	if req.TargetNodeIDs != nil {
-		targets = req.TargetNodeIDs
-	}
-	group := existing.TargetGroup
-	if req.TargetGroup != "" {
-		group = strings.TrimSpace(req.TargetGroup)
-	}
-	enabled := existing.Enabled
-	if req.Enabled != nil {
-		enabled = *req.Enabled
+	merged, err := applyTaskUpdate(existing, req, time.Now().UTC())
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
 	}
 
-	var nextRun *time.Time
-	if cronExpr != "" && enabled {
-		nt, pErr := parseNextRun(cronExpr, time.Now().UTC())
-		if pErr != nil {
-			httpx.WriteError(w, httpx.BadRequest("INVALID_CRON", pErr.Error()))
-			return
-		}
-		nextRun = &nt
+	idsBytes, _ := json.Marshal(merged.TargetNodeIDs)
+	if len(idsBytes) == 0 || string(idsBytes) == "null" {
+		idsBytes = []byte("[]")
 	}
-
-	idsBytes, _ := json.Marshal(targets)
 	row = h.db.QueryRow(r.Context(), `
 		UPDATE node_tasks SET
 			name = $3, command = $4, working_dir = $5, timeout_sec = $6,
@@ -348,12 +374,17 @@ func (h *Handler) UpdateTask(w http.ResponseWriter, r *http.Request) {
 		RETURNING id, workspace_id, name, command, working_dir, timeout_sec, cron_expr,
 		          target_node_ids, target_group, enabled, last_run_at, next_run_at,
 		          created_by, created_at, updated_at
-	`, taskID, wsID, name, cmd, wd, timeout, cronExpr, idsBytes, group, enabled, nextRun)
+	`, taskID, wsID, merged.Name, merged.Command, merged.WorkingDir, merged.TimeoutSec, merged.CronExpr, idsBytes, merged.TargetGroup, merged.Enabled, merged.NextRunAt)
 	dto, err := scanTaskDTO(row)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
+	h.recordAudit(r.Context(), wsID, nil, &p.UserID, "task.update", dto.Name, map[string]any{
+		"task_id": dto.ID.String(),
+		"cron":    dto.CronExpr,
+		"enabled": dto.Enabled,
+	}, httpx.ClientIP(r))
 	httpx.WriteJSON(w, http.StatusOK, dto)
 }
 
@@ -433,9 +464,18 @@ func (h *Handler) dispatchTask(ctx context.Context, task NodeTaskDTO, actorID *u
 
 	tid := task.ID
 	runs := make([]NodeTaskRunDTO, len(targets))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 16)
 	for i, n := range targets {
-		runs[i] = h.executeAndRecordRun(ctx, task.WorkspaceID, &tid, n, task.Command, task.WorkingDir, task.TimeoutSec, actorID, sourceIP)
+		wg.Add(1)
+		go func(idx int, nodeDTO NodeDTO) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			runs[idx] = h.executeAndRecordRun(ctx, task.WorkspaceID, &tid, nodeDTO, task.Command, task.WorkingDir, task.TimeoutSec, actorID, sourceIP)
+		}(i, n)
 	}
+	wg.Wait()
 	return runs
 }
 
@@ -463,10 +503,13 @@ func (h *Handler) ListTaskRuns(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var total int64
-	_ = h.db.QueryRow(r.Context(), `
+	if err := h.db.QueryRow(r.Context(), `
 		SELECT COUNT(*) FROM node_task_runs
 		WHERE workspace_id = $1 AND ($2::uuid IS NULL OR node_id = $2)
-	`, wsID, nodeFilter).Scan(&total)
+	`, wsID, nodeFilter).Scan(&total); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 
 	rows, err := h.db.Query(r.Context(), `
 		SELECT r.id, r.workspace_id, r.task_id, r.node_id, COALESCE(n.name, ''),
@@ -497,13 +540,21 @@ func (h *Handler) ListTaskRuns(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, it)
 	}
+	if err := rows.Err(); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 	httpx.WriteList(w, http.StatusOK, items, total, limit, offset)
 }
+
+const maxConcurrentScheduledTasks = 16
 
 // StartTaskScheduler runs due cron/interval tasks in the background.
 func (h *Handler) StartTaskScheduler(ctx context.Context) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
+
+	jobSem := make(chan struct{}, maxConcurrentScheduledTasks)
 
 	for {
 		select {
@@ -516,6 +567,7 @@ func (h *Handler) StartTaskScheduler(ctx context.Context) {
 				       created_by, created_at, updated_at
 				FROM node_tasks
 				WHERE enabled = TRUE AND next_run_at IS NOT NULL AND next_run_at <= NOW()
+				ORDER BY next_run_at ASC
 				LIMIT 20
 			`)
 			if err != nil {
@@ -527,11 +579,25 @@ func (h *Handler) StartTaskScheduler(ctx context.Context) {
 					due = append(due, dto)
 				}
 			}
+			if rErr := rows.Err(); rErr != nil {
+				slog.Warn("task scheduler row iteration failed", "err", rErr)
+			}
 			rows.Close()
 
+		taskLoop:
 			for _, task := range due {
+				select {
+				case <-ctx.Done():
+					return
+				case jobSem <- struct{}{}:
+				default:
+					slog.Warn("task scheduler concurrency limit reached; deferring remaining due tasks")
+					break taskLoop
+				}
+
 				nextRun, pErr := parseNextRun(task.CronExpr, time.Now().UTC())
 				if pErr != nil {
+					<-jobSem
 					_, _ = h.db.Exec(ctx, `UPDATE node_tasks SET enabled = FALSE, next_run_at = NULL WHERE id = $1`, task.ID)
 					continue
 				}
@@ -541,9 +607,22 @@ func (h *Handler) StartTaskScheduler(ctx context.Context) {
 					WHERE id = $1 AND next_run_at <= NOW()
 				`, task.ID, nextRun)
 				if err != nil || tag.RowsAffected() == 0 {
+					<-jobSem
 					continue
 				}
-				go h.dispatchTask(context.Background(), task, nil, "scheduler")
+				go func(t NodeTaskDTO) {
+					defer func() { <-jobSem }()
+					runTimeout := time.Duration(t.TimeoutSec+60) * time.Second
+					if runTimeout < 2*time.Minute {
+						runTimeout = 2 * time.Minute
+					}
+					if runTimeout > 65*time.Minute {
+						runTimeout = 65 * time.Minute
+					}
+					runCtx, cancel := context.WithTimeout(ctx, runTimeout)
+					defer cancel()
+					h.dispatchTask(runCtx, t, nil, "scheduler")
+				}(task)
 			}
 		}
 	}

@@ -16,14 +16,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func (h *Handler) loadMonitorsForNode(ctx context.Context, wsID, nodeID uuid.UUID) []MonitorSpec {
+func (h *Handler) fetchMonitorsForNode(ctx context.Context, wsID, nodeID uuid.UUID) ([]MonitorSpec, error) {
 	rows, err := h.db.Query(ctx, `
 		SELECT id, name, monitor_type, target, interval_sec, timeout_sec, target_node_ids
 		FROM node_monitors
 		WHERE workspace_id = $1 AND enabled = TRUE
 	`, wsID)
 	if err != nil {
-		return []MonitorSpec{}
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -32,7 +32,7 @@ func (h *Handler) loadMonitorsForNode(ctx context.Context, wsID, nodeID uuid.UUI
 		var sp MonitorSpec
 		var rawTargets []byte
 		if scanErr := rows.Scan(&sp.ID, &sp.Name, &sp.MonitorType, &sp.Target, &sp.IntervalSec, &sp.TimeoutSec, &rawTargets); scanErr != nil {
-			continue
+			return nil, scanErr
 		}
 		var targets []uuid.UUID
 		if len(rawTargets) > 0 {
@@ -43,24 +43,49 @@ func (h *Handler) loadMonitorsForNode(ctx context.Context, wsID, nodeID uuid.UUI
 		}
 		specs = append(specs, sp)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return specs, nil
+}
+
+func (h *Handler) loadMonitorsForNode(ctx context.Context, wsID, nodeID uuid.UUID) []MonitorSpec {
+	specs, err := h.fetchMonitorsForNode(ctx, wsID, nodeID)
+	if err != nil {
+		slog.Warn("failed to load monitors for node", "ws_id", wsID, "node_id", nodeID, "err", err)
+		return []MonitorSpec{}
+	}
 	return specs
 }
 
 func (h *Handler) syncMonitorsToWorkspace(ctx context.Context, wsID uuid.UUID) {
 	for _, nid := range h.hub.OnlineNodeIDs(wsID) {
-		specs := h.loadMonitorsForNode(ctx, wsID, nid)
+		specs, err := h.fetchMonitorsForNode(ctx, wsID, nid)
+		if err != nil {
+			slog.Warn("skipping monitor sync due to DB error", "ws_id", wsID, "node_id", nid, "err", err)
+			continue
+		}
 		_ = h.hub.SendEnvelope(nid, "monitors_sync", map[string]any{"monitors": specs})
 	}
 }
 
 func (h *Handler) handleMonitorResult(ctx context.Context, a nodeRowAuth, mr MonitorResultPayload) {
-	checkedAt := mr.CheckedAt
-	if checkedAt.IsZero() {
-		checkedAt = time.Now().UTC()
+	checkedAt := clampAgentTimestamp(mr.CheckedAt, time.Now().UTC())
+	// Verify monitor belongs to node's workspace, is enabled, and targets this node.
+	var enabled bool
+	var rawTargets []byte
+	if err := h.db.QueryRow(ctx, `
+		SELECT enabled, target_node_ids
+		FROM node_monitors
+		WHERE id = $1 AND workspace_id = $2
+	`, mr.MonitorID, a.WorkspaceID).Scan(&enabled, &rawTargets); err != nil || !enabled {
+		return
 	}
-	// Verify monitor belongs to node's workspace.
-	var ok bool
-	if err := h.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM node_monitors WHERE id = $1 AND workspace_id = $2)`, mr.MonitorID, a.WorkspaceID).Scan(&ok); err != nil || !ok {
+	var targets []uuid.UUID
+	if len(rawTargets) > 0 {
+		_ = json.Unmarshal(rawTargets, &targets)
+	}
+	if len(targets) > 0 && !containsUUID(targets, a.ID) {
 		return
 	}
 	_, err := h.db.Exec(ctx, `
@@ -141,6 +166,10 @@ func (h *Handler) ListMonitors(w http.ResponseWriter, r *http.Request) {
 			dto.TargetNodeIDs = []uuid.UUID{}
 		}
 		list = append(list, dto)
+	}
+	if err := rows.Err(); err != nil {
+		httpx.WriteError(w, err)
+		return
 	}
 	httpx.WriteList(w, http.StatusOK, list, int64(len(list)), len(list), 0)
 }
@@ -303,6 +332,10 @@ func (h *Handler) GetMonitorResults(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		results = append(results, it)
+	}
+	if err := rows.Err(); err != nil {
+		httpx.WriteError(w, err)
+		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, results)
 }

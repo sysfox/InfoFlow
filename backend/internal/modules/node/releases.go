@@ -67,12 +67,39 @@ func (h *Handler) signInstallerDownload(releaseID uuid.UUID, expUnix int64) stri
 }
 
 func (h *Handler) verifyInstallerDownload(releaseID uuid.UUID, expStr, sigStr string) bool {
+	if h.signingSecret == "" {
+		return false
+	}
 	expUnix, err := strconv.ParseInt(expStr, 10, 64)
 	if err != nil || time.Now().Unix() > expUnix {
 		return false
 	}
 	expected := h.signInstallerDownload(releaseID, expUnix)
 	return subtle.ConstantTimeCompare([]byte(expected), []byte(sigStr)) == 1
+}
+
+func normalizeNodeArch(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "x86_64", "amd64":
+		return "amd64"
+	case "aarch64", "arm64":
+		return "arm64"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+func validateReleaseForNode(rel NodeReleaseDTO, dto NodeDTO) error {
+	nodeArch := normalizeNodeArch(dto.Arch)
+	relOS := strings.ToLower(strings.TrimSpace(rel.OS))
+	relArch := normalizeNodeArch(rel.Arch)
+	if relOS != "linux" {
+		return httpx.BadRequest("INCOMPATIBLE_RELEASE", fmt.Sprintf("release OS %q is incompatible with linux node", rel.OS))
+	}
+	if relArch != nodeArch {
+		return httpx.BadRequest("INCOMPATIBLE_RELEASE", fmt.Sprintf("release arch %q does not match node arch %q", rel.Arch, nodeArch))
+	}
+	return nil
 }
 
 // ServeInstallScript returns the guided one-click Linux installer script with master URL injected.
@@ -123,6 +150,10 @@ func (h *Handler) ListReleases(w http.ResponseWriter, r *http.Request) {
 		}
 		list = append(list, dto)
 	}
+	if err := rows.Err(); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 	httpx.WriteList(w, http.StatusOK, list, int64(len(list)), len(list), 0)
 }
 
@@ -143,6 +174,11 @@ func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 	_ = rc.SetReadDeadline(time.Now().Add(5 * time.Minute))
 
 	r.Body = http.MaxBytesReader(w, r.Body, h.maxBinaryBytes+(2<<20))
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		httpx.WriteError(w, httpx.BadRequest("INVALID_UPLOAD", "failed to parse multipart upload: "+err.Error()))
 		return
@@ -362,15 +398,7 @@ func (h *Handler) GetLatestReleaseForAgent(w http.ResponseWriter, r *http.Reques
 	if osName == "" {
 		osName = "linux"
 	}
-	arch := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("arch")))
-	if arch == "x86_64" {
-		arch = "amd64"
-	} else if arch == "aarch64" {
-		arch = "arm64"
-	}
-	if arch == "" {
-		arch = "amd64"
-	}
+	arch := normalizeNodeArch(r.URL.Query().Get("arch"))
 
 	var dto NodeReleaseDTO
 	err := h.db.QueryRow(r.Context(), `
@@ -399,6 +427,7 @@ func (h *Handler) GetLatestReleaseForAgent(w http.ResponseWriter, r *http.Reques
 	downloadURL := fmt.Sprintf("%s/api/v1/agent/releases/%s/download?exp=%d&sig=%s", masterURL, dto.ID.String(), expUnix, sig)
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
@@ -457,7 +486,7 @@ func (h *Handler) DownloadRelease(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(filename, `"`, "_")))
+	w.Header().Set("Content-Disposition", formatAttachmentDisposition(filename, "infoflow-agent"))
 	w.Header().Set("Content-Length", strconv.FormatInt(sizeBytes, 10))
 	w.Header().Set("X-InfoFlow-SHA256", shaHex)
 	w.WriteHeader(http.StatusOK)
@@ -597,25 +626,30 @@ func (h *Handler) resolveReleaseForNode(r *http.Request, dto NodeDTO, releaseID 
 			&rel.SHA256, &rel.Signature, &rel.SizeBytes, &rel.ReleaseNotes,
 			&rel.IsLatest, &rel.CreatedAt,
 		)
-	} else {
-		arch := dto.Arch
-		if arch == "x86_64" || arch == "" {
-			arch = "amd64"
-		} else if arch == "aarch64" {
-			arch = "arm64"
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return rel, httpx.NotFound("matching agent release not found")
+			}
+			return rel, err
 		}
-		err = h.db.QueryRow(r.Context(), `
-			SELECT id, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, created_at
-			FROM node_releases
-			WHERE os = 'linux' AND arch = $1
-			ORDER BY is_latest DESC, created_at DESC
-			LIMIT 1
-		`, arch).Scan(
-			&rel.ID, &rel.Version, &rel.OS, &rel.Arch, &rel.Filename,
-			&rel.SHA256, &rel.Signature, &rel.SizeBytes, &rel.ReleaseNotes,
-			&rel.IsLatest, &rel.CreatedAt,
-		)
+		if vErr := validateReleaseForNode(rel, dto); vErr != nil {
+			return rel, vErr
+		}
+		return rel, nil
 	}
+
+	arch := normalizeNodeArch(dto.Arch)
+	err = h.db.QueryRow(r.Context(), `
+		SELECT id, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, created_at
+		FROM node_releases
+		WHERE os = 'linux' AND arch = $1
+		ORDER BY is_latest DESC, created_at DESC
+		LIMIT 1
+	`, arch).Scan(
+		&rel.ID, &rel.Version, &rel.OS, &rel.Arch, &rel.Filename,
+		&rel.SHA256, &rel.Signature, &rel.SizeBytes, &rel.ReleaseNotes,
+		&rel.IsLatest, &rel.CreatedAt,
+	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return rel, httpx.NotFound("matching agent release not found")

@@ -191,7 +191,7 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 
 	groupFilter := strings.TrimSpace(r.URL.Query().Get("group"))
 	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
-	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	search := escapeILIKE(strings.TrimSpace(r.URL.Query().Get("q")))
 
 	rows, err := h.db.Query(r.Context(), `
 		SELECT `+nodeSelectCols+`
@@ -199,7 +199,7 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 		WHERE workspace_id = $1
 		  AND ($2 = '' OR node_group = $2)
 		  AND ($3 = '' OR status = $3)
-		  AND ($4 = '' OR name ILIKE '%' || $4 || '%' OR hostname ILIKE '%' || $4 || '%' OR public_ip ILIKE '%' || $4 || '%')
+		  AND ($4 = '' OR name ILIKE '%' || $4 || '%' ESCAPE '\' OR hostname ILIKE '%' || $4 || '%' ESCAPE '\' OR public_ip ILIKE '%' || $4 || '%' ESCAPE '\')
 		ORDER BY status = 'online' DESC, name ASC, created_at DESC
 	`, wsID, groupFilter, statusFilter, search)
 	if err != nil {
@@ -248,9 +248,12 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 		summary.AvgCPUPercent = cpuSum / float64(metricNodes)
 		summary.AvgMemPercent = memSum / float64(metricNodes)
 	}
-	_ = h.db.QueryRow(r.Context(), `
+	if err := h.db.QueryRow(r.Context(), `
 		SELECT COUNT(*) FROM node_alert_events WHERE workspace_id = $1 AND status = 'firing'
-	`, wsID).Scan(&summary.FiringAlerts)
+	`, wsID).Scan(&summary.FiringAlerts); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
@@ -568,4 +571,9 @@ func nullableJSON(b []byte) *string {
 	}
 	s := string(b)
 	return &s
+}
+
+// escapeILIKE escapes \, %, and _ so user filter inputs are matched literally under ESCAPE '\'.
+func escapeILIKE(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
