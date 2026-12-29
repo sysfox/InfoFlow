@@ -1,8 +1,11 @@
 package router
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
+	"path"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/infoflow/infoflow/backend/internal/auth"
@@ -323,9 +326,42 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 	// Optional embedded SPA frontend (-tags embed_ui)
 	if cfg.ServeUI {
 		if uiHandler := webui.Handler(); uiHandler != nil {
-			r.NotFound(uiHandler.ServeHTTP)
+			checkInitialized := func(ctx context.Context) (bool, error) {
+				if pool == nil || pool.ActivePool() == nil {
+					return false, nil
+				}
+				var initialized bool
+				if err := pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM users)").Scan(&initialized); err != nil {
+					return false, err
+				}
+				return initialized, nil
+			}
+			r.NotFound(newEmbeddedUIHandler(checkInitialized, uiHandler).ServeHTTP)
 		}
 	}
 
 	return r
+}
+
+func isSetupUIPath(rawPath string) bool {
+	clean := path.Clean("/" + rawPath)
+	return clean == "/setup" || strings.HasPrefix(clean, "/setup/")
+}
+
+func newEmbeddedUIHandler(checkInitialized func(ctx context.Context) (bool, error), uiHandler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isSetupUIPath(r.URL.Path) && checkInitialized != nil {
+			if initialized, err := checkInitialized(r.Context()); err == nil && initialized {
+				w.Header().Set("Cache-Control", "no-store")
+				if r.Method == http.MethodGet || r.Method == http.MethodHead {
+					http.Redirect(w, r, "/", http.StatusFound)
+					return
+				}
+				w.Header().Set("Allow", "GET, HEAD")
+				httpx.WriteError(w, httpx.NewError(http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed"))
+				return
+			}
+		}
+		uiHandler.ServeHTTP(w, r)
+	})
 }

@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -244,7 +246,20 @@ func (h *Handler) TerminalWS(w http.ResponseWriter, r *http.Request) {
 		actorUserID = p.UserID
 	}
 
-	// Re-verify workspace permissions and node capability at connection time.
+	// Re-verify active account status, workspace permissions, and node capability at connection time.
+	var isActive bool
+	if err := h.db.QueryRow(r.Context(), `SELECT is_active FROM users WHERE id = $1`, actorUserID).Scan(&isActive); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.Unauthorized("account not found"))
+			return
+		}
+		httpx.WriteError(w, err)
+		return
+	}
+	if !isActive {
+		httpx.WriteError(w, httpx.Unauthorized("account is disabled"))
+		return
+	}
 	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, actorUserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
 		httpx.WriteError(w, err)
 		return

@@ -80,6 +80,7 @@ func (h *Handler) Status(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	initialized := userCount > 0
 	redisMode := redisx.ModeDisabled
 	if h.redis != nil {
 		redisMode = h.redis.Mode()
@@ -87,8 +88,8 @@ func (h *Handler) Status(w http.ResponseWriter, r *http.Request) {
 	dbStatus := h.db.Status()
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"name":              "InfoFlow",
-		"initialized":       userCount > 0,
-		"registration_open": h.registrationOpen,
+		"initialized":       initialized,
+		"registration_open": h.registrationOpen && initialized,
 		"ui_embedded":       webui.Embedded && h.serveUI,
 		"redis_mode":        redisMode,
 		"db_state":          dbStatus.State,

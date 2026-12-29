@@ -132,6 +132,13 @@ func TestDisabledUserRejectionOnActiveSessionAndPAT(t *testing.T) {
 		t.Fatalf("disable user: %v", err)
 	}
 
+	// GET/PATCH /auth/me hit PostgreSQL directly and must reject disabled users immediately
+	// even while the short-TTL Redis session cache is still warm.
+	memberClient.expectError(t, http.StatusUnauthorized, "UNAUTHORIZED", http.MethodGet, "/api/v1/auth/me", nil)
+	memberClient.expectError(t, http.StatusUnauthorized, "UNAUTHORIZED", http.MethodPatch, "/api/v1/auth/me", map[string]any{
+		"name": "Disabled Rename",
+	})
+
 	// PAT hits PostgreSQL directly -> immediately rejected with 401.
 	patClient.expectError(t, http.StatusUnauthorized, "UNAUTHORIZED", http.MethodGet, "/api/v1/auth/me", nil)
 
@@ -320,4 +327,55 @@ func TestRegistrationToggleAndSystemAdminSeparation(t *testing.T) {
 	if adminRelStatus != http.StatusCreated {
 		t.Fatalf("system admin release upload = %d (%+v), want 201", adminRelStatus, adminRelEnv.Error)
 	}
+}
+
+func TestPreInitRegistrationBlockedAndStatusConsistency(t *testing.T) {
+	env := newTestEnv(t, withAllowRegistration(true))
+	anon := env.newClient()
+
+	// Before setup: /system/status must report initialized=false and registration_open=false.
+	var preStatus struct {
+		Initialized      bool `json:"initialized"`
+		RegistrationOpen bool `json:"registration_open"`
+	}
+	anon.mustJSON(t, http.StatusOK, http.MethodGet, "/api/v1/system/status", nil, &preStatus)
+	if preStatus.Initialized {
+		t.Fatal("expected initialized=false before setup")
+	}
+	if preStatus.RegistrationOpen {
+		t.Fatal("expected registration_open=false before setup even when allowRegistration=true")
+	}
+
+	// Before setup: /auth/register must fail with 409 NOT_INITIALIZED and leave users empty.
+	anon.expectError(t, http.StatusConflict, "NOT_INITIALIZED", http.MethodPost, "/api/v1/auth/register", map[string]any{
+		"email":    "early@infoflow.test",
+		"name":     "Early Attacker",
+		"password": "StrongPass!123",
+	})
+	var userCount int64
+	if err := env.pool.QueryRow(context.Background(), "SELECT COUNT(*) FROM users").Scan(&userCount); err != nil {
+		t.Fatalf("count users: %v", err)
+	}
+	if userCount != 0 {
+		t.Fatalf("expected 0 users after rejected pre-init register, got %d", userCount)
+	}
+
+	// First-run setup still succeeds cleanly.
+	env.setupOwner(t, "admin@infoflow.test", "System Admin", "StrongPass!123", "Acme Corp")
+
+	// After setup: /system/status reports initialized=true and registration_open=true, and register succeeds.
+	var postStatus struct {
+		Initialized      bool `json:"initialized"`
+		RegistrationOpen bool `json:"registration_open"`
+	}
+	anon.mustJSON(t, http.StatusOK, http.MethodGet, "/api/v1/system/status", nil, &postStatus)
+	if !postStatus.Initialized || !postStatus.RegistrationOpen {
+		t.Fatalf("expected initialized=true and registration_open=true after setup, got %+v", postStatus)
+	}
+
+	env.newClient().mustJSON(t, http.StatusCreated, http.MethodPost, "/api/v1/auth/register", map[string]any{
+		"email":    "member@infoflow.test",
+		"name":     "Regular Member",
+		"password": "StrongPass!123",
+	}, nil)
 }

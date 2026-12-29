@@ -343,6 +343,17 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ctx := r.Context()
+	var initialized bool
+	if err := h.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM users)").Scan(&initialized); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if !initialized {
+		httpx.WriteError(w, httpx.Conflict("NOT_INITIALIZED", "instance has not been initialized yet"))
+		return
+	}
+
 	var req registerRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, err)
@@ -370,8 +381,29 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	tx, err := h.db.Begin(ctx)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared($1)", setupAdvisoryLockID); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM users)").Scan(&initialized); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if !initialized {
+		httpx.WriteError(w, httpx.Conflict("NOT_INITIALIZED", "instance has not been initialized yet"))
+		return
+	}
+
 	var user User
-	err = h.db.QueryRow(r.Context(), `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO users (id, email, name, password_hash, avatar_color)
 		VALUES ($1, $2, $3, $4, $5)
 		RETURNING id, email, name, avatar_color, is_active, is_system_admin, created_at, updated_at
@@ -384,7 +416,12 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawToken, _, err := h.sessions.Create(r.Context(), user.ID, user.Email, user.Name)
+	if err := tx.Commit(ctx); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	rawToken, _, err := h.sessions.Create(ctx, user.ID, user.Email, user.Name)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -502,6 +539,10 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	if !user.IsActive {
+		httpx.WriteError(w, httpx.Unauthorized("account is disabled"))
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, user)
 }
 
@@ -549,7 +590,7 @@ func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 		SET name = COALESCE($2, name),
 		    avatar_color = COALESCE($3, avatar_color),
 		    updated_at = NOW()
-		WHERE id = $1
+		WHERE id = $1 AND is_active = TRUE
 		RETURNING id, email, name, avatar_color, is_active, is_system_admin, created_at, updated_at
 	`, p.UserID, name, avatarColor).Scan(
 		&user.ID, &user.Email, &user.Name, &user.AvatarColor,
@@ -557,7 +598,7 @@ func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.WriteError(w, httpx.Unauthorized("account not found"))
+			httpx.WriteError(w, httpx.Unauthorized("account is disabled or not found"))
 			return
 		}
 		httpx.WriteError(w, err)

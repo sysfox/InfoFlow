@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -386,4 +387,81 @@ func TestRouterMiddlewareGuards_SessionOnlyAndSystemOwner(t *testing.T) {
 	if recAnon.Code != http.StatusUnauthorized {
 		t.Fatalf("anon on RequireSystemOwner = %d, want 401", recAnon.Code)
 	}
+}
+
+func TestEmbeddedUIHandlerGuardsSetupAfterInitialization(t *testing.T) {
+	uiOK := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("spa-index"))
+	})
+
+	t.Run("uninitialized allows GET /setup", func(t *testing.T) {
+		h := newEmbeddedUIHandler(func(_ context.Context) (bool, error) {
+			return false, nil
+		}, uiOK)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/setup", nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != "spa-index" {
+			t.Fatalf("GET /setup = %d %q, want 200 spa-index", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("initialized redirects GET/HEAD /setup and rejects non-GET methods", func(t *testing.T) {
+		h := newEmbeddedUIHandler(func(_ context.Context) (bool, error) {
+			return true, nil
+		}, uiOK)
+
+		for _, tc := range []struct {
+			method string
+			path   string
+		}{
+			{http.MethodGet, "/setup"},
+			{http.MethodGet, "/setup/"},
+			{http.MethodGet, "/setup/extra"},
+			{http.MethodHead, "/setup"},
+		} {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+			if rec.Code != http.StatusFound {
+				t.Fatalf("%s %s status = %d, want 302", tc.method, tc.path, rec.Code)
+			}
+			if got := rec.Header().Get("Location"); got != "/" {
+				t.Fatalf("%s %s Location = %q, want /", tc.method, tc.path, got)
+			}
+			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+				t.Fatalf("%s %s Cache-Control = %q, want no-store", tc.method, tc.path, got)
+			}
+		}
+
+		postRec := httptest.NewRecorder()
+		h.ServeHTTP(postRec, httptest.NewRequest(http.MethodPost, "/setup", nil))
+		if postRec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("POST /setup status = %d, want 405", postRec.Code)
+		}
+		if got := postRec.Header().Get("Allow"); got != "GET, HEAD" {
+			t.Fatalf("POST /setup Allow = %q, want GET, HEAD", got)
+		}
+		if got := postRec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("POST /setup Cache-Control = %q, want no-store", got)
+		}
+
+		for _, p := range []string{"/", "/login"} {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+			if rec.Code != http.StatusOK || rec.Body.String() != "spa-index" {
+				t.Fatalf("GET %s = %d %q, want 200 spa-index", p, rec.Code, rec.Body.String())
+			}
+		}
+	})
+
+	t.Run("db error falls through to ui handler for frontend fail-closed handling", func(t *testing.T) {
+		h := newEmbeddedUIHandler(func(_ context.Context) (bool, error) {
+			return false, errors.New("db down")
+		}, uiOK)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/setup", nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != "spa-index" {
+			t.Fatalf("GET /setup on db error = %d %q, want 200 spa-index", rec.Code, rec.Body.String())
+		}
+	})
 }
