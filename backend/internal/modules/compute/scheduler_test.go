@@ -283,6 +283,36 @@ func TestHandleAgentMessageLogSinkOwnership(t *testing.T) {
 	}
 }
 
+func TestSanitizeArtifactsSummaryOverflowAndNegative(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"normal", `{"file_count":3,"total_bytes":1024}`, `{"file_count":3,"total_bytes":1024}`},
+		{"zero", `{"total_bytes":0}`, `{"total_bytes":0}`},
+		{"negative", `{"total_bytes":-42}`, `{"total_bytes":0}`},
+		{"negative_huge", `{"total_bytes":-99999999999999999999999}`, `{"total_bytes":0}`},
+		{"19_digit_int64", `{"total_bytes":5000000000000000000}`, `{"total_bytes":999999999999999999}`},
+		{"overflow_bigint", `{"total_bytes":99999999999999999999999}`, `{"total_bytes":999999999999999999}`},
+		{"scientific_huge", `{"total_bytes":1e30}`, `{"total_bytes":999999999999999999}`},
+		{"scientific_neg", `{"total_bytes":-1e30}`, `{"total_bytes":0}`},
+		{"float_value", `{"total_bytes":12.5}`, `{"total_bytes":0}`},
+		{"string_value", `{"total_bytes":"99999999999999999999"}`, `{"total_bytes":0}`},
+		{"array_input", `[1,2,3]`, `{}`},
+		{"invalid_json", `{bad`, `{}`},
+		{"trailing_garbage", `{"total_bytes":1} {}`, `{}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := string(sanitizeArtifactsSummary(json.RawMessage(tc.input)))
+			if got != tc.want {
+				t.Fatalf("sanitizeArtifactsSummary(%s) = %s, want %s", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestJobWriteReadbackSQLRoutesToWritePool(t *testing.T) {
 	for name, sql := range map[string]string{
 		"insertJobSQL":         insertJobSQL,
@@ -290,9 +320,17 @@ func TestJobWriteReadbackSQLRoutesToWritePool(t *testing.T) {
 		"cancelActiveJobSQL":   cancelActiveJobSQL,
 		"updateJobPrioritySQL": updateJobPrioritySQL,
 		"insertBundleSQL":      insertBundleSQL,
+		"validateBundleSQL":    validateBundleSQL,
+		"queryJobForWriteSQL":  queryJobForWriteSQL,
 	} {
 		if db.IsReadOnlySQL(sql) {
 			t.Fatalf("expected %s to route to write pool (IsReadOnlySQL=false), got true", name)
 		}
+	}
+	if !db.IsReadOnlySQL(queryJobReadSQL) {
+		t.Fatal("expected queryJobReadSQL to remain read-only for GET read-only failover mode")
+	}
+	if !strings.Contains(workspaceArtifactBytesSQL, "^[0-9]{1,18}$") || !strings.Contains(workspaceArtifactBytesSQL, "length(artifacts_summary->>'total_bytes') <= 18") {
+		t.Fatalf("workspaceArtifactBytesSQL missing 18-digit bigint overflow guard: %s", workspaceArtifactBytesSQL)
 	}
 }

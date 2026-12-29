@@ -34,6 +34,7 @@ const (
 	defaultMaxTransfers  = 256
 	defaultMaxBundleMB   = int64(1024) // 1 GiB
 	defaultRetentionDays = 30
+	maxRetentionDays     = 3650 // cap ~10 years to avoid time.Duration overflow
 	bundleAckTimeout     = 60 * time.Second
 	streamBufSize        = 32 * 1024
 	maxTicketLen         = 512
@@ -627,6 +628,22 @@ func (h *Handler) loadNodeComputeConfig(ctx context.Context, nodeID uuid.UUID) (
 	return &cfg, nil
 }
 
+const workspaceArtifactBytesSQL = `
+	SELECT LEAST(
+		COALESCE(SUM(
+			CASE
+				WHEN (artifacts_summary->>'total_bytes') ~ '^[0-9]{1,18}$'
+				 AND length(artifacts_summary->>'total_bytes') <= 18
+				THEN (artifacts_summary->>'total_bytes')::bigint
+				ELSE 0
+			END
+		), 0),
+		9223372036854775807::numeric
+	)::bigint
+	FROM compute_jobs
+	WHERE workspace_id = $1 AND node_id = $2 AND artifacts_purged = FALSE
+`
+
 func (h *Handler) queryWorkspaceUsedBytes(ctx context.Context, wsID, nodeID uuid.UUID) (int64, error) {
 	if h.db == nil || h.db.ActivePool() == nil {
 		return 0, nil
@@ -639,20 +656,38 @@ func (h *Handler) queryWorkspaceUsedBytes(ctx context.Context, wsID, nodeID uuid
 	`, wsID, nodeID).Scan(&bundleBytes); err != nil {
 		return 0, err
 	}
-	if err := h.db.QueryRow(ctx, `
-		SELECT COALESCE(SUM(
-			CASE
-				WHEN (artifacts_summary->>'total_bytes') ~ '^[0-9]+$'
-				THEN (artifacts_summary->>'total_bytes')::bigint
-				ELSE 0
-			END
-		), 0)::bigint
-		FROM compute_jobs
-		WHERE workspace_id = $1 AND node_id = $2 AND artifacts_purged = FALSE
-	`, wsID, nodeID).Scan(&artifactBytes); err != nil {
+	if err := h.db.QueryRow(ctx, workspaceArtifactBytesSQL, wsID, nodeID).Scan(&artifactBytes); err != nil {
 		return 0, err
 	}
 	return bundleBytes + artifactBytes, nil
+}
+
+func resolveBundleStreamLimit(sizeHint, maxBundleBytes, remainingQuota int64) (streamLimit int64, limitMsg string, err error) {
+	if sizeHint > maxBundleBytes {
+		return 0, "", httpx.NewError(http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED",
+			fmt.Sprintf("bundle exceeds maximum allowed size of %d bytes", maxBundleBytes))
+	}
+	if remainingQuota <= 0 || (sizeHint > 0 && sizeHint > remainingQuota) {
+		return 0, "", httpx.NewError(http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED",
+			"workspace storage quota exceeded on this compute node")
+	}
+	streamLimit = maxBundleBytes
+	limitMsg = fmt.Sprintf("bundle exceeds maximum allowed size of %d bytes", maxBundleBytes)
+	if remainingQuota < streamLimit {
+		streamLimit = remainingQuota
+		limitMsg = "workspace storage quota exceeded on this compute node"
+	}
+	return streamLimit, limitMsg, nil
+}
+
+func clampRetentionDays(days int) int {
+	if days <= 0 {
+		return defaultRetentionDays
+	}
+	if days > maxRetentionDays {
+		return maxRetentionDays
+	}
+	return days
 }
 
 const insertBundleSQL = `
@@ -692,30 +727,17 @@ func (h *Handler) StreamBundleFromReader(
 		return BundleDTO{}, err
 	}
 	maxBundleBytes := h.effectiveMaxBundleBytes(nodeCfg)
-	if sizeHint > maxBundleBytes {
-		return BundleDTO{}, httpx.NewError(http.StatusRequestEntityTooLarge, "BUNDLE_TOO_LARGE",
-			fmt.Sprintf("bundle exceeds maximum allowed size of %d bytes", maxBundleBytes))
-	}
-
 	quotaBytes := int64(access.Binding.StorageQuotaGB) << 30
 	usedBytes, err := h.queryWorkspaceUsedBytes(ctx, wsID, nodeID)
 	if err != nil {
 		return BundleDTO{}, err
 	}
 	remainingQuota := quotaBytes - usedBytes
-	if remainingQuota <= 0 || (sizeHint > 0 && sizeHint > remainingQuota) {
-		return BundleDTO{}, httpx.NewError(http.StatusRequestEntityTooLarge, "QUOTA_EXCEEDED",
-			"workspace storage quota exceeded on this compute node")
+	streamLimit, limitErrMsg, err := resolveBundleStreamLimit(sizeHint, maxBundleBytes, remainingQuota)
+	if err != nil {
+		return BundleDTO{}, err
 	}
-
-	streamLimit := maxBundleBytes
-	limitErrCode := "BUNDLE_TOO_LARGE"
-	limitErrMsg := fmt.Sprintf("bundle exceeds maximum allowed size of %d bytes", maxBundleBytes)
-	if remainingQuota < streamLimit {
-		streamLimit = remainingQuota
-		limitErrCode = "QUOTA_EXCEEDED"
-		limitErrMsg = "workspace storage quota exceeded on this compute node"
-	}
+	limitErrCode := "QUOTA_EXCEEDED"
 
 	bundleID := id.New()
 	ackCh, err := h.registerBundleAck(bundleID, nodeID)
@@ -876,8 +898,8 @@ func (h *Handler) StreamBundleFromReader(
 	}
 
 	retentionDays := defaultRetentionDays
-	if nodeCfg != nil && nodeCfg.GCRetentionDays > 0 {
-		retentionDays = nodeCfg.GCRetentionDays
+	if nodeCfg != nil {
+		retentionDays = clampRetentionDays(nodeCfg.GCRetentionDays)
 	}
 	bundleExpiresAt := time.Now().UTC().Add(time.Duration(retentionDays) * 24 * time.Hour)
 	if ack.ExpiresAt != nil && !ack.ExpiresAt.IsZero() {

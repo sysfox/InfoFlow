@@ -1,12 +1,14 @@
 package compute
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"hash/fnv"
 	"log/slog"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +23,8 @@ const (
 	maxLogTailBytes        = 64 << 10 // 64 KiB
 	maxErrorMessageBytes   = 4096
 	maxGCReportIDs         = 500
+	maxArtifactTotalBytes  = int64(999_999_999_999_999_999) // 18 digits max; matches SQL bigint guard
+	revertDispatchTimeout  = 5 * time.Second
 )
 
 // SchedulerNodeState captures live dispatch constraints for a single compute node.
@@ -397,6 +401,17 @@ func (h *Handler) TryDispatchNode(ctx context.Context, nodeID uuid.UUID) error {
 		return err
 	}
 
+	revertToQueued := func(jobID uuid.UUID) {
+		h.untrackActiveJob(jobID)
+		revertCtx, cancel := context.WithTimeout(context.Background(), revertDispatchTimeout)
+		defer cancel()
+		_, _ = h.db.Exec(revertCtx, `
+			UPDATE compute_jobs
+			SET status = 'queued', started_at = NULL, updated_at = NOW()
+			WHERE id = $1 AND node_id = $2 AND status = 'preparing'
+		`, jobID, nodeID)
+	}
+
 	var firstErr error
 	for _, dj := range dispatched {
 		h.trackActiveJob(dj.id, nodeID, dj.workspaceID, dj.submittedBy)
@@ -422,7 +437,10 @@ func (h *Handler) TryDispatchNode(ctx context.Context, nodeID uuid.UUID) error {
 		}
 		raw, mErr := json.Marshal(payloadMap)
 		if mErr != nil {
-			firstErr = mErr
+			revertToQueued(dj.id)
+			if firstErr == nil {
+				firstErr = mErr
+			}
 			continue
 		}
 		if sErr := h.hub.SendEnvelope(nodeID, node.Envelope{
@@ -431,12 +449,7 @@ func (h *Handler) TryDispatchNode(ctx context.Context, nodeID uuid.UUID) error {
 			Payload: raw,
 		}); sErr != nil {
 			// Node disconnected right after commit; revert to queued so scheduler retries on reconnect.
-			h.untrackActiveJob(dj.id)
-			_, _ = h.db.Exec(context.Background(), `
-				UPDATE compute_jobs
-				SET status = 'queued', started_at = NULL, updated_at = NOW()
-				WHERE id = $1 AND node_id = $2 AND status = 'preparing'
-			`, dj.id, nodeID)
+			revertToQueued(dj.id)
 			if firstErr == nil {
 				firstErr = sErr
 			}
@@ -612,6 +625,46 @@ type jobFinishedPayload struct {
 	FinishedAt       *time.Time      `json:"finished_at,omitempty"`
 }
 
+func sanitizeArtifactsSummary(raw json.RawMessage) []byte {
+	if len(raw) == 0 || !json.Valid(raw) {
+		return []byte("{}")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return []byte("{}")
+	}
+	if val, exists := obj["total_bytes"]; exists {
+		var clamped int64
+		switch v := val.(type) {
+		case json.Number:
+			s := strings.TrimSpace(v.String())
+			if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+				if n > maxArtifactTotalBytes {
+					clamped = maxArtifactTotalBytes
+				} else if n > 0 {
+					clamped = n
+				}
+			} else if strings.HasPrefix(s, "-") {
+				clamped = 0
+			} else if f, fErr := strconv.ParseFloat(s, 64); fErr == nil && f > float64(maxArtifactTotalBytes) {
+				clamped = maxArtifactTotalBytes
+			} else {
+				clamped = 0
+			}
+		default:
+			clamped = 0
+		}
+		obj["total_bytes"] = clamped
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return []byte("{}")
+	}
+	return out
+}
+
 func (h *Handler) handleJobFinished(ctx context.Context, nodeID uuid.UUID, payload json.RawMessage) {
 	if h.db == nil || h.db.ActivePool() == nil {
 		return
@@ -630,14 +683,7 @@ func (h *Handler) handleJobFinished(ctx context.Context, nodeID uuid.UUID, paylo
 	}
 	logTail := truncateLogTail(msg.LogTail, maxLogTailBytes)
 	errMsg := truncateUTF8Prefix(strings.TrimSpace(msg.ErrorMessage), maxErrorMessageBytes)
-
-	summaryJSON := []byte("{}")
-	if len(msg.ArtifactsSummary) > 0 && json.Valid(msg.ArtifactsSummary) {
-		var obj map[string]any
-		if json.Unmarshal(msg.ArtifactsSummary, &obj) == nil && obj != nil {
-			summaryJSON = msg.ArtifactsSummary
-		}
-	}
+	summaryJSON := sanitizeArtifactsSummary(msg.ArtifactsSummary)
 
 	var jobWSID uuid.UUID
 	var submittedBy *uuid.UUID
@@ -654,7 +700,7 @@ func (h *Handler) handleJobFinished(ctx context.Context, nodeID uuid.UUID, paylo
 		    finished_at = COALESCE($10, NOW()),
 		    updated_at = NOW()
 		WHERE id = $1 AND node_id = $2
-		  AND status IN ('queued', 'preparing', 'running', 'cancelling')
+		  AND status IN ('preparing', 'running', 'cancelling')
 		RETURNING workspace_id, submitted_by, name
 	`, jobID, nodeID, status, msg.ExitCode, errMsg, logTail, summaryJSON,
 		msg.GPUPeakUtil, msg.GPUPeakMemMB, msg.FinishedAt,

@@ -322,14 +322,40 @@ func redactJobForViewer(dto JobDTO, viewerUserID uuid.UUID, isAdmin bool) JobDTO
 	return dto
 }
 
+const queryJobReadSQL = `
+	SELECT ` + jobSelectCols + `
+	FROM compute_jobs j
+	JOIN nodes n ON n.id = j.node_id
+	LEFT JOIN users u ON u.id = j.submitted_by
+	WHERE j.id = $1 AND j.workspace_id = $2
+`
+
+const queryJobForWriteSQL = `
+	SELECT ` + jobSelectCols + `
+	FROM compute_jobs j
+	JOIN nodes n ON n.id = j.node_id
+	LEFT JOIN users u ON u.id = j.submitted_by
+	WHERE j.id = $1 AND j.workspace_id = $2
+	FOR KEY SHARE OF j
+`
+
+const validateBundleSQL = `
+	SELECT storage_mode
+	FROM compute_bundles
+	WHERE id = $1 AND workspace_id = $2 AND node_id = $3
+	FOR KEY SHARE
+`
+
 func (h *Handler) queryJobInWorkspace(ctx context.Context, wsID, jobID uuid.UUID) (JobDTO, error) {
-	row := h.db.QueryRow(ctx, `
-		SELECT `+jobSelectCols+`
-		FROM compute_jobs j
-		JOIN nodes n ON n.id = j.node_id
-		LEFT JOIN users u ON u.id = j.submitted_by
-		WHERE j.id = $1 AND j.workspace_id = $2
-	`, jobID, wsID)
+	return h.scanJobByQuery(ctx, queryJobReadSQL, wsID, jobID)
+}
+
+func (h *Handler) queryJobInWorkspaceForWrite(ctx context.Context, wsID, jobID uuid.UUID) (JobDTO, error) {
+	return h.scanJobByQuery(ctx, queryJobForWriteSQL, wsID, jobID)
+}
+
+func (h *Handler) scanJobByQuery(ctx context.Context, sql string, wsID, jobID uuid.UUID) (JobDTO, error) {
+	row := h.db.QueryRow(ctx, sql, jobID, wsID)
 	dto, err := scanJobDTO(row)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -356,11 +382,7 @@ func (h *Handler) authorizeJobNode(ctx context.Context, wsID, nodeID, userID uui
 
 func (h *Handler) validateBundleForJob(ctx context.Context, wsID, nodeID, bundleID uuid.UUID) error {
 	var storageMode string
-	err := h.db.QueryRow(ctx, `
-		SELECT storage_mode
-		FROM compute_bundles
-		WHERE id = $1 AND workspace_id = $2 AND node_id = $3
-	`, bundleID, wsID, nodeID).Scan(&storageMode)
+	err := h.db.QueryRow(ctx, validateBundleSQL, bundleID, wsID, nodeID).Scan(&storageMode)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.NotFound("bundle not found on this compute node")
@@ -632,7 +654,7 @@ func (h *Handler) CancelJob(w http.ResponseWriter, r *http.Request) {
 	p := auth.MustPrincipal(r.Context())
 
 	for attempt := 0; attempt < 2; attempt++ {
-		job, err := h.queryJobInWorkspace(r.Context(), wsID, jobID)
+		job, err := h.queryJobInWorkspaceForWrite(r.Context(), wsID, jobID)
 		if err != nil {
 			httpx.WriteError(w, err)
 			return
@@ -748,7 +770,7 @@ func (h *Handler) UpdateJobPriority(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	job, err := h.queryJobInWorkspace(r.Context(), wsID, jobID)
+	job, err := h.queryJobInWorkspaceForWrite(r.Context(), wsID, jobID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

@@ -472,3 +472,48 @@ func TestTransferRegistryPushStreamsDirectly(t *testing.T) {
 func ptrUUID(u uuid.UUID) *uuid.UUID {
 	return &u
 }
+
+func TestResolveBundleStreamLimitReturnsQuotaExceeded(t *testing.T) {
+	// sizeHint > maxBundleBytes -> 413 QUOTA_EXCEEDED
+	_, _, err := resolveBundleStreamLimit(200, 100, 500)
+	var apiErr *httpx.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusRequestEntityTooLarge || apiErr.Code != "QUOTA_EXCEEDED" {
+		t.Fatalf("expected 413 QUOTA_EXCEEDED when sizeHint > maxBundleBytes, got %v", err)
+	}
+
+	// remainingQuota <= 0 -> 413 QUOTA_EXCEEDED
+	_, _, err = resolveBundleStreamLimit(10, 100, 0)
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusRequestEntityTooLarge || apiErr.Code != "QUOTA_EXCEEDED" {
+		t.Fatalf("expected 413 QUOTA_EXCEEDED when remainingQuota <= 0, got %v", err)
+	}
+
+	// sizeHint > remainingQuota -> 413 QUOTA_EXCEEDED
+	_, _, err = resolveBundleStreamLimit(80, 100, 50)
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusRequestEntityTooLarge || apiErr.Code != "QUOTA_EXCEEDED" {
+		t.Fatalf("expected 413 QUOTA_EXCEEDED when sizeHint > remainingQuota, got %v", err)
+	}
+
+	// Streaming cap chooses min(maxBundleBytes, remainingQuota).
+	limit, _, err := resolveBundleStreamLimit(0, 100, 60)
+	if err != nil || limit != 60 {
+		t.Fatalf("expected streamLimit=60 err=nil, got limit=%d err=%v", limit, err)
+	}
+	limit, _, err = resolveBundleStreamLimit(0, 100, 200)
+	if err != nil || limit != 100 {
+		t.Fatalf("expected streamLimit=100 err=nil, got limit=%d err=%v", limit, err)
+	}
+
+	// Retention days clamp guards against time.Duration overflow.
+	if got := clampRetentionDays(0); got != defaultRetentionDays {
+		t.Fatalf("expected default retention days, got %d", got)
+	}
+	if got := clampRetentionDays(-5); got != defaultRetentionDays {
+		t.Fatalf("expected default retention days for negative input, got %d", got)
+	}
+	if got := clampRetentionDays(1_000_000); got != maxRetentionDays {
+		t.Fatalf("expected retention days clamped to %d, got %d", maxRetentionDays, got)
+	}
+	if got := clampRetentionDays(14); got != 14 {
+		t.Fatalf("expected retention days 14, got %d", got)
+	}
+}
