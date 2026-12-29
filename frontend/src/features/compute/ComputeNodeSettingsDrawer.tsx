@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { FolderLock, X } from "lucide-react";
@@ -34,8 +34,16 @@ export function ComputeNodeSettingsDrawer({
   );
   const [memberError, setMemberError] = useState("");
 
+  const initializedKeyRef = useRef<string | null>(null);
+  const nodeId = node?.id ?? null;
+
   useEffect(() => {
-    if (!open || !node) return;
+    if (!open || !node) {
+      initializedKeyRef.current = null;
+      return;
+    }
+    if (initializedKeyRef.current === node.id) return;
+    initializedKeyRef.current = node.id;
     setDisplayName(node.binding.display_name || "");
     setMaxConcurrency(String(node.binding.max_concurrency || 1));
     setEnabled(Boolean(node.binding.enabled));
@@ -43,7 +51,8 @@ export function ComputeNodeSettingsDrawer({
     setAllowMCPSubmit(Boolean(node.binding.allow_mcp_submit));
     setSaveFeedback(null);
     setMemberError("");
-  }, [open, node]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, nodeId]);
 
   useEffect(() => {
     if (!open) return;

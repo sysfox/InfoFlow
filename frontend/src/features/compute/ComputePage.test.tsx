@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -9,11 +9,13 @@ import zhCompute from "../../i18n/locales/zh-CN/compute.json";
 import { ApiError } from "../../api/client";
 import { computeApi } from "./api";
 import { ArtifactBrowser } from "./ArtifactBrowser";
+import { ComputeNodeSettingsDrawer } from "./ComputeNodeSettingsDrawer";
 import { ComputePage } from "./ComputePage";
 import { SubmitJobModal } from "./SubmitJobModal";
 import {
   canAutoInstallRequirements,
   type ArtifactEntryDTO,
+  type BundleDTO,
   type ComputeNodeDTO,
   type QueueEntry,
 } from "./types";
@@ -420,5 +422,266 @@ describe("Compute Center", () => {
     expect(
       alerts.every((el) => el.textContent?.trim() !== "Upload failed")
     ).toBe(true);
+  });
+
+  it("preserves SubmitJobModal form state and bundle across nodes refetch during and after upload", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      okJson({ data: [], meta: { total: 0, limit: 50, offset: 0 } })
+    );
+
+    let resolveUpload!: (bundle: BundleDTO) => void;
+    const uploadPromise = new Promise<BundleDTO>((resolve) => {
+      resolveUpload = resolve;
+    });
+    vi.spyOn(computeApi, "uploadBundle").mockReturnValueOnce(uploadPromise);
+
+    const submitSpy = vi.spyOn(computeApi, "submitJob").mockResolvedValueOnce({
+      id: "job-submitted-1",
+      workspace_id: "ws-1",
+      node_id: "node-1",
+      source: "web",
+      name: "train-job",
+      command: "python train.py",
+      env_preset: "conda-rl",
+      auto_install_requirements: false,
+      extra_env: { FOO: "bar" },
+      working_subdir: "",
+      output_subdir: "outputs",
+      status: "queued",
+      priority: 0,
+      timeout_sec: 86400,
+      error_message: "",
+      log_tail: "",
+      artifacts_summary: {},
+      queued_at: "2026-12-29T09:00:00Z",
+      created_at: "2026-12-29T09:00:00Z",
+      updated_at: "2026-12-29T09:00:00Z",
+      is_mine: true,
+      artifacts_purged: false,
+    });
+
+    const qc = createQueryClient();
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const onSubmitted = vi.fn();
+
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <SubmitJobModal
+          open={true}
+          onClose={onClose}
+          wsId="ws-1"
+          nodes={[SAMPLE_NODE]}
+          initialNodeId="node-1"
+          onSubmitted={onSubmitted}
+        />
+      </QueryClientProvider>
+    );
+
+    // Fill out form fields including env preset, advanced toggle, and extra env
+    await user.type(await screen.findByLabelText("Job name"), "train-job");
+    await user.selectOptions(screen.getByLabelText("Environment preset"), "conda-rl");
+    await user.type(screen.getByLabelText("Command"), "python train.py");
+    await user.click(screen.getByRole("button", { name: "Advanced" }));
+    await user.click(screen.getByRole("button", { name: "Add variable" }));
+    await user.type(screen.getByPlaceholderText("KEY"), "FOO");
+    await user.type(screen.getByPlaceholderText("VALUE"), "bar");
+
+    // Start bundle upload
+    const fileInput = screen.getByLabelText("Select .zip / .tar.gz / .tgz / .tar");
+    await user.upload(fileInput, new File(["zip-bytes"], "exp.zip", { type: "application/zip" }));
+    expect(await screen.findByText("exp.zip")).toBeInTheDocument();
+
+    // Simulate refetchOnWindowFocus / 10s polling with fresh nodes array DURING upload
+    const refreshedNodeDuringUpload: ComputeNodeDTO = {
+      ...SAMPLE_NODE,
+      running_jobs: 2,
+    };
+    rerender(
+      <QueryClientProvider client={qc}>
+        <SubmitJobModal
+          open={true}
+          onClose={onClose}
+          wsId="ws-1"
+          nodes={[refreshedNodeDuringUpload]}
+          initialNodeId="node-1"
+          onSubmitted={onSubmitted}
+        />
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByLabelText("Job name")).toHaveValue("train-job");
+    expect(screen.getByLabelText("Command")).toHaveValue("python train.py");
+    expect(screen.getByLabelText("Environment preset")).toHaveValue("conda-rl");
+    expect(screen.getByText("exp.zip")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("KEY")).toHaveValue("FOO");
+    expect(screen.getByPlaceholderText("VALUE")).toHaveValue("bar");
+    expect(screen.getByRole("button", { name: "Advanced" })).toHaveAttribute("aria-expanded", "true");
+
+    // Complete upload
+    resolveUpload({
+      id: "bundle-42",
+      workspace_id: "ws-1",
+      node_id: "node-1",
+      filename: "exp.zip",
+      size_bytes: 9,
+      sha256: "abcdef0123456789",
+      storage_mode: "node_cached",
+      created_at: "2026-12-29T09:00:00Z",
+    });
+    expect(await screen.findByText("Ready")).toBeInTheDocument();
+
+    // Simulate another nodes refetch AFTER upload completes
+    const refreshedNodeAfterUpload: ComputeNodeDTO = {
+      ...SAMPLE_NODE,
+      queued_jobs: 3,
+    };
+    rerender(
+      <QueryClientProvider client={qc}>
+        <SubmitJobModal
+          open={true}
+          onClose={onClose}
+          wsId="ws-1"
+          nodes={[refreshedNodeAfterUpload]}
+          initialNodeId="node-1"
+          onSubmitted={onSubmitted}
+        />
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByText("exp.zip")).toBeInTheDocument();
+    expect(screen.getByText("Ready")).toBeInTheDocument();
+    expect(screen.getByLabelText("Job name")).toHaveValue("train-job");
+    expect(screen.getByLabelText("Command")).toHaveValue("python train.py");
+    expect(screen.getByLabelText("Environment preset")).toHaveValue("conda-rl");
+    expect(screen.getByPlaceholderText("KEY")).toHaveValue("FOO");
+    expect(screen.getByPlaceholderText("VALUE")).toHaveValue("bar");
+
+    // Submit and verify bundle_id + preserved fields are sent
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(submitSpy).toHaveBeenCalledTimes(1));
+    expect(submitSpy).toHaveBeenCalledWith(
+      "ws-1",
+      "node-1",
+      expect.objectContaining({
+        name: "train-job",
+        command: "python train.py",
+        env_preset: "conda-rl",
+        extra_env: { FOO: "bar" },
+        bundle_id: "bundle-42",
+      })
+    );
+    expect(onSubmitted).toHaveBeenCalledWith("job-submitted-1");
+  });
+
+  it("ignores empty file picker cancel and re-uploads after clearing same filename", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      okJson({ data: [], meta: { total: 0, limit: 50, offset: 0 } })
+    );
+
+    const uploadSpy = vi.spyOn(computeApi, "uploadBundle").mockImplementation(async (_ws, _n, file) => ({
+      id: `bundle-${uploadSpy.mock.calls.length}`,
+      workspace_id: "ws-1",
+      node_id: "node-1",
+      filename: file.name,
+      size_bytes: file.size,
+      sha256: "1234567890abcdef",
+      storage_mode: "node_cached",
+      created_at: "2026-12-29T09:00:00Z",
+    }));
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <SubmitJobModal
+          open={true}
+          onClose={vi.fn()}
+          wsId="ws-1"
+          nodes={[SAMPLE_NODE]}
+          initialNodeId="node-1"
+        />
+      </QueryClientProvider>
+    );
+
+    const fileInput = screen.getByLabelText("Select .zip / .tar.gz / .tgz / .tar") as HTMLInputElement;
+    await user.upload(fileInput, new File(["first"], "same.zip", { type: "application/zip" }));
+    expect(await screen.findByText("Ready")).toBeInTheDocument();
+    expect(screen.getByText("same.zip")).toBeInTheDocument();
+    expect(uploadSpy).toHaveBeenCalledTimes(1);
+
+    // Simulate OS file picker cancel (onChange with empty FileList)
+    fireEvent.change(fileInput, { target: { files: [] } });
+    expect(screen.getByText("same.zip")).toBeInTheDocument();
+    expect(screen.getByText("Ready")).toBeInTheDocument();
+    expect(uploadSpy).toHaveBeenCalledTimes(1);
+
+    // Clear selected file and re-select the exact same filename
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    expect(screen.queryByText("same.zip")).not.toBeInTheDocument();
+
+    await user.upload(fileInput, new File(["second"], "same.zip", { type: "application/zip" }));
+    await waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("same.zip")).toBeInTheDocument();
+    expect(await screen.findByText("Ready")).toBeInTheDocument();
+  });
+
+  it("preserves unsaved ComputeNodeSettingsDrawer edits when node object refreshes with same id", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      okJson({ data: [], meta: { total: 0, limit: 50, offset: 0 } })
+    );
+
+    const qc = createQueryClient();
+    const user = userEvent.setup();
+
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <ComputeNodeSettingsDrawer
+          open={true}
+          onClose={vi.fn()}
+          wsId="ws-1"
+          node={SAMPLE_NODE}
+        />
+      </QueryClientProvider>
+    );
+
+    const nameInput = await screen.findByLabelText("Display name");
+    const concInput = screen.getByLabelText("Max concurrency");
+    const enabledCb = screen.getByLabelText("Enabled for workspace") as HTMLInputElement;
+
+    await user.clear(nameInput);
+    await user.type(nameInput, "Renamed Unsaved");
+    await user.clear(concInput);
+    await user.type(concInput, "4");
+    await user.click(enabledCb);
+
+    expect(nameInput).toHaveValue("Renamed Unsaved");
+    expect(concInput).toHaveValue(4);
+    expect(enabledCb.checked).toBe(false);
+
+    // Simulate 10s polling returning a fresh node object with same id
+    const refreshedNode: ComputeNodeDTO = {
+      ...SAMPLE_NODE,
+      agent_version: "0.3.2",
+      binding: {
+        ...SAMPLE_NODE.binding,
+        display_name: "Server Name",
+        max_concurrency: 1,
+        enabled: true,
+      },
+    };
+    rerender(
+      <QueryClientProvider client={qc}>
+        <ComputeNodeSettingsDrawer
+          open={true}
+          onClose={vi.fn()}
+          wsId="ws-1"
+          node={refreshedNode}
+        />
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByLabelText("Display name")).toHaveValue("Renamed Unsaved");
+    expect(screen.getByLabelText("Max concurrency")).toHaveValue(4);
+    expect((screen.getByLabelText("Enabled for workspace") as HTMLInputElement).checked).toBe(false);
   });
 });

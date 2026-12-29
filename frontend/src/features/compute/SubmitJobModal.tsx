@@ -86,6 +86,7 @@ export function SubmitJobModal({
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const wasOpenRef = useRef(false);
 
   const submittableNodes = useMemo(
     () => nodes.filter((n) => n.binding.enabled && n.can_submit),
@@ -116,11 +117,21 @@ export function SubmitJobModal({
   const [submitError, setSubmitError] = useState("");
 
   useEffect(() => {
+    return () => {
+      uploadAbortRef.current?.abort();
+      uploadAbortRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!open) {
+      wasOpenRef.current = false;
       uploadAbortRef.current?.abort();
       uploadAbortRef.current = null;
       return;
     }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
     const desiredNode = prefill?.nodeId || initialNodeId;
     const target =
       (desiredNode && submittableNodes.find((n) => n.id === desiredNode)?.id) ||
@@ -149,6 +160,15 @@ export function SubmitJobModal({
     setSubmitError("");
   }, [open, initialNodeId, prefill, submittableNodes]);
 
+  useEffect(() => {
+    if (!open || nodeId || submittableNodes.length === 0) return;
+    const desiredNode = prefill?.nodeId || initialNodeId;
+    const target =
+      (desiredNode && submittableNodes.find((n) => n.id === desiredNode)?.id) ||
+      submittableNodes[0].id;
+    setNodeId(target);
+  }, [open, nodeId, submittableNodes, initialNodeId, prefill]);
+
   const selectedNode = useMemo(
     () => submittableNodes.find((n) => n.id === nodeId) ?? null,
     [submittableNodes, nodeId]
@@ -160,9 +180,9 @@ export function SubmitJobModal({
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !selectedNode) return;
     if (envPresets.length === 0) {
-      setEnvPreset("");
+      if (envPreset) setEnvPreset("");
       return;
     }
     const stillValid = envPresets.some((p) => p.id === envPreset);
@@ -170,7 +190,7 @@ export function SubmitJobModal({
       const def = envPresets.find((p) => p.is_default) ?? envPresets[0];
       setEnvPreset(def.id);
     }
-  }, [open, envPresets, envPreset]);
+  }, [open, selectedNode, envPresets, envPreset]);
 
   const selectedPreset = useMemo(
     () => envPresets.find((p) => p.id === envPreset) ?? null,
@@ -238,23 +258,27 @@ export function SubmitJobModal({
       setUploadError(msg);
       return { bundle: null, error: msg };
     } finally {
-      uploadAbortRef.current = null;
-      setUploading(false);
+      if (uploadAbortRef.current === controller) {
+        uploadAbortRef.current = null;
+        setUploading(false);
+      }
     }
   };
 
   const handleFilePicked = (file: File | null) => {
+    if (!file) return;
     setSelectedFile(file);
     setUploadedBundle(null);
     setUploadProgress(null);
     setUploadError("");
-    if (!file) return;
     setName((prev) => (prev.trim() ? prev : stripArchiveExt(file.name)));
     void handleUploadBundle(file);
   };
 
   const clearSelectedFile = () => {
     uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
+    setUploading(false);
     setSelectedFile(null);
     setUploadedBundle(null);
     setUploadProgress(null);
@@ -467,7 +491,11 @@ export function SubmitJobModal({
                 accept=".zip,.tar.gz,.tgz,.tar"
                 aria-label={t("submit.chooseFile")}
                 className="sr-only"
-                onChange={(e) => handleFilePicked(e.target.files?.[0] ?? null)}
+                onChange={(e) => {
+                  const picked = e.target.files?.[0] ?? null;
+                  e.target.value = "";
+                  if (picked) handleFilePicked(picked);
+                }}
               />
 
               {!selectedFile ? (

@@ -14,7 +14,6 @@ import {
   formatDurationSec,
   isActiveJobStatus,
   jobStatusBadgeVariant,
-  type ComputeNodeDTO,
   type JobDTO,
   type LocalQueueEntry,
   type QueueEntry,
@@ -47,7 +46,7 @@ export function ComputePage() {
   const [submitOpen, setSubmitOpen] = useState(false);
   const [submitNodeId, setSubmitNodeId] = useState<string | undefined>(undefined);
   const [submitPrefill, setSubmitPrefill] = useState<SubmitJobPrefill | null>(null);
-  const [settingsNode, setSettingsNode] = useState<ComputeNodeDTO | null>(null);
+  const [settingsNodeId, setSettingsNodeId] = useState<string | null>(null);
 
   const nodesQuery = useQuery({
     queryKey: ["compute-nodes", wsId],
@@ -156,6 +155,11 @@ export function ComputePage() {
     [nodes, selectedNodeId]
   );
 
+  const settingsNode = useMemo(
+    () => (settingsNodeId ? nodes.find((n) => n.id === settingsNodeId) ?? null : null),
+    [nodes, settingsNodeId]
+  );
+
   const summary = useMemo(() => {
     let online = 0;
     let totalGpus = 0;
@@ -246,7 +250,7 @@ export function ComputePage() {
                   setSubmitNodeId(target.id);
                   setSubmitOpen(true);
                 }}
-                onOpenSettings={node.is_admin ? (target) => setSettingsNode(target) : undefined}
+                onOpenSettings={node.is_admin ? (target) => setSettingsNodeId(target.id) : undefined}
               />
             ))}
           </div>
@@ -387,7 +391,7 @@ export function ComputePage() {
 
       <ComputeNodeSettingsDrawer
         open={Boolean(settingsNode)}
-        onClose={() => setSettingsNode(null)}
+        onClose={() => setSettingsNodeId(null)}
         wsId={wsId}
         node={settingsNode}
       />
