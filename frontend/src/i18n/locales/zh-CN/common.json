@@ -187,7 +187,17 @@
   "home": {
     "noWorkspacesTitle": "暂无工作区",
     "overviewTitle": "工作区概览",
-    "noProjectsTitle": "当前工作区暂无项目"
+    "noProjectsTitle": "当前工作区暂无项目",
+    "createProject": "创建项目",
+    "pulse": {
+      "projects": "项目",
+      "nodes": "子节点",
+      "printers": "3D 打印机",
+      "docs": "文档",
+      "online": "在线",
+      "printing": "{{count}} 打印中",
+      "alerts": "{{count}} 告警"
+    }
   },
   "modals": {
     "createProject": {

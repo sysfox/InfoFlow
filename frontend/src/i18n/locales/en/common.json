@@ -187,7 +187,17 @@
   "home": {
     "noWorkspacesTitle": "No workspaces yet",
     "overviewTitle": "Workspace Overview",
-    "noProjectsTitle": "No projects in this workspace"
+    "noProjectsTitle": "No projects in this workspace",
+    "createProject": "Create project",
+    "pulse": {
+      "projects": "Projects",
+      "nodes": "Nodes",
+      "printers": "3D Printers",
+      "docs": "Docs",
+      "online": "online",
+      "printing": "{{count}} printing",
+      "alerts": "{{count}} alerts"
+    }
   },
   "modals": {
     "createProject": {

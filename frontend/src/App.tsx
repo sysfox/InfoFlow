@@ -1,11 +1,11 @@
 import { useState, type ReactNode } from "react";
-import { Link, Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { FolderKanban } from "lucide-react";
 import { api } from "./api/client";
 import { useAuth } from "./hooks/useAuth";
-import type { Project, Workspace } from "./types/api";
+import type { Workspace } from "./types/api";
 import { AppShell } from "./components/layout/AppShell";
 import { EmptyState, Spinner } from "./components/ui";
 import { InviteAcceptPage, LoginPage, RegisterPage, SetupPage } from "./features/auth";
@@ -17,6 +17,7 @@ import { CommandPalette } from "./features/search";
 import { ProjectSettingsPage, WorkspaceSettingsPage } from "./features/settings";
 import { NodeDetailPage, NodesPage } from "./features/nodes";
 import { PrinterDetailPage, PrintersPage } from "./features/printers";
+import { WorkspaceOverviewPage } from "./features/workspace";
 
 function FullPageLoader() {
   const { t } = useTranslation("common");
@@ -75,59 +76,6 @@ function HomeRedirect() {
   );
 }
 
-function WorkspaceOverview() {
-  const { t } = useTranslation("common");
-  const { wsId } = useParams<{ wsId: string }>();
-  const projectsQuery = useQuery({
-    queryKey: ["projects", wsId],
-    queryFn: async () => {
-      const res = await api.getList<Project>(`/api/v1/workspaces/${wsId}/projects`);
-      return res.data ?? [];
-    },
-    enabled: Boolean(wsId),
-  });
-
-  const projects = projectsQuery.data ?? [];
-
-  return (
-    <div className="p-6 lg:p-8 max-w-5xl mx-auto space-y-6">
-      <h1 className="text-20 font-semibold text-primary">{t("home.overviewTitle")}</h1>
-
-      {projects.length === 0 && !projectsQuery.isLoading ? (
-        <EmptyState
-          icon={<FolderKanban className="h-5 w-5" />}
-          title={t("home.noProjectsTitle")}
-        />
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {projects.map((p) => (
-            <Link
-              key={p.id}
-              to={`/w/${wsId}/projects/${p.id}/issues`}
-              className="group rounded-xl bg-surface-1 border border-subtle p-4 shadow-raised-100 hover:border-strong transition-colors"
-            >
-              <div className="flex items-center gap-2.5">
-                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-subtle text-accent-primary text-12 font-bold">
-                  {p.identifier.slice(0, 2)}
-                </span>
-                <div className="min-w-0">
-                  <p className="text-14 font-semibold text-primary truncate group-hover:text-accent-primary transition-colors">
-                    {p.name}
-                  </p>
-                  <p className="text-11 font-code text-tertiary">{p.identifier}</p>
-                </div>
-              </div>
-              {p.description && (
-                <p className="mt-3 text-12 text-secondary line-clamp-2">{p.description}</p>
-              )}
-            </Link>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 function WorkspaceShell() {
   const { wsId, projId } = useParams<{ wsId: string; projId?: string }>();
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -165,7 +113,7 @@ export function App() {
           </RequireAuth>
         }
       >
-        <Route index element={<WorkspaceOverview />} />
+        <Route index element={<WorkspaceOverviewPage />} />
         <Route path="nodes" element={<NodesPage />} />
         <Route path="nodes/:nodeId" element={<NodeDetailPage />} />
         <Route path="printers" element={<PrintersPage />} />
