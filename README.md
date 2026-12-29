@@ -25,6 +25,7 @@ InfoFlow/
 ├── .railway/      # Railway IaC 一键编排模板（railway.ts + 使用指南）
 ├── deploy/        # Dockerfile.backend / Dockerfile.frontend / Dockerfile.agent / docker-compose.yml / nginx.conf
 ├── Dockerfile     # 根目录一体化镜像（Railway / 容器平台零配置自动识别）
+├── vercel.json    # 根目录 Vercel 配置（兼容未设置 Root Directory 的一键导入）
 ├── scripts/       # build.ps1 / install-agent.sh / verify-nodes-e2e.py
 └── docs/          # 设计文档、实施计划与审计报告
 ```
@@ -85,6 +86,20 @@ railway config plan && railway config apply
 ```
 
 后端已自动适配 `PORT`、`DATABASE_URL`、`REDIS_URL`、`RAILWAY_PUBLIC_DOMAIN`、`RAILWAY_VOLUME_MOUNT_PATH` 等环境变量与并发启动重试。详细步骤与 Dashboard 手动导入说明见 [`.railway/README.md`](.railway/README.md)。
+
+### 5. Vercel 部署前端（前后端分离）
+
+仓库同时提供了 [`frontend/vercel.json`](frontend/vercel.json)（推荐，**Root Directory** 设为 `frontend`）与根目录 [`vercel.json`](vercel.json)（兼容默认 `/` 导入），均已配置 Vite 构建、SPA 路由回退、安全响应头与 `/assets/*` 长缓存。
+
+1. 在 Vercel 导入仓库 `sysfox/InfoFlow`，建议将 **Root Directory** 设为 `frontend`（留空也可通过根目录 `vercel.json` 自动构建）。
+2. 在 Vercel **Environment Variables** 中添加（参考 [`frontend/.env.example`](frontend/.env.example)）：
+   - `VITE_API_BASE_URL`：你的后端公网地址，例如 `https://infoflow-production.up.railway.app`（**末尾无斜杠**）
+   - `VITE_AUTH_MODE`（可选）：留空时，检测到跨域 `VITE_API_BASE_URL` 会自动启用 `bearer` 模式（避免浏览器拦截第三方 Cookie），同源自动使用 `cookie`；若同站子域共享 Cookie（已配置 `INFOFLOW_COOKIE_DOMAIN`），可显式设为 `cookie`
+3. 在后端环境变量中添加 Vercel 前端域名至 CORS 白名单并启用 HTTPS Cookie：
+   - `INFOFLOW_CORS_ORIGINS=https://<your-app>.vercel.app`（多个域名用逗号分隔）
+   - `INFOFLOW_COOKIE_SECURE=true`
+
+> **为什么不通过 Vercel `rewrites` 反向代理 `/api/`？** InfoFlow 的实时同步使用长连接 SSE（`/api/v1/workspaces/:wsId/events`），子节点终端使用 WebSocket（`/terminal/ws`）。通过 `VITE_API_BASE_URL` 直连后端可避免 Vercel Serverless/代理超时限制与连接中断。
 
 ## 环境变量
 
@@ -161,7 +176,7 @@ infoflow report generate --format markdown
 - `GET /backups`、`POST /backups`、`POST /backups/{backupId}/verify`、`GET /backups/{backupId}/download`、`DELETE /backups/{backupId}`
 - `GET /metrics/live`、`GET /reports`、`GET /reports/{reportId}?format=markdown`、`POST /reports/generate`
 
-前端独立部署时可通过构建变量 `VITE_API_BASE_URL` 或在 `index.html` 中注入 `window.__INFOFLOW_CONFIG__ = { apiBaseUrl: "https://api.example.com" }` 指定后端地址；同源部署（反向代理或单二进制内嵌）留空即可。
+前端独立部署时可通过构建变量 `VITE_API_BASE_URL`（及可选 `VITE_AUTH_MODE=cookie|bearer`）或在 `index.html` 中注入 `window.__INFOFLOW_CONFIG__ = { apiBaseUrl: "https://api.example.com", authMode: "bearer" }` 指定后端地址；同源部署（反向代理或单二进制内嵌）留空即可。跨域地址未显式指定 `authMode` 时会自动启用 `bearer` 模式。
 
 ## 分支说明与开源协议
 

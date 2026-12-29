@@ -1,4 +1,4 @@
-import { api, buildApiUrl, getApiBaseUrl } from "../../api/client";
+import { api, buildApiUrl, buildAuthHeaders, getApiBaseUrl } from "../../api/client";
 import type {
   FleetSummary,
   ListMeta,
@@ -127,6 +127,28 @@ export const nodesApi = {
   },
   downloadFileUrl: (wsId: string, nodeId: string, path: string) =>
     buildApiUrl(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/files/download?path=${encodeURIComponent(path)}`),
+  downloadFile: async (wsId: string, nodeId: string, path: string, fallbackName: string) => {
+    const url = buildApiUrl(
+      `/api/v1/workspaces/${wsId}/nodes/${nodeId}/files/download?path=${encodeURIComponent(path)}`
+    );
+    const res = await fetch(url, {
+      method: "GET",
+      headers: buildAuthHeaders(),
+      credentials: "include",
+    });
+    if (!res.ok) {
+      throw new Error(res.statusText || `HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = fallbackName || "download";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(objectUrl);
+  },
   mkdirFile: (wsId: string, nodeId: string, path: string) =>
     api.postData(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/files/mkdir`, { path }),
   renameFile: (wsId: string, nodeId: string, from: string, to: string) =>

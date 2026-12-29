@@ -9,4 +9,6 @@ backend/internal/webui/dist/
 .env
 .env.*
 .railway/node_modules/
+.vercel/
+frontend/.vercel/
 docs/

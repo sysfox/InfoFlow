@@ -22,7 +22,16 @@ export function getApiBaseUrl(): string {
     (typeof window !== "undefined" ? window.__INFOFLOW_CONFIG__?.apiBaseUrl : undefined) ??
     import.meta.env.VITE_API_BASE_URL ??
     "";
-  return raw.replace(/\/+$/, "");
+  return raw.trim().replace(/\/+$/, "");
+}
+
+function isCrossOriginApiBase(baseUrl: string): boolean {
+  if (!baseUrl || typeof window === "undefined") return false;
+  try {
+    return new URL(baseUrl, window.location.origin).origin !== window.location.origin;
+  } catch {
+    return false;
+  }
 }
 
 export function buildApiUrl(path: string): string {
@@ -60,7 +69,11 @@ export function getAuthMode(): "cookie" | "bearer" {
   } catch {
     // ignore storage errors
   }
-  return "cookie";
+  const envMode = import.meta.env.VITE_AUTH_MODE?.trim().toLowerCase();
+  if (envMode === "bearer" || envMode === "cookie") {
+    return envMode;
+  }
+  return isCrossOriginApiBase(getApiBaseUrl()) ? "bearer" : "cookie";
 }
 
 export function setAuthMode(mode: "cookie" | "bearer"): void {

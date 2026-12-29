@@ -654,13 +654,18 @@ function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; 
                 <td className="px-3 py-2 text-tertiary font-code">{entry.mode}</td>
                 <td className="px-3 py-2 text-right space-x-1">
                   {!entry.is_dir && (
-                    <a
-                      href={nodesApi.downloadFileUrl(wsId, nodeId, entry.path)}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void nodesApi.downloadFile(wsId, nodeId, entry.path, entry.name).catch((err) => {
+                          setMsg(`Download error: ${(err as Error).message}`);
+                        });
+                      }}
                       className="inline-flex items-center gap-1 rounded px-2 py-1 text-11 text-secondary hover:bg-layer-2"
                     >
                       <Download className="h-3 w-3" />
                       Download
-                    </a>
+                    </button>
                   )}
                   <button
                     type="button"
