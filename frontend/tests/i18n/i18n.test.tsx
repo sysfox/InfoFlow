@@ -71,7 +71,7 @@ function createQueryClient() {
 }
 
 describe("i18n dictionary parity", () => {
-  it("keeps identical keys, non-empty strings, and interpolation placeholders across all 8 namespaces", () => {
+  it("keeps identical keys, non-empty strings, and interpolation placeholders across all 11 namespaces", () => {
     expect(I18N_NAMESPACES).toEqual([
       "common",
       "auth",
@@ -80,6 +80,7 @@ describe("i18n dictionary parity", () => {
       "modules",
       "pages",
       "nodes",
+      "compute",
       "printers",
       "slicer",
       "settings",
