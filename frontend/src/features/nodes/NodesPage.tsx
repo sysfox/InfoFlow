@@ -630,6 +630,10 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
             <CopyBlock label={t("authCodes.copyCodeLabel")} value={created.code} copied={copiedKey === "code"} onCopy={() => void doCopy("code", created.code)} />
             {isComputeCreated ? (
               <>
+                <div className="rounded-lg border border-subtle bg-surface-2 px-3 py-2.5 text-12 text-secondary space-y-1">
+                  <div className="font-medium text-primary">{t("authCodes.guiWizardTitle")}</div>
+                  <div className="text-11">{t("authCodes.guiWizardHint")}</div>
+                </div>
                 <div className="space-y-1.5">
                   <CopyBlock label={t("authCodes.copyComputeWindowsLabel")} value={computeWinCmd} copied={copiedKey === "win"} onCopy={() => void doCopy("win", computeWinCmd)} />
                   <p className="text-11 text-warning-primary">{t("authCodes.windowsSmartScreenNote")}</p>

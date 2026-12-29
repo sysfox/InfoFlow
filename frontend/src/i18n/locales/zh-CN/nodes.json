@@ -144,6 +144,8 @@
     "copyComputeWindowsLabel": "Windows PowerShell 安装命令",
     "copyComputeLinuxLabel": "Ubuntu / Linux Bash 安装命令",
     "windowsSmartScreenNote": "第一期为免签二进制：Windows 首次运行可能触发 SmartScreen 提示。",
+    "guiWizardTitle": "图形化安装（推荐）",
+    "guiWizardHint": "下载 infoflow-compute-agent 后双击运行，会自动打开图形化安装向导，填入主控地址与授权码即可一键安装并启动。",
     "localGuiHint": "本地 Web GUI：http://127.0.0.1:19820（桌面环境含托盘图标；无桌面 Linux 可通过 SSH 端口转发访问）。",
     "copy": "复制",
     "copied": "已复制"

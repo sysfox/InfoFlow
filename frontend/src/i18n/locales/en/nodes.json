@@ -144,6 +144,8 @@
     "copyComputeWindowsLabel": "Windows PowerShell Installer",
     "copyComputeLinuxLabel": "Ubuntu / Linux Bash Installer",
     "windowsSmartScreenNote": "Unsigned first-phase binary: Windows SmartScreen may prompt before running.",
+    "guiWizardTitle": "Graphical Setup (Recommended)",
+    "guiWizardHint": "Download infoflow-compute-agent and double-click it to open the setup wizard, then paste the Master URL and auth code.",
     "localGuiHint": "Local Web GUI: http://127.0.0.1:19820 (tray icon on desktop; SSH port-forward on headless Linux).",
     "copy": "Copy",
     "copied": "Copied"
