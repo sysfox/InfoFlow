@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -24,9 +25,64 @@ import (
 )
 
 type alertRuntimeState struct {
+	ruleID      uuid.UUID
+	nodeID      uuid.UUID
+	metric      string
 	firingSince time.Time
 	lastFiredAt time.Time
 	isFiring    bool
+}
+
+func (h *Handler) pruneAlertStateForRule(ruleID uuid.UUID) {
+	h.alertStateMu.Lock()
+	defer h.alertStateMu.Unlock()
+	for k, st := range h.alertState {
+		if st.ruleID == ruleID {
+			delete(h.alertState, k)
+		}
+	}
+}
+
+func (h *Handler) pruneAlertStateForNode(nodeID uuid.UUID) {
+	h.alertStateMu.Lock()
+	defer h.alertStateMu.Unlock()
+	for k, st := range h.alertState {
+		if st.nodeID == nodeID {
+			delete(h.alertState, k)
+		}
+	}
+}
+
+func (h *Handler) shouldFireOfflineAlert(rl NodeAlertRuleDTO, nodeID uuid.UUID, now time.Time) bool {
+	key := rl.ID.String() + ":" + nodeID.String()
+	h.alertStateMu.Lock()
+	defer h.alertStateMu.Unlock()
+	st, exists := h.alertState[key]
+	if !exists {
+		st = &alertRuntimeState{ruleID: rl.ID, nodeID: nodeID, metric: rl.Metric}
+		h.alertState[key] = st
+	}
+	if st.isFiring {
+		return false
+	}
+	cooldown := time.Duration(rl.CooldownSec) * time.Second
+	if !st.lastFiredAt.IsZero() && cooldown > 0 && now.Sub(st.lastFiredAt) < cooldown {
+		return false
+	}
+	st.isFiring = true
+	st.lastFiredAt = now
+	return true
+}
+
+func (h *Handler) markOfflineAlertResolved(nodeID uuid.UUID) {
+	h.alertStateMu.Lock()
+	defer h.alertStateMu.Unlock()
+	for _, st := range h.alertState {
+		if st.nodeID == nodeID && st.metric == "offline" {
+			st.isFiring = false
+			st.firingSince = time.Time{}
+		}
+	}
 }
 
 func evaluateCondition(value float64, operator string, threshold float64) bool {
@@ -80,6 +136,9 @@ func (h *Handler) evaluateTelemetryAlerts(ctx context.Context, wsID, nodeID uuid
 		}
 		rules = append(rules, rl)
 	}
+	if rErr := rows.Err(); rErr != nil {
+		slog.Warn("telemetry alert rules iteration failed", "ws_id", wsID, "err", rErr)
+	}
 	rows.Close()
 
 	now := time.Now().UTC()
@@ -97,7 +156,7 @@ func (h *Handler) evaluateTelemetryAlerts(ctx context.Context, wsID, nodeID uuid
 		h.alertStateMu.Lock()
 		st, exists := h.alertState[key]
 		if !exists {
-			st = &alertRuntimeState{}
+			st = &alertRuntimeState{ruleID: rl.ID, nodeID: nodeID, metric: rl.Metric}
 			h.alertState[key] = st
 		}
 
@@ -151,10 +210,17 @@ func (h *Handler) evaluateOfflineAlert(ctx context.Context, wsID, nodeID uuid.UU
 			rules = append(rules, rl)
 		}
 	}
+	if rErr := rows.Err(); rErr != nil {
+		slog.Warn("offline alert rules iteration failed", "ws_id", wsID, "err", rErr)
+	}
 	rows.Close()
 
+	now := time.Now().UTC()
 	for _, rl := range rules {
 		if len(rl.TargetNodeIDs) > 0 && !containsUUID(rl.TargetNodeIDs, nodeID) {
+			continue
+		}
+		if !h.shouldFireOfflineAlert(rl, nodeID, now) {
 			continue
 		}
 		msg := fmt.Sprintf("Node %s went offline (rule: %s)", nodeName, rl.Name)
@@ -163,6 +229,7 @@ func (h *Handler) evaluateOfflineAlert(ctx context.Context, wsID, nodeID uuid.UU
 }
 
 func (h *Handler) resolveOfflineAlert(ctx context.Context, wsID, nodeID uuid.UUID, _ string) {
+	h.markOfflineAlertResolved(nodeID)
 	_, _ = h.db.Exec(ctx, `
 		UPDATE node_alert_events SET status = 'resolved', resolved_at = NOW()
 		WHERE workspace_id = $1 AND node_id = $2 AND metric = 'offline' AND status = 'firing'
@@ -204,27 +271,146 @@ func (h *Handler) resolveAlertEvent(ctx context.Context, ruleID, nodeID uuid.UUI
 	`, ruleID, nodeID)
 }
 
-// isBlockedWebhookURL rejects non-http(s) schemes and private/loopback/link-local IPs to prevent SSRF.
-func isBlockedWebhookURL(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+var blockedWebhookPrefixes = func() []netip.Prefix {
+	cidrs := []string{
+		// IPv4 IANA special-purpose / non-global ranges
+		"0.0.0.0/8",       // "This network" (RFC 1122)
+		"10.0.0.0/8",      // Private-use (RFC 1918)
+		"100.64.0.0/10",   // Shared Address Space / CGNAT (RFC 6598, cloud metadata 100.100.100.200)
+		"127.0.0.0/8",     // Loopback (RFC 1122)
+		"169.254.0.0/16",  // Link-local / cloud metadata (RFC 3927)
+		"172.16.0.0/12",   // Private-use (RFC 1918)
+		"192.0.0.0/24",    // IETF Protocol Assignments (RFC 6890)
+		"192.0.2.0/24",    // TEST-NET-1 (RFC 5737)
+		"192.88.99.0/24",  // 6to4 Relay Anycast (deprecated, RFC 7526)
+		"192.168.0.0/16",  // Private-use (RFC 1918)
+		"198.18.0.0/15",   // Benchmarking (RFC 2544)
+		"198.51.100.0/24", // TEST-NET-2 (RFC 5737)
+		"203.0.113.0/24",  // TEST-NET-3 (RFC 5737)
+		"224.0.0.0/4",     // Multicast (RFC 5771)
+		"240.0.0.0/4",     // Reserved / Broadcast 255.255.255.255 (RFC 1112)
+		// IPv6 IANA special-purpose / tunneling / non-global ranges
+		"::/96",            // Unspecified, loopback ::1, deprecated IPv4-compatible
+		"::ffff:0:0/96",    // IPv4-mapped IPv6
+		"::ffff:0:0:0/96",  // IPv4-translated (RFC 2765)
+		"64:ff9b::/96",     // NAT64 well-known prefix (RFC 6052)
+		"64:ff9b:1::/48",   // NAT64 local-use (RFC 8215)
+		"100::/64",         // Discard-Only (RFC 6666)
+		"2001::/32",        // Teredo tunneling (RFC 4380)
+		"2001:2::/48",      // Benchmarking (RFC 5180)
+		"2001:10::/28",     // ORCHID (deprecated)
+		"2001:20::/28",     // ORCHIDv2 (RFC 7343)
+		"2001:db8::/32",    // Documentation (RFC 3849)
+		"2002::/16",        // 6to4 tunneling (RFC 3056)
+		"fc00::/7",         // Unique-Local (RFC 4193)
+		"fe80::/10",        // Link-local unicast (RFC 4291)
+		"fec0::/10",        // Deprecated site-local
+		"ff00::/8",         // Multicast (RFC 4291)
+	}
+	out := make([]netip.Prefix, 0, len(cidrs))
+	for _, c := range cidrs {
+		out = append(out, netip.MustParsePrefix(c))
+	}
+	return out
+}()
+
+// isBlockedWebhookAddr returns true for any invalid, zoned, private, loopback,
+// link-local, CGNAT, multicast, tunneling, documentation, or otherwise non-global IP.
+func isBlockedWebhookAddr(addr netip.Addr) bool {
+	if !addr.IsValid() || addr.Zone() != "" {
 		return true
 	}
-	ips, err := net.LookupIP(u.Hostname())
-	if err != nil || len(ips) == 0 {
+	addr = addr.Unmap()
+	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() || addr.IsInterfaceLocalMulticast() ||
+		addr.IsMulticast() || addr.IsUnspecified() || !addr.IsGlobalUnicast() {
 		return true
 	}
-	for _, ip := range ips {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+	for _, p := range blockedWebhookPrefixes {
+		if p.Contains(addr) {
 			return true
 		}
 	}
 	return false
 }
 
+func resolveAndValidateWebhookHost(ctx context.Context, host string) ([]netip.Addr, error) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return nil, errors.New("webhook hostname is empty")
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if isBlockedWebhookAddr(addr) {
+			return nil, fmt.Errorf("webhook target IP %s is blocked by SSRF policy", addr)
+		}
+		return []netip.Addr{addr.Unmap()}, nil
+	}
+	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil || len(addrs) == 0 {
+		if err == nil {
+			err = errors.New("no IP addresses resolved")
+		}
+		return nil, err
+	}
+	safe := make([]netip.Addr, 0, len(addrs))
+	for _, a := range addrs {
+		if isBlockedWebhookAddr(a) {
+			return nil, fmt.Errorf("webhook target %q resolved to blocked IP %s", host, a)
+		}
+		safe = append(safe, a.Unmap())
+	}
+	return safe, nil
+}
+
+// isBlockedWebhookURL rejects non-http(s) schemes and any private/reserved/non-global IPs to prevent SSRF.
+func isBlockedWebhookURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, err = resolveAndValidateWebhookHost(ctx, u.Hostname())
+	return err != nil
+}
+
+// newSafeWebhookTransport pins each outbound connection to the exact validated IP
+// resolved inside DialContext, eliminating DNS rebinding TOCTOU races.
+func newSafeWebhookTransport() *http.Transport {
+	dialer := &net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: -1,
+	}
+	return &http.Transport{
+		DisableKeepAlives:     true,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: 6 * time.Second,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
+			}
+			safeAddrs, err := resolveAndValidateWebhookHost(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			var lastErr error
+			for _, a := range safeAddrs {
+				conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(a.String(), port))
+				if dErr == nil {
+					return conn, nil
+				}
+				lastErr = dErr
+			}
+			return nil, lastErr
+		},
+	}
+}
+
 func (h *Handler) dispatchAlertWebhook(targetURL string, payload map[string]any) {
-	if isBlockedWebhookURL(targetURL) {
-		slog.Warn("blocked alert webhook URL (SSRF guard)", "url", targetURL)
+	u, err := url.Parse(targetURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		slog.Warn("blocked alert webhook URL (invalid scheme/host)", "url", targetURL)
 		return
 	}
 	body, err := json.Marshal(payload)
@@ -242,13 +428,17 @@ func (h *Handler) dispatchAlertWebhook(targetURL string, payload map[string]any)
 		req.Header.Set("X-InfoFlow-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	}
 	client := &http.Client{
-		Timeout: 8 * time.Second,
+		Timeout:   8 * time.Second,
+		Transport: newSafeWebhookTransport(),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 3 {
 				return errors.New("too many redirects")
 			}
-			if isBlockedWebhookURL(req.URL.String()) {
-				return errors.New("redirect target blocked by SSRF guard")
+			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+				return errors.New("redirect target scheme blocked by SSRF guard")
+			}
+			if req.URL.Hostname() == "" {
+				return errors.New("redirect target host is empty")
 			}
 			return nil
 		},
@@ -318,6 +508,10 @@ func (h *Handler) ListAlertRules(w http.ResponseWriter, r *http.Request) {
 		}
 		list = append(list, dto)
 	}
+	if err := rows.Err(); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 	httpx.WriteList(w, http.StatusOK, list, int64(len(list)), len(list), 0)
 }
 
@@ -360,9 +554,8 @@ func (h *Handler) CreateAlertRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.WebhookURL != "" {
-		u, uErr := url.Parse(req.WebhookURL)
-		if uErr != nil || (u.Scheme != "http" && u.Scheme != "https") {
-			httpx.WriteError(w, httpx.BadRequest("INVALID_WEBHOOK", "webhook_url must be a valid http(s) URL"))
+		if isBlockedWebhookURL(req.WebhookURL) {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_WEBHOOK", "webhook_url must be a valid public http(s) URL"))
 			return
 		}
 	}
@@ -428,6 +621,7 @@ func (h *Handler) DeleteAlertRule(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.NotFound("alert rule not found"))
 		return
 	}
+	h.pruneAlertStateForRule(ruleID)
 	h.recordAudit(r.Context(), wsID, nil, &p.UserID, "alert_rule.delete", ruleID.String(), nil, httpx.ClientIP(r))
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -445,7 +639,10 @@ func (h *Handler) ListAlertEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	limit, offset := httpx.ParsePagination(r, 50, 200)
 	var total int64
-	_ = h.db.QueryRow(r.Context(), `SELECT COUNT(*) FROM node_alert_events WHERE workspace_id = $1`, wsID).Scan(&total)
+	if err := h.db.QueryRow(r.Context(), `SELECT COUNT(*) FROM node_alert_events WHERE workspace_id = $1`, wsID).Scan(&total); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 
 	rows, err := h.db.Query(r.Context(), `
 		SELECT e.id, e.workspace_id, e.rule_id, e.node_id, COALESCE(n.name, ''),
@@ -475,6 +672,10 @@ func (h *Handler) ListAlertEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		list = append(list, it)
+	}
+	if err := rows.Err(); err != nil {
+		httpx.WriteError(w, err)
+		return
 	}
 	httpx.WriteList(w, http.StatusOK, list, total, limit, offset)
 }

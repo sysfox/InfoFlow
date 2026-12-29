@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
@@ -70,13 +71,115 @@ func TestBlockedWebhookURL(t *testing.T) {
 		{"http://169.254.169.254/latest/meta-data/", true},
 		{"http://10.0.0.5/internal", true},
 		{"http://192.168.1.1/hook", true},
+		{"http://100.100.100.200/latest/meta-data/", true}, // CGNAT / Alibaba metadata
+		{"http://100.64.0.1/hook", true},                   // CGNAT / Tailscale
+		{"http://[::ffff:100.64.0.1]/hook", true},          // IPv4-mapped IPv6 CGNAT
+		{"http://[::ffff:127.0.0.1]/hook", true},           // IPv4-mapped IPv6 loopback
+		{"http://0.0.0.1/hook", true},                      // 0.0.0.0/8 "this network"
+		{"http://[64:ff9b::127.0.0.1]/hook", true},         // NAT64 wrapping loopback
+		{"http://[2002:7f00:1::]/hook", true},              // 6to4
+		{"http://[2001::1]/hook", true},                    // Teredo
+		{"http://224.0.0.1/hook", true},                    // IPv4 multicast
+		{"http://239.255.255.250/hook", true},              // IPv4 admin multicast
+		{"http://[ff05::1]/hook", true},                    // IPv6 non-link-local multicast
+		{"http://255.255.255.255/hook", true},              // IPv4 broadcast
+		{"http://198.18.0.1/hook", true},                   // Benchmarking
+		{"http://240.0.0.1/hook", true},                    // Reserved
 		{"file:///etc/passwd", true},
 		{"ftp://example.com/hook", true},
+		{"https://93.184.216.34/webhook", false},            // Public IPv4 literal
+		{"https://[2606:2800:220:1:248:1893:25c8:1946]/hook", false}, // Public IPv6 literal
 	}
 	for _, tc := range cases {
 		if got := isBlockedWebhookURL(tc.url); got != tc.blocked {
 			t.Errorf("isBlockedWebhookURL(%q) = %v, want %v", tc.url, got, tc.blocked)
 		}
+	}
+}
+
+func TestBlockedWebhookAddrTable(t *testing.T) {
+	blocked := []string{
+		"127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1",
+		"169.254.169.254", "100.64.0.1", "100.100.100.200", "100.127.255.254",
+		"0.0.0.0", "0.0.0.1", "198.18.0.1", "224.0.0.1", "239.1.2.3",
+		"240.0.0.1", "255.255.255.255",
+		"::", "::1", "::127.0.0.1", "::ffff:127.0.0.1", "::ffff:100.64.0.1",
+		"::ffff:100.100.100.200", "::ffff:0.0.0.1", "64:ff9b::127.0.0.1",
+		"64:ff9b:1::1", "2002::1", "2001::1", "2001:db8::1", "fc00::1",
+		"fe80::1", "ff02::1", "ff05::1",
+	}
+	for _, s := range blocked {
+		addr := netip.MustParseAddr(s)
+		if !isBlockedWebhookAddr(addr) {
+			t.Errorf("expected %s to be blocked", s)
+		}
+	}
+	allowed := []string{"1.1.1.1", "8.8.8.8", "93.184.216.34", "2606:4700:4700::1111"}
+	for _, s := range allowed {
+		addr := netip.MustParseAddr(s)
+		if isBlockedWebhookAddr(addr) {
+			t.Errorf("expected public IP %s to be allowed", s)
+		}
+	}
+}
+
+func TestSafeWebhookTransportBlocksLoopbackDial(t *testing.T) {
+	// Even if a request reaches the transport directly (e.g., via DNS rebinding or redirect),
+	// DialContext must refuse to connect to loopback/private targets.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	client := &http.Client{
+		Timeout:   2 * time.Second,
+		Transport: newSafeWebhookTransport(),
+	}
+	resp, err := client.Post(srv.URL, "application/json", strings.NewReader(`{}`))
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("expected safe webhook transport to block loopback server")
+	}
+}
+
+func TestOfflineAlertCooldownAndPruning(t *testing.T) {
+	h := NewHandler(nil, nil, nil, Options{})
+	ruleID := uuid.New()
+	nodeID := uuid.New()
+	otherNodeID := uuid.New()
+	rl := NodeAlertRuleDTO{ID: ruleID, Metric: "offline", CooldownSec: 300}
+
+	t0 := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	if !h.shouldFireOfflineAlert(rl, nodeID, t0) {
+		t.Fatal("expected first offline transition to fire")
+	}
+	// Duplicate offline event while still firing must not re-fire.
+	if h.shouldFireOfflineAlert(rl, nodeID, t0.Add(10*time.Second)) {
+		t.Fatal("expected duplicate offline event while firing to be suppressed")
+	}
+	// Node reconnects -> clears isFiring, preserves lastFiredAt for cooldown.
+	h.markOfflineAlertResolved(nodeID)
+	// Rapid flap within cooldown_sec (300s) must be suppressed.
+	if h.shouldFireOfflineAlert(rl, nodeID, t0.Add(60*time.Second)) {
+		t.Fatal("expected flapping offline event within cooldown_sec to be suppressed")
+	}
+	// Once cooldown elapses, next offline transition fires again.
+	if !h.shouldFireOfflineAlert(rl, nodeID, t0.Add(301*time.Second)) {
+		t.Fatal("expected offline event after cooldown_sec to fire")
+	}
+
+	// Verify pruning removes entries on node/rule deletion.
+	_ = h.shouldFireOfflineAlert(rl, otherNodeID, t0)
+	h.pruneAlertStateForNode(nodeID)
+	if _, exists := h.alertState[ruleID.String()+":"+nodeID.String()]; exists {
+		t.Fatal("expected alertState for deleted node to be pruned")
+	}
+	if _, exists := h.alertState[ruleID.String()+":"+otherNodeID.String()]; !exists {
+		t.Fatal("expected alertState for other node to remain")
+	}
+	h.pruneAlertStateForRule(ruleID)
+	if len(h.alertState) != 0 {
+		t.Fatalf("expected all alertState entries for deleted rule to be pruned, left=%d", len(h.alertState))
 	}
 }
 

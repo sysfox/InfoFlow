@@ -464,6 +464,7 @@ func (h *Handler) DeleteNode(w http.ResponseWriter, r *http.Request) {
 
 	h.hub.DisconnectNode(nodeID, "node deleted by administrator")
 	h.hub.DeleteNodeCache(nodeID)
+	h.pruneAlertStateForNode(nodeID)
 	h.recordAudit(r.Context(), wsID, nil, &p.UserID, "node.delete", name, map[string]any{"node_id": nodeID.String()}, httpx.ClientIP(r))
 	h.publishEvent(r.Context(), wsID, "node.deleted", nodeID)
 
