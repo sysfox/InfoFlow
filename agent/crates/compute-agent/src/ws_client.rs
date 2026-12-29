@@ -224,10 +224,8 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
     );
 
     info!(url = %ws_url, node_id = %cfg.node_id, "connecting compute agent");
-    let (ws_stream, _) = tokio::time::timeout(WS_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(req))
-        .await
-        .map_err(|_| "WebSocket connect timed out".to_string())?
-        .map_err(|e| format!("WebSocket connect error: {}", e))?;
+    let (ws_stream, _) =
+        agent_common::ws_connect::connect_ws_happy_eyeballs(req, WS_CONNECT_TIMEOUT).await?;
 
     *rt.connected.write().await = true;
     rt.executor.push_agent_log("connected to InfoFlow master").await;
@@ -259,7 +257,7 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
         }
     });
 
-    // Send hello, capabilities, config mirror, and active job sync_state immediately.
+    // Send hello, config mirror, and active job sync_state immediately; probe capabilities off the read loop.
     let data_root = cfg.data_root_path();
     let _ = out_tx
         .send(Envelope {
@@ -268,7 +266,22 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
             payload: serde_json::to_value(telemetry::collect_host_info(&data_root)).ok(),
         })
         .await;
-    rt.push_capabilities().await;
+    let caps_task = {
+        let tx = out_tx.clone();
+        let root = data_root.clone();
+        tokio::spawn(async move {
+            let caps = tokio::task::spawn_blocking(move || telemetry::collect_capabilities(&root))
+                .await
+                .unwrap_or_default();
+            let _ = tx
+                .send(Envelope {
+                    msg_type: "compute.capabilities".to_string(),
+                    id: None,
+                    payload: serde_json::to_value(caps).ok(),
+                })
+                .await;
+        })
+    };
     rt.push_config_report().await;
     let sync_payload = rt.executor.sync_state_payload().await;
     let _ = out_tx
@@ -515,6 +528,7 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
         }
     };
 
+    caps_task.abort();
     tel_task.abort();
     gc_task.abort();
     update_task.abort();

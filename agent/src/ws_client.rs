@@ -167,29 +167,16 @@ pub async fn connect_and_serve(
     req.headers_mut().insert("X-Node-ID", node_id_val);
 
     info!(url = %ws_url, node_id = %cfg.node_id, "connecting to InfoFlow master");
-    let (ws_stream, _resp) = match tokio::time::timeout(
-        WS_CONNECT_TIMEOUT,
-        tokio_tungstenite::connect_async(req),
-    )
-    .await
-    {
-        Ok(Ok(pair)) => pair,
-        Ok(Err(e)) => {
-            return SessionReport {
-                result: Err(format!("WebSocket connect error: {}", e)),
-                was_healthy: false,
+    let (ws_stream, _resp) =
+        match agent_common::ws_connect::connect_ws_happy_eyeballs(req, WS_CONNECT_TIMEOUT).await {
+            Ok(pair) => pair,
+            Err(e) => {
+                return SessionReport {
+                    result: Err(e),
+                    was_healthy: false,
+                }
             }
-        }
-        Err(_) => {
-            return SessionReport {
-                result: Err(format!(
-                    "WebSocket connect timed out after {}s",
-                    WS_CONNECT_TIMEOUT.as_secs()
-                )),
-                was_healthy: false,
-            }
-        }
-    };
+        };
     let connected_at = Instant::now();
     info!("connected to master WebSocket");
 
