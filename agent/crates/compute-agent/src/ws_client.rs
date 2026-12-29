@@ -45,6 +45,8 @@ struct ArtifactStreamPayload {
     mode: String,
     #[serde(default)]
     max_bytes: u64,
+    #[serde(default)]
+    ticket: String,
     transfer_url: String,
 }
 
@@ -377,8 +379,9 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
                         if let Some(p) = env.payload {
                             if let Ok(req) = serde_json::from_value::<ArtifactStreamPayload>(p) {
                                 let rt_c = rt.clone();
+                                let tx = out_tx.clone();
                                 tokio::spawn(async move {
-                                    handle_artifact_stream(rt_c, req).await;
+                                    handle_artifact_stream(rt_c, req, tx).await;
                                 });
                             }
                         }
@@ -569,8 +572,57 @@ async fn handle_bundle_receive(
     }
 }
 
-async fn handle_artifact_stream(rt: Arc<ComputeRuntime>, req: ArtifactStreamPayload) {
+fn extract_transfer_ticket(explicit: &str, transfer_url: &str) -> String {
+    let trimmed = explicit.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    let path = transfer_url.split('?').next().unwrap_or(transfer_url);
+    path.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+async fn send_artifact_error(
+    out_tx: &mpsc::Sender<Envelope>,
+    ticket: &str,
+    transfer_url: &str,
+    job_id: &str,
+    error: &str,
+) {
+    let ticket_val = extract_transfer_ticket(ticket, transfer_url);
+    if ticket_val.is_empty() {
+        return;
+    }
+    let _ = out_tx
+        .send(Envelope {
+            msg_type: "compute.artifact_error".to_string(),
+            id: None,
+            payload: Some(json!({
+                "ticket": ticket_val,
+                "job_id": job_id,
+                "error": error,
+            })),
+        })
+        .await;
+}
+
+async fn handle_artifact_stream(
+    rt: Arc<ComputeRuntime>,
+    req: ArtifactStreamPayload,
+    out_tx: mpsc::Sender<Envelope>,
+) {
     if !executor::is_safe_id(&req.workspace_id) || !executor::is_safe_id(&req.job_id) {
+        send_artifact_error(
+            &out_tx,
+            &req.ticket,
+            &req.transfer_url,
+            &req.job_id,
+            "invalid workspace_id or job_id",
+        )
+        .await;
         return;
     }
     let cfg = rt.cfg.read().await.clone();
@@ -578,6 +630,7 @@ async fn handle_artifact_stream(rt: Arc<ComputeRuntime>, req: ArtifactStreamPayl
         Ok(u) => u,
         Err(e) => {
             warn!(job_id = %req.job_id, error = %e, "refusing cross-origin artifact upload");
+            send_artifact_error(&out_tx, &req.ticket, &req.transfer_url, &req.job_id, &e).await;
             return;
         }
     };
@@ -601,6 +654,7 @@ async fn handle_artifact_stream(rt: Arc<ComputeRuntime>, req: ArtifactStreamPayl
     .await
     {
         warn!(job_id = %req.job_id, error = %e, "artifact upload failed");
+        send_artifact_error(&out_tx, &req.ticket, &req.transfer_url, &req.job_id, &e).await;
     }
 }
 
@@ -723,5 +777,73 @@ mod tests {
             "https://panel.example.com@evil.example/steal"
         )
         .is_err());
+    }
+
+    #[tokio::test]
+    async fn handle_artifact_stream_emits_artifact_error_on_failure() {
+        let root = std::env::temp_dir().join(format!("infoflow-ws-err-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut cfg = ComputeAgentConfig::default();
+        cfg.master_url = "https://panel.example.com".to_string();
+        cfg.node_id = "node-1".to_string();
+        cfg.data_root = root.to_string_lossy().into_owned();
+        let rt = Arc::new(ComputeRuntime::new(cfg, root.join("config.toml")));
+
+        let (tx, mut rx) = mpsc::channel::<Envelope>(8);
+
+        // 1. Cross-origin transfer URL rejection extracts ticket from URL path.
+        handle_artifact_stream(
+            rt.clone(),
+            ArtifactStreamPayload {
+                job_id: "job-1".to_string(),
+                workspace_id: "ws-1".to_string(),
+                path: "result.log".to_string(),
+                output_subdir: "outputs".to_string(),
+                mode: "file".to_string(),
+                max_bytes: 1024,
+                ticket: String::new(),
+                transfer_url: "https://evil.example/api/v1/agent/compute/transfers/tok-url-123".to_string(),
+            },
+            tx.clone(),
+        )
+        .await;
+
+        let env1 = rx.recv().await.expect("expected compute.artifact_error envelope");
+        assert_eq!(env1.msg_type, "compute.artifact_error");
+        let p1 = env1.payload.expect("expected payload");
+        assert_eq!(p1.get("ticket").and_then(|v| v.as_str()), Some("tok-url-123"));
+        assert_eq!(p1.get("job_id").and_then(|v| v.as_str()), Some("job-1"));
+        assert!(!p1.get("error").and_then(|v| v.as_str()).unwrap_or("").is_empty());
+
+        // 2. stream_artifact_upload failure (missing outputs dir) sends explicit ticket.
+        handle_artifact_stream(
+            rt,
+            ArtifactStreamPayload {
+                job_id: "job-2".to_string(),
+                workspace_id: "ws-1".to_string(),
+                path: "missing.log".to_string(),
+                output_subdir: "outputs".to_string(),
+                mode: "file".to_string(),
+                max_bytes: 1024,
+                ticket: "tok-explicit-456".to_string(),
+                transfer_url: "/api/v1/agent/compute/transfers/tok-explicit-456".to_string(),
+            },
+            tx,
+        )
+        .await;
+
+        let env2 = rx.recv().await.expect("expected second compute.artifact_error envelope");
+        assert_eq!(env2.msg_type, "compute.artifact_error");
+        let p2 = env2.payload.expect("expected payload");
+        assert_eq!(p2.get("ticket").and_then(|v| v.as_str()), Some("tok-explicit-456"));
+        assert_eq!(p2.get("job_id").and_then(|v| v.as_str()), Some("job-2"));
+        assert!(p2
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .contains("outputs"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

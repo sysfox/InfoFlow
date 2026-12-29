@@ -68,7 +68,7 @@ Options:
   --config <PATH>         Config file path (default: /etc/infoflow-compute-agent/config.toml
                           for root, ~/.config/infoflow-compute-agent/config.toml for user)
   --binary <PATH>         Use a local pre-downloaded infoflow-compute-agent binary
-  --desktop-autostart     Install XDG desktop autostart entry for tray / local GUI
+  --desktop-autostart     Install XDG desktop autostart entry when systemd is unavailable
   --no-desktop-autostart  Skip XDG desktop autostart entry
   --yes, -y               Non-interactive mode (use defaults without prompting)
   --upgrade               Download latest binary and restart agent (keeps existing binding)
@@ -194,10 +194,7 @@ stop_daemon() {
 }
 
 install_desktop_autostart() {
-  local mode="$1" # "gui" when systemd runs the daemon, "run" otherwise
-  if [[ "$mode" == "skip" ]]; then
-    return 0
-  fi
+  # Only used when systemd is unavailable so we never launch a duplicate local GUI HTTP server.
   local dir
   dir="$(dirname "$DESKTOP_AUTOSTART_FILE")"
   mkdir -p "$dir"
@@ -205,8 +202,8 @@ install_desktop_autostart() {
 [Desktop Entry]
 Type=Application
 Name=InfoFlow Compute Agent
-Comment=InfoFlow Compute Node local Web GUI and system tray
-Exec=${INSTALL_BIN} ${mode} --config "${CONFIG_PATH}"
+Comment=InfoFlow Compute Node daemon and local Web GUI
+Exec=${INSTALL_BIN} run --config "${CONFIG_PATH}"
 Terminal=false
 X-GNOME-Autostart-enabled=true
 EOF
@@ -544,9 +541,9 @@ if [[ -z "$NODE_NAME" ]]; then
 fi
 
 if [[ "$DESKTOP_AUTOSTART" == "auto" ]]; then
-  if has_desktop; then
+  if has_desktop && ! has_systemd; then
     if [[ "$ASSUME_YES" -eq 0 ]]; then
-      ans="$(prompt_var "Install desktop tray/GUI autostart entry? [Y/n]: " "Y")"
+      ans="$(prompt_var "Install desktop autostart entry? [Y/n]: " "Y")"
       if [[ "${ans,,}" == "n"* ]]; then
         DESKTOP_AUTOSTART="no"
       else
@@ -608,9 +605,9 @@ start_daemon
 
 if [[ "$DESKTOP_AUTOSTART" == "yes" ]]; then
   if has_systemd; then
-    install_desktop_autostart "gui"
+    info "systemd already manages '${SERVICE_NAME}' (including the local GUI on http://127.0.0.1:19820); skipping XDG autostart to avoid a duplicate server."
   else
-    install_desktop_autostart "run"
+    install_desktop_autostart
   fi
 fi
 

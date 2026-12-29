@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -49,6 +50,12 @@ type Handler struct {
 var (
 	getNodeDTOFn = func(h *Handler, ctx context.Context, wsID, nodeID uuid.UUID) (NodeDTO, error) {
 		return h.getNodeDTO(ctx, wsID, nodeID)
+	}
+	getNodeDTOForViewerFn = func(h *Handler, ctx context.Context, wsID, nodeID uuid.UUID, includeDisabled bool) (NodeDTO, error) {
+		if includeDisabled {
+			return getNodeDTOFn(h, ctx, wsID, nodeID)
+		}
+		return h.getNodeDTOWithVisibility(ctx, wsID, nodeID, false)
 	}
 )
 
@@ -261,6 +268,9 @@ func (h *Handler) localLatestVersionsByTarget(ctx context.Context) map[string]st
 			out[releasePlatformKey(kind, osName, arch)] = strings.TrimSpace(version)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		slog.Warn("failed to iterate node_releases rows", "err", err)
+	}
 	return out
 }
 
@@ -356,6 +366,44 @@ const nodeSelectCols = `
 	last_seen_at, enrolled_at, created_at, updated_at
 `
 
+const listNodesSQL = `
+	SELECT ` + nodeSelectCols + `
+	FROM nodes
+	WHERE (
+		(node_kind = 'gateway' AND workspace_id = $1)
+		OR (node_kind = 'compute' AND EXISTS (
+			SELECT 1 FROM node_workspace_bindings b
+			WHERE b.node_id = nodes.id AND b.workspace_id = $1
+			  AND ($6 OR b.enabled = TRUE)
+		))
+	)
+	  AND ($2 = '' OR node_group = $2)
+	  AND ($3 = '' OR status = $3)
+	  AND ($4 = '' OR name ILIKE '%' || $4 || '%' ESCAPE '\' OR hostname ILIKE '%' || $4 || '%' ESCAPE '\' OR public_ip ILIKE '%' || $4 || '%' ESCAPE '\')
+	  AND ($5 = '' OR node_kind = $5)
+	ORDER BY status = 'online' DESC, name ASC, created_at DESC
+`
+
+const getNodeDTOSQL = `
+	SELECT ` + nodeSelectCols + `
+	FROM nodes
+	WHERE id = $1 AND (
+		(node_kind = 'gateway' AND workspace_id = $2)
+		OR (node_kind = 'compute' AND EXISTS (
+			SELECT 1 FROM node_workspace_bindings b
+			WHERE b.node_id = nodes.id AND b.workspace_id = $2
+			  AND ($3 OR b.enabled = TRUE)
+		))
+	)
+`
+
+func (h *Handler) canViewDisabledComputeBindings(ctx context.Context, wsRole string, userID uuid.UUID) (bool, error) {
+	if wsRole == auth.RoleOwner || wsRole == auth.RoleAdmin {
+		return true, nil
+	}
+	return isInstanceOwnerFn(ctx, h.db, userID)
+}
+
 // ListNodes returns all managed nodes in a workspace along with summary KPIs.
 func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
@@ -364,7 +412,13 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	if _, err := requireWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin, auth.RoleMember); err != nil {
+	wsRole, err := requireWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin, auth.RoleMember)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	includeDisabled, err := h.canViewDisabledComputeBindings(r.Context(), wsRole, p.UserID)
+	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -378,22 +432,7 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	search := escapeILIKE(strings.TrimSpace(r.URL.Query().Get("q")))
 
-	rows, err := h.db.Query(r.Context(), `
-		SELECT `+nodeSelectCols+`
-		FROM nodes
-		WHERE (
-			(node_kind = 'gateway' AND workspace_id = $1)
-			OR (node_kind = 'compute' AND EXISTS (
-				SELECT 1 FROM node_workspace_bindings b
-				WHERE b.node_id = nodes.id AND b.workspace_id = $1
-			))
-		)
-		  AND ($2 = '' OR node_group = $2)
-		  AND ($3 = '' OR status = $3)
-		  AND ($4 = '' OR name ILIKE '%' || $4 || '%' ESCAPE '\' OR hostname ILIKE '%' || $4 || '%' ESCAPE '\' OR public_ip ILIKE '%' || $4 || '%' ESCAPE '\')
-		  AND ($5 = '' OR node_kind = $5)
-		ORDER BY status = 'online' DESC, name ASC, created_at DESC
-	`, wsID, groupFilter, statusFilter, search, kindFilter)
+	rows, err := h.db.Query(r.Context(), listNodesSQL, wsID, groupFilter, statusFilter, search, kindFilter, includeDisabled)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -485,12 +524,18 @@ func (h *Handler) GetNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin, auth.RoleMember); err != nil {
+	wsRole, err := requireWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin, auth.RoleMember)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	includeDisabled, err := h.canViewDisabledComputeBindings(r.Context(), wsRole, p.UserID)
+	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 
-	dto, err := getNodeDTOFn(h, r.Context(), wsID, nodeID)
+	dto, err := getNodeDTOForViewerFn(h, r.Context(), wsID, nodeID, includeDisabled)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -500,17 +545,11 @@ func (h *Handler) GetNode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getNodeDTO(ctx context.Context, wsID, nodeID uuid.UUID) (NodeDTO, error) {
-	row := h.db.QueryRow(ctx, `
-		SELECT `+nodeSelectCols+`
-		FROM nodes
-		WHERE id = $1 AND (
-			(node_kind = 'gateway' AND workspace_id = $2)
-			OR (node_kind = 'compute' AND EXISTS (
-				SELECT 1 FROM node_workspace_bindings b
-				WHERE b.node_id = nodes.id AND b.workspace_id = $2
-			))
-		)
-	`, nodeID, wsID)
+	return h.getNodeDTOWithVisibility(ctx, wsID, nodeID, true)
+}
+
+func (h *Handler) getNodeDTOWithVisibility(ctx context.Context, wsID, nodeID uuid.UUID, includeDisabled bool) (NodeDTO, error) {
+	row := h.db.QueryRow(ctx, getNodeDTOSQL, nodeID, wsID, includeDisabled)
 	dto, err := h.scanNodeDTO(row)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -735,13 +774,19 @@ func (h *Handler) GetNodeMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin, auth.RoleMember); err != nil {
+	wsRole, err := requireWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin, auth.RoleMember)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	includeDisabled, err := h.canViewDisabledComputeBindings(r.Context(), wsRole, p.UserID)
+	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 
 	// Ensure node is accessible in workspace (via binding for compute nodes).
-	if _, err := getNodeDTOFn(h, r.Context(), wsID, nodeID); err != nil {
+	if _, err := getNodeDTOForViewerFn(h, r.Context(), wsID, nodeID, includeDisabled); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}

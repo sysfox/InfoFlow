@@ -6,10 +6,17 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import i18n from "../../i18n";
 import enCompute from "../../i18n/locales/en/compute.json";
 import zhCompute from "../../i18n/locales/zh-CN/compute.json";
+import { ApiError } from "../../api/client";
+import { computeApi } from "./api";
 import { ArtifactBrowser } from "./ArtifactBrowser";
 import { ComputePage } from "./ComputePage";
 import { SubmitJobModal } from "./SubmitJobModal";
-import type { ArtifactEntryDTO, ComputeNodeDTO, QueueEntry } from "./types";
+import {
+  canAutoInstallRequirements,
+  type ArtifactEntryDTO,
+  type ComputeNodeDTO,
+  type QueueEntry,
+} from "./types";
 
 function flattenStrings(obj: unknown, prefix = ""): Record<string, string> {
   const out: Record<string, string> = {};
@@ -351,5 +358,67 @@ describe("Compute Center", () => {
     expect(within(svgRow).queryByRole("button", { name: "Preview" })).not.toBeInTheDocument();
     expect(within(svgRow).getByText("Download only")).toBeInTheDocument();
     expect(within(svgRow).getByRole("button", { name: "Download" })).toBeInTheDocument();
+  });
+
+  it("allows auto-install requirements only for isolated venv presets", () => {
+    expect(canAutoInstallRequirements(null)).toBe(false);
+    expect(canAutoInstallRequirements(undefined)).toBe(false);
+    expect(
+      canAutoInstallRequirements({ id: "venv", kind: "venv", name: "venv", read_only: false })
+    ).toBe(true);
+    expect(
+      canAutoInstallRequirements({ id: "venv-ro", kind: "venv", name: "venv", read_only: true })
+    ).toBe(false);
+    expect(
+      canAutoInstallRequirements({ id: "py", kind: "python", name: "System Python", read_only: false })
+    ).toBe(false);
+    expect(
+      canAutoInstallRequirements({ id: "uv", kind: "uv", name: "uv", read_only: false })
+    ).toBe(false);
+    expect(
+      canAutoInstallRequirements({ id: "conda", kind: "conda", name: "Conda", read_only: false })
+    ).toBe(false);
+  });
+
+  it("surfaces real bundle upload error on submit instead of stale uploadError state", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      okJson({ data: [], meta: { total: 0, limit: 50, offset: 0 } })
+    );
+    vi.spyOn(computeApi, "uploadBundle").mockRejectedValueOnce(
+      new ApiError(413, {
+        code: "QUOTA_EXCEEDED",
+        message: "workspace storage quota exceeded on this compute node",
+      })
+    );
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <SubmitJobModal
+          open={true}
+          onClose={vi.fn()}
+          wsId="ws-1"
+          nodes={[SAMPLE_NODE]}
+          initialNodeId="node-1"
+        />
+      </QueryClientProvider>
+    );
+
+    await user.type(await screen.findByLabelText("Job name"), "quota-test");
+    await user.type(screen.getByLabelText("Command"), "python train.py");
+    const fileInput = screen.getByLabelText("Select .zip / .tar.gz / .tgz / .tar");
+    await user.upload(fileInput, new File(["abc"], "code.zip", { type: "application/zip" }));
+
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+
+    const alerts = await screen.findAllByRole("alert");
+    expect(
+      alerts.some((el) =>
+        el.textContent?.includes("workspace storage quota exceeded on this compute node")
+      )
+    ).toBe(true);
+    expect(
+      alerts.every((el) => el.textContent?.trim() !== "Upload failed")
+    ).toBe(true);
   });
 });

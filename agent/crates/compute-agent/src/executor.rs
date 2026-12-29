@@ -312,10 +312,15 @@ impl JobExecutor {
                 .max(files::DEFAULT_MAX_EXTRACT_BYTES);
             let bpath = bundle_path.clone();
             let wdir = work_dir.clone();
-            let extract_res =
-                tokio::task::spawn_blocking(move || files::safe_extract_archive(&bpath, &wdir, max_extract))
-                    .await
-                    .map_err(|e| e.to_string())?;
+            let extract_res = tokio::task::spawn_blocking(move || {
+                let res = files::safe_extract_archive(&bpath, &wdir, max_extract);
+                if res.is_err() {
+                    let _ = files::clear_dir_contents(&wdir);
+                }
+                res
+            })
+            .await
+            .map_err(|e| e.to_string())?;
             if let Err(e) = extract_res {
                 return self
                     .emit_failed_ack(out_tx, &job.job_id, &format!("bundle extraction failed: {}", e))
@@ -1009,5 +1014,80 @@ mod tests {
             assert!(p == "bash" || p == "sh");
             assert_eq!(args.last().map(String::as_str), Some("echo hi"));
         }
+    }
+
+    #[tokio::test]
+    async fn extraction_failure_wipes_partial_work_dir_before_failed_ack() {
+        let root = std::env::temp_dir().join(format!("infoflow-exec-wipe-{}", uuid::Uuid::new_v4()));
+        let ws_id = "ws-test";
+        let job_id = "job-test";
+        let sha = "deadbeef";
+        let cache_dir = root.join("workspaces").join(ws_id).join("cache").join("bundles");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let zip_path = cache_dir.join(format!("{}.zip", sha));
+        {
+            let f = fs::File::create(&zip_path).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("sub/partial.txt", opts).unwrap();
+            z.write_all(b"partial content").unwrap();
+            z.start_file("../escape.txt", opts).unwrap();
+            z.write_all(b"evil").unwrap();
+            z.finish().unwrap();
+        }
+
+        let mut cfg = ComputeAgentConfig::default();
+        cfg.data_root = root.to_string_lossy().into_owned();
+        let exec = JobExecutor::new(
+            Arc::new(RwLock::new(cfg)),
+            Arc::new(RwLock::new(Vec::new())),
+        );
+        let (tx, mut rx) = mpsc::channel::<Envelope>(8);
+        let res = exec
+            .run_job_inner(
+                JobDispatchPayload {
+                    job_id: job_id.into(),
+                    workspace_id: ws_id.into(),
+                    name: "wipe-test".into(),
+                    command: "echo should-not-run".into(),
+                    env_preset: String::new(),
+                    auto_install_requirements: false,
+                    extra_env: HashMap::new(),
+                    bundle_id: None,
+                    bundle_sha256: sha.into(),
+                    bundle_filename: "bad.zip".into(),
+                    working_subdir: String::new(),
+                    output_subdir: "outputs".into(),
+                    timeout_sec: 60,
+                    isolate_storage: true,
+                    isolate_python: true,
+                    shell: None,
+                },
+                &tx,
+            )
+            .await;
+
+        assert!(res.is_err());
+        let ack = rx.recv().await.expect("expected failed compute.job_ack");
+        assert_eq!(ack.msg_type, "compute.job_ack");
+        let payload = ack.payload.expect("expected ack payload");
+        assert_eq!(payload.get("status").and_then(|v| v.as_str()), Some("failed"));
+        assert!(payload
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .contains("bundle extraction failed"));
+
+        let job_root = JobExecutor::job_dir(&root, ws_id, job_id);
+        let work_dir = job_root.join("work");
+        assert!(work_dir.is_dir(), "work_dir should still exist as an empty directory");
+        assert_eq!(
+            fs::read_dir(&work_dir).unwrap().count(),
+            0,
+            "expected zero partial files left in work_dir after extraction failure"
+        );
+        assert!(!job_root.join("escape.txt").exists());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

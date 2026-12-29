@@ -164,11 +164,14 @@ export function SubmitJobModal({
     staleTime: 10_000,
   });
 
-  const handleUploadBundle = async (file: File): Promise<BundleDTO | null> => {
-    if (!nodeId) return null;
+  const handleUploadBundle = async (
+    file: File
+  ): Promise<{ bundle: BundleDTO | null; error: string | null }> => {
+    if (!nodeId) return { bundle: null, error: t("submit.validationError") };
     if (selectedNode && !selectedNode.connected) {
-      setUploadError(t("submit.nodeOfflineError"));
-      return null;
+      const msg = t("submit.nodeOfflineError");
+      setUploadError(msg);
+      return { bundle: null, error: msg };
     }
     setUploadError("");
     setUploading(true);
@@ -185,19 +188,21 @@ export function SubmitJobModal({
       );
       setUploadedBundle(bundle);
       void queryClient.invalidateQueries({ queryKey: ["compute-bundles", wsId, nodeId] });
-      return bundle;
+      return { bundle, error: null };
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
-        return null;
+        return { bundle: null, error: null };
       }
+      let msg: string;
       if (err instanceof ApiError && (err.status === 503 || err.code === "NODE_OFFLINE")) {
-        setUploadError(t("submit.nodeOfflineError"));
+        msg = t("submit.nodeOfflineError");
       } else if (err instanceof ApiError) {
-        setUploadError(err.message);
+        msg = err.message;
       } else {
-        setUploadError(t("submit.uploadFailed"));
+        msg = t("submit.uploadFailed");
       }
-      return null;
+      setUploadError(msg);
+      return { bundle: null, error: msg };
     } finally {
       uploadAbortRef.current = null;
       setUploading(false);
@@ -239,9 +244,9 @@ export function SubmitJobModal({
       } else if (uploadedBundle) {
         bundleId = uploadedBundle.id;
       } else if (selectedFile) {
-        const uploaded = await handleUploadBundle(selectedFile);
+        const { bundle: uploaded, error: bundleError } = await handleUploadBundle(selectedFile);
         if (!uploaded) {
-          throw new Error(uploadError || t("submit.uploadFailed"));
+          throw new Error(bundleError || t("submit.uploadFailed"));
         }
         bundleId = uploaded.id;
       }

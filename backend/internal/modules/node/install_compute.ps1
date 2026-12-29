@@ -302,7 +302,15 @@ if ($Upgrade) {
         Get-ComputeBinaryFromMaster $MasterUrl $InstallExe
     }
     Show-SmartScreenNotice
-    Start-Process -FilePath $InstallExe -ArgumentList @("run", "--config", "`"$ConfigPath`"") -WindowStyle Hidden
+    $savedAuthForStart = $env:INFOFLOW_AUTH_CODE
+    try {
+        Remove-Item Env:INFOFLOW_AUTH_CODE -ErrorAction SilentlyContinue
+        Start-Process -FilePath $InstallExe -ArgumentList @("run", "--config", "`"$ConfigPath`"") -WindowStyle Hidden
+    } finally {
+        if (-not [string]::IsNullOrEmpty($savedAuthForStart)) {
+            $env:INFOFLOW_AUTH_CODE = $savedAuthForStart
+        }
+    }
     Write-Ok "Upgrade completed."
     return
 }

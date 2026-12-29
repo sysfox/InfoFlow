@@ -345,7 +345,7 @@ agent/
 
 #### 跨平台 OTA 自更新
 - 复用后端现有 `/api/v1/agent/releases/latest` 与 `/api/v1/agent/releases/{id}/download`（按 `agent_kind=compute` + `os` + `arch` 匹配，随 InfoFlow 统一版本号与扩展 `agent-manifest.json` 同步发版）。
-- 严格保留禁重定向、大小限制、SHA-256 + HMAC 验签、`--version` 冒烟测试与并发锁。
+- 第一期 Agent 端 OTA 严格保留同源校验、禁重定向、大小限制、SHA-256 完整性校验、`--version` 冒烟测试与并发锁（HMAC 对称密钥仅保留在主控端，非对称 Ed25519 签名验证作为后续增强计划）。
 - **Linux**：原子 `rename` 替换二进制并触发 `systemd` 重启（或 `exec` 自重启）。
 - **Windows**：下载校验为 `infoflow-compute-agent.exe.new`，由 `--apply-update` 辅助子进程等待当前用户托盘进程退出后完成覆盖替换并重新拉起托盘进程，同时保留 `.old` 备份供启动失败回滚（第一期为免签 `.exe`）。
 

@@ -983,3 +983,97 @@ func TestTruncateLogTailAndReadArtifactTextHonorMaxBytesWithInvalidUTF8(t *testi
 		t.Fatalf("ReadArtifactText len = %d, want <= %d", len(got), limit)
 	}
 }
+
+func TestHandleArtifactErrorAbortsPushTicketImmediately(t *testing.T) {
+	saveComputeTestHooks(t)
+
+	wsID := uuid.New()
+	nodeA := uuid.New()
+	nodeB := uuid.New()
+	jobID := uuid.New()
+	userID := uuid.New()
+
+	getWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID) (string, error) {
+		return auth.RoleMember, nil
+	}
+	isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) { return false, nil }
+	loadBindingFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID) (WorkspaceBindingDTO, error) {
+		return WorkspaceBindingDTO{ID: uuid.New(), NodeID: nodeA, WorkspaceID: wsID, Enabled: true}, nil
+	}
+	isMemberAuthorizedFn = func(_ context.Context, _ *db.Manager, _, _, _ uuid.UUID) (bool, error) { return true, nil }
+	loadJobForArtifactFn = func(_ *Handler, _ context.Context, _, _ uuid.UUID) (JobDTO, error) {
+		return JobDTO{ID: jobID, WorkspaceID: wsID, NodeID: nodeA, SubmittedBy: &userID, Status: "succeeded"}, nil
+	}
+	nodeIsOnlineFn = func(_ *Handler, _ uuid.UUID) bool { return true }
+
+	h := NewHandler(nil, node.NewHub(), nil, Options{SigningSecret: "artifact-err-secret"})
+	router := newComputeLogArtifactTestRouter(h)
+
+	sendNodeEnvelopeFn = func(_ *Handler, _ uuid.UUID, env node.Envelope) error {
+		if env.Type != "compute.artifact_stream" {
+			return nil
+		}
+		var streamReq struct {
+			Ticket string `json:"ticket"`
+			JobID  string `json:"job_id"`
+		}
+		if err := json.Unmarshal(env.Payload, &streamReq); err != nil {
+			return err
+		}
+		if streamReq.Ticket == "" {
+			t.Error("expected compute.artifact_stream payload to include ticket")
+		}
+		go func() {
+			// Spoofed error from nodeB must NOT abort nodeA's ticket.
+			spoofPayload, _ := json.Marshal(map[string]any{
+				"ticket": streamReq.Ticket,
+				"job_id": streamReq.JobID,
+				"error":  "spoofed error",
+			})
+			h.HandleAgentMessage(context.Background(), nodeB, wsID, "compute.artifact_error", spoofPayload)
+			if h.transfers.Len() != 1 {
+				t.Errorf("spoofed compute.artifact_error aborted another node's ticket")
+			}
+
+			// Mismatched job_id from nodeA must NOT abort ticket.
+			wrongJobPayload, _ := json.Marshal(map[string]any{
+				"ticket": streamReq.Ticket,
+				"job_id": uuid.New().String(),
+				"error":  "wrong job",
+			})
+			h.HandleAgentMessage(context.Background(), nodeA, wsID, "compute.artifact_error", wrongJobPayload)
+			if h.transfers.Len() != 1 {
+				t.Errorf("mismatched job_id compute.artifact_error aborted ticket")
+			}
+
+			// Real error from owning nodeA aborts immediately.
+			errPayload, _ := json.Marshal(map[string]any{
+				"ticket": streamReq.Ticket,
+				"job_id": streamReq.JobID,
+				"error":  "outputs directory not found",
+			})
+			h.HandleAgentMessage(context.Background(), nodeA, wsID, "compute.artifact_error", errPayload)
+		}()
+		return nil
+	}
+
+	start := time.Now()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/"+wsID.String()+"/compute/jobs/"+jobID.String()+"/artifacts/download?path=missing.log", nil)
+	req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{UserID: userID, AuthKind: auth.AuthCookie}))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	elapsed := time.Since(start)
+
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 TRANSFER_FAILED on compute.artifact_error, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "TRANSFER_FAILED") {
+		t.Fatalf("expected TRANSFER_FAILED code, got: %s", rec.Body.String())
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("expected fast-fail well under 2s, took %v", elapsed)
+	}
+	if h.transfers.Len() != 0 {
+		t.Fatalf("expected transfer ticket cleaned up, got %d", h.transfers.Len())
+	}
+}

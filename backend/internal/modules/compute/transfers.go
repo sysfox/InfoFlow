@@ -241,19 +241,52 @@ func (r *TransferRegistry) Len() int {
 	return n
 }
 
-// Abort removes an unclaimed ticket and closes its attached pipe with ErrTransferAborted.
-func (r *TransferRegistry) Abort(ticket string) {
+// Abort removes an unclaimed ticket and closes its attached pipe with err
+// (defaulting to ErrTransferAborted when err is nil). Returns true if a live
+// ticket entry was found and aborted.
+func (r *TransferRegistry) Abort(ticket string, err error) bool {
 	tokenID, _, _, ok := splitTicketParts(ticket)
 	if !ok {
-		return
+		return false
 	}
 	r.mu.Lock()
 	e := r.entries[tokenID]
 	delete(r.entries, tokenID)
 	r.mu.Unlock()
-	if e != nil {
-		e.closeWithErr(ErrTransferAborted)
+	if e == nil {
+		return false
 	}
+	if err == nil {
+		err = ErrTransferAborted
+	}
+	e.closeWithErr(err)
+	return true
+}
+
+// AbortPushForNode verifies ticket signature, push direction, node ownership, and
+// optional jobID before removing an unclaimed push ticket and closing its pipe writer with err.
+func (r *TransferRegistry) AbortPushForNode(nodeID uuid.UUID, ticket string, jobID uuid.UUID, err error) bool {
+	tokenID, dir, _, parseErr := r.parseAndVerifyTicket(ticket)
+	if parseErr != nil || dir != TransferPush {
+		return false
+	}
+	r.mu.Lock()
+	e := r.entries[tokenID]
+	if e == nil || e.meta.Direction != TransferPush || e.meta.NodeID != nodeID {
+		r.mu.Unlock()
+		return false
+	}
+	if jobID != uuid.Nil && (e.meta.JobID == nil || *e.meta.JobID != jobID) {
+		r.mu.Unlock()
+		return false
+	}
+	delete(r.entries, tokenID)
+	r.mu.Unlock()
+	if err == nil {
+		err = ErrTransferAborted
+	}
+	e.closeWithErr(err)
+	return true
 }
 
 // AbortAll removes all unclaimed tickets and closes their attached pipes.
@@ -764,7 +797,7 @@ func (h *Handler) StreamBundleFromReader(
 		return BundleDTO{}, err
 	}
 	h.setBundleAckFailHook(bundleID, func(failErr error) {
-		h.transfers.Abort(ticket)
+		h.transfers.Abort(ticket, failErr)
 		_ = pw.CloseWithError(failErr)
 	})
 
@@ -780,7 +813,7 @@ func (h *Handler) StreamBundleFromReader(
 		"expires_at":   expiresAt.UTC(),
 	})
 	if err != nil {
-		h.transfers.Abort(ticket)
+		h.transfers.Abort(ticket, err)
 		_ = pw.Close()
 		return BundleDTO{}, err
 	}
@@ -790,7 +823,7 @@ func (h *Handler) StreamBundleFromReader(
 		ID:      bundleID.String(),
 		Payload: wsPayload,
 	}); err != nil {
-		h.transfers.Abort(ticket)
+		h.transfers.Abort(ticket, err)
 		_ = pw.CloseWithError(err)
 		if errors.Is(err, node.ErrNodeOffline) {
 			return BundleDTO{}, httpx.NewError(http.StatusServiceUnavailable, "NODE_OFFLINE", "compute node is offline")
@@ -804,7 +837,7 @@ func (h *Handler) StreamBundleFromReader(
 		defer close(watcherDone)
 		select {
 		case <-ctx.Done():
-			h.transfers.Abort(ticket)
+			h.transfers.Abort(ticket, ctx.Err())
 			_ = pw.CloseWithError(ctx.Err())
 		case <-stopWatch:
 		}
@@ -819,7 +852,7 @@ func (h *Handler) StreamBundleFromReader(
 	written, copyErr := io.CopyBuffer(io.MultiWriter(pw, hasher), io.LimitReader(r, streamLimit), buf)
 	if copyErr != nil {
 		finishWatch()
-		h.transfers.Abort(ticket)
+		h.transfers.Abort(ticket, copyErr)
 		_ = pw.CloseWithError(copyErr)
 		if ctx.Err() != nil {
 			return BundleDTO{}, ctx.Err()
@@ -844,20 +877,20 @@ func (h *Handler) StreamBundleFromReader(
 	nExtra, peekErr := r.Read(extra[:])
 	if nExtra > 0 {
 		finishWatch()
-		h.transfers.Abort(ticket)
+		h.transfers.Abort(ticket, ErrTransferTooLarge)
 		_ = pw.CloseWithError(ErrTransferTooLarge)
 		return BundleDTO{}, httpx.NewError(http.StatusRequestEntityTooLarge, limitErrCode, limitErrMsg)
 	}
 	if peekErr != nil && !errors.Is(peekErr, io.EOF) {
 		finishWatch()
-		h.transfers.Abort(ticket)
+		h.transfers.Abort(ticket, peekErr)
 		_ = pw.CloseWithError(peekErr)
 		return BundleDTO{}, httpx.NewError(http.StatusBadGateway, "BUNDLE_TRANSFER_FAILED", "failed to read bundle stream")
 	}
 
 	if written == 0 {
 		finishWatch()
-		h.transfers.Abort(ticket)
+		h.transfers.Abort(ticket, ErrTransferAborted)
 		_ = pw.CloseWithError(errors.New("empty bundle"))
 		return BundleDTO{}, httpx.BadRequest("EMPTY_BUNDLE", "bundle must not be empty")
 	}
@@ -874,11 +907,11 @@ func (h *Handler) StreamBundleFromReader(
 		finishWatch()
 	case <-ctx.Done():
 		finishWatch()
-		h.transfers.Abort(ticket)
+		h.transfers.Abort(ticket, ctx.Err())
 		return BundleDTO{}, ctx.Err()
 	case <-timer.C:
 		finishWatch()
-		h.transfers.Abort(ticket)
+		h.transfers.Abort(ticket, ErrTransferExpired)
 		return BundleDTO{}, httpx.NewError(http.StatusGatewayTimeout, "BUNDLE_ACK_TIMEOUT", "timed out waiting for compute node bundle confirmation")
 	}
 

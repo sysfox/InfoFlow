@@ -350,11 +350,10 @@ export function isIsolatedVenvPreset(preset?: ComputeEnvPreset | null): boolean 
 }
 
 export function canAutoInstallRequirements(preset?: ComputeEnvPreset | null): boolean {
-  if (!preset) return true;
+  if (!preset) return false;
   if (isReadOnlyHostCondaPreset(preset)) return false;
   if (preset.read_only) return false;
-  const kind = preset.kind.toLowerCase();
-  return kind === "venv" || kind === "python" || kind === "uv";
+  return preset.kind.toLowerCase() === "venv";
 }
 
 export function getFileExtension(name: string): string {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"log/slog"
 	"sort"
@@ -466,6 +467,8 @@ func (h *Handler) HandleAgentMessage(ctx context.Context, nodeID, _ uuid.UUID, m
 		if err := json.Unmarshal(payload, &ack); err == nil {
 			h.resolveBundleAck(nodeID, ack)
 		}
+	case "compute.artifact_error":
+		h.handleArtifactError(nodeID, payload)
 	case "compute.job_ack":
 		h.handleJobAck(ctx, nodeID, payload)
 	case "compute.job_log":
@@ -482,6 +485,39 @@ func (h *Handler) HandleAgentMessage(ctx context.Context, nodeID, _ uuid.UUID, m
 		h.handleComputeConfig(ctx, nodeID, payload)
 	default:
 		slog.Debug("unhandled compute agent message", "node_id", nodeID, "type", msgType)
+	}
+}
+
+type artifactErrorPayload struct {
+	Ticket string `json:"ticket"`
+	JobID  string `json:"job_id"`
+	Error  string `json:"error"`
+}
+
+func (h *Handler) handleArtifactError(nodeID uuid.UUID, payload json.RawMessage) {
+	var msg artifactErrorPayload
+	if err := json.Unmarshal(payload, &msg); err != nil {
+		return
+	}
+	ticket := strings.TrimSpace(msg.Ticket)
+	if ticket == "" {
+		return
+	}
+	var jobID uuid.UUID
+	if rawJobID := strings.TrimSpace(msg.JobID); rawJobID != "" {
+		parsed, err := id.Parse(rawJobID)
+		if err != nil {
+			return
+		}
+		jobID = parsed
+	}
+	errMsg := truncateUTF8Prefix(strings.TrimSpace(msg.Error), maxErrorMessageBytes)
+	abortErr := ErrTransferAborted
+	if errMsg != "" {
+		abortErr = fmt.Errorf("%w: %s", ErrTransferAborted, errMsg)
+	}
+	if h.transfers.AbortPushForNode(nodeID, ticket, jobID, abortErr) {
+		slog.Warn("compute.artifact_error aborted transfer", "node_id", nodeID, "job_id", jobID, "err", errMsg)
 	}
 }
 

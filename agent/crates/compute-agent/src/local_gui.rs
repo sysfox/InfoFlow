@@ -387,11 +387,11 @@ pub async fn bind_loopback_listener(preferred_port: u16) -> Result<(TcpListener,
 
 pub async fn serve_local_gui(rt: Arc<ComputeRuntime>, preferred_port: u16) -> Result<u16, String> {
     let (listener, port) = bind_loopback_listener(preferred_port).await?;
-    let token = rt.cfg.read().await.gui_token.clone();
     info!(
-        url = %format!("http://127.0.0.1:{}/?token={}", port, if token.len() > 8 { &token[..8] } else { "***" }),
+        url = %format!("http://127.0.0.1:{}", port),
+        config = %rt.config_path.display(),
         port,
-        "local compute Web GUI listening strictly on 127.0.0.1"
+        "local compute Web GUI listening strictly on 127.0.0.1 (token stored in config file)"
     );
 
     tokio::spawn(async move {

@@ -97,6 +97,54 @@ pub fn check_no_symlink_components(base: &Path, rel: &Path) -> Result<(), String
     Ok(())
 }
 
+/// Removes all entries inside `dir` (without following symlinks) and ensures `dir` exists as an empty directory.
+pub fn clear_dir_contents(dir: &Path) -> Result<(), String> {
+    if !dir.exists() {
+        fs::create_dir_all(dir)
+            .map_err(|e| format!("failed to recreate dir {}: {}", dir.display(), e))?;
+        return Ok(());
+    }
+    let dir_meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("failed to stat dir {}: {}", dir.display(), e))?;
+    if dir_meta.file_type().is_symlink() {
+        return Err(format!(
+            "refusing to clear symlink directory {}",
+            dir.display()
+        ));
+    }
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("failed to read dir {}: {}", dir.display(), e))?;
+    let mut first_err: Option<String> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(format!("failed to stat {}: {}", path.display(), e));
+                }
+                continue;
+            }
+        };
+        let res = if meta.file_type().is_symlink() {
+            fs::remove_file(&path).or_else(|_| fs::remove_dir(&path))
+        } else if meta.is_dir() {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+        if let Err(e) = res {
+            if first_err.is_none() {
+                first_err = Some(format!("failed to remove {}: {}", path.display(), e));
+            }
+        }
+    }
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
 /// Safely extracts a `.zip`, `.tar.gz`, `.tgz`, or `.tar` archive into `dest_dir`,
 /// enforcing strict Zip-Slip protection, symlink/hardlink rejection, and `max_bytes` quota.
 pub fn safe_extract_archive(

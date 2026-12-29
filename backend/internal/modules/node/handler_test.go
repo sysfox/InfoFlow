@@ -871,3 +871,66 @@ func TestComputeNodeTriggerUpdateRejectsPATWhenOffline(t *testing.T) {
 		t.Fatalf("expected error code SESSION_REQUIRED, got %s", rec.Body.String())
 	}
 }
+
+func TestListNodesAndGetNodeFilterDisabledComputeBindingsForMembers(t *testing.T) {
+	if !strings.Contains(listNodesSQL, "($6 OR b.enabled = TRUE)") {
+		t.Fatalf("listNodesSQL missing non-admin enabled binding filter: %s", listNodesSQL)
+	}
+	if !strings.Contains(getNodeDTOSQL, "($3 OR b.enabled = TRUE)") {
+		t.Fatalf("getNodeDTOSQL missing non-admin enabled binding filter: %s", getNodeDTOSQL)
+	}
+
+	origRole := requireWorkspaceRoleFn
+	origOwner := isInstanceOwnerFn
+	origViewer := getNodeDTOForViewerFn
+	t.Cleanup(func() {
+		requireWorkspaceRoleFn = origRole
+		isInstanceOwnerFn = origOwner
+		getNodeDTOForViewerFn = origViewer
+	})
+
+	wsID := uuid.New()
+	nodeID := uuid.New()
+	var gotIncludeDisabled bool
+	getNodeDTOForViewerFn = func(_ *Handler, _ context.Context, _, _ uuid.UUID, includeDisabled bool) (NodeDTO, error) {
+		gotIncludeDisabled = includeDisabled
+		return NodeDTO{ID: nodeID, WorkspaceID: wsID, NodeKind: NodeKindCompute}, nil
+	}
+
+	h := NewHandler(nil, nil, nil, Options{})
+	r := chi.NewRouter()
+	r.Get("/workspaces/{wsId}/nodes/{nodeId}", h.GetNode)
+
+	cases := []struct {
+		name     string
+		wsRole   string
+		sysAdmin bool
+		want     bool
+	}{
+		{"regular_member_hides_disabled", auth.RoleMember, false, false},
+		{"sys_admin_member_sees_disabled", auth.RoleMember, true, true},
+		{"workspace_admin_sees_disabled", auth.RoleAdmin, false, true},
+		{"workspace_owner_sees_disabled", auth.RoleOwner, false, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requireWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID, _ ...string) (string, error) {
+				return tc.wsRole, nil
+			}
+			isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) {
+				return tc.sysAdmin, nil
+			}
+			req := httptest.NewRequest(http.MethodGet, "/workspaces/"+wsID.String()+"/nodes/"+nodeID.String(), nil)
+			req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{UserID: uuid.New(), AuthKind: auth.AuthCookie}))
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+			}
+			if gotIncludeDisabled != tc.want {
+				t.Fatalf("includeDisabled = %v, want %v", gotIncludeDisabled, tc.want)
+			}
+		})
+	}
+}

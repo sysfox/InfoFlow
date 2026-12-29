@@ -368,7 +368,7 @@ func (h *Handler) openArtifactStream(ctx context.Context, job JobDTO, relPath, m
 		"expires_at":    expiresAt.UTC(),
 	})
 	if err != nil {
-		h.transfers.Abort(ticket)
+		h.transfers.Abort(ticket, err)
 		_ = pr.Close()
 		_ = pw.Close()
 		return nil, nil, err
@@ -379,7 +379,7 @@ func (h *Handler) openArtifactStream(ctx context.Context, job JobDTO, relPath, m
 		ID:      job.ID.String(),
 		Payload: payload,
 	}); err != nil {
-		h.transfers.Abort(ticket)
+		h.transfers.Abort(ticket, err)
 		_ = pr.Close()
 		_ = pw.Close()
 		if errors.Is(err, node.ErrNodeOffline) {
@@ -394,7 +394,7 @@ func (h *Handler) openArtifactStream(ctx context.Context, job JobDTO, relPath, m
 		defer close(watcherDone)
 		select {
 		case <-ctx.Done():
-			h.transfers.Abort(ticket)
+			h.transfers.Abort(ticket, ctx.Err())
 			_ = pr.CloseWithError(ctx.Err())
 		case <-stopWatch:
 		}
@@ -403,7 +403,7 @@ func (h *Handler) openArtifactStream(ctx context.Context, job JobDTO, relPath, m
 	cleanup := func() {
 		close(stopWatch)
 		<-watcherDone
-		h.transfers.Abort(ticket)
+		h.transfers.Abort(ticket, ErrTransferAborted)
 		_ = pr.Close()
 	}
 	return pr, cleanup, nil

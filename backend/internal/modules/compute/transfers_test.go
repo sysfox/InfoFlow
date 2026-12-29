@@ -517,3 +517,43 @@ func TestResolveBundleStreamLimitReturnsQuotaExceeded(t *testing.T) {
 		t.Fatalf("expected retention days 14, got %d", got)
 	}
 }
+
+func TestTransferRegistryAbortReturnsBoolAndPropagatesError(t *testing.T) {
+	reg := NewTransferRegistry("hmac-abort-secret", 4)
+	pr, pw := io.Pipe()
+	defer pr.Close()
+
+	ticket, _, err := reg.CreatePushTicket(TransferMeta{
+		NodeID:      uuid.New(),
+		WorkspaceID: uuid.New(),
+	}, pw)
+	if err != nil {
+		t.Fatalf("CreatePushTicket: %v", err)
+	}
+
+	customErr := errors.New("agent reported missing artifact")
+	readErrCh := make(chan error, 1)
+	go func() {
+		_, rErr := pr.Read(make([]byte, 16))
+		readErrCh <- rErr
+	}()
+
+	if !reg.Abort(ticket, customErr) {
+		t.Fatal("expected Abort to return true for live ticket")
+	}
+	if reg.Abort(ticket, customErr) {
+		t.Fatal("expected second Abort to return false after removal")
+	}
+	if reg.Len() != 0 {
+		t.Fatalf("expected 0 entries after Abort, got %d", reg.Len())
+	}
+
+	select {
+	case rErr := <-readErrCh:
+		if !errors.Is(rErr, customErr) {
+			t.Fatalf("expected pipe reader error %v, got %v", customErr, rErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for pipe reader to fail on Abort")
+	}
+}
