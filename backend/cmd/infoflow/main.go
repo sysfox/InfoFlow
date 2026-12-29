@@ -78,6 +78,37 @@ func newDBManager(ctx context.Context, cfg *config.Config) (*db.Manager, error) 
 	})
 }
 
+func connectDBWithRetry(ctx context.Context, cfg *config.Config) (*db.Manager, error) {
+	deadline := time.Now().Add(cfg.DBStartupWait)
+	delay := time.Second
+	for attempt := 1; ; attempt++ {
+		dbMgr, err := newDBManager(ctx, cfg)
+		if err == nil {
+			return dbMgr, nil
+		}
+		remaining := time.Until(deadline)
+		if cfg.DBStartupWait <= 0 || remaining <= 0 {
+			return nil, err
+		}
+		wait := delay
+		if wait > remaining {
+			wait = remaining
+		}
+		slog.Warn("database not ready at startup; retrying", "attempt", attempt, "retry_in", wait, "err", err)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		delay *= 2
+		if delay > 5*time.Second {
+			delay = 5 * time.Second
+		}
+	}
+}
+
 func runServe() {
 	cfg, err := config.Load()
 	if err != nil {
@@ -96,7 +127,7 @@ func runServe() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	dbMgr, err := newDBManager(ctx, cfg)
+	dbMgr, err := connectDBWithRetry(ctx, cfg)
 	if err != nil {
 		slog.Error("failed to initialize database manager", "err", err)
 		os.Exit(1)

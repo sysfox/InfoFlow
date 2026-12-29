@@ -8,4 +8,5 @@ backend/internal/webui/dist/
 *.log
 .env
 .env.*
+.railway/node_modules/
 docs/

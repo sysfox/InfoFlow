@@ -12,6 +12,8 @@ coverage.out
 
 # Node / Frontend
 node_modules/
+.railway/node_modules/
+.railway/.cac-migration.json
 /frontend/dist/
 /frontend/.vite/
 *.tsbuildinfo

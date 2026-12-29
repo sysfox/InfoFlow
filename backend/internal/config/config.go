@@ -7,13 +7,14 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 )
 
 type Config struct {
-	Addr              string
+	Addr                 string
 	DatabaseURL          string
 	SecondaryDatabaseURL string
 	DBMode               string
@@ -22,6 +23,7 @@ type Config struct {
 	DBRecoveryThreshold  int
 	DBAutoFailback       bool
 	DBSyncInterval       time.Duration
+	DBStartupWait        time.Duration
 	RedisURL             string
 	RedisHealthInterval  time.Duration
 	RedisCircuitCooldown time.Duration
@@ -59,9 +61,35 @@ type Config struct {
 }
 
 func Load() (*Config, error) {
+	defaultAddr := ":8080"
+	if port := strings.TrimSpace(os.Getenv("PORT")); port != "" {
+		if strings.HasPrefix(port, ":") {
+			defaultAddr = port
+		} else {
+			defaultAddr = ":" + port
+		}
+	}
+
+	isRailway := strings.TrimSpace(os.Getenv("RAILWAY_ENVIRONMENT")) != "" ||
+		strings.TrimSpace(os.Getenv("RAILWAY_PUBLIC_DOMAIN")) != ""
+
+	defaultDataDir := "./data"
+	if volPath := strings.TrimSpace(os.Getenv("RAILWAY_VOLUME_MOUNT_PATH")); volPath != "" {
+		defaultDataDir = volPath
+	}
+
+	defaultPublicURL := ""
+	if domain := strings.TrimSpace(os.Getenv("RAILWAY_PUBLIC_DOMAIN")); domain != "" {
+		domain = strings.TrimPrefix(strings.TrimPrefix(domain, "https://"), "http://")
+		domain = strings.TrimRight(domain, "/")
+		if domain != "" {
+			defaultPublicURL = "https://" + domain
+		}
+	}
+
 	cfg := &Config{
-		Addr:              envOr("INFOFLOW_ADDR", ":8080"),
-		DatabaseURL:          strings.TrimSpace(os.Getenv("INFOFLOW_DATABASE_URL")),
+		Addr:                 envOr("INFOFLOW_ADDR", defaultAddr),
+		DatabaseURL:          envFirst("INFOFLOW_DATABASE_URL", "DATABASE_URL"),
 		SecondaryDatabaseURL: strings.TrimSpace(os.Getenv("INFOFLOW_SECONDARY_DATABASE_URL")),
 		DBMode:               strings.ToLower(envOr("INFOFLOW_DB_MODE", "failover")),
 		DBHealthInterval:     envDuration("INFOFLOW_DB_HEALTH_INTERVAL", 5*time.Second),
@@ -69,18 +97,19 @@ func Load() (*Config, error) {
 		DBRecoveryThreshold:  int(envInt64("INFOFLOW_DB_RECOVERY_THRESHOLD", 3)),
 		DBAutoFailback:       envBool("INFOFLOW_DB_AUTO_FAILBACK", false),
 		DBSyncInterval:       envDuration("INFOFLOW_DB_SYNC_INTERVAL", 5*time.Minute),
-		RedisURL:             strings.TrimSpace(os.Getenv("INFOFLOW_REDIS_URL")),
+		DBStartupWait:        envDuration("INFOFLOW_DB_STARTUP_WAIT", 30*time.Second),
+		RedisURL:             envFirst("INFOFLOW_REDIS_URL", "REDIS_URL"),
 		RedisHealthInterval:  envDuration("INFOFLOW_REDIS_HEALTH_INTERVAL", 10*time.Second),
 		RedisCircuitCooldown: envDuration("INFOFLOW_REDIS_CIRCUIT_COOLDOWN", 15*time.Second),
 		ReadyRequireRedis:    envBool("INFOFLOW_READY_REQUIRE_REDIS", false),
-		AllowRegistration: envBool("INFOFLOW_ALLOW_REGISTRATION", false),
-		CookieSecure:      envBool("INFOFLOW_COOKIE_SECURE", false),
-		CookieDomain:      strings.TrimSpace(os.Getenv("INFOFLOW_COOKIE_DOMAIN")),
-		SigningSecret:     strings.TrimSpace(os.Getenv("INFOFLOW_SIGNING_SECRET")),
-		SessionTTL:        envDuration("INFOFLOW_SESSION_TTL", 168*time.Hour),
-		UploadDir:            envOr("INFOFLOW_UPLOAD_DIR", "./data/uploads"),
+		AllowRegistration:    envBool("INFOFLOW_ALLOW_REGISTRATION", false),
+		CookieSecure:         envBool("INFOFLOW_COOKIE_SECURE", isRailway),
+		CookieDomain:         strings.TrimSpace(os.Getenv("INFOFLOW_COOKIE_DOMAIN")),
+		SigningSecret:        strings.TrimSpace(os.Getenv("INFOFLOW_SIGNING_SECRET")),
+		SessionTTL:           envDuration("INFOFLOW_SESSION_TTL", 168*time.Hour),
+		UploadDir:            envOr("INFOFLOW_UPLOAD_DIR", filepath.Join(defaultDataDir, "uploads")),
 		MaxUploadMB:          envInt64("INFOFLOW_MAX_UPLOAD_MB", 20),
-		BackupDir:            envOr("INFOFLOW_BACKUP_DIR", "./data/backups"),
+		BackupDir:            envOr("INFOFLOW_BACKUP_DIR", filepath.Join(defaultDataDir, "backups")),
 		BackupEnabled:        envBool("INFOFLOW_BACKUP_ENABLED", true),
 		BackupInterval:       envDuration("INFOFLOW_BACKUP_INTERVAL", 24*time.Hour),
 		BackupJitter:         envDuration("INFOFLOW_BACKUP_JITTER", 0),
@@ -95,13 +124,13 @@ func Load() (*Config, error) {
 		SlowRequestMS:        envInt64("INFOFLOW_SLOW_REQUEST_MS", 500),
 		ReportEnabled:        envBool("INFOFLOW_REPORT_ENABLED", true),
 		ReportInterval:       envDuration("INFOFLOW_REPORT_INTERVAL", time.Hour),
-		ReportDir:            envOr("INFOFLOW_REPORT_DIR", "./data/reports"),
+		ReportDir:            envOr("INFOFLOW_REPORT_DIR", filepath.Join(defaultDataDir, "reports")),
 		ReportWebhookURL:     strings.TrimSpace(os.Getenv("INFOFLOW_REPORT_WEBHOOK_URL")),
 		ReportWebhookSecret:  strings.TrimSpace(os.Getenv("INFOFLOW_REPORT_WEBHOOK_SECRET")),
 		RateLimitPerMin:      envInt64("INFOFLOW_RATE_LIMIT_PER_MIN", 300),
-		AgentReleasesDir:     envOr("INFOFLOW_AGENT_RELEASES_DIR", "./data/agent-releases"),
+		AgentReleasesDir:     envOr("INFOFLOW_AGENT_RELEASES_DIR", filepath.Join(defaultDataDir, "agent-releases")),
 		AgentMaxBinaryMB:     envInt64("INFOFLOW_AGENT_MAX_BINARY_MB", 64),
-		PublicURL:            strings.TrimRight(strings.TrimSpace(os.Getenv("INFOFLOW_PUBLIC_URL")), "/"),
+		PublicURL:            strings.TrimRight(envOr("INFOFLOW_PUBLIC_URL", defaultPublicURL), "/"),
 	}
 
 	if rawOrigins := strings.TrimSpace(os.Getenv("INFOFLOW_CORS_ORIGINS")); rawOrigins != "" {
@@ -146,6 +175,15 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envFirst(keys ...string) string {
+	for _, key := range keys {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func envBool(key string, fallback bool) bool {

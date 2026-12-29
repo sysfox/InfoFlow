@@ -22,7 +22,9 @@ InfoFlow/
 ├── backend/       # Go 1.26 API 服务（chi/v5, pgx/v5, go-redis/v9）
 ├── frontend/      # React 19 + Vite + TypeScript + Tailwind CSS v4 + @makeplane/propel
 ├── agent/         # Rust Linux 子节点后台守护程序（tokio, rustls, openpty）
+├── .railway/      # Railway IaC 一键编排模板（railway.ts + 使用指南）
 ├── deploy/        # Dockerfile.backend / Dockerfile.frontend / Dockerfile.agent / docker-compose.yml / nginx.conf
+├── Dockerfile     # 根目录一体化镜像（Railway / 容器平台零配置自动识别）
 ├── scripts/       # build.ps1 / install-agent.sh / verify-nodes-e2e.py
 └── docs/          # 设计文档、实施计划与审计报告
 ```
@@ -71,6 +73,18 @@ pnpm dev
 ```
 
 首次访问打开 `/setup` 创建初始管理员与工作区即可开始使用。
+
+### 4. Railway 一键部署
+
+仓库根目录已提供一体化 [`Dockerfile`](Dockerfile)（自动识别，无需手动配置路径），并在 [`.railway/railway.ts`](.railway/railway.ts) 提供符合 Railway Infrastructure as Code 规范的完整栈模板（PostgreSQL + Redis + 5 GB Volume + InfoFlow 服务）。
+
+```bash
+cd .railway && npm install && cd ..
+railway login && railway link
+railway config plan && railway config apply
+```
+
+后端已自动适配 `PORT`、`DATABASE_URL`、`REDIS_URL`、`RAILWAY_PUBLIC_DOMAIN`、`RAILWAY_VOLUME_MOUNT_PATH` 等环境变量与并发启动重试。详细步骤与 Dashboard 手动导入说明见 [`.railway/README.md`](.railway/README.md)。
 
 ## 环境变量
 
