@@ -51,9 +51,41 @@
       "disk": "磁盘",
       "net": "网络 (下行/上行)",
       "uptime": "运行时长",
-      "ver": "版本"
+      "ver": "版本",
+      "actions": "操作"
     },
-    "upPrefix": "已运行 {{uptime}}"
+    "upPrefix": "已运行 {{uptime}}",
+    "checkUpdates": "检查更新",
+    "updateAllBanner": "有 {{count}} 台在线节点可更新至 {{version}}",
+    "updateAllBannerDesc": "点击后将自动拉取并校验最新安装包，直接推送至待更新节点。",
+    "updateAllButton": "一键更新 ({{count}})",
+    "updateNow": "更新",
+    "retryUpdate": "重试更新",
+    "updateAvailableTag": "可更新至 {{version}}"
+  },
+  "update": {
+    "stages": {
+      "dispatched": "已下发更新",
+      "downloading": "下载新版本中",
+      "verifying": "校验安装包中",
+      "smoke_test": "新版本自检中",
+      "replacing": "替换二进制中",
+      "restarting": "重启 Agent 中",
+      "succeeded": "已更新至 {{version}}",
+      "up_to_date": "已是最新版本",
+      "failed": "更新失败"
+    },
+    "resultSummary": "本次更新结果：{{dispatched}} 台已下发，{{upToDate}} 台已是最新{{extra}}",
+    "resultExtraOffline": "，{{count}} 台离线跳过",
+    "resultExtraFailed": "，{{count}} 台失败",
+    "resultStatus": {
+      "dispatched": "已下发",
+      "up_to_date": "已是最新",
+      "offline": "离线跳过",
+      "no_release": "无可用安装包",
+      "error": "下发失败"
+    },
+    "dismiss": "收起"
   },
   "authCodes": {
     "title": "生成节点授权码",
@@ -185,7 +217,8 @@
   },
   "releases": {
     "uploadTitle": "上传 Linux Agent 二进制包",
-    "updateAll": "更新所有在线节点",
+    "uploadSubtitle": "适用于内网/离线环境或自定义构建版本，上传后可直接在上方列表一键推送。",
+    "updateAll": "一键更新在线节点",
     "versionField": "版本号",
     "archField": "架构",
     "notesField": "更新说明",
@@ -193,7 +226,7 @@
     "binaryField": "二进制文件",
     "markLatest": "设为最新版本",
     "uploadButton": "上传版本",
-    "sysAdminOnlyNotice": "仅实例系统管理员可以上传、切换或删除全局 Agent 版本。",
+    "sysAdminOnlyNotice": "仅实例系统管理员可以上传、切换或删除全局 Agent 版本；工作区管理员可直接一键更新节点。",
     "batchDispatched": "已向在线节点下发批量自动更新指令。",
     "uploadedMessage": "已上传 infoflow-agent v{{version}} ({{arch}})",
     "uploadFailed": "上传失败：{{message}}",
@@ -201,6 +234,9 @@
     "deleteFailed": "删除版本失败。",
     "setLatestFailed": "设置最新版本失败。",
     "batchFailed": "下发批量更新失败。",
+    "pushVersion": "推送此版本",
+    "emptyTitle": "暂未缓存任何 Agent 安装包",
+    "emptyDescription": "点击上方「一键更新在线节点」会自动拉取最新版本包，也可在下方手动上传离线包。",
     "columns": {
       "version": "版本",
       "platform": "平台",
@@ -210,6 +246,19 @@
     },
     "latestBadge": "最新",
     "setLatest": "设为最新",
+    "center": {
+      "title": "子节点一键更新",
+      "subtitle": "点击更新时会自动检查并拉取最新校验过的 Agent 安装包，再推送到待更新的在线子节点，无需手动先下包。",
+      "localReady": "本地就绪安装包",
+      "notSynced": "未缓存（更新时将自动拉取）",
+      "fleetStatus": "当前工作区节点",
+      "outdatedCount": "{{outdated}} / {{online}} 台在线节点待更新",
+      "allUpToDate": "{{online}} 台在线节点均已是最新",
+      "noOnlineNodes": "暂无在线节点",
+      "cacheOnlyButton": "仅缓存安装包",
+      "policyToggle": "自动 OTA 策略与镜像源设置",
+      "tableTitle": "已缓存版本包"
+    },
     "ota": {
       "title": "云端 Agent OTA 与自动更新",
       "subtitle": "从 GitHub Releases 或自定义扁平 HTTPS 镜像同步并校验 Linux Agent 二进制包，可选自动推送至在线及重连节点。",
@@ -267,6 +316,11 @@
     "notFound": "未找到该节点。",
     "lastSeen": "最后活跃 {{time}}",
     "updateAgent": "更新 Agent",
+    "updateToVersion": "更新至 {{version}}",
+    "updatingStage": "更新中：{{stage}}",
+    "updateUpToDate": "当前节点已是最新版本 {{version}}。",
+    "updateSyncedAndDispatched": "已自动拉取 {{version}} 并下发更新指令。",
+    "updateProgressTitle": "Agent 更新进度 ({{version}})",
     "restartAgent": "重启 Agent",
     "reboot": "重启主机",
     "revoke": "吊销凭据",

@@ -214,4 +214,27 @@ func TestCheckAndSyncAgentsFlow(t *testing.T) {
 	if _, err := svc.SyncAgents(context.Background(), false, nil); err == nil {
 		t.Fatal("expected importer error to propagate")
 	}
+
+	if got := svc.CachedRemoteVersion(); got != "0.2.0" {
+		t.Fatalf("expected CachedRemoteVersion=0.2.0, got %q", got)
+	}
+	if got := svc.CachedRemoteVersionForArch("amd64"); got != "0.2.0" {
+		t.Fatalf("expected CachedRemoteVersionForArch(amd64)=0.2.0, got %q", got)
+	}
+	if got := svc.CachedRemoteVersionForArch("riscv64"); got != "" {
+		t.Fatalf("expected empty CachedRemoteVersionForArch for missing arch, got %q", got)
+	}
+	if svc.LastCheckedAt() == nil {
+		t.Fatal("expected LastCheckedAt to be populated")
+	}
+}
+
+func TestPublicURLContextRoundTrip(t *testing.T) {
+	if got := PublicURLFromContext(context.Background()); got != "" {
+		t.Fatalf("expected empty public URL, got %q", got)
+	}
+	ctx := WithPublicURL(context.Background(), "https://panel.example.com/")
+	if got := PublicURLFromContext(ctx); got != "https://panel.example.com" {
+		t.Fatalf("expected trimmed public URL, got %q", got)
+	}
 }

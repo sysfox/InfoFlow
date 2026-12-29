@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -142,9 +143,10 @@ type TerminalTicket struct {
 
 // Hub tracks all live agent connections, live telemetry snapshots, PTY bridges, and WS tickets.
 type Hub struct {
-	mu      sync.RWMutex
-	conns   map[uuid.UUID]*AgentConn
-	metrics map[uuid.UUID]TelemetrySnapshot
+	mu           sync.RWMutex
+	conns        map[uuid.UUID]*AgentConn
+	metrics      map[uuid.UUID]TelemetrySnapshot
+	updateStatus map[uuid.UUID]NodeUpdateStatus
 
 	ptyMu sync.RWMutex
 	ptys  map[string]ptyEntry
@@ -171,6 +173,7 @@ func NewHub() *Hub {
 	return &Hub{
 		conns:         make(map[uuid.UUID]*AgentConn),
 		metrics:       make(map[uuid.UUID]TelemetrySnapshot),
+		updateStatus:  make(map[uuid.UUID]NodeUpdateStatus),
 		ptys:          make(map[string]ptyEntry),
 		cameras:       make(map[string]cameraEntry),
 		tickets:       make(map[string]TerminalTicket),
@@ -263,7 +266,65 @@ func (h *Hub) GetLatestMetrics(nodeID uuid.UUID) (TelemetrySnapshot, bool) {
 func (h *Hub) DeleteNodeCache(nodeID uuid.UUID) {
 	h.mu.Lock()
 	delete(h.metrics, nodeID)
+	delete(h.updateStatus, nodeID)
 	h.mu.Unlock()
+}
+
+func (h *Hub) SetUpdateStatus(nodeID uuid.UUID, st NodeUpdateStatus) {
+	if st.UpdatedAt.IsZero() {
+		st.UpdatedAt = time.Now().UTC()
+	}
+	h.mu.Lock()
+	h.updateStatus[nodeID] = st
+	h.mu.Unlock()
+}
+
+func updateStatusTTL(stage string) time.Duration {
+	switch stage {
+	case "succeeded", "up_to_date":
+		return 2 * time.Minute
+	case "failed":
+		return 10 * time.Minute
+	default:
+		return 5 * time.Minute
+	}
+}
+
+func (h *Hub) GetUpdateStatus(nodeID uuid.UUID) (NodeUpdateStatus, bool) {
+	h.mu.RLock()
+	st, ok := h.updateStatus[nodeID]
+	h.mu.RUnlock()
+	if !ok {
+		return NodeUpdateStatus{}, false
+	}
+	if time.Since(st.UpdatedAt) > updateStatusTTL(st.Stage) {
+		h.mu.Lock()
+		if cur, exists := h.updateStatus[nodeID]; exists && cur.UpdatedAt.Equal(st.UpdatedAt) {
+			delete(h.updateStatus, nodeID)
+		}
+		h.mu.Unlock()
+		return NodeUpdateStatus{}, false
+	}
+	return st, true
+}
+
+func (h *Hub) MarkUpdateSucceededIfMatching(nodeID uuid.UUID, currentVersion string) {
+	ver := strings.TrimSpace(currentVersion)
+	if ver == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st, ok := h.updateStatus[nodeID]
+	if !ok || st.Stage == "failed" || st.Stage == "succeeded" || st.Stage == "up_to_date" {
+		return
+	}
+	if strings.TrimPrefix(strings.TrimSpace(st.TargetVersion), "v") == strings.TrimPrefix(ver, "v") {
+		st.Stage = "succeeded"
+		st.Message = ""
+		st.UpdatedAt = time.Now().UTC()
+		h.updateStatus[nodeID] = st
+	}
 }
 
 func (h *Hub) DisconnectNode(nodeID uuid.UUID, reason string) {

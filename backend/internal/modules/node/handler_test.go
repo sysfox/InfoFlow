@@ -490,3 +490,72 @@ func TestEscapeILIKE(t *testing.T) {
 		t.Fatalf("escapeILIKE got %q, want %q", got, want)
 	}
 }
+
+func TestHubUpdateStatusLifecycle(t *testing.T) {
+	hub := NewHub()
+	nodeID := uuid.New()
+
+	if _, ok := hub.GetUpdateStatus(nodeID); ok {
+		t.Fatal("expected empty update status initially")
+	}
+
+	hub.SetUpdateStatus(nodeID, NodeUpdateStatus{
+		TargetVersion: "0.3.0",
+		Stage:         "downloading",
+		Message:       "downloading 0.3.0",
+	})
+	st, ok := hub.GetUpdateStatus(nodeID)
+	if !ok || st.Stage != "downloading" || st.TargetVersion != "0.3.0" {
+		t.Fatalf("unexpected status: %+v ok=%v", st, ok)
+	}
+
+	// Non-matching version does not mark succeeded.
+	hub.MarkUpdateSucceededIfMatching(nodeID, "0.2.0")
+	st, _ = hub.GetUpdateStatus(nodeID)
+	if st.Stage != "downloading" {
+		t.Fatalf("expected stage downloading after non-matching hello, got %q", st.Stage)
+	}
+
+	// Matching version transitions to succeeded.
+	hub.MarkUpdateSucceededIfMatching(nodeID, "v0.3.0")
+	st, ok = hub.GetUpdateStatus(nodeID)
+	if !ok || st.Stage != "succeeded" {
+		t.Fatalf("expected stage succeeded after matching hello, got %+v ok=%v", st, ok)
+	}
+
+	// Expired terminal state is pruned automatically.
+	hub.SetUpdateStatus(nodeID, NodeUpdateStatus{
+		TargetVersion: "0.3.0",
+		Stage:         "succeeded",
+		UpdatedAt:     time.Now().UTC().Add(-5 * time.Minute),
+	})
+	if _, ok := hub.GetUpdateStatus(nodeID); ok {
+		t.Fatal("expected expired succeeded status to be pruned")
+	}
+}
+
+func TestEnrichNodeAvailableVersion(t *testing.T) {
+	latest := map[string]string{"amd64": "0.3.0", "arm64": "0.2.5"}
+
+	outdated := NodeDTO{Status: StatusOnline, Arch: "x86_64", AgentVersion: "0.2.0"}
+	enrichNodeAvailableVersion(&outdated, latest)
+	if outdated.AvailableVersion != "0.3.0" {
+		t.Fatalf("expected available_version=0.3.0, got %q", outdated.AvailableVersion)
+	}
+
+	upToDate := NodeDTO{Status: StatusOnline, Arch: "aarch64", AgentVersion: "0.2.5"}
+	enrichNodeAvailableVersion(&upToDate, latest)
+	if upToDate.AvailableVersion != "" {
+		t.Fatalf("expected empty available_version for up-to-date node, got %q", upToDate.AvailableVersion)
+	}
+
+	revoked := NodeDTO{Status: StatusRevoked, Arch: "amd64", AgentVersion: "0.1.0"}
+	enrichNodeAvailableVersion(&revoked, latest)
+	if revoked.AvailableVersion != "" {
+		t.Fatalf("expected empty available_version for revoked node, got %q", revoked.AvailableVersion)
+	}
+
+	if got := newestVersionFromMap(latest); got != "0.3.0" {
+		t.Fatalf("expected newestVersionFromMap=0.3.0, got %q", got)
+	}
+}

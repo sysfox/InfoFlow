@@ -51,9 +51,41 @@
       "disk": "Disk",
       "net": "Net (RX/TX)",
       "uptime": "Uptime",
-      "ver": "Ver"
+      "ver": "Ver",
+      "actions": "Actions"
     },
-    "upPrefix": "Up {{uptime}}"
+    "upPrefix": "Up {{uptime}}",
+    "checkUpdates": "Check Updates",
+    "updateAllBanner": "{{count}} online node(s) can be updated to {{version}}",
+    "updateAllBannerDesc": "Automatically downloads and verifies the latest package if needed, then updates outdated nodes.",
+    "updateAllButton": "Update All ({{count}})",
+    "updateNow": "Update",
+    "retryUpdate": "Retry",
+    "updateAvailableTag": "Update to {{version}}"
+  },
+  "update": {
+    "stages": {
+      "dispatched": "Dispatched",
+      "downloading": "Downloading",
+      "verifying": "Verifying SHA-256",
+      "smoke_test": "Running self-check",
+      "replacing": "Replacing binary",
+      "restarting": "Restarting agent",
+      "succeeded": "Updated to {{version}}",
+      "up_to_date": "Already up to date",
+      "failed": "Update failed"
+    },
+    "resultSummary": "Update summary: {{dispatched}} dispatched, {{upToDate}} up to date{{extra}}",
+    "resultExtraOffline": ", {{count}} offline",
+    "resultExtraFailed": ", {{count}} failed",
+    "resultStatus": {
+      "dispatched": "Dispatched",
+      "up_to_date": "Up to date",
+      "offline": "Offline",
+      "no_release": "No package",
+      "error": "Failed"
+    },
+    "dismiss": "Dismiss"
   },
   "authCodes": {
     "title": "Generate Node Authorization Code",
@@ -185,6 +217,7 @@
   },
   "releases": {
     "uploadTitle": "Upload Linux Agent Binary",
+    "uploadSubtitle": "For air-gapped environments or custom builds; once uploaded, push it directly from the table above.",
     "updateAll": "Update All Online Nodes",
     "versionField": "Version",
     "archField": "Arch",
@@ -201,6 +234,9 @@
     "deleteFailed": "Failed to delete release.",
     "setLatestFailed": "Failed to set latest release.",
     "batchFailed": "Failed to dispatch batch update.",
+    "pushVersion": "Push This Version",
+    "emptyTitle": "No cached agent packages yet",
+    "emptyDescription": "Click \"Update All Online Nodes\" above to auto-fetch the latest release, or upload a binary below.",
     "columns": {
       "version": "Version",
       "platform": "Platform",
@@ -210,6 +246,19 @@
     },
     "latestBadge": "latest",
     "setLatest": "Set Latest",
+    "center": {
+      "title": "One-Click Sub-Node Updates",
+      "subtitle": "Automatically fetches and verifies the latest Agent binary on demand, then updates outdated online nodes in one step.",
+      "localReady": "Cached Packages",
+      "notSynced": "Not cached (auto-fetched on update)",
+      "fleetStatus": "Workspace Nodes",
+      "outdatedCount": "{{outdated}} of {{online}} online node(s) outdated",
+      "allUpToDate": "All {{online}} online node(s) up to date",
+      "noOnlineNodes": "No online nodes",
+      "cacheOnlyButton": "Cache Packages Only",
+      "policyToggle": "Auto-OTA Policy & Mirror Source",
+      "tableTitle": "Cached Release Packages"
+    },
     "ota": {
       "title": "Cloud Agent OTA & Auto-Update",
       "subtitle": "Sync verified Linux Agent binaries from GitHub Releases or a flat HTTPS mirror, and optionally auto-update online/reconnecting nodes.",
@@ -267,6 +316,11 @@
     "notFound": "Node not found.",
     "lastSeen": "Last seen {{time}}",
     "updateAgent": "Update Agent",
+    "updateToVersion": "Update to {{version}}",
+    "updatingStage": "Updating: {{stage}}",
+    "updateUpToDate": "Node is already on the latest version ({{version}}).",
+    "updateSyncedAndDispatched": "Synced {{version}} and dispatched update to agent.",
+    "updateProgressTitle": "Agent Update Progress ({{version}})",
     "restartAgent": "Restart Agent",
     "reboot": "Reboot",
     "revoke": "Revoke",

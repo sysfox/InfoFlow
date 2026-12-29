@@ -29,7 +29,8 @@ import { printersApi } from "../printers/api";
 import { brandLabel, normalizePrinterState, stateBadgeVariant } from "../printers/constants";
 import { NodeTerminal } from "./NodeTerminal";
 import { MetricChart } from "./MetricChart";
-import { formatBytes, formatSpeed, formatTimeAgo, formatUptime, usageBarColor } from "./utils";
+import { NodeUpdateProgressBanner, useUpdateStageLabel } from "./NodeUpdateFeedback";
+import { formatBytes, formatSpeed, formatTimeAgo, formatUptime, formatVersion, isUpdateInProgress, usageBarColor } from "./utils";
 import type { ManagedNode, NodeTaskRun, RemoteFileEntry, RemoteProcess, RemoteService, Workspace } from "../../types/api";
 import { Badge, Button, cn, Input, Modal, Spinner } from "../../components/ui";
 
@@ -41,6 +42,7 @@ function errorMessage(err: unknown, fallback: string): string {
 
 export function NodeDetailPage() {
   const { t } = useTranslation("nodes");
+  const stageLabel = useUpdateStageLabel();
   const { wsId = "", nodeId = "" } = useParams<{ wsId: string; nodeId: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -81,10 +83,18 @@ export function NodeDetailPage() {
   });
 
   const updateMutation = useMutation({
-    mutationFn: () => nodesApi.triggerUpdate(wsId, nodeId),
-    onSuccess: () => {
-      setFeedback(t("detail.updateDispatched"));
+    mutationFn: () => nodesApi.triggerUpdate(wsId, nodeId, { sync_if_needed: true }),
+    onSuccess: (res) => {
+      if (res.status === "up_to_date") {
+        setFeedback(t("detail.updateUpToDate", { version: formatVersion(res.version) }));
+      } else if (res.synced_version) {
+        setFeedback(t("detail.updateSyncedAndDispatched", { version: formatVersion(res.version) }));
+      } else {
+        setFeedback(t("detail.updateDispatched"));
+      }
       void queryClient.invalidateQueries({ queryKey: ["node", wsId, nodeId] });
+      void queryClient.invalidateQueries({ queryKey: ["nodes", wsId] });
+      void queryClient.invalidateQueries({ queryKey: ["node-releases", wsId] });
     },
     onError: (e: Error) => setFeedback(t("detail.updateError", { message: e.message })),
   });
@@ -166,6 +176,13 @@ export function NodeDetailPage() {
 
   const m = node.latest_metrics;
   const statusVariant = node.status === "online" ? "success" : node.status === "revoked" ? "danger" : "neutral";
+  const updateInProgress = isUpdateInProgress(node.update_status);
+  const updateBusy = updateMutation.isPending || updateInProgress;
+  const updateButtonLabel = updateInProgress
+    ? t("detail.updatingStage", { stage: stageLabel(node.update_status!.stage, node.update_status!.target_version) })
+    : node.available_version
+    ? t("detail.updateToVersion", { version: formatVersion(node.available_version) })
+    : t("detail.updateAgent");
 
   return (
     <div className="p-5 lg:p-6 max-w-7xl mx-auto space-y-5">
@@ -185,7 +202,7 @@ export function NodeDetailPage() {
               {t(`fleet.statuses.${node.status}`)}
             </Badge>
             <span className="rounded bg-layer-2 px-1.5 py-0.5 text-11 font-code text-secondary">
-              v{node.agent_version || "?"}
+              {formatVersion(node.agent_version)}
             </span>
             <span className="rounded bg-layer-2 px-1.5 py-0.5 text-11 font-code text-tertiary">
               {node.arch || "linux"}
@@ -200,13 +217,13 @@ export function NodeDetailPage() {
           <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
-              variant="secondary"
-              disabled={node.status !== "online"}
-              loading={updateMutation.isPending}
+              variant={node.available_version && !updateBusy ? "primary" : "secondary"}
+              disabled={node.status !== "online" || updateBusy}
+              loading={updateBusy}
               onClick={() => updateMutation.mutate()}
             >
-              <ArrowUpCircle className="h-3.5 w-3.5" />
-              {t("detail.updateAgent")}
+              {!updateBusy && <ArrowUpCircle className="h-3.5 w-3.5" />}
+              {updateButtonLabel}
             </Button>
             <Button
               size="sm"
@@ -254,6 +271,13 @@ export function NodeDetailPage() {
           </div>
         )}
       </div>
+
+      <NodeUpdateProgressBanner
+        status={node.update_status}
+        canManage={canManage}
+        onRetry={() => updateMutation.mutate()}
+        retrying={updateMutation.isPending}
+      />
 
       {feedback && (
         <div className="rounded-lg border border-subtle bg-surface-2 px-3 py-2 text-12 text-secondary flex items-center justify-between">

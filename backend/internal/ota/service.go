@@ -278,6 +278,26 @@ func (s *Service) SaveSettings(ctx context.Context, actorUserID *uuid.UUID, patc
 	return next, nil
 }
 
+type publicURLCtxKey struct{}
+
+// WithPublicURL attaches a request-derived public master URL to ctx for on-demand OTA dispatch.
+func WithPublicURL(ctx context.Context, rawURL string) context.Context {
+	trimmed := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	if trimmed == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, publicURLCtxKey{}, trimmed)
+}
+
+// PublicURLFromContext retrieves a request-derived public master URL from ctx, if present.
+func PublicURLFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(publicURLCtxKey{}).(string)
+	return strings.TrimRight(strings.TrimSpace(v), "/")
+}
+
 // Status returns current master version, OTA settings, and cached check/sync state.
 func (s *Service) Status(ctx context.Context) StatusSnapshot {
 	settings, err := s.LoadSettings(ctx)
@@ -305,6 +325,41 @@ func (s *Service) Status(ctx context.Context) StatusSnapshot {
 		snap.LastSyncResult = &cp
 	}
 	return snap
+}
+
+// CachedRemoteVersion returns the latest remote manifest version cached in memory, if any.
+func (s *Service) CachedRemoteVersion() string {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	if s.remoteManifest == nil {
+		return ""
+	}
+	return strings.TrimSpace(s.remoteManifest.Version)
+}
+
+// CachedRemoteVersionForArch returns the cached remote manifest version if an asset exists for linux/<arch>.
+func (s *Service) CachedRemoteVersionForArch(arch string) string {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	if s.remoteManifest == nil {
+		return ""
+	}
+	key := "linux-" + strings.ToLower(strings.TrimSpace(arch))
+	if _, ok := s.remoteManifest.Assets[key]; !ok {
+		return ""
+	}
+	return strings.TrimSpace(s.remoteManifest.Version)
+}
+
+// LastCheckedAt returns the timestamp of the last remote manifest check, if any.
+func (s *Service) LastCheckedAt() *time.Time {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	if s.lastCheckedAt == nil {
+		return nil
+	}
+	cp := *s.lastCheckedAt
+	return &cp
 }
 
 // CheckNow fetches agent-manifest.json from the configured effective update base URL.

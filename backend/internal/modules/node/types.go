@@ -177,6 +177,14 @@ type UpdateStatusPayload struct {
 	Message   string `json:"message,omitempty"`
 }
 
+// NodeUpdateStatus tracks the live agent update lifecycle in memory for UI feedback.
+type NodeUpdateStatus struct {
+	TargetVersion string    `json:"target_version"`
+	Stage         string    `json:"stage"` // dispatched, downloading, verifying, smoke_test, replacing, restarting, succeeded, up_to_date, failed
+	Message       string    `json:"message,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
 type ExecRequestPayload struct {
 	Command    string `json:"command"`
 	WorkingDir string `json:"working_dir,omitempty"`
@@ -235,9 +243,11 @@ type NodeDTO struct {
 	SwapTotalBytes  int64              `json:"swap_total_bytes"`
 	DiskTotalBytes  int64              `json:"disk_total_bytes"`
 	IPAddresses     []string           `json:"ip_addresses"`
-	PublicIP        string             `json:"public_ip"`
-	AgentVersion    string             `json:"agent_version"`
-	LatestMetrics   *TelemetrySnapshot `json:"latest_metrics,omitempty"`
+	PublicIP         string             `json:"public_ip"`
+	AgentVersion     string             `json:"agent_version"`
+	AvailableVersion string             `json:"available_version,omitempty"`
+	UpdateStatus     *NodeUpdateStatus  `json:"update_status,omitempty"`
+	LatestMetrics    *TelemetrySnapshot `json:"latest_metrics,omitempty"`
 	NetTotalIn      int64              `json:"net_total_in"`
 	NetTotalOut     int64              `json:"net_total_out"`
 	LastSeenAt      *time.Time         `json:"last_seen_at,omitempty"`
@@ -407,9 +417,11 @@ type FleetSummaryDTO struct {
 	AvgMemPercent   float64 `json:"avg_mem_percent"`
 	TotalNetInSpeed int64 `json:"total_net_in_speed"`
 	TotalNetOutSpeed int64 `json:"total_net_out_speed"`
-	TotalNetIn      int64 `json:"total_net_in"`
-	TotalNetOut     int64 `json:"total_net_out"`
-	FiringAlerts    int   `json:"firing_alerts"`
+	TotalNetIn         int64   `json:"total_net_in"`
+	TotalNetOut        int64   `json:"total_net_out"`
+	FiringAlerts       int     `json:"firing_alerts"`
+	OutdatedNodes      int     `json:"outdated_nodes"`
+	LatestAgentVersion string  `json:"latest_agent_version,omitempty"`
 }
 
 // Camera streaming payloads exchanged over /api/v1/agent/ws.

@@ -495,7 +495,57 @@ func (h *Handler) DownloadRelease(w http.ResponseWriter, r *http.Request) {
 }
 
 type triggerUpdateRequest struct {
-	ReleaseID *uuid.UUID `json:"release_id"`
+	ReleaseID    *uuid.UUID `json:"release_id"`
+	SyncIfNeeded *bool      `json:"sync_if_needed"`
+}
+
+func (h *Handler) ensureLatestReleasesSynced(ctx context.Context, actorUserID *uuid.UUID, requiredArches []string) (string, error) {
+	if h.otaSvc == nil || len(requiredArches) == 0 {
+		return "", nil
+	}
+	localByArch := h.localLatestVersionsByArch(ctx)
+	missingLocal := false
+	for _, a := range requiredArches {
+		if localByArch[normalizeNodeArch(a)] == "" {
+			missingLocal = true
+			break
+		}
+	}
+
+	lastChecked := h.otaSvc.LastCheckedAt()
+	if missingLocal || lastChecked == nil || time.Since(*lastChecked) > 60*time.Second {
+		checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		_, checkErr := h.otaSvc.CheckNow(checkCtx)
+		cancel()
+		if checkErr != nil {
+			if missingLocal {
+				return "", checkErr
+			}
+			// Offline or mirror temporarily unreachable, but local binaries already exist.
+			return "", nil
+		}
+	}
+
+	needSync := missingLocal
+	if !needSync {
+		for _, a := range requiredArches {
+			norm := normalizeNodeArch(a)
+			remoteVer := h.otaSvc.CachedRemoteVersionForArch(norm)
+			if remoteVer != "" && (localByArch[norm] == "" || ota.IsNewer(remoteVer, localByArch[norm])) {
+				needSync = true
+				break
+			}
+		}
+	}
+	if !needSync {
+		return "", nil
+	}
+
+	res, err := h.otaSvc.SyncAgents(ctx, false, actorUserID)
+	if err != nil {
+		return "", err
+	}
+	return res.Version, nil
 }
 
 // TriggerNodeUpdate instructs a connected node to download, verify, smoke-test, and apply an agent update.
@@ -513,23 +563,44 @@ func (h *Handler) TriggerNodeUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var syncedVersion string
+	var syncErr error
+	shouldSync := req.ReleaseID == nil && (req.SyncIfNeeded == nil || *req.SyncIfNeeded)
+	if shouldSync {
+		syncedVersion, syncErr = h.ensureLatestReleasesSynced(r.Context(), &p.UserID, []string{normalizeNodeArch(dto.Arch)})
+	}
+
 	rel, err := h.resolveReleaseForNode(r, dto, req.ReleaseID)
 	if err != nil {
+		if syncErr != nil {
+			httpx.WriteError(w, httpx.Conflict("OTA_SYNC_FAILED", "no local agent release found and automatic sync failed: "+syncErr.Error()))
+			return
+		}
 		httpx.WriteError(w, err)
 		return
 	}
 
-	masterURL := h.resolvePublicURL(r)
-	expUnix := time.Now().Add(15 * time.Minute).Unix()
-	sig := h.signInstallerDownload(rel.ID, expUnix)
-	cmd := UpdateCommandPayload{
-		ReleaseID:   rel.ID,
-		Version:     rel.Version,
-		DownloadURL: fmt.Sprintf("%s/api/v1/agent/releases/%s/download?exp=%d&sig=%s", masterURL, rel.ID.String(), expUnix, sig),
-		SHA256:      rel.SHA256,
-		Signature:   rel.Signature,
-		SizeBytes:   rel.SizeBytes,
+	if req.ReleaseID == nil && strings.TrimPrefix(strings.TrimSpace(dto.AgentVersion), "v") == strings.TrimPrefix(strings.TrimSpace(rel.Version), "v") {
+		h.hub.SetUpdateStatus(dto.ID, NodeUpdateStatus{
+			TargetVersion: rel.Version,
+			Stage:         "up_to_date",
+			UpdatedAt:     time.Now().UTC(),
+		})
+		resp := map[string]any{
+			"node_id":    dto.ID,
+			"release_id": rel.ID,
+			"version":    rel.Version,
+			"status":     "up_to_date",
+		}
+		if syncedVersion != "" {
+			resp["synced_version"] = syncedVersion
+		}
+		httpx.WriteJSON(w, http.StatusOK, resp)
+		return
 	}
+
+	masterURL := h.resolvePublicURL(r)
+	cmd := h.buildUpdateCommand(rel, masterURL)
 
 	h.recordAudit(r.Context(), wsID, &dto.ID, &p.UserID, "node.update_trigger", rel.Version, map[string]any{
 		"release_id": rel.ID.String(),
@@ -541,12 +612,21 @@ func (h *Handler) TriggerNodeUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Conflict("UPDATE_DISPATCH_FAILED", err.Error()))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusAccepted, map[string]any{
+	h.hub.SetUpdateStatus(dto.ID, NodeUpdateStatus{
+		TargetVersion: rel.Version,
+		Stage:         "dispatched",
+		UpdatedAt:     time.Now().UTC(),
+	})
+	resp := map[string]any{
 		"node_id":    dto.ID,
 		"release_id": rel.ID,
 		"version":    rel.Version,
 		"status":     "dispatched",
-	})
+	}
+	if syncedVersion != "" {
+		resp["synced_version"] = syncedVersion
+	}
+	httpx.WriteJSON(w, http.StatusAccepted, resp)
 }
 
 // BatchUpdate triggers updates on multiple online nodes in a workspace.
@@ -562,9 +642,10 @@ func (h *Handler) BatchUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		NodeIDs   []uuid.UUID `json:"node_ids"`
-		NodeGroup string      `json:"node_group"`
-		ReleaseID *uuid.UUID  `json:"release_id"`
+		NodeIDs      []uuid.UUID `json:"node_ids"`
+		NodeGroup    string      `json:"node_group"`
+		ReleaseID    *uuid.UUID  `json:"release_id"`
+		SyncIfNeeded *bool       `json:"sync_if_needed"`
 	}
 	if r.ContentLength > 0 {
 		if err := httpx.DecodeJSON(r, &req); err != nil {
@@ -579,6 +660,26 @@ func (h *Handler) BatchUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var syncErr error
+	shouldSync := req.ReleaseID == nil && (req.SyncIfNeeded == nil || *req.SyncIfNeeded)
+	if shouldSync {
+		archSet := make(map[string]struct{})
+		var onlineArches []string
+		for _, n := range targets {
+			if !h.hub.IsOnline(n.ID) {
+				continue
+			}
+			norm := normalizeNodeArch(n.Arch)
+			if _, seen := archSet[norm]; !seen {
+				archSet[norm] = struct{}{}
+				onlineArches = append(onlineArches, norm)
+			}
+		}
+		if len(onlineArches) > 0 {
+			_, syncErr = h.ensureLatestReleasesSynced(r.Context(), &p.UserID, onlineArches)
+		}
+	}
+
 	masterURL := h.resolvePublicURL(r)
 	results := make([]map[string]any, 0, len(targets))
 	for _, n := range targets {
@@ -588,27 +689,27 @@ func (h *Handler) BatchUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		rel, rErr := h.resolveReleaseForNode(r, n, req.ReleaseID)
 		if rErr != nil {
-			results = append(results, map[string]any{"node_id": n.ID, "name": n.Name, "status": "no_release", "error": rErr.Error()})
+			errText := rErr.Error()
+			if syncErr != nil {
+				errText = errText + " (auto-sync failed: " + syncErr.Error() + ")"
+			}
+			results = append(results, map[string]any{"node_id": n.ID, "name": n.Name, "status": "no_release", "error": errText})
 			continue
 		}
-		if n.AgentVersion == rel.Version {
+		if strings.TrimPrefix(strings.TrimSpace(n.AgentVersion), "v") == strings.TrimPrefix(strings.TrimSpace(rel.Version), "v") {
 			results = append(results, map[string]any{"node_id": n.ID, "name": n.Name, "status": "up_to_date", "version": rel.Version})
 			continue
 		}
-		expUnix := time.Now().Add(15 * time.Minute).Unix()
-		sig := h.signInstallerDownload(rel.ID, expUnix)
-		err := h.hub.SendEnvelope(n.ID, "update", UpdateCommandPayload{
-			ReleaseID:   rel.ID,
-			Version:     rel.Version,
-			DownloadURL: fmt.Sprintf("%s/api/v1/agent/releases/%s/download?exp=%d&sig=%s", masterURL, rel.ID.String(), expUnix, sig),
-			SHA256:      rel.SHA256,
-			Signature:   rel.Signature,
-			SizeBytes:   rel.SizeBytes,
-		})
-		if err != nil {
+		cmd := h.buildUpdateCommand(rel, masterURL)
+		if err := h.hub.SendEnvelope(n.ID, "update", cmd); err != nil {
 			results = append(results, map[string]any{"node_id": n.ID, "name": n.Name, "status": "error", "error": err.Error()})
 			continue
 		}
+		h.hub.SetUpdateStatus(n.ID, NodeUpdateStatus{
+			TargetVersion: rel.Version,
+			Stage:         "dispatched",
+			UpdatedAt:     time.Now().UTC(),
+		})
 		h.recordAudit(r.Context(), wsID, &n.ID, &p.UserID, "node.update_trigger", rel.Version, map[string]any{"batch": true}, httpx.ClientIP(r))
 		results = append(results, map[string]any{"node_id": n.ID, "name": n.Name, "status": "dispatched", "version": rel.Version})
 	}
@@ -823,7 +924,11 @@ func (h *Handler) buildUpdateCommand(rel NodeReleaseDTO, masterURL string) Updat
 // DispatchLatestUpdateAll sends update commands to all online nodes with auto_update=true
 // whose current agent_version is strictly older than the latest release for their arch.
 func (h *Handler) DispatchLatestUpdateAll(ctx context.Context) ([]ota.AgentAutoDispatchResult, error) {
-	if h.publicURL == "" {
+	masterURL := h.publicURL
+	if masterURL == "" {
+		masterURL = ota.PublicURLFromContext(ctx)
+	}
+	if masterURL == "" {
 		return nil, errors.New("INFOFLOW_PUBLIC_URL must be configured for automatic agent OTA dispatch")
 	}
 
@@ -871,11 +976,16 @@ func (h *Handler) DispatchLatestUpdateAll(ctx context.Context) ([]ota.AgentAutoD
 			results = append(results, ota.AgentAutoDispatchResult{NodeID: c.id, Name: c.name, Status: "up_to_date", Version: c.version})
 			continue
 		}
-		cmd := h.buildUpdateCommand(rel, h.publicURL)
+		cmd := h.buildUpdateCommand(rel, masterURL)
 		if sendErr := h.hub.SendEnvelope(c.id, "update", cmd); sendErr != nil {
 			results = append(results, ota.AgentAutoDispatchResult{NodeID: c.id, Name: c.name, Status: "error", Error: sendErr.Error()})
 			continue
 		}
+		h.hub.SetUpdateStatus(c.id, NodeUpdateStatus{
+			TargetVersion: rel.Version,
+			Stage:         "dispatched",
+			UpdatedAt:     time.Now().UTC(),
+		})
 		h.recordAudit(ctx, c.wsID, &c.id, nil, "node.update_auto_trigger", rel.Version, map[string]any{
 			"release_id": rel.ID.String(),
 			"from":       c.version,
@@ -889,7 +999,11 @@ func (h *Handler) DispatchLatestUpdateAll(ctx context.Context) ([]ota.AgentAutoD
 // DispatchLatestUpdateForNode dispatches the latest release to a single reconnecting node
 // if and only if the release version is strictly newer than currentVersion.
 func (h *Handler) DispatchLatestUpdateForNode(ctx context.Context, wsID, nodeID uuid.UUID, arch, currentVersion string) (bool, error) {
-	if h.publicURL == "" {
+	masterURL := h.publicURL
+	if masterURL == "" {
+		masterURL = ota.PublicURLFromContext(ctx)
+	}
+	if masterURL == "" {
 		return false, errors.New("INFOFLOW_PUBLIC_URL is not configured")
 	}
 	if !h.hub.IsOnline(nodeID) {
@@ -902,10 +1016,15 @@ func (h *Handler) DispatchLatestUpdateForNode(ctx context.Context, wsID, nodeID 
 	if !ota.IsNewer(rel.Version, currentVersion) {
 		return false, nil
 	}
-	cmd := h.buildUpdateCommand(rel, h.publicURL)
+	cmd := h.buildUpdateCommand(rel, masterURL)
 	if err := h.hub.SendEnvelope(nodeID, "update", cmd); err != nil {
 		return false, err
 	}
+	h.hub.SetUpdateStatus(nodeID, NodeUpdateStatus{
+		TargetVersion: rel.Version,
+		Stage:         "dispatched",
+		UpdatedAt:     time.Now().UTC(),
+	})
 	h.recordAudit(ctx, wsID, &nodeID, nil, "node.update_auto_trigger", rel.Version, map[string]any{
 		"release_id": rel.ID.String(),
 		"from":       currentVersion,
@@ -1020,7 +1139,8 @@ func (h *Handler) SyncAgentReleases(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	res, syncErr := h.otaSvc.SyncAgents(r.Context(), req.DispatchOnline, &p.UserID)
+	syncCtx := ota.WithPublicURL(r.Context(), h.resolvePublicURL(r))
+	res, syncErr := h.otaSvc.SyncAgents(syncCtx, req.DispatchOnline, &p.UserID)
 	h.recordAudit(r.Context(), wsID, nil, &p.UserID, "release.sync", res.Version, map[string]any{
 		"dispatch_online": req.DispatchOnline,
 		"items":           len(res.Items),

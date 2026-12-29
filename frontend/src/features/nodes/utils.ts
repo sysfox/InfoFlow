@@ -1,5 +1,25 @@
 import i18n from "../../i18n";
 import { getActiveLocale } from "../../i18n/format";
+import type { NodeUpdateStatus } from "../../types/api";
+
+const ACTIVE_UPDATE_STAGES = new Set([
+  "dispatched",
+  "downloading",
+  "verifying",
+  "smoke_test",
+  "replacing",
+  "restarting",
+]);
+
+export function isUpdateInProgress(status?: NodeUpdateStatus | null): boolean {
+  return Boolean(status && ACTIVE_UPDATE_STAGES.has(status.stage));
+}
+
+export function formatVersion(v?: string | null): string {
+  const trimmed = (v ?? "").trim();
+  if (!trimmed) return "v?";
+  return trimmed.startsWith("v") || trimmed.startsWith("V") ? `v${trimmed.slice(1)}` : `v${trimmed}`;
+}
 
 export function formatBytes(bytes: number | undefined | null): string {
   if (!bytes || bytes <= 0) return "0 B";

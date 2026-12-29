@@ -221,6 +221,10 @@ func (h *Handler) handleAgentHello(ctx context.Context, a nodeRowAuth, raw json.
 		return
 	}
 
+	if ver := strings.TrimSpace(info.AgentVersion); ver != "" {
+		h.hub.MarkUpdateSucceededIfMatching(a.ID, ver)
+	}
+
 	if a.AutoUpdate && h.otaSvc != nil && strings.TrimSpace(info.AgentVersion) != "" {
 		arch := normalizeNodeArch(info.Arch)
 		ver := strings.TrimSpace(info.AgentVersion)
@@ -301,6 +305,12 @@ func (h *Handler) handleAgentTelemetry(ctx context.Context, ac *AgentConn, a nod
 
 func (h *Handler) handleUpdateStatus(ctx context.Context, a nodeRowAuth, us UpdateStatusPayload) {
 	slog.Info("agent update status", "node_id", a.ID, "version", us.Version, "stage", us.Stage, "msg", us.Message)
+	h.hub.SetUpdateStatus(a.ID, NodeUpdateStatus{
+		TargetVersion: strings.TrimSpace(us.Version),
+		Stage:         strings.TrimSpace(us.Stage),
+		Message:       strings.TrimSpace(us.Message),
+		UpdatedAt:     time.Now().UTC(),
+	})
 	h.recordAudit(ctx, a.WorkspaceID, &a.ID, nil, "node.update_status", us.Version, map[string]any{
 		"release_id": us.ReleaseID,
 		"stage":      us.Stage,

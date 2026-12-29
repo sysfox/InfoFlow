@@ -11,12 +11,14 @@ import type {
   NodeAuditLog,
   NodeAuthCode,
   NodeAuthCodeCreateResult,
+  NodeBatchUpdateItem,
   NodeMetricPoint,
   NodeMonitor,
   NodeMonitorResult,
   NodeRelease,
   NodeTask,
   NodeTaskRun,
+  NodeTriggerUpdateResult,
   RemoteFileEntry,
   RemoteFileReadResult,
   RemoteProcess,
@@ -251,10 +253,21 @@ export const nodesApi = {
     api.postData<AgentOTAStatus>(`/api/v1/workspaces/${enc(wsId)}/nodes/releases/ota/check`),
   syncReleases: (wsId: string, dispatchOnline = false) =>
     api.postData<AgentOTASyncResult>(`/api/v1/workspaces/${enc(wsId)}/nodes/releases/sync`, { dispatch_online: dispatchOnline }),
-  triggerUpdate: (wsId: string, nodeId: string, releaseId?: string) =>
-    api.postData(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/update`, releaseId ? { release_id: releaseId } : {}),
-  batchUpdate: (wsId: string, payload?: { node_ids?: string[]; node_group?: string; release_id?: string }) =>
-    api.postData(`/api/v1/workspaces/${enc(wsId)}/nodes/update/batch`, payload ?? {}),
+  triggerUpdate: (
+    wsId: string,
+    nodeId: string,
+    options?: string | { release_id?: string; sync_if_needed?: boolean }
+  ) => {
+    const payload = typeof options === "string" ? { release_id: options } : options ?? {};
+    return api.postData<NodeTriggerUpdateResult>(
+      `/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/update`,
+      payload
+    );
+  },
+  batchUpdate: (
+    wsId: string,
+    payload?: { node_ids?: string[]; node_group?: string; release_id?: string; sync_if_needed?: boolean }
+  ) => api.postData<NodeBatchUpdateItem[]>(`/api/v1/workspaces/${enc(wsId)}/nodes/update/batch`, payload ?? {}),
 
   // Audit logs
   listAuditLogs: (wsId: string, query?: { node_id?: string; action?: string; limit?: number; offset?: number }) =>

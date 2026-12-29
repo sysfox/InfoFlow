@@ -354,6 +354,40 @@ export interface TelemetrySnapshot {
   temps?: TempReading[];
 }
 
+export type NodeUpdateStage =
+  | "dispatched"
+  | "downloading"
+  | "verifying"
+  | "smoke_test"
+  | "replacing"
+  | "restarting"
+  | "succeeded"
+  | "up_to_date"
+  | "failed";
+
+export interface NodeUpdateStatus {
+  target_version: string;
+  stage: NodeUpdateStage | string;
+  message?: string;
+  updated_at: string;
+}
+
+export interface NodeTriggerUpdateResult {
+  node_id: string;
+  release_id: string;
+  version: string;
+  status: "dispatched" | "up_to_date" | string;
+  synced_version?: string;
+}
+
+export interface NodeBatchUpdateItem {
+  node_id: string;
+  name: string;
+  status: "dispatched" | "up_to_date" | "offline" | "no_release" | "error" | string;
+  version?: string;
+  error?: string;
+}
+
 export interface ManagedNode {
   id: string;
   workspace_id: string;
@@ -384,6 +418,8 @@ export interface ManagedNode {
   ip_addresses: string[];
   public_ip: string;
   agent_version: string;
+  available_version?: string;
+  update_status?: NodeUpdateStatus | null;
   latest_metrics?: TelemetrySnapshot | null;
   net_total_in: number;
   net_total_out: number;
@@ -406,6 +442,8 @@ export interface FleetSummary {
   total_net_in: number;
   total_net_out: number;
   firing_alerts: number;
+  outdated_nodes?: number;
+  latest_agent_version?: string;
 }
 
 export interface NodeAuthCode {

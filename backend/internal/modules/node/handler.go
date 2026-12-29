@@ -168,11 +168,85 @@ func (h *Handler) scanNodeDTO(rows interface {
 			dto.LatestMetrics = &m
 		}
 	}
+	if st, ok := h.hub.GetUpdateStatus(dto.ID); ok {
+		cp := st
+		dto.UpdateStatus = &cp
+	}
 	dto.Connected = h.hub.IsOnline(dto.ID)
 	if dto.Connected && dto.Status == StatusOffline {
 		dto.Status = StatusOnline
 	}
 	return dto, nil
+}
+
+func (h *Handler) localLatestVersionsByArch(ctx context.Context) map[string]string {
+	out := make(map[string]string)
+	if h.db == nil || h.db.ActivePool() == nil {
+		return out
+	}
+	rows, err := h.db.Query(ctx, `
+		SELECT DISTINCT ON (arch) arch, version
+		FROM node_releases
+		WHERE os = 'linux'
+		ORDER BY arch, is_latest DESC, created_at DESC
+	`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var arch, version string
+		if rows.Scan(&arch, &version) == nil {
+			norm := normalizeNodeArch(arch)
+			out[norm] = strings.TrimSpace(version)
+		}
+	}
+	return out
+}
+
+func (h *Handler) latestAvailableVersionsByArch(ctx context.Context) map[string]string {
+	latest := h.localLatestVersionsByArch(ctx)
+	if h.otaSvc != nil {
+		for _, arch := range []string{"amd64", "arm64"} {
+			remoteVer := h.otaSvc.CachedRemoteVersionForArch(arch)
+			if remoteVer == "" {
+				continue
+			}
+			localVer := latest[arch]
+			if localVer == "" || ota.IsNewer(remoteVer, localVer) {
+				latest[arch] = remoteVer
+			}
+		}
+	}
+	return latest
+}
+
+func newestVersionFromMap(m map[string]string) string {
+	best := ""
+	for _, v := range m {
+		if v == "" {
+			continue
+		}
+		if best == "" || ota.IsNewer(v, best) {
+			best = v
+		}
+	}
+	return best
+}
+
+func enrichNodeAvailableVersion(dto *NodeDTO, latestByArch map[string]string) {
+	if dto == nil || dto.Status == StatusRevoked {
+		return
+	}
+	arch := normalizeNodeArch(dto.Arch)
+	target := latestByArch[arch]
+	if target == "" {
+		return
+	}
+	cur := strings.TrimSpace(dto.AgentVersion)
+	if cur == "" || ota.IsNewer(target, cur) {
+		dto.AvailableVersion = target
+	}
 }
 
 const nodeSelectCols = `
@@ -224,11 +298,18 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 	var cpuSum, memSum float64
 	var metricNodes int
 
+	latestByArch := h.latestAvailableVersionsByArch(r.Context())
+	summary.LatestAgentVersion = newestVersionFromMap(latestByArch)
+
 	for rows.Next() {
 		dto, scanErr := h.scanNodeDTO(rows)
 		if scanErr != nil {
 			httpx.WriteError(w, scanErr)
 			return
+		}
+		enrichNodeAvailableVersion(&dto, latestByArch)
+		if dto.AvailableVersion != "" {
+			summary.OutdatedNodes++
 		}
 		nodes = append(nodes, dto)
 		summary.TotalNodes++
@@ -298,6 +379,7 @@ func (h *Handler) GetNode(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	enrichNodeAvailableVersion(&dto, h.latestAvailableVersionsByArch(r.Context()))
 	httpx.WriteJSON(w, http.StatusOK, dto)
 }
 
