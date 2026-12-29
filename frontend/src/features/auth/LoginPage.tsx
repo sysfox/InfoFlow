@@ -5,6 +5,14 @@ import { useAuth } from "../../hooks/useAuth";
 import { Button, Input } from "../../components/ui";
 import { AuthLayout } from "./AuthLayout";
 
+function getSafeRedirectPath(raw: unknown): string {
+  if (typeof raw !== "string") return "/";
+  if (!raw.startsWith("/") || raw.startsWith("//") || raw.startsWith("/\\")) {
+    return "/";
+  }
+  return raw;
+}
+
 export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -15,7 +23,7 @@ export function LoginPage() {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  const from = (location.state as { from?: string } | null)?.from || "/";
+  const from = getSafeRedirectPath((location.state as { from?: unknown } | null)?.from);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();

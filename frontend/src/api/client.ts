@@ -89,12 +89,14 @@ export function buildAuthHeaders(extra?: HeadersInit): Headers {
   if (!headers.has("X-Requested-With")) {
     headers.set("X-Requested-With", "InfoFlow");
   }
-  const token = getBearerToken();
-  if (token && !headers.has("Authorization")) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-  if (getAuthMode() === "bearer" && !headers.has("X-Auth-Mode")) {
-    headers.set("X-Auth-Mode", "bearer");
+  if (getAuthMode() === "bearer") {
+    const token = getBearerToken();
+    if (token && !headers.has("Authorization")) {
+      headers.set("Authorization", `Bearer ${token}`);
+    }
+    if (!headers.has("X-Auth-Mode")) {
+      headers.set("X-Auth-Mode", "bearer");
+    }
   }
   return headers;
 }
@@ -141,6 +143,9 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const { body, query, headers: rawHeaders, ...rest } = options;
   const url = buildApiUrl(appendQuery(path, query));
+  const hasExplicitAuth = new Headers(rawHeaders).has("Authorization");
+  const sentBearerToken =
+    getAuthMode() === "bearer" && !hasExplicitAuth ? getBearerToken() : null;
   const headers = buildAuthHeaders(rawHeaders);
 
   let encodedBody: BodyInit | undefined;
@@ -161,6 +166,9 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   });
 
   if (!res.ok) {
+    if (res.status === 401 && sentBearerToken && getBearerToken() === sentBearerToken) {
+      setBearerToken(null);
+    }
     throw await parseErrorResponse(res);
   }
 

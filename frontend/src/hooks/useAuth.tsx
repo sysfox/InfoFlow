@@ -44,6 +44,9 @@ export const authQueryKeys = {
   me: ["auth", "me"] as const,
 };
 
+const isUserScopedQuery = (query: { queryKey: readonly unknown[] }) =>
+  query.queryKey[0] !== "system" && query.queryKey[0] !== "auth";
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
 
@@ -61,6 +64,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return await api.getData<User>("/api/v1/auth/me");
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
+          setBearerToken(null);
+          await queryClient.cancelQueries({ predicate: isUserScopedQuery });
+          queryClient.removeQueries({ predicate: isUserScopedQuery });
           return null;
         }
         throw err;
@@ -72,11 +78,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const setSessionUser = useCallback(
     (auth: AuthResponse) => {
-      if (auth.token) {
-        setBearerToken(auth.token);
-      }
+      setBearerToken(auth.token ?? null);
+      void queryClient.cancelQueries({ predicate: isUserScopedQuery });
+      queryClient.removeQueries({ predicate: isUserScopedQuery });
       queryClient.setQueryData(authQueryKeys.me, auth.user);
-      queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+      void queryClient.invalidateQueries({ queryKey: ["workspaces"] });
     },
     [queryClient]
   );
@@ -84,27 +90,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = useCallback(
     async (payload: LoginPayload) => {
       const auth = await api.postData<AuthResponse>("/api/v1/auth/login", payload);
+      await queryClient.cancelQueries({ predicate: isUserScopedQuery });
       setSessionUser(auth);
       return auth;
     },
-    [setSessionUser]
+    [queryClient, setSessionUser]
   );
 
   const register = useCallback(
     async (payload: RegisterPayload) => {
       const auth = await api.postData<AuthResponse>("/api/v1/auth/register", payload);
+      await queryClient.cancelQueries({ predicate: isUserScopedQuery });
       setSessionUser(auth);
       return auth;
     },
-    [setSessionUser]
+    [queryClient, setSessionUser]
   );
 
   const setup = useCallback(
     async (payload: SetupPayload) => {
       const auth = await api.postData<AuthResponse>("/api/v1/auth/setup", payload);
-      if (auth.token) {
-        setBearerToken(auth.token);
-      }
+      setBearerToken(auth.token ?? null);
+      await queryClient.cancelQueries({ predicate: isUserScopedQuery });
+      queryClient.removeQueries({ predicate: isUserScopedQuery });
       queryClient.setQueryData(authQueryKeys.me, auth.user);
       await queryClient.invalidateQueries({ queryKey: authQueryKeys.status });
       await queryClient.invalidateQueries({ queryKey: ["workspaces"] });
@@ -120,10 +128,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // always clear local session state
     }
     setBearerToken(null);
-    queryClient.setQueryData(authQueryKeys.me, null);
+    await queryClient.cancelQueries({
+      predicate: (query) => query.queryKey[0] !== "system",
+    });
     queryClient.removeQueries({
       predicate: (query) => query.queryKey[0] !== "system",
     });
+    queryClient.setQueryData(authQueryKeys.me, null);
   }, [queryClient]);
 
   const refetchAuth = useCallback(async () => {
