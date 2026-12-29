@@ -287,7 +287,8 @@
       "terminal": "WebSSH 终端",
       "exec": "远程命令",
       "files": "文件管理",
-      "processes": "进程与服务"
+      "processes": "进程与服务",
+      "printers": "3D 打印机"
     },
     "stats": {
       "cpuUsage": "CPU 使用率",

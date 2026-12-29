@@ -287,7 +287,8 @@
       "terminal": "WebSSH Terminal",
       "exec": "Remote Exec",
       "files": "Files",
-      "processes": "Processes & Services"
+      "processes": "Processes & Services",
+      "printers": "3D Printers"
     },
     "stats": {
       "cpuUsage": "CPU Usage",

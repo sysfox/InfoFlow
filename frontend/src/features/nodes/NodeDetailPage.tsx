@@ -14,6 +14,7 @@ import {
   HardDrive,
   Play,
   Power,
+  Printer,
   RefreshCw,
   RotateCcw,
   Save,
@@ -24,13 +25,15 @@ import {
 } from "lucide-react";
 import { api } from "../../api/client";
 import { nodesApi } from "./api";
+import { printersApi } from "../printers/api";
+import { brandLabel, normalizePrinterState, stateBadgeVariant } from "../printers/constants";
 import { NodeTerminal } from "./NodeTerminal";
 import { MetricChart } from "./MetricChart";
 import { formatBytes, formatSpeed, formatTimeAgo, formatUptime, usageBarColor } from "./utils";
 import type { ManagedNode, NodeTaskRun, RemoteFileEntry, RemoteProcess, RemoteService, Workspace } from "../../types/api";
 import { Badge, Button, cn, Input, Modal, Spinner } from "../../components/ui";
 
-type DetailTab = "overview" | "terminal" | "exec" | "files" | "processes";
+type DetailTab = "overview" | "terminal" | "exec" | "files" | "processes" | "printers";
 
 function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
@@ -270,6 +273,7 @@ export function NodeDetailPage() {
             { id: "exec", label: t("detail.tabs.exec"), icon: Play, adminOnly: true },
             { id: "files", label: t("detail.tabs.files"), icon: Folder, adminOnly: true },
             { id: "processes", label: t("detail.tabs.processes"), icon: Cpu, adminOnly: true },
+            { id: "printers", label: t("detail.tabs.printers"), icon: Printer, adminOnly: false },
           ] as const
         )
           .filter((t) => !t.adminOnly || canManage)
@@ -442,6 +446,63 @@ export function NodeDetailPage() {
       {canManage && tab === "exec" && <ExecPanel wsId={wsId} nodeId={nodeId} disabled={node.status !== "online" || !node.allow_remote_exec} />}
       {canManage && tab === "files" && <FilesPanel wsId={wsId} nodeId={nodeId} disabled={node.status !== "online" || !node.allow_file_manage} />}
       {canManage && tab === "processes" && <ProcessesPanel wsId={wsId} nodeId={nodeId} disabled={node.status !== "online"} />}
+      {tab === "printers" && <NodePrintersPanel wsId={wsId} nodeId={nodeId} />}
+    </div>
+  );
+}
+
+function NodePrintersPanel({ wsId, nodeId }: { wsId: string; nodeId: string }) {
+  const { t } = useTranslation(["printers", "nodes"]);
+  const printersQuery = useQuery({
+    queryKey: ["printers", wsId, nodeId],
+    queryFn: () => printersApi.list(wsId, { node_id: nodeId }),
+    enabled: Boolean(wsId && nodeId),
+  });
+  const list = printersQuery.data?.data ?? [];
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h2 className="text-14 font-semibold text-primary">{t("printers:hub.title")}</h2>
+        <Link
+          to={`/w/${wsId}/printers`}
+          className="text-12 font-medium text-accent-primary hover:underline"
+        >
+          {t("printers:fleet.openWorkbench")} →
+        </Link>
+      </div>
+      {printersQuery.isLoading ? (
+        <div className="py-8 flex justify-center">
+          <Spinner size="md" />
+        </div>
+      ) : list.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-subtle bg-surface-1 p-6 text-center text-13 text-tertiary">
+          {t("printers:fleet.emptyDescription")}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {list.map((p) => {
+            const stateKey = normalizePrinterState(p.last_status?.state ?? p.last_state);
+            return (
+              <Link
+                key={p.id}
+                to={`/w/${wsId}/printers/${p.id}`}
+                className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-2 hover:border-strong transition-colors"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-14 font-semibold text-primary truncate">{p.name}</span>
+                  <Badge variant={stateBadgeVariant(stateKey)}>
+                    {t(`printers:states.${stateKey}` as "printers:states.idle", { defaultValue: stateKey })}
+                  </Badge>
+                </div>
+                <p className="text-11 font-code text-tertiary truncate">
+                  {brandLabel(p.brand)} · {p.model || "-"} · {p.ip || "-"}
+                </p>
+              </Link>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

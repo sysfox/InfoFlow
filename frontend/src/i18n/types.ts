@@ -5,6 +5,7 @@ import type cycles from "./locales/en/cycles.json";
 import type modules from "./locales/en/modules.json";
 import type pages from "./locales/en/pages.json";
 import type nodes from "./locales/en/nodes.json";
+import type printers from "./locales/en/printers.json";
 import type settings from "./locales/en/settings.json";
 
 export type SupportedLanguage = "en" | "zh-CN";
@@ -26,6 +27,7 @@ export const I18N_NAMESPACES = [
   "modules",
   "pages",
   "nodes",
+  "printers",
   "settings",
 ] as const;
 
@@ -42,6 +44,7 @@ declare module "i18next" {
       modules: typeof modules;
       pages: typeof pages;
       nodes: typeof nodes;
+      printers: typeof printers;
       settings: typeof settings;
     };
   }

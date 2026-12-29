@@ -16,6 +16,7 @@ import { PagesPage } from "./features/pages";
 import { CommandPalette } from "./features/search";
 import { ProjectSettingsPage, WorkspaceSettingsPage } from "./features/settings";
 import { NodeDetailPage, NodesPage } from "./features/nodes";
+import { PrinterDetailPage, PrintersPage } from "./features/printers";
 
 function FullPageLoader() {
   const { t } = useTranslation("common");
@@ -174,6 +175,8 @@ export function App() {
         <Route index element={<WorkspaceOverview />} />
         <Route path="nodes" element={<NodesPage />} />
         <Route path="nodes/:nodeId" element={<NodeDetailPage />} />
+        <Route path="printers" element={<PrintersPage />} />
+        <Route path="printers/:printerId" element={<PrinterDetailPage />} />
         <Route path="pages" element={<PagesPage />} />
         <Route path="settings" element={<WorkspaceSettingsPage />} />
         <Route path="projects/:projId">

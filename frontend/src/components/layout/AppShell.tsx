@@ -20,6 +20,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  Printer,
   Search,
   Server,
   Settings,
@@ -332,6 +333,12 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                   collapsed={collapsed}
                   icon={<Server className="h-4 w-4" />}
                   label={t("nav.nodes")}
+                />
+                <SidebarLink
+                  to={`/w/${wsId}/printers`}
+                  collapsed={collapsed}
+                  icon={<Printer className="h-4 w-4" />}
+                  label={t("nav.printers")}
                 />
                 <SidebarLink
                   to={`/w/${wsId}/pages`}

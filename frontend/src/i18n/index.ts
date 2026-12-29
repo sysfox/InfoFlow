@@ -14,6 +14,7 @@ import enCycles from "./locales/en/cycles.json";
 import enModules from "./locales/en/modules.json";
 import enPages from "./locales/en/pages.json";
 import enNodes from "./locales/en/nodes.json";
+import enPrinters from "./locales/en/printers.json";
 import enSettings from "./locales/en/settings.json";
 
 import zhCommon from "./locales/zh-CN/common.json";
@@ -23,6 +24,7 @@ import zhCycles from "./locales/zh-CN/cycles.json";
 import zhModules from "./locales/zh-CN/modules.json";
 import zhPages from "./locales/zh-CN/pages.json";
 import zhNodes from "./locales/zh-CN/nodes.json";
+import zhPrinters from "./locales/zh-CN/printers.json";
 import zhSettings from "./locales/zh-CN/settings.json";
 
 export {
@@ -81,6 +83,7 @@ export const resources = {
     modules: enModules,
     pages: enPages,
     nodes: enNodes,
+    printers: enPrinters,
     settings: enSettings,
   },
   "zh-CN": {
@@ -91,6 +94,7 @@ export const resources = {
     modules: zhModules,
     pages: zhPages,
     nodes: zhNodes,
+    printers: zhPrinters,
     settings: zhSettings,
   },
 } as const;
