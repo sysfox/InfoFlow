@@ -137,6 +137,11 @@ pub async fn perform_update(
     cmd: UpdateCommandPayload,
     out_tx: &mpsc::Sender<Envelope>,
 ) -> Result<(), String> {
+    if !cfg.auto_update {
+        let err = "auto-update disabled on this node".to_string();
+        send_status(out_tx, &cmd, "failed", Some(err.clone())).await;
+        return Err(err);
+    }
     if cmd.version == AGENT_VERSION {
         send_status(out_tx, &cmd, "up_to_date", Some("already running target version".into())).await;
         return Ok(());
@@ -335,5 +340,37 @@ mod tests {
             "https://panel.example.com"
         )
         .is_err());
+    }
+
+    #[tokio::test]
+    async fn test_perform_update_rejected_when_auto_update_disabled() {
+        let cfg = AgentConfig {
+            master_url: "https://panel.example.com".into(),
+            node_id: "node-1".into(),
+            node_token: "ifnd_tok".into(),
+            telemetry_interval_sec: 2,
+            auto_update: false,
+            auto_update_check_sec: 3600,
+            allow_remote_exec: false,
+            allow_terminal: false,
+            allow_file_manage: false,
+        };
+        let cmd = UpdateCommandPayload {
+            release_id: "rel-1".into(),
+            version: "9.9.9".into(),
+            download_url: "https://panel.example.com/api/v1/agent/releases/rel-1/download".into(),
+            sha256: "a".repeat(64),
+            signature: String::new(),
+            size_bytes: 100,
+        };
+        let (tx, mut rx) = mpsc::channel(8);
+        let res = perform_update(&cfg, Path::new("/tmp/config.toml"), cmd, &tx).await;
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("auto-update disabled"));
+
+        let env = rx.recv().await.expect("expected update_status envelope");
+        assert_eq!(env.msg_type, "update_status");
+        let payload = env.payload.expect("expected payload");
+        assert_eq!(payload["stage"], "failed");
     }
 }

@@ -159,14 +159,10 @@ async fn connect_and_serve(
                     "welcome" => {
                         if let Some(p) = env.payload {
                             if let Ok(w) = serde_json::from_value::<WelcomePayload>(p) {
-                                {
-                                    // Local config.toml acts as an immutable capability ceiling:
-                                    // Master can restrict further, never re-enable a locally disabled capability.
-                                    let mut g = cfg_lock.write().await;
-                                    g.auto_update = local_policy.auto_update && w.auto_update;
-                                    g.allow_remote_exec = local_policy.allow_remote_exec && w.allow_remote_exec;
-                                    g.allow_terminal = local_policy.allow_terminal && w.allow_terminal;
-                                    g.allow_file_manage = local_policy.allow_file_manage && w.allow_file_manage;
+                                let allow_terminal =
+                                    apply_welcome_policy(&cfg_lock, local_policy, &w).await;
+                                if !allow_terminal {
+                                    pty_mgr.close_all().await;
                                 }
                                 monitor_runner.sync(w.monitors).await;
                             }
@@ -175,18 +171,10 @@ async fn connect_and_serve(
                     "config_sync" => {
                         if let Some(p) = env.payload {
                             if let Ok(cs) = serde_json::from_value::<ConfigSyncPayload>(p) {
-                                let mut g = cfg_lock.write().await;
-                                if let Some(v) = cs.auto_update {
-                                    g.auto_update = local_policy.auto_update && v;
-                                }
-                                if let Some(v) = cs.allow_remote_exec {
-                                    g.allow_remote_exec = local_policy.allow_remote_exec && v;
-                                }
-                                if let Some(v) = cs.allow_terminal {
-                                    g.allow_terminal = local_policy.allow_terminal && v;
-                                }
-                                if let Some(v) = cs.allow_file_manage {
-                                    g.allow_file_manage = local_policy.allow_file_manage && v;
+                                let allow_terminal =
+                                    apply_config_sync(&cfg_lock, local_policy, &cs).await;
+                                if !allow_terminal {
+                                    pty_mgr.close_all().await;
                                 }
                             }
                         }
@@ -252,6 +240,10 @@ async fn connect_and_serve(
                         }
                     }
                     "pty_input" => {
+                        if !cfg_lock.read().await.allow_terminal {
+                            pty_mgr.close_all().await;
+                            continue;
+                        }
                         if let Some(p) = env.payload {
                             if let Ok(inp) = serde_json::from_value::<PtyInputPayload>(p) {
                                 pty_mgr.write(&inp.session_id, &inp.data_b64).await;
@@ -259,6 +251,9 @@ async fn connect_and_serve(
                         }
                     }
                     "pty_resize" => {
+                        if !cfg_lock.read().await.allow_terminal {
+                            continue;
+                        }
                         if let Some(p) = env.payload {
                             if let Ok(rs) = serde_json::from_value::<PtyResizePayload>(p) {
                                 pty_mgr.resize(rs).await;
@@ -276,6 +271,25 @@ async fn connect_and_serve(
                         if let Some(p) = env.payload {
                             if let Ok(cmd) = serde_json::from_value::<UpdateCommandPayload>(p) {
                                 let c = cfg_lock.read().await.clone();
+                                if !local_policy.auto_update || !c.auto_update {
+                                    warn!(
+                                        version = %cmd.version,
+                                        "rejecting master-pushed update because auto_update is disabled"
+                                    );
+                                    let _ = out_tx
+                                        .send(Envelope {
+                                            msg_type: "update_status".to_string(),
+                                            id: None,
+                                            payload: Some(json!({
+                                                "release_id": if cmd.release_id.is_empty() { None } else { Some(cmd.release_id) },
+                                                "version": cmd.version,
+                                                "stage": "failed",
+                                                "message": "auto-update disabled on this node"
+                                            })),
+                                        })
+                                        .await;
+                                    continue;
+                                }
                                 let cp = config_path.clone();
                                 let tx = out_tx.clone();
                                 tokio::spawn(async move {
@@ -418,6 +432,9 @@ async fn handle_rpc(
             }
         }
         "power" => {
+            if !cur.allow_remote_exec {
+                return RpcResponse::err("power actions require remote exec permission");
+            }
             let action = req
                 .payload
                 .as_ref()
@@ -463,5 +480,135 @@ async fn handle_rpc(
             }
         }
         other => RpcResponse::err(format!("unknown RPC operation: {}", other)),
+    }
+}
+
+async fn apply_welcome_policy(
+    cfg_lock: &RwLock<AgentConfig>,
+    local_policy: &AgentConfig,
+    w: &WelcomePayload,
+) -> bool {
+    // Local config.toml acts as an immutable capability ceiling:
+    // Master can restrict further, never re-enable a locally disabled capability.
+    let mut g = cfg_lock.write().await;
+    g.auto_update = local_policy.auto_update && w.auto_update;
+    g.allow_remote_exec = local_policy.allow_remote_exec && w.allow_remote_exec;
+    g.allow_terminal = local_policy.allow_terminal && w.allow_terminal;
+    g.allow_file_manage = local_policy.allow_file_manage && w.allow_file_manage;
+    g.allow_terminal
+}
+
+async fn apply_config_sync(
+    cfg_lock: &RwLock<AgentConfig>,
+    local_policy: &AgentConfig,
+    cs: &ConfigSyncPayload,
+) -> bool {
+    let mut g = cfg_lock.write().await;
+    if let Some(v) = cs.auto_update {
+        g.auto_update = local_policy.auto_update && v;
+    }
+    if let Some(v) = cs.allow_remote_exec {
+        g.allow_remote_exec = local_policy.allow_remote_exec && v;
+    }
+    if let Some(v) = cs.allow_terminal {
+        g.allow_terminal = local_policy.allow_terminal && v;
+    }
+    if let Some(v) = cs.allow_file_manage {
+        g.allow_file_manage = local_policy.allow_file_manage && v;
+    }
+    g.allow_terminal
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_config(allow_exec: bool, allow_term: bool, auto_update: bool) -> AgentConfig {
+        AgentConfig {
+            master_url: "https://panel.example.com".into(),
+            node_id: "node-1".into(),
+            node_token: "ifnd_tok".into(),
+            telemetry_interval_sec: 2,
+            auto_update,
+            auto_update_check_sec: 3600,
+            allow_remote_exec: allow_exec,
+            allow_terminal: allow_term,
+            allow_file_manage: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_rpc_power_rejected_when_exec_disabled() {
+        let cfg = Arc::new(RwLock::new(test_config(false, false, false)));
+        for action in ["restart_agent", "reboot", "shutdown", "uninstall"] {
+            let resp = handle_rpc(
+                RpcRequest {
+                    op: "power".into(),
+                    payload: Some(json!({ "action": action })),
+                },
+                cfg.clone(),
+                PathBuf::from("/tmp/config.toml"),
+            )
+            .await;
+            assert!(!resp.ok, "expected power action {} to be rejected", action);
+            assert!(
+                resp.error
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("remote exec"),
+                "unexpected error for {}: {:?}",
+                action,
+                resp.error
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_config_sync_and_welcome_enforce_local_ceiling() {
+        let local_policy = test_config(false, true, false);
+        let cfg_lock = RwLock::new(local_policy.clone());
+
+        // Master cannot re-enable locally disabled auto_update or allow_remote_exec.
+        let term = apply_welcome_policy(
+            &cfg_lock,
+            &local_policy,
+            &WelcomePayload {
+                node_id: "node-1".into(),
+                telemetry_interval_sec: 5,
+                auto_update: true,
+                allow_remote_exec: true,
+                allow_terminal: true,
+                allow_file_manage: true,
+                monitors: vec![],
+            },
+        )
+        .await;
+        assert!(term);
+        {
+            let g = cfg_lock.read().await;
+            assert!(!g.auto_update);
+            assert!(!g.allow_remote_exec);
+            assert!(g.allow_terminal);
+        }
+
+        // Master CAN restrict allow_terminal -> false, returning false so active PTYs are closed.
+        let term_after = apply_config_sync(
+            &cfg_lock,
+            &local_policy,
+            &ConfigSyncPayload {
+                auto_update: Some(true),
+                allow_remote_exec: Some(true),
+                allow_terminal: Some(false),
+                allow_file_manage: None,
+            },
+        )
+        .await;
+        assert!(!term_after);
+        {
+            let g = cfg_lock.read().await;
+            assert!(!g.auto_update);
+            assert!(!g.allow_remote_exec);
+            assert!(!g.allow_terminal);
+        }
     }
 }
