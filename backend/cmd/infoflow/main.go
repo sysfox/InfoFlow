@@ -250,8 +250,6 @@ func runServe() {
 		PublicURL:     cfg.PublicURL,
 		SigningSecret: cfg.SigningSecret,
 	})
-	logHub := compute.NewLogHub()
-	computeH.WithLogSink(logHub)
 	nodeH.WithComputeMessageHandler(computeH.HandleAgentMessage)
 	nodeH.WithComputeLifecycleHooks(
 		func(_ context.Context, nodeID uuid.UUID) {

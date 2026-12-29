@@ -784,3 +784,117 @@ func TestGetJobLogsFallbackAndTailLimits(t *testing.T) {
 		t.Fatalf("unexpected live logs response: %+v", liveResp.Data)
 	}
 }
+
+func TestLogHubEnforcesMaxJobsMaxSubsAndDropsPostEOF(t *testing.T) {
+	saveComputeTestHooks(t)
+
+	hub := NewLogHub()
+	hub.maxJobs = 2
+	hub.maxSubsPerJob = 2
+	hub.ringSize = 2
+	hub.subBufSize = 2
+
+	j1 := uuid.New()
+	j2 := uuid.New()
+	j3 := uuid.New()
+
+	// Per-job subscriber cap enforcement.
+	ch1a, unsub1a := hub.Subscribe(j1)
+	defer unsub1a()
+	_, unsub1b := hub.Subscribe(j1)
+	defer unsub1b()
+
+	ch1c, unsub1c := hub.Subscribe(j1)
+	defer unsub1c()
+	if _, open := <-ch1c; open {
+		t.Fatal("expected 3rd subscriber on same job to receive closed channel")
+	}
+
+	// Global maxJobs enforcement when all streams have active subscribers.
+	_, unsub2 := hub.Subscribe(j2)
+	_, _, ch3, unsub3, ok3 := hub.SubscribeWithReplay(j3)
+	if ok3 {
+		unsub3()
+		t.Fatal("expected SubscribeWithReplay to fail when maxJobs is reached")
+	}
+	if _, open := <-ch3; open {
+		t.Fatal("expected rejected SubscribeWithReplay channel to be closed")
+	}
+	ch3Pub, unsub3Pub := hub.Subscribe(j3)
+	unsub3Pub()
+	if _, open := <-ch3Pub; open {
+		t.Fatal("expected rejected Subscribe channel to be closed")
+	}
+
+	// StreamJobLogsSSE must return 503 LOG_STREAM_BUSY when LogHub is full.
+	wsID := uuid.New()
+	nodeID := uuid.New()
+	userID := uuid.New()
+	getWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID) (string, error) {
+		return auth.RoleMember, nil
+	}
+	isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) { return false, nil }
+	loadBindingFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID) (WorkspaceBindingDTO, error) {
+		return WorkspaceBindingDTO{ID: uuid.New(), NodeID: nodeID, WorkspaceID: wsID, Enabled: true}, nil
+	}
+	isMemberAuthorizedFn = func(_ context.Context, _ *db.Manager, _, _, _ uuid.UUID) (bool, error) { return true, nil }
+	loadJobForLogFn = func(_ *Handler, _ context.Context, _, jID uuid.UUID) (JobDTO, error) {
+		return JobDTO{ID: jID, WorkspaceID: wsID, NodeID: nodeID, SubmittedBy: &userID, Status: "running"}, nil
+	}
+
+	h := NewHandler(nil, node.NewHub(), nil, Options{SigningSecret: "cap-secret"})
+	h.WithLogSink(hub)
+	router := newComputeLogArtifactTestRouter(h)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/"+wsID.String()+"/compute/jobs/"+j3.String()+"/logs/stream", nil)
+	req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{UserID: userID, AuthKind: auth.AuthCookie}))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("SSE when full status = %d, want 503 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "LOG_STREAM_BUSY") {
+		t.Fatalf("expected LOG_STREAM_BUSY error code, got: %s", rec.Body.String())
+	}
+
+	// Freeing an idle stream allows a new job to subscribe.
+	unsub2()
+	_, _, _, unsub3After, ok3After := hub.SubscribeWithReplay(j3)
+	if !ok3After {
+		t.Fatal("expected SubscribeWithReplay to succeed after freeing idle stream")
+	}
+	unsub3After()
+
+	// Late non-EOF chunks published after EOF must be dropped so EOF is never evicted.
+	hub.Publish(j1, LogChunk{JobID: j1, Stream: "stdout", Data: "before-eof\n"})
+	hub.Publish(j1, LogChunk{JobID: j1, Stream: "system", EOF: true})
+	hub.Publish(j1, LogChunk{JobID: j1, Stream: "stdout", Data: "late-1\n"})
+	hub.Publish(j1, LogChunk{JobID: j1, Stream: "stdout", Data: "late-2\n"})
+	hub.Publish(j1, LogChunk{JobID: j1, Stream: "stdout", Data: "late-3\n"})
+
+	var sawEOF, sawLate bool
+	for {
+		select {
+		case chunk := <-ch1a:
+			if chunk.EOF {
+				sawEOF = true
+			}
+			if strings.Contains(chunk.Data, "late-") {
+				sawLate = true
+			}
+		default:
+			goto doneDrain
+		}
+	}
+doneDrain:
+	if !sawEOF {
+		t.Fatal("expected EOF marker to remain in subscriber buffer")
+	}
+	if sawLate {
+		t.Fatal("expected late non-EOF chunks after EOF to be dropped")
+	}
+	ring, _ := h.snapshotJobRing(j1)
+	if len(ring) == 0 || !ring[len(ring)-1].EOF {
+		t.Fatalf("expected EOF marker to remain at tail of ring buffer, got %+v", ring)
+	}
+}

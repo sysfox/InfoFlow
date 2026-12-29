@@ -21,6 +21,7 @@ const (
 	defaultLogRingSize   = 128
 	defaultLogSubBufSize = 64
 	defaultMaxLogHubJobs = 1024
+	defaultMaxSubsPerJob = 64
 	defaultLogJobIdleTTL = 10 * time.Minute
 	defaultLogKeepalive  = 20 * time.Second
 	defaultLogTailLines  = 200
@@ -96,26 +97,28 @@ func (s *jobLogStream) snapshotRing() ([]LogChunk, bool) {
 // LogHub fans out compute job log chunks to per-job SSE subscribers using bounded
 // rings and non-blocking channels that drop oldest entries with an overflow marker.
 type LogHub struct {
-	mu         sync.Mutex
-	streams    map[uuid.UUID]*jobLogStream
-	ringSize   int
-	subBufSize int
-	maxJobs    int
-	idleTTL    time.Duration
-	keepalive  time.Duration
-	nowFn      func() time.Time
+	mu            sync.Mutex
+	streams       map[uuid.UUID]*jobLogStream
+	ringSize      int
+	subBufSize    int
+	maxJobs       int
+	maxSubsPerJob int
+	idleTTL       time.Duration
+	keepalive     time.Duration
+	nowFn         func() time.Time
 }
 
 // NewLogHub creates a bounded LogHub with default per-job ring and subscriber limits.
 func NewLogHub() *LogHub {
 	return &LogHub{
-		streams:    make(map[uuid.UUID]*jobLogStream),
-		ringSize:   defaultLogRingSize,
-		subBufSize: defaultLogSubBufSize,
-		maxJobs:    defaultMaxLogHubJobs,
-		idleTTL:    defaultLogJobIdleTTL,
-		keepalive:  defaultLogKeepalive,
-		nowFn:      time.Now,
+		streams:       make(map[uuid.UUID]*jobLogStream),
+		ringSize:      defaultLogRingSize,
+		subBufSize:    defaultLogSubBufSize,
+		maxJobs:       defaultMaxLogHubJobs,
+		maxSubsPerJob: defaultMaxSubsPerJob,
+		idleTTL:       defaultLogJobIdleTTL,
+		keepalive:     defaultLogKeepalive,
+		nowFn:         time.Now,
 	}
 }
 
@@ -184,6 +187,11 @@ func (h *LogHub) Publish(jobID uuid.UUID, chunk LogChunk) {
 		h.streams[jobID] = st
 	}
 
+	// Drop late non-EOF frames once EOF has closed the stream so EOF cannot be evicted.
+	if st.closed && !chunk.EOF {
+		return
+	}
+
 	st.lastTouch = now
 	if chunk.EOF {
 		st.closed = true
@@ -243,23 +251,31 @@ func pushChunkNonBlocking(ch chan LogChunk, chunk, marker LogChunk) {
 	}
 }
 
+func closedLogSub() ([]LogChunk, bool, <-chan LogChunk, func(), bool) {
+	ch := make(chan LogChunk)
+	close(ch)
+	return nil, false, ch, func() {}, false
+}
+
 // Subscribe registers a live bounded subscriber channel for jobID.
+// When maxJobs or maxSubsPerJob is exceeded, it returns a closed channel and a no-op unsubscribe.
 // Calling unsubscribe removes the subscriber and closes its channel safely.
 func (h *LogHub) Subscribe(jobID uuid.UUID) (<-chan LogChunk, func()) {
-	_, _, ch, unsub := h.subscribeInternal(jobID, false)
+	_, _, ch, unsub, _ := h.subscribeInternal(jobID, false)
 	return ch, unsub
 }
 
 // SubscribeWithReplay atomically snapshots the recent per-job ring and subscribes to future chunks.
-func (h *LogHub) SubscribeWithReplay(jobID uuid.UUID) ([]LogChunk, bool, <-chan LogChunk, func()) {
+// Returns ok=false when maxJobs or maxSubsPerJob prevents registering a new subscriber.
+func (h *LogHub) SubscribeWithReplay(jobID uuid.UUID) ([]LogChunk, bool, <-chan LogChunk, func(), bool) {
 	return h.subscribeInternal(jobID, true)
 }
 
-func (h *LogHub) subscribeInternal(jobID uuid.UUID, withReplay bool) ([]LogChunk, bool, <-chan LogChunk, func()) {
-	now := h.now()
-	sub := &logSubscriber{
-		ch: make(chan LogChunk, h.subBufSize),
+func (h *LogHub) subscribeInternal(jobID uuid.UUID, withReplay bool) ([]LogChunk, bool, <-chan LogChunk, func(), bool) {
+	if h == nil {
+		return closedLogSub()
 	}
+	now := h.now()
 
 	h.mu.Lock()
 	st, ok := h.streams[jobID]
@@ -267,11 +283,21 @@ func (h *LogHub) subscribeInternal(jobID uuid.UUID, withReplay bool) ([]LogChunk
 		if len(h.streams) >= h.maxJobs {
 			h.evictIdleLocked(now, true)
 		}
+		if len(h.streams) >= h.maxJobs {
+			h.mu.Unlock()
+			return closedLogSub()
+		}
 		st = &jobLogStream{
 			subs:      make(map[*logSubscriber]struct{}),
 			lastTouch: now,
 		}
 		h.streams[jobID] = st
+	} else if h.maxSubsPerJob > 0 && len(st.subs) >= h.maxSubsPerJob {
+		h.mu.Unlock()
+		return closedLogSub()
+	}
+	sub := &logSubscriber{
+		ch: make(chan LogChunk, h.subBufSize),
 	}
 	st.lastTouch = now
 	var (
@@ -304,7 +330,7 @@ func (h *LogHub) subscribeInternal(jobID uuid.UUID, withReplay bool) ([]LogChunk
 			h.mu.Unlock()
 		})
 	}
-	return replay, overflowed, sub.ch, unsubscribe
+	return replay, overflowed, sub.ch, unsubscribe, true
 }
 
 func (h *Handler) authorizeJobLogAccess(ctx context.Context, wsID, jobID, userID uuid.UUID) (JobDTO, error) {
@@ -543,6 +569,24 @@ func (h *Handler) StreamJobLogsSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Subscribe before committing SSE headers so capacity rejections return clean JSON 503
+	// and no concurrent chunks are lost before emitting the initial snapshot.
+	var (
+		replay     []LogChunk
+		overflowed bool
+		ch         <-chan LogChunk
+		unsub      func()
+		subscribed bool
+	)
+	if !isTerminalJobStatus(job.Status) {
+		replay, overflowed, ch, unsub, subscribed = h.logHub.SubscribeWithReplay(job.ID)
+		if !subscribed {
+			httpx.WriteError(w, httpx.NewError(http.StatusServiceUnavailable, "LOG_STREAM_BUSY", "log stream capacity exceeded, please retry"))
+			return
+		}
+		defer unsub()
+	}
+
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Time{})
 
@@ -551,18 +595,6 @@ func (h *Handler) StreamJobLogsSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-
-	// Subscribe before emitting any initial snapshot so concurrent chunks are never lost.
-	var (
-		replay     []LogChunk
-		overflowed bool
-		ch         <-chan LogChunk
-		unsub      func()
-	)
-	if !isTerminalJobStatus(job.Status) {
-		replay, overflowed, ch, unsub = h.logHub.SubscribeWithReplay(job.ID)
-		defer unsub()
-	}
 
 	w.WriteHeader(http.StatusOK)
 	if _, err := fmt.Fprint(w, ": connected\n\n"); err != nil {
