@@ -973,19 +973,85 @@ export function matchFilamentProfile(material?: string | null): FilamentProfile 
   return BUILTIN_FILAMENT_PROFILES[0];
 }
 
-export function matchPrinterProfile(brand: string, model?: string | null): PrinterProfile {
-  const normBrand = brand.toLowerCase().replace(/[\s_-]/g, "");
-  const normModel = (model ?? "").toLowerCase().replace(/[\s_-]/g, "");
-  if (normModel) {
-    const exact = BUILTIN_PRINTER_PROFILES.find(
-      (p) =>
-        p.modelId.toLowerCase().replace(/[\s_-]/g, "") === normModel ||
-        p.modelCode.toLowerCase().replace(/[\s_-]/g, "") === normModel ||
-        p.name.toLowerCase().replace(/[\s_-]/g, "").includes(normModel)
-    );
-    if (exact) return exact;
+function normalizePrinterToken(raw: string): string {
+  return raw.toLowerCase().replace(/[\s_-]/g, "");
+}
+
+function stripPrinterBrandPrefix(norm: string): string {
+  if (norm.startsWith("bambulab")) return norm.slice("bambulab".length);
+  if (norm.startsWith("bambu")) return norm.slice("bambu".length);
+  if (norm.startsWith("flashforge")) return norm.slice("flashforge".length);
+  return norm;
+}
+
+function matchInPool(pool: PrinterProfile[], normModel: string): PrinterProfile | undefined {
+  const strippedModel = stripPrinterBrandPrefix(normModel);
+
+  // Tier 1: Exact match against modelId, modelCode, id, full name, or brand-stripped name.
+  const exact = pool.find((p) => {
+    const keys = [
+      normalizePrinterToken(p.modelId),
+      normalizePrinterToken(p.modelCode),
+      normalizePrinterToken(p.id),
+      normalizePrinterToken(p.name),
+      stripPrinterBrandPrefix(normalizePrinterToken(p.name)),
+    ];
+    return keys.includes(normModel) || (strippedModel !== "" && keys.includes(strippedModel));
+  });
+  if (exact) return exact;
+
+  // Tier 2: Longest profile key contained inside normModel / strippedModel
+  // (e.g. "bambulaba1mini" -> A1Mini over A1; "adventurer5mpro" -> Adventurer5MPro over Adventurer5M).
+  let bestContains: { profile: PrinterProfile; len: number } | undefined;
+  for (const p of pool) {
+    const keys = [
+      normalizePrinterToken(p.modelId),
+      stripPrinterBrandPrefix(normalizePrinterToken(p.name)),
+    ].filter((k) => k.length >= 2);
+    for (const key of keys) {
+      if (normModel.includes(key) || (strippedModel !== "" && strippedModel.includes(key))) {
+        if (!bestContains || key.length > bestContains.len) {
+          bestContains = { profile: p, len: key.length };
+        }
+      }
+    }
   }
-  if (normBrand.includes("flash") || normBrand === "ff") {
+  if (bestContains) return bestContains.profile;
+
+  // Tier 3: Shortest profile name containing normModel
+  // (e.g. "a1" -> "Bambu Lab A1" over "Bambu Lab A1 mini").
+  const candidates = pool
+    .map((p) => ({ profile: p, nameNorm: normalizePrinterToken(p.name) }))
+    .filter((c) => c.nameNorm.includes(normModel) || (strippedModel !== "" && c.nameNorm.includes(strippedModel)));
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => a.nameNorm.length - b.nameNorm.length);
+    return candidates[0].profile;
+  }
+
+  return undefined;
+}
+
+export function matchPrinterProfile(brand: string, model?: string | null): PrinterProfile {
+  const normBrand = normalizePrinterToken(brand);
+  const normModel = normalizePrinterToken(model ?? "");
+  const brandKey =
+    normBrand.includes("flash") || normBrand === "ff"
+      ? "flashforge"
+      : normBrand.includes("bambu") || normBrand === "bl"
+        ? "bambulab"
+        : "";
+
+  if (normModel) {
+    if (brandKey) {
+      const scoped = BUILTIN_PRINTER_PROFILES.filter((p) => p.brand === brandKey);
+      const hit = matchInPool(scoped, normModel);
+      if (hit) return hit;
+    }
+    const fallbackHit = matchInPool(BUILTIN_PRINTER_PROFILES, normModel);
+    if (fallbackHit) return fallbackHit;
+  }
+
+  if (brandKey === "flashforge") {
     return BUILTIN_PRINTER_PROFILES.find((p) => p.modelId === "Adventurer5M") ?? BUILTIN_PRINTER_PROFILES[0];
   }
   return BUILTIN_PRINTER_PROFILES.find((p) => p.modelId === "P1S") ?? BUILTIN_PRINTER_PROFILES[0];
