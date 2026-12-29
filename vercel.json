@@ -19,6 +19,10 @@
         {
           "key": "Referrer-Policy",
           "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' https: wss: http: ws:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
         }
       ]
     },
@@ -43,7 +47,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|healthz$|readyz$).*)",
+      "source": "/((?!api/|assets/|theme-init\\.js$|healthz$|readyz$).*)",
       "destination": "/index.html"
     }
   ]
