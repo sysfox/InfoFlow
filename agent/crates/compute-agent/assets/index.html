@@ -406,6 +406,25 @@
                 </span>
               </label>
 
+              <label class="toggle-card mt-8">
+                <div>
+                  <div class="toggle-title" data-i18n="policy.allowSlicerTitle">允许作为 OrcaSlicer 切片引擎</div>
+                  <div class="toggle-desc" data-i18n="policy.allowSlicerDesc">关闭后主控无法将 3D 切片任务分派到本机。</div>
+                </div>
+                <span class="switch">
+                  <input id="cfg-allow-slicer" type="checkbox" checked>
+                  <span class="switch-track"></span>
+                </span>
+              </label>
+              <label class="field mt-8">
+                <span data-i18n="policy.orcaBin">OrcaSlicer 路径（留空自动检测）</span>
+                <input id="cfg-orca-bin" type="text" class="mono" placeholder="orca-slicer">
+              </label>
+              <div class="inline-form mt-8">
+                <span class="badge neutral" id="cfg-slicer-status">—</span>
+                <button type="button" id="btn-install-slicer" class="btn btn-sm" data-i18n="policy.installSlicer">自动安装 OrcaSlicer</button>
+              </div>
+
               <div class="shared-dirs-section">
                 <div class="section-head">
                   <span class="section-title" data-i18n="policy.sharedDirsTitle">公共只读数据目录</span>

@@ -63,6 +63,7 @@ pub struct ComputeRuntime {
     pub out_tx: Arc<RwLock<Option<mpsc::Sender<Envelope>>>>,
     pub config_changed: Arc<Notify>,
     pub update_state: Arc<RwLock<updater::LocalUpdateState>>,
+    pub slicer_install: Arc<RwLock<crate::slicer::SlicerInstallState>>,
 }
 
 impl ComputeRuntime {
@@ -79,6 +80,7 @@ impl ComputeRuntime {
             out_tx: Arc::new(RwLock::new(None)),
             config_changed: Arc::new(Notify::new()),
             update_state: Arc::new(RwLock::new(updater::LocalUpdateState::default())),
+            slicer_install: Arc::new(RwLock::new(crate::slicer::SlicerInstallState::default())),
         }
     }
 
@@ -98,10 +100,14 @@ impl ComputeRuntime {
     pub async fn push_capabilities(&self) {
         let tx = self.out_tx.read().await.clone();
         let Some(tx) = tx else { return };
-        let data_root = self.cfg.read().await.data_root_path();
-        let caps = tokio::task::spawn_blocking(move || telemetry::collect_capabilities(&data_root))
-            .await
-            .unwrap_or_default();
+        let (data_root, orca_bin) = {
+            let g = self.cfg.read().await;
+            (g.data_root_path(), g.orca_slicer_bin.clone())
+        };
+        let caps =
+            tokio::task::spawn_blocking(move || telemetry::collect_capabilities(&data_root, &orca_bin))
+                .await
+                .unwrap_or_default();
         let _ = tx
             .send(Envelope {
                 msg_type: "compute.capabilities".to_string(),
@@ -269,10 +275,12 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
     let caps_task = {
         let tx = out_tx.clone();
         let root = data_root.clone();
+        let orca_bin = cfg.orca_slicer_bin.clone();
         tokio::spawn(async move {
-            let caps = tokio::task::spawn_blocking(move || telemetry::collect_capabilities(&root))
-                .await
-                .unwrap_or_default();
+            let caps =
+                tokio::task::spawn_blocking(move || telemetry::collect_capabilities(&root, &orca_bin))
+                    .await
+                    .unwrap_or_default();
             let _ = tx
                 .send(Envelope {
                     msg_type: "compute.capabilities".to_string(),
@@ -795,6 +803,58 @@ async fn handle_rpc(rt: Arc<ComputeRuntime>, req: RpcRequest) -> RpcResponse {
             let (logs, truncated) = files::read_log_tail(&log_path, tail_lines, max_bytes);
             RpcResponse::success(json!({ "logs": logs, "truncated": truncated }))
         }
+        "compute.slicer_health" => {
+            let (allow_slicer, orca_bin, data_root) = {
+                let g = rt.cfg.read().await;
+                (g.allow_slicer, g.orca_slicer_bin.clone(), g.data_root_path())
+            };
+            let install_state = rt.slicer_install.read().await.clone();
+            if !allow_slicer {
+                return RpcResponse::success(json!({
+                    "ok": false,
+                    "enabled": false,
+                    "engine": "orcaslicer",
+                    "version": "",
+                    "install_state": install_state,
+                    "error": "OrcaSlicer engine is disabled on this compute node",
+                }));
+            }
+            let info = tokio::task::spawn_blocking(move || {
+                crate::slicer::detect_orcaslicer(&data_root, &orca_bin)
+            })
+            .await
+            .unwrap_or_default();
+            if info.available {
+                RpcResponse::success(json!({
+                    "ok": true,
+                    "enabled": true,
+                    "engine": info.engine,
+                    "version": info.version,
+                    "path": info.path,
+                    "install_state": install_state,
+                }))
+            } else {
+                RpcResponse::success(json!({
+                    "ok": false,
+                    "enabled": true,
+                    "engine": "orcaslicer",
+                    "version": "",
+                    "install_state": install_state,
+                    "error": "OrcaSlicer is not installed on this compute node yet",
+                }))
+            }
+        }
+        "compute.slicer_install" => {
+            let force = payload
+                .get("force")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            match crate::slicer::trigger_managed_install(rt, force).await {
+                Ok(state) => RpcResponse::success(json!({ "state": state })),
+                Err(e) => RpcResponse::err(e),
+            }
+        }
+        "compute.slicer_slice" => crate::slicer::execute_slice_rpc(rt, payload).await,
         other => RpcResponse::err(format!("unsupported compute RPC: {}", other)),
     }
 }

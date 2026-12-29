@@ -8,6 +8,7 @@ pub mod gpu;
 pub mod install;
 pub mod local_gui;
 pub mod process_tree;
+pub mod slicer;
 pub mod telemetry;
 pub mod tray;
 pub mod updater;

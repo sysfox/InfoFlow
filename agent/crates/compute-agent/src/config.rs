@@ -105,6 +105,10 @@ pub struct ComputeAgentConfig {
     pub max_bundle_mb: i64,
     #[serde(default)]
     pub paused: bool,
+    #[serde(default = "default_true")]
+    pub allow_slicer: bool,
+    #[serde(default)]
+    pub orca_slicer_bin: String,
     #[serde(default)]
     pub shared_data_dirs: HashMap<String, Vec<SharedDataDir>>,
 }
@@ -158,6 +162,8 @@ impl Default for ComputeAgentConfig {
             default_timeout_sec: DEFAULT_TIMEOUT_SEC,
             max_bundle_mb: DEFAULT_MAX_BUNDLE_MB,
             paused: false,
+            allow_slicer: true,
+            orca_slicer_bin: String::new(),
             shared_data_dirs: HashMap::new(),
         }
     }
@@ -202,6 +208,7 @@ impl ComputeAgentConfig {
         if self.data_root.trim().is_empty() {
             self.data_root = default_data_root_string();
         }
+        self.orca_slicer_bin = self.orca_slicer_bin.trim().to_string();
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -318,6 +325,8 @@ impl ComputeAgentConfig {
             paused: self.paused,
             default_timeout_sec: self.default_timeout_sec,
             max_bundle_mb: self.max_bundle_mb,
+            allow_slicer: self.allow_slicer,
+            orca_slicer_bin: self.orca_slicer_bin.clone(),
         }
     }
 

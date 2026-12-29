@@ -62,6 +62,13 @@
       'policy.title': '存储与调度策略', 'policy.diskUsage': '磁盘使用情况',
       'policy.maxConc': '最大并发', 'policy.defaultTimeout': '默认超时 (s)', 'policy.gcDays': 'GC 保留天数',
       'policy.gcWm': '磁盘水位 (%)', 'policy.maxBundle': '最大压缩包 (MB)',
+      'policy.allowSlicerTitle': '允许作为 OrcaSlicer 切片引擎',
+      'policy.allowSlicerDesc': '关闭后主控无法将 3D 切片任务分派到本机。',
+      'policy.orcaBin': 'OrcaSlicer 路径（留空自动检测）',
+      'policy.installSlicer': '自动安装 OrcaSlicer',
+      'policy.slicerReady': '已就绪',
+      'policy.slicerMissing': '未安装',
+      'policy.slicerInstalling': '安装中',
       'policy.sharedDirsTitle': '公共只读数据目录', 'policy.addSharedDir': '添加目录',
       'policy.noSharedDirs': '未配置共享目录',
       'policy.save': '保存策略', 'policy.gcNow': '立即清理', 'policy.reenroll': '重新接入主控', 'policy.enrollBtn': '接入',
@@ -133,6 +140,13 @@
       'policy.title': 'Storage & Scheduler Policy', 'policy.diskUsage': 'Disk Usage',
       'policy.maxConc': 'Max Concurrency', 'policy.defaultTimeout': 'Default Timeout (s)', 'policy.gcDays': 'GC Retention (days)',
       'policy.gcWm': 'Disk Watermark (%)', 'policy.maxBundle': 'Max Bundle (MB)',
+      'policy.allowSlicerTitle': 'Allow as OrcaSlicer Engine',
+      'policy.allowSlicerDesc': 'When off, Master cannot dispatch 3D slicing jobs to this host.',
+      'policy.orcaBin': 'OrcaSlicer Path (auto-detect if blank)',
+      'policy.installSlicer': 'Install OrcaSlicer',
+      'policy.slicerReady': 'Ready',
+      'policy.slicerMissing': 'Not installed',
+      'policy.slicerInstalling': 'Installing',
       'policy.sharedDirsTitle': 'Read-Only Shared Data Dirs', 'policy.addSharedDir': 'Add Dir',
       'policy.noSharedDirs': 'No shared directories configured',
       'policy.save': 'Save Policy', 'policy.gcNow': 'Run GC Now', 'policy.reenroll': 'Re-enroll Master', 'policy.enrollBtn': 'Enroll',
@@ -1121,6 +1135,8 @@
       qs('#cfg-gc-wm').value = c.gc_disk_high_watermark_pct || 85;
       qs('#cfg-max-bundle').value = c.max_bundle_mb || 1024;
       qs('#cfg-auto-update').checked = !!c.auto_update;
+      qs('#cfg-allow-slicer').checked = c.allow_slicer !== false;
+      qs('#cfg-orca-bin').value = c.orca_slicer_bin || '';
       qs('#upd-auto-toggle').checked = !!c.auto_update;
       qs('#enroll-master').value = c.master_url || '';
 
@@ -1131,7 +1147,50 @@
         (map[ws] || []).forEach((d) => addSharedDirRow(ws, d.alias, d.path));
       });
       updateSharedDirsEmpty();
+      void loadSlicerStatus();
     } catch (e) { toast(e.message, true); }
+  }
+
+  let slicerPollTimer = null;
+  async function loadSlicerStatus() {
+    const badge = qs('#cfg-slicer-status');
+    const btn = qs('#btn-install-slicer');
+    if (!badge || !btn) return;
+    try {
+      const s = await api('/api/slicer/status');
+      const st = (s.install_state || {});
+      const busy = st.stage === 'checking' || st.stage === 'downloading' || st.stage === 'extracting';
+      btn.disabled = busy || !s.allow_slicer;
+      if (busy) {
+        badge.className = 'badge info';
+        badge.textContent = tr('policy.slicerInstalling') + ' ' + (st.progress_pct || 0) + '%';
+        clearTimeout(slicerPollTimer);
+        slicerPollTimer = setTimeout(() => { void loadSlicerStatus(); }, 1500);
+      } else if (s.slicer && s.slicer.available) {
+        badge.className = 'badge success';
+        badge.textContent = 'OrcaSlicer ' + (s.slicer.version || tr('policy.slicerReady'));
+        clearTimeout(slicerPollTimer);
+      } else if (st.stage === 'failed' && st.error) {
+        badge.className = 'badge danger';
+        badge.textContent = st.error.slice(0, 60);
+      } else {
+        badge.className = 'badge neutral';
+        badge.textContent = tr('policy.slicerMissing');
+      }
+    } catch {
+      badge.className = 'badge neutral';
+      badge.textContent = '—';
+    }
+  }
+
+  const installSlicerBtn = qs('#btn-install-slicer');
+  if (installSlicerBtn) {
+    installSlicerBtn.addEventListener('click', async () => {
+      try {
+        await api('/api/slicer/install', { method: 'POST', body: JSON.stringify({ force: false }) });
+        void loadSlicerStatus();
+      } catch (e) { toast(e.message, true); }
+    });
   }
 
   qs('#cfg-form').addEventListener('submit', async (ev) => {
@@ -1148,6 +1207,8 @@
           gc_disk_high_watermark_pct: Number(qs('#cfg-gc-wm').value),
           max_bundle_mb: Number(qs('#cfg-max-bundle').value),
           auto_update: au,
+          allow_slicer: qs('#cfg-allow-slicer').checked,
+          orca_slicer_bin: qs('#cfg-orca-bin').value.trim(),
           shared_data_dirs: collectSharedDirsMap(),
         }),
       });

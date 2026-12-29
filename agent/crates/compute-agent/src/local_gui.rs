@@ -471,6 +471,8 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                     "gc_disk_high_watermark_pct": cfg.gc_disk_high_watermark_pct,
                     "max_bundle_mb": cfg.max_bundle_mb,
                     "auto_update": cfg.auto_update,
+                    "allow_slicer": cfg.allow_slicer,
+                    "orca_slicer_bin": cfg.orca_slicer_bin,
                     "paused": cfg.paused,
                     "shared_data_dirs": cfg.shared_data_dirs,
                 }),
@@ -486,11 +488,14 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                 gc_disk_high_watermark_pct: Option<i32>,
                 max_bundle_mb: Option<i64>,
                 auto_update: Option<bool>,
+                allow_slicer: Option<bool>,
+                orca_slicer_bin: Option<String>,
                 shared_data_dirs: Option<HashMap<String, Vec<SharedDataDir>>>,
             }
             let Ok(b) = serde_json::from_slice::<Body>(&req.body) else {
                 return LocalHttpResponse::json(400, json!({ "error": "invalid JSON" }));
             };
+            let mut orca_changed = false;
             let save_res = {
                 let mut g = rt.cfg.write().await;
                 if let Some(dr) = b.data_root {
@@ -516,6 +521,16 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                 if let Some(au) = b.auto_update {
                     g.auto_update = au;
                 }
+                if let Some(al) = b.allow_slicer {
+                    g.allow_slicer = al;
+                }
+                if let Some(ob) = b.orca_slicer_bin {
+                    let next = ob.trim().to_string();
+                    if next != g.orca_slicer_bin {
+                        g.orca_slicer_bin = next;
+                        orca_changed = true;
+                    }
+                }
                 if let Some(sd) = b.shared_data_dirs {
                     g.shared_data_dirs = sd;
                 }
@@ -525,6 +540,9 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
             match save_res {
                 Ok(()) => {
                     rt.push_config_report().await;
+                    if orca_changed {
+                        rt.push_capabilities().await;
+                    }
                     LocalHttpResponse::json(200, json!({ "ok": true }))
                 }
                 Err(e) => LocalHttpResponse::json(500, json!({ "error": e })),
@@ -533,6 +551,41 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
         ("POST", "/api/gc") => {
             let report = rt.trigger_gc().await;
             LocalHttpResponse::json(200, serde_json::to_value(report).unwrap_or(json!({})))
+        }
+        ("GET", "/api/slicer/status") => {
+            let (allow_slicer, orca_bin, data_root) = {
+                let g = rt.cfg.read().await;
+                (g.allow_slicer, g.orca_slicer_bin.clone(), g.data_root_path())
+            };
+            let install_state = rt.slicer_install.read().await.clone();
+            let info = tokio::task::spawn_blocking(move || {
+                crate::slicer::detect_orcaslicer(&data_root, &orca_bin)
+            })
+            .await
+            .unwrap_or_default();
+            LocalHttpResponse::json(
+                200,
+                json!({
+                    "allow_slicer": allow_slicer,
+                    "orca_slicer_bin": rt.cfg.read().await.orca_slicer_bin,
+                    "slicer": info,
+                    "install_state": install_state,
+                }),
+            )
+        }
+        ("POST", "/api/slicer/install") => {
+            #[derive(Deserialize)]
+            struct Body {
+                #[serde(default)]
+                force: bool,
+            }
+            let force = serde_json::from_slice::<Body>(&req.body)
+                .map(|b| b.force)
+                .unwrap_or(false);
+            match crate::slicer::trigger_managed_install(rt, force).await {
+                Ok(state) => LocalHttpResponse::json(202, json!({ "ok": true, "state": state })),
+                Err(e) => LocalHttpResponse::json(400, json!({ "error": e })),
+            }
         }
         ("POST", "/api/enroll") => {
             #[derive(Deserialize)]

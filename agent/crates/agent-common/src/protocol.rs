@@ -102,6 +102,18 @@ pub struct ComputeEnvPreset {
     pub is_default: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ComputeSlicerInfo {
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub engine: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ComputeCapabilities {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -116,6 +128,8 @@ pub struct ComputeCapabilities {
     pub disk_free_bytes: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub agent_platform: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slicer: Option<ComputeSlicerInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,6 +141,10 @@ pub struct ComputeConfigReport {
     pub paused: bool,
     pub default_timeout_sec: i32,
     pub max_bundle_mb: i64,
+    #[serde(default = "default_true")]
+    pub allow_slicer: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub orca_slicer_bin: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

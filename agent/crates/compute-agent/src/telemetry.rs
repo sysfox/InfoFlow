@@ -206,7 +206,7 @@ pub fn normalized_os() -> &'static str {
     }
 }
 
-pub fn collect_capabilities(data_root: &Path) -> ComputeCapabilities {
+pub fn collect_capabilities(data_root: &Path, orca_slicer_bin: &str) -> ComputeCapabilities {
     let (disk_free, _) = disk_space(data_root);
     ComputeCapabilities {
         gpus: gpu::probe_nvidia_gpus(),
@@ -215,6 +215,7 @@ pub fn collect_capabilities(data_root: &Path) -> ComputeCapabilities {
         has_desktop: has_desktop_session(),
         disk_free_bytes: disk_free as i64,
         agent_platform: agent_platform().to_string(),
+        slicer: Some(crate::slicer::detect_orcaslicer(data_root, orca_slicer_bin)),
     }
 }
 
