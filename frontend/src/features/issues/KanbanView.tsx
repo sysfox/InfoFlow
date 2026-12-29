@@ -4,7 +4,8 @@ import {
   DndContext,
   DragOverlay,
   KeyboardSensor,
-  PointerSensor,
+  MouseSensor,
+  TouchSensor,
   closestCorners,
   useDroppable,
   useSensor,
@@ -298,7 +299,7 @@ function KanbanColumn({
     <section
       aria-label={state.name}
       className={cn(
-        "flex w-[300px] min-w-[300px] max-w-[300px] flex-col rounded-xl bg-layer-1 border transition-colors h-full max-h-full",
+        "flex w-[min(85dvw,300px)] min-w-[min(85dvw,300px)] sm:w-[300px] sm:min-w-[300px] max-w-[300px] snap-center sm:snap-align-none flex-col rounded-xl bg-layer-1 border transition-colors h-full max-h-full",
         highlighted ? "border-accent-strong bg-accent-subtle/20" : "border-subtle"
       )}
     >
@@ -428,8 +429,11 @@ export function KanbanView({
   const columns = dragColumns ?? serverColumns;
 
   const sensors = useSensors(
-    useSensor(PointerSensor, {
+    useSensor(MouseSensor, {
       activationConstraint: { distance: 6 },
+    }),
+    useSensor(TouchSensor, {
+      activationConstraint: { delay: 250, tolerance: 8 },
     }),
     useSensor(KeyboardSensor, {
       coordinateGetter: sortableKeyboardCoordinates,
@@ -589,7 +593,7 @@ export function KanbanView({
       onDragEnd={handleDragEnd}
       onDragCancel={handleDragCancel}
     >
-      <div className="flex h-full w-full items-start gap-3 overflow-x-auto overflow-y-hidden p-4 scrollbar-sm">
+      <div className="flex h-full w-full items-start gap-3 overflow-x-auto overflow-y-hidden overscroll-x-contain snap-x snap-mandatory sm:snap-none p-3 sm:p-4 scrollbar-sm">
         {sortedStates.map((state) => {
           const colIssues = (columns[state.id] ?? [])
             .map((id) => issueMap.get(id))

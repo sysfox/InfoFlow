@@ -674,7 +674,7 @@ export function IssueDetailDrawer({
       {/* Slide-over Panel */}
       <aside className="relative z-10 flex h-full w-full max-w-[920px] flex-col bg-surface-1 border-l border-subtle shadow-overlay-200">
         {/* Top Bar */}
-        <header className="flex items-center justify-between gap-3 border-b border-subtle bg-layer-1 px-4 py-2.5 shrink-0">
+        <header className="flex items-center justify-between gap-2 sm:gap-3 border-b border-subtle bg-layer-1 px-3 sm:px-4 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             {issue?.parent_id && onSelectIssue && (
               <button
@@ -790,9 +790,9 @@ export function IssueDetailDrawer({
             </Button>
           </div>
         ) : (
-          <div className="flex flex-1 flex-col lg:flex-row min-h-0 overflow-hidden">
+          <div className="flex flex-1 flex-col lg:flex-row min-h-0 overflow-y-auto overscroll-contain lg:overflow-hidden">
             {/* Left Main Content Pane */}
-            <div className="flex-1 overflow-y-auto scrollbar-sm px-5 py-5 space-y-6 min-w-0">
+            <div className="lg:flex-1 lg:overflow-y-auto scrollbar-sm px-4 py-4 sm:px-5 sm:py-5 space-y-5 sm:space-y-6 min-w-0 shrink-0 lg:shrink">
               {/* Title */}
               <div>
                 {canWrite && editingTitle ? (
@@ -1380,7 +1380,7 @@ export function IssueDetailDrawer({
             </div>
 
             {/* Right Properties Sidebar */}
-            <aside className="w-full lg:w-[276px] lg:min-w-[276px] border-t lg:border-t-0 lg:border-l border-subtle bg-layer-1/60 overflow-y-auto scrollbar-sm p-4 space-y-4 shrink-0">
+            <aside className="w-full lg:w-[276px] lg:min-w-[276px] border-t lg:border-t-0 lg:border-l border-subtle bg-layer-1/60 lg:overflow-y-auto scrollbar-sm p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] lg:pb-4 space-y-4 shrink-0">
               <h3 className="text-11 font-semibold uppercase tracking-wide text-tertiary">
                 {t("issues:drawer.propertiesHeading")}
               </h3>

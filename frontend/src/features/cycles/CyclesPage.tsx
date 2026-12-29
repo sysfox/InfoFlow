@@ -375,7 +375,7 @@ export function CyclesPage() {
   return (
     <div className="flex flex-col h-full min-h-0">
       {/* Top toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-subtle bg-surface-1 shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3 sm:py-4 border-b border-subtle bg-surface-1 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-subtle text-accent-primary shrink-0">
             <Contrast className="h-4 w-4" />
@@ -390,41 +390,43 @@ export function CyclesPage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 max-w-full">
           {/* Status filter tabs */}
-          <div
-            role="tablist"
-            aria-label={t("cycles:filterAria")}
-            className="inline-flex items-center rounded-lg bg-layer-1 border border-subtle p-0.5"
-          >
-            {FILTER_TABS.map((tab) => {
-              const active = filter === tab.key;
-              return (
-                <button
-                  key={tab.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setFilter(tab.key)}
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md px-2.5 h-7 text-12 font-medium transition-colors",
-                    active
-                      ? "bg-surface-1 text-primary shadow-raised-100"
-                      : "text-secondary hover:text-primary"
-                  )}
-                >
-                  <span>{t(tab.labelKey)}</span>
-                  <span
+          <div className="overflow-x-auto scrollbar-none max-w-full">
+            <div
+              role="tablist"
+              aria-label={t("cycles:filterAria")}
+              className="inline-flex items-center rounded-lg bg-layer-1 border border-subtle p-0.5"
+            >
+              {FILTER_TABS.map((tab) => {
+                const active = filter === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setFilter(tab.key)}
                     className={cn(
-                      "rounded-full px-1.5 text-10 leading-4",
-                      active ? "bg-accent-subtle text-accent-primary" : "bg-layer-2 text-tertiary"
+                      "inline-flex items-center gap-1.5 rounded-md px-2.5 h-8 sm:h-7 text-12 font-medium whitespace-nowrap transition-colors",
+                      active
+                        ? "bg-surface-1 text-primary shadow-raised-100"
+                        : "text-secondary hover:text-primary"
                     )}
                   >
-                    {counts[tab.key]}
-                  </span>
-                </button>
-              );
-            })}
+                    <span>{t(tab.labelKey)}</span>
+                    <span
+                      className={cn(
+                        "rounded-full px-1.5 text-10 leading-4",
+                        active ? "bg-accent-subtle text-accent-primary" : "bg-layer-2 text-tertiary"
+                      )}
+                    >
+                      {counts[tab.key]}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {canWrite && (
@@ -437,7 +439,7 @@ export function CyclesPage() {
       </div>
 
       {/* Main content */}
-      <div className="flex-1 overflow-y-auto scrollbar-sm p-6 bg-canvas">
+      <div className="flex-1 overflow-y-auto scrollbar-sm p-4 sm:p-6 bg-canvas">
         {actionError && !selectedCycle && (
           <div className="mb-4 flex items-center justify-between gap-2 rounded-lg border border-danger-strong/40 bg-danger-subtle px-3 py-2 text-12 text-danger-primary">
             <span className="inline-flex items-center gap-2">
@@ -653,7 +655,7 @@ export function CyclesPage() {
             className="relative z-10 flex h-full w-full max-w-xl flex-col bg-surface-1 border-l border-subtle shadow-overlay-200"
           >
             {/* Drawer header */}
-            <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-subtle shrink-0">
+            <div className="flex items-start justify-between gap-3 px-4 sm:px-5 pt-[max(1rem,env(safe-area-inset-top))] pb-4 border-b border-subtle shrink-0">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2 flex-wrap">
                   <Badge variant={STATUS_META[selectedCycle.status].badge} size="sm">
@@ -712,7 +714,7 @@ export function CyclesPage() {
             </div>
 
             {/* Drawer body */}
-            <div className="flex-1 overflow-y-auto scrollbar-sm px-5 py-4 space-y-5">
+            <div className="flex-1 overflow-y-auto overscroll-contain scrollbar-sm px-4 sm:px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-5">
               {actionError && (
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-danger-strong/40 bg-danger-subtle px-3 py-2 text-12 text-danger-primary">
                   <span className="inline-flex items-center gap-2">
@@ -758,7 +760,7 @@ export function CyclesPage() {
                         />
                       )}
                     </div>
-                    <div className="grid grid-cols-4 gap-2 pt-1">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
                       <StatCell label={t("cycles:drawer.stats.total")} value={progress.total} dotClass="bg-icon-tertiary" />
                       <StatCell label={t("cycles:drawer.stats.completed")} value={progress.completed} dotClass="bg-success-primary" />
                       <StatCell label={t("cycles:drawer.stats.started")} value={progress.started} dotClass="bg-warning-primary" />

@@ -398,7 +398,7 @@ export function ModulesPage() {
   return (
     <div className="flex flex-col h-full min-h-0">
       {/* Unified Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-3.5 border-b border-subtle bg-surface-1 shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3 sm:py-3.5 border-b border-subtle bg-surface-1 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-subtle text-accent-primary shrink-0">
             <Layers className="h-4 w-4" />
@@ -412,7 +412,7 @@ export function ModulesPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 max-w-full">
-          <div className="overflow-x-auto scrollbar-sm max-w-full">
+          <div className="overflow-x-auto scrollbar-none max-w-full">
             <div
               role="tablist"
               aria-label={t("modules:filterAria")}
@@ -429,7 +429,7 @@ export function ModulesPage() {
                     aria-selected={active}
                     onClick={() => setFilter(tab.key)}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md px-2.5 h-7 text-12 font-medium whitespace-nowrap transition-colors",
+                      "inline-flex items-center gap-1.5 rounded-md px-2.5 h-8 sm:h-7 text-12 font-medium whitespace-nowrap transition-colors",
                       active
                         ? "bg-surface-1 text-primary shadow-raised-100"
                         : "text-secondary hover:text-primary"
@@ -468,7 +468,7 @@ export function ModulesPage() {
       </div>
 
       {/* Cards Grid */}
-      <div className="flex-1 overflow-y-auto scrollbar-sm p-6 bg-canvas">
+      <div className="flex-1 overflow-y-auto scrollbar-sm p-4 sm:p-6 bg-canvas">
         {actionError && !selectedModule && (
           <div className="mb-4 flex items-center justify-between gap-2 rounded-lg border border-danger-strong/40 bg-danger-subtle px-3 py-2 text-12 text-danger-primary">
             <span className="inline-flex items-center gap-2">
@@ -689,7 +689,7 @@ export function ModulesPage() {
             aria-label={t("modules:drawer.ariaLabel", { name: selectedModule.name })}
             className="relative z-10 flex h-full w-full max-w-xl flex-col bg-surface-1 border-l border-subtle shadow-overlay-200"
           >
-            <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-subtle shrink-0">
+            <div className="flex items-start justify-between gap-3 px-4 sm:px-5 pt-[max(1rem,env(safe-area-inset-top))] pb-4 border-b border-subtle shrink-0">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2 flex-wrap">
                   <Badge
@@ -761,7 +761,7 @@ export function ModulesPage() {
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto scrollbar-sm px-5 py-4 space-y-5">
+            <div className="flex-1 overflow-y-auto overscroll-contain scrollbar-sm px-4 sm:px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-5">
               {actionError && (
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-danger-strong/40 bg-danger-subtle px-3 py-2 text-12 text-danger-primary">
                   <span className="inline-flex items-center gap-2">
@@ -807,7 +807,7 @@ export function ModulesPage() {
                         />
                       )}
                     </div>
-                    <div className="grid grid-cols-4 gap-2 pt-1">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
                       <StatCell label={t("modules:drawer.stats.total")} value={progress.total} dotClass="bg-icon-tertiary" />
                       <StatCell label={t("modules:drawer.stats.completed")} value={progress.completed} dotClass="bg-success-primary" />
                       <StatCell label={t("modules:drawer.stats.started")} value={progress.started} dotClass="bg-warning-primary" />

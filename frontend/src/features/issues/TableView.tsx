@@ -122,11 +122,16 @@ export function TableView({
   }
 
   return (
-    <div className="h-full overflow-auto scrollbar-sm bg-canvas">
+    <div
+      tabIndex={0}
+      role="region"
+      aria-label={t("common:nav.issues")}
+      className="h-full overflow-auto overscroll-x-contain scrollbar-sm bg-canvas"
+    >
       <table className="w-full min-w-[920px] border-collapse text-left">
-        <thead className="sticky top-0 z-10 bg-layer-1 border-b border-subtle">
+        <thead className="sticky top-0 z-20 bg-layer-1 border-b border-subtle">
           <tr className="text-11 font-semibold uppercase tracking-wide text-tertiary">
-            <th className="w-[100px] px-3 py-2 border-r border-subtle/60">
+            <th className="sticky left-0 z-20 bg-layer-1 w-[100px] px-3 py-2 border-r border-subtle/60">
               <button
                 type="button"
                 onClick={() => handleSort("identifier")}
@@ -214,7 +219,12 @@ export function TableView({
                   selected ? "bg-accent-subtle/50" : "hover:bg-layer-1"
                 )}
               >
-                <td className="px-3 py-2 border-r border-subtle/40 font-mono text-11 font-medium text-tertiary whitespace-nowrap">
+                <td
+                  className={cn(
+                    "sticky left-0 z-10 px-3 py-2.5 sm:py-2 border-r border-subtle/40 font-mono text-11 font-medium text-tertiary whitespace-nowrap",
+                    selected ? "bg-accent-subtle" : "bg-surface-1"
+                  )}
+                >
                   {issue.identifier}
                 </td>
 

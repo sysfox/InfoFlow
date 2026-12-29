@@ -538,8 +538,8 @@ export function ProjectIssuesPage() {
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-canvas">
       {/* Compact Header Toolbar */}
-      <header className="shrink-0 border-b border-subtle bg-surface-1 px-4 py-2 space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
+      <header className="shrink-0 border-b border-subtle bg-surface-1 px-3 sm:px-4 py-2 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           {/* Left: View Identity */}
           <div className="flex items-center gap-2 min-w-0">
             <h1 className="text-15 font-semibold text-primary truncate">{t("common:nav.issues")}</h1>
@@ -559,9 +559,9 @@ export function ProjectIssuesPage() {
           </div>
 
           {/* Right: Search, View Switcher, Filters Toggle, Create Button */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             {/* Search Box */}
-            <div className="relative flex items-center">
+            <div className="relative flex items-center flex-1 min-w-[140px] sm:flex-initial">
               <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-icon-tertiary" />
               <input
                 type="search"
@@ -569,7 +569,7 @@ export function ProjectIssuesPage() {
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder={t("issues:page.searchPlaceholder")}
                 aria-label={t("issues:page.searchAria")}
-                className="h-7 w-[170px] sm:w-[210px] rounded-md border border-subtle bg-layer-1 pl-8 pr-7 text-12 text-primary placeholder:text-placeholder outline-none transition-colors focus:bg-surface-1 focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
+                className="h-8 sm:h-7 w-full sm:w-[210px] rounded-md border border-subtle bg-layer-1 pl-8 pr-7 text-12 text-primary placeholder:text-placeholder outline-none transition-colors focus:bg-surface-1 focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
               />
               {searchInput && (
                 <button
@@ -623,9 +623,11 @@ export function ProjectIssuesPage() {
                     key={id}
                     type="button"
                     aria-pressed={active}
+                    aria-label={label}
+                    title={label}
                     onClick={() => handleViewChange(id)}
                     className={cn(
-                      "inline-flex h-6 items-center gap-1.5 rounded-[5px] px-2 text-12 font-medium transition-colors",
+                      "inline-flex h-7 sm:h-6 items-center gap-1.5 rounded-[5px] px-2.5 sm:px-2 text-12 font-medium transition-colors",
                       active
                         ? "bg-surface-1 text-primary shadow-raised-100"
                         : "text-tertiary hover:text-primary"
@@ -650,12 +652,12 @@ export function ProjectIssuesPage() {
 
         {/* Filter Controls Row */}
         {filtersOpen && (
-          <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-subtle/70">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 pt-1.5 border-t border-subtle/70">
             <select
               aria-label={t("issues:page.filterByState")}
               value={stateFilter}
               onChange={(e) => setStateFilter(e.target.value)}
-              className="h-7 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
+              className="h-8 sm:h-7 w-full sm:w-auto rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
             >
               <option value="">{t("issues:page.allStates")}</option>
               {states.map((s) => (
@@ -669,7 +671,7 @@ export function ProjectIssuesPage() {
               aria-label={t("issues:page.filterByPriority")}
               value={priorityFilter}
               onChange={(e) => setPriorityFilter(e.target.value as IssuePriority | "")}
-              className="h-7 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
+              className="h-8 sm:h-7 w-full sm:w-auto rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
             >
               <option value="">{t("issues:page.allPriorities")}</option>
               {PRIORITY_OPTIONS.map((p) => (
@@ -683,7 +685,7 @@ export function ProjectIssuesPage() {
               aria-label={t("issues:page.filterByAssignee")}
               value={assigneeFilter}
               onChange={(e) => setAssigneeFilter(e.target.value)}
-              className="h-7 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
+              className="h-8 sm:h-7 w-full sm:w-auto rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
             >
               <option value="">{t("issues:page.allAssignees")}</option>
               <option value="unassigned">{t("issues:page.unassigned")}</option>
@@ -698,7 +700,7 @@ export function ProjectIssuesPage() {
               aria-label={t("issues:page.filterByLabel")}
               value={labelFilter}
               onChange={(e) => setLabelFilter(e.target.value)}
-              className="h-7 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
+              className="h-8 sm:h-7 w-full sm:w-auto rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
             >
               <option value="">{t("issues:page.allLabels")}</option>
               {labels.map((l) => (
@@ -713,7 +715,7 @@ export function ProjectIssuesPage() {
                 aria-label={t("issues:page.filterByCycle")}
                 value={cycleFilter}
                 onChange={(e) => setCycleFilter(e.target.value)}
-                className="h-7 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
+                className="h-8 sm:h-7 w-full sm:w-auto rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
               >
                 <option value="">{t("issues:page.allCycles")}</option>
                 {cycles.map((c) => (
@@ -729,7 +731,7 @@ export function ProjectIssuesPage() {
                 aria-label={t("issues:page.filterByModule")}
                 value={moduleFilter}
                 onChange={(e) => setModuleFilter(e.target.value)}
-                className="h-7 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
+                className="h-8 sm:h-7 w-full sm:w-auto rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
               >
                 <option value="">{t("issues:page.allModules")}</option>
                 {modules.map((m) => (

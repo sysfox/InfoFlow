@@ -256,11 +256,15 @@ export function PagesPage() {
   const [selectedPageId, setSelectedPageId] = useState<string | null>(pageParam);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [treeSearch, setTreeSearch] = useState("");
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 768 : true
+  );
 
   const [draftTitle, setDraftTitle] = useState("");
   const [draftContent, setDraftContent] = useState("");
-  const [mode, setMode] = useState<EditorMode>("split");
+  const [mode, setMode] = useState<EditorMode>(() =>
+    typeof window !== "undefined" && window.innerWidth < 768 ? "preview" : "split"
+  );
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
   const [saveError, setSaveError] = useState("");
   const [uploading, setUploading] = useState(false);
@@ -461,6 +465,9 @@ export function PagesPage() {
 
   const selectPage = useCallback(
     (nextId: string) => {
+      if (typeof window !== "undefined" && window.innerWidth < 768) {
+        setSidebarOpen(false);
+      }
       if (nextId === selectedPageId) return;
       if (isDirty && canEditCurrent) {
         const proceed = window.confirm(t("confirmLeaveUnsaved"));
@@ -507,7 +514,10 @@ export function PagesPage() {
       setCreateParentId(null);
       setNewPageTitle("");
       setCreateError("");
-      setMode("split");
+      setMode(typeof window !== "undefined" && window.innerWidth < 768 ? "edit" : "split");
+      if (typeof window !== "undefined" && window.innerWidth < 768) {
+        setSidebarOpen(false);
+      }
     },
     onError: (err) => {
       setCreateError(err instanceof ApiError ? err.message : t("errors.createFailed"));
@@ -740,7 +750,7 @@ export function PagesPage() {
         <div key={page.id}>
           <div
             className={cn(
-              "group flex items-center gap-1 rounded-md pr-1.5 h-8 text-13 transition-colors",
+              "group flex items-center gap-1 rounded-md pr-1.5 min-h-9 md:min-h-8 h-9 md:h-8 text-13 transition-colors",
               isSelected
                 ? "bg-accent-subtle text-accent-primary font-medium"
                 : "text-secondary hover:text-primary hover:bg-layer-transparent-hover"
@@ -789,7 +799,7 @@ export function PagesPage() {
             </button>
 
             {canWrite && (
-              <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+              <div className="flex items-center gap-0.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 transition-opacity shrink-0">
                 <button
                   type="button"
                   onClick={(e) => {
@@ -841,72 +851,89 @@ export function PagesPage() {
 
   return (
     <div className="flex h-full min-h-0 overflow-hidden bg-canvas">
-      {/* Left Pages Tree Sidebar */}
+      {/* Left Pages Tree Sidebar (overlay drawer on mobile, docked on md+) */}
       {sidebarOpen && (
-        <aside className="flex w-64 shrink-0 flex-col border-r border-subtle bg-surface-1 h-full">
-          <div className="flex items-center justify-between gap-2 px-3 py-3 border-b border-subtle shrink-0">
-            <div className="min-w-0">
-              <h2 className="text-13 font-semibold text-primary truncate">
-                {isProjectMode ? t("sidebar.projectDocs") : t("sidebar.workspaceDocs")}
-              </h2>
-              <p className="text-11 text-tertiary">{t("sidebar.count", { count: pages.length })}</p>
-            </div>
-            {canWrite && (
-              <Button
-                variant="secondary"
-                size="xs"
-                onClick={() => openCreateModal(null)}
-                title={t("sidebar.newRootTitle")}
-              >
-                <FilePlus2 className="h-3.5 w-3.5" />
-                <span>{t("sidebar.newPage")}</span>
-              </Button>
-            )}
-          </div>
-
-          <div className="px-2.5 py-2 border-b border-subtle shrink-0">
-            <Input
-              placeholder={t("sidebar.filterPlaceholder")}
-              value={treeSearch}
-              onChange={(e) => setTreeSearch(e.target.value)}
-              leftIcon={<Search className="h-3.5 w-3.5" />}
-              className="h-7 text-12"
-            />
-          </div>
-
-          <div className="flex-1 overflow-y-auto scrollbar-sm px-1.5 py-2 space-y-0.5">
-            {pagesQuery.isLoading ? (
-              <div className="flex items-center justify-center py-10">
-                <Spinner size="sm" label={t("sidebar.loadingTree")} />
+        <div className="fixed inset-0 z-40 flex md:static md:z-auto md:h-full">
+          <div
+            className="fixed inset-0 bg-backdrop backdrop-blur-[1px] md:hidden"
+            onClick={() => setSidebarOpen(false)}
+            aria-hidden="true"
+          />
+          <aside className="relative z-10 flex w-72 max-w-[85dvw] md:w-64 shrink-0 flex-col border-r border-subtle bg-surface-1 h-full pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] md:pt-0 md:pb-0 shadow-overlay-200 md:shadow-none">
+            <div className="flex items-center justify-between gap-2 px-3 py-3 border-b border-subtle shrink-0">
+              <div className="min-w-0">
+                <h2 className="text-13 font-semibold text-primary truncate">
+                  {isProjectMode ? t("sidebar.projectDocs") : t("sidebar.workspaceDocs")}
+                </h2>
+                <p className="text-11 text-tertiary">{t("sidebar.count", { count: pages.length })}</p>
               </div>
-            ) : pageTree.length === 0 ? (
-              <div className="px-3 py-8 text-center">
-                <p className="text-12 text-tertiary">
-                  {treeSearch.trim() ? t("sidebar.noMatches") : t("sidebar.empty")}
-                </p>
-                {canWrite && !treeSearch.trim() && (
+              <div className="flex items-center gap-1 shrink-0">
+                {canWrite && (
                   <Button
-                    variant="ghost"
-                    size="sm"
-                    className="mt-2"
+                    variant="secondary"
+                    size="xs"
                     onClick={() => openCreateModal(null)}
+                    title={t("sidebar.newRootTitle")}
                   >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>{t("sidebar.createFirst")}</span>
+                    <FilePlus2 className="h-3.5 w-3.5" />
+                    <span>{t("sidebar.newPage")}</span>
                   </Button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setSidebarOpen(false)}
+                  aria-label={t("toolbar.hideSidebar")}
+                  className="md:hidden inline-flex h-8 w-8 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-            ) : (
-              renderTreeNodes(pageTree)
-            )}
-          </div>
-        </aside>
+            </div>
+
+            <div className="px-2.5 py-2 border-b border-subtle shrink-0">
+              <Input
+                placeholder={t("sidebar.filterPlaceholder")}
+                value={treeSearch}
+                onChange={(e) => setTreeSearch(e.target.value)}
+                leftIcon={<Search className="h-3.5 w-3.5" />}
+                className="h-8 md:h-7 text-12"
+              />
+            </div>
+
+            <div className="flex-1 overflow-y-auto overscroll-contain scrollbar-sm px-1.5 py-2 space-y-0.5">
+              {pagesQuery.isLoading ? (
+                <div className="flex items-center justify-center py-10">
+                  <Spinner size="sm" label={t("sidebar.loadingTree")} />
+                </div>
+              ) : pageTree.length === 0 ? (
+                <div className="px-3 py-8 text-center">
+                  <p className="text-12 text-tertiary">
+                    {treeSearch.trim() ? t("sidebar.noMatches") : t("sidebar.empty")}
+                  </p>
+                  {canWrite && !treeSearch.trim() && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="mt-2"
+                      onClick={() => openCreateModal(null)}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>{t("sidebar.createFirst")}</span>
+                    </Button>
+                  )}
+                </div>
+              ) : (
+                renderTreeNodes(pageTree)
+              )}
+            </div>
+          </aside>
+        </div>
       )}
 
       {/* Main Editor Pane */}
       <div className="flex flex-1 flex-col min-w-0 h-full">
         {/* Top Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-subtle bg-surface-1 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 border-b border-subtle bg-surface-1 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <Button
               variant="ghost"
@@ -1079,7 +1106,7 @@ export function PagesPage() {
         ) : (
           <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
             {/* Document Title */}
-            <div className="px-6 pt-5 pb-3 border-b border-subtle bg-surface-1/40 shrink-0">
+            <div className="px-4 sm:px-6 pt-4 sm:pt-5 pb-3 border-b border-subtle bg-surface-1/40 shrink-0">
               <input
                 type="text"
                 value={draftTitle}
@@ -1126,7 +1153,7 @@ export function PagesPage() {
                     }
                     aria-label={t("editor.bodyAria")}
                     className={cn(
-                      "flex-1 w-full h-full resize-none bg-canvas px-6 py-4 font-code text-13 leading-6 text-primary placeholder:text-placeholder outline-none scrollbar-sm",
+                      "flex-1 w-full h-full resize-none bg-canvas px-4 sm:px-6 py-4 font-code text-13 leading-6 text-primary placeholder:text-placeholder outline-none scrollbar-sm",
                       !canEditCurrent && "cursor-default opacity-90"
                     )}
                   />
@@ -1134,7 +1161,7 @@ export function PagesPage() {
               )}
 
               {(mode === "preview" || mode === "split") && (
-                <div className="h-full overflow-y-auto scrollbar-sm px-6 py-4 bg-surface-1/30">
+                <div className="h-full overflow-y-auto scrollbar-sm px-4 sm:px-6 py-4 bg-surface-1/30">
                   {draftContent.trim() ? (
                     <article className="if-prose max-w-none">
                       <ReactMarkdown
