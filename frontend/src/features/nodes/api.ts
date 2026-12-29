@@ -27,20 +27,24 @@ export interface NodesListResponse {
 }
 
 export function buildWsUrl(path: string): string {
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   const base = getApiBaseUrl();
-  if (base) {
-    const wsBase = base.replace(/^https:\/\//i, "wss://").replace(/^http:\/\//i, "ws://");
-    return `${wsBase}${path.startsWith("/") ? path : `/${path}`}`;
+  const resolved = new URL(`${base}${normalizedPath}`, window.location.origin);
+  if (resolved.protocol === "https:") {
+    resolved.protocol = "wss:";
+  } else if (resolved.protocol === "http:") {
+    resolved.protocol = "ws:";
   }
-  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${window.location.host}${path.startsWith("/") ? path : `/${path}`}`;
+  return resolved.toString();
 }
+
+const enc = encodeURIComponent;
 
 export const nodesApi = {
   listNodes: (wsId: string, query?: { q?: string; group?: string; status?: string }) =>
-    api.get<NodesListResponse>(`/api/v1/workspaces/${wsId}/nodes`, query),
+    api.get<NodesListResponse>(`/api/v1/workspaces/${enc(wsId)}/nodes`, query),
   getNode: (wsId: string, nodeId: string) =>
-    api.getData<ManagedNode>(`/api/v1/workspaces/${wsId}/nodes/${nodeId}`),
+    api.getData<ManagedNode>(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}`),
   updateNode: (
     wsId: string,
     nodeId: string,
@@ -50,28 +54,28 @@ export const nodesApi = {
         "name" | "node_group" | "note" | "tags" | "auto_update" | "allow_remote_exec" | "allow_terminal" | "allow_file_manage"
       >
     >
-  ) => api.patchData<ManagedNode>(`/api/v1/workspaces/${wsId}/nodes/${nodeId}`, payload),
+  ) => api.patchData<ManagedNode>(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}`, payload),
   revokeNode: (wsId: string, nodeId: string) =>
-    api.post(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/revoke`),
+    api.post(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/revoke`),
   deleteNode: (wsId: string, nodeId: string) =>
-    api.delete(`/api/v1/workspaces/${wsId}/nodes/${nodeId}`),
+    api.delete(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}`),
   getMetrics: (wsId: string, nodeId: string, range: "15m" | "1h" | "6h" | "24h" | "7d") =>
-    api.getData<NodeMetricPoint[]>(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/metrics`, { range }),
+    api.getData<NodeMetricPoint[]>(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/metrics`, { range }),
 
   // Auth codes
   listAuthCodes: (wsId: string) =>
-    api.getList<NodeAuthCode>(`/api/v1/workspaces/${wsId}/nodes/auth-codes`),
+    api.getList<NodeAuthCode>(`/api/v1/workspaces/${enc(wsId)}/nodes/auth-codes`),
   createAuthCode: (
     wsId: string,
     payload: { label: string; node_group: string; max_uses: number; expires_in_hours: number }
-  ) => api.postData<NodeAuthCodeCreateResult>(`/api/v1/workspaces/${wsId}/nodes/auth-codes`, payload),
+  ) => api.postData<NodeAuthCodeCreateResult>(`/api/v1/workspaces/${enc(wsId)}/nodes/auth-codes`, payload),
   revokeAuthCode: (wsId: string, codeId: string) =>
-    api.delete(`/api/v1/workspaces/${wsId}/nodes/auth-codes/${codeId}`),
+    api.delete(`/api/v1/workspaces/${enc(wsId)}/nodes/auth-codes/${enc(codeId)}`),
 
   // Terminal ticket
   createTerminalTicket: (wsId: string, nodeId: string) =>
     api.postData<{ ticket: string; expires_in: number }>(
-      `/api/v1/workspaces/${wsId}/nodes/${nodeId}/terminal/ticket`
+      `/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/terminal/ticket`
     ),
 
   // Exec & Batch
@@ -79,14 +83,14 @@ export const nodesApi = {
     wsId: string,
     nodeId: string,
     payload: { command: string; working_dir?: string; timeout_sec?: number }
-  ) => api.postData<NodeTaskRun>(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/exec`, payload),
+  ) => api.postData<NodeTaskRun>(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/exec`, payload),
   batchExec: (
     wsId: string,
     payload: { node_ids?: string[]; node_group?: string; command: string; working_dir?: string; timeout_sec?: number }
-  ) => api.postData<NodeTaskRun[]>(`/api/v1/workspaces/${wsId}/nodes/exec/batch`, payload),
+  ) => api.postData<NodeTaskRun[]>(`/api/v1/workspaces/${enc(wsId)}/nodes/exec/batch`, payload),
 
   // Tasks & Runs
-  listTasks: (wsId: string) => api.getList<NodeTask>(`/api/v1/workspaces/${wsId}/nodes/tasks`),
+  listTasks: (wsId: string) => api.getList<NodeTask>(`/api/v1/workspaces/${enc(wsId)}/nodes/tasks`),
   createTask: (
     wsId: string,
     payload: {
@@ -99,34 +103,34 @@ export const nodesApi = {
       target_group?: string;
       enabled?: boolean;
     }
-  ) => api.postData<NodeTask>(`/api/v1/workspaces/${wsId}/nodes/tasks`, payload),
+  ) => api.postData<NodeTask>(`/api/v1/workspaces/${enc(wsId)}/nodes/tasks`, payload),
   updateTask: (wsId: string, taskId: string, payload: Partial<NodeTask>) =>
-    api.patchData<NodeTask>(`/api/v1/workspaces/${wsId}/nodes/tasks/${taskId}`, payload),
+    api.patchData<NodeTask>(`/api/v1/workspaces/${enc(wsId)}/nodes/tasks/${enc(taskId)}`, payload),
   deleteTask: (wsId: string, taskId: string) =>
-    api.delete(`/api/v1/workspaces/${wsId}/nodes/tasks/${taskId}`),
+    api.delete(`/api/v1/workspaces/${enc(wsId)}/nodes/tasks/${enc(taskId)}`),
   runTaskNow: (wsId: string, taskId: string) =>
-    api.postData<NodeTaskRun[]>(`/api/v1/workspaces/${wsId}/nodes/tasks/${taskId}/run`),
+    api.postData<NodeTaskRun[]>(`/api/v1/workspaces/${enc(wsId)}/nodes/tasks/${enc(taskId)}/run`),
   listTaskRuns: (wsId: string, query?: { node_id?: string; limit?: number; offset?: number }) =>
-    api.getList<NodeTaskRun>(`/api/v1/workspaces/${wsId}/nodes/tasks/runs`, query),
+    api.getList<NodeTaskRun>(`/api/v1/workspaces/${enc(wsId)}/nodes/tasks/runs`, query),
 
   // Files
   listFiles: (wsId: string, nodeId: string, path: string) =>
     api.getData<{ path: string; entries: RemoteFileEntry[] }>(
-      `/api/v1/workspaces/${wsId}/nodes/${nodeId}/files/list`,
+      `/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/files/list`,
       { path }
     ),
   readFile: (wsId: string, nodeId: string, path: string) =>
-    api.getData<RemoteFileReadResult>(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/files/read`, { path }),
+    api.getData<RemoteFileReadResult>(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/files/read`, { path }),
   writeFile: (wsId: string, nodeId: string, payload: { path: string; content: string; mode_octal?: string }) =>
-    api.postData(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/files/write`, payload),
+    api.postData(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/files/write`, payload),
   uploadFile: (wsId: string, nodeId: string, path: string, file: File) => {
     const fd = new FormData();
     fd.append("path", path);
     fd.append("file", file);
-    return api.upload(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/files/upload`, fd);
+    return api.upload(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/files/upload`, fd);
   },
   downloadFileUrl: (wsId: string, nodeId: string, path: string) =>
-    buildApiUrl(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/files/download?path=${encodeURIComponent(path)}`),
+    buildApiUrl(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/files/download?path=${enc(path)}`),
   downloadFile: async (wsId: string, nodeId: string, path: string, fallbackName: string) => {
     const url = buildApiUrl(
       `/api/v1/workspaces/${wsId}/nodes/${nodeId}/files/download?path=${encodeURIComponent(path)}`
@@ -150,38 +154,38 @@ export const nodesApi = {
     URL.revokeObjectURL(objectUrl);
   },
   mkdirFile: (wsId: string, nodeId: string, path: string) =>
-    api.postData(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/files/mkdir`, { path }),
+    api.postData(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/files/mkdir`, { path }),
   renameFile: (wsId: string, nodeId: string, from: string, to: string) =>
-    api.postData(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/files/rename`, { from, to }),
+    api.postData(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/files/rename`, { from, to }),
   deleteFile: (wsId: string, nodeId: string, path: string) =>
-    api.delete(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/files/delete`, { path }),
+    api.delete(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/files/delete`, { path }),
 
   // Processes & Services
   listProcesses: (wsId: string, nodeId: string) =>
-    api.getData<RemoteProcess[]>(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/processes`),
+    api.getData<RemoteProcess[]>(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/processes`),
   signalProcess: (wsId: string, nodeId: string, pid: number, signal: string) =>
-    api.postData(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/processes/${pid}/signal`, { signal }),
+    api.postData(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/processes/${enc(String(pid))}/signal`, { signal }),
   listServices: (wsId: string, nodeId: string) =>
-    api.getData<RemoteService[]>(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/services`),
+    api.getData<RemoteService[]>(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/services`),
   controlService: (wsId: string, nodeId: string, name: string, action: string) =>
-    api.postData(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/services/${encodeURIComponent(name)}/${action}`),
+    api.postData(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/services/${enc(name)}/${enc(action)}`),
   powerAction: (wsId: string, nodeId: string, action: "restart_agent" | "reboot" | "shutdown" | "uninstall") =>
-    api.postData(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/power`, { action }),
+    api.postData(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/power`, { action }),
 
   // Monitors
-  listMonitors: (wsId: string) => api.getList<NodeMonitor>(`/api/v1/workspaces/${wsId}/nodes/monitors`),
+  listMonitors: (wsId: string) => api.getList<NodeMonitor>(`/api/v1/workspaces/${enc(wsId)}/nodes/monitors`),
   createMonitor: (
     wsId: string,
     payload: { name: string; monitor_type: "tcp" | "http"; target: string; interval_sec: number; timeout_sec: number }
-  ) => api.postData<NodeMonitor>(`/api/v1/workspaces/${wsId}/nodes/monitors`, payload),
+  ) => api.postData<NodeMonitor>(`/api/v1/workspaces/${enc(wsId)}/nodes/monitors`, payload),
   deleteMonitor: (wsId: string, monitorId: string) =>
-    api.delete(`/api/v1/workspaces/${wsId}/nodes/monitors/${monitorId}`),
+    api.delete(`/api/v1/workspaces/${enc(wsId)}/nodes/monitors/${enc(monitorId)}`),
   getMonitorResults: (wsId: string, monitorId: string) =>
-    api.getData<NodeMonitorResult[]>(`/api/v1/workspaces/${wsId}/nodes/monitors/${monitorId}/results`),
+    api.getData<NodeMonitorResult[]>(`/api/v1/workspaces/${enc(wsId)}/nodes/monitors/${enc(monitorId)}/results`),
 
   // Alerts
   listAlertRules: (wsId: string) =>
-    api.getList<NodeAlertRule>(`/api/v1/workspaces/${wsId}/nodes/alerts/rules`),
+    api.getList<NodeAlertRule>(`/api/v1/workspaces/${enc(wsId)}/nodes/alerts/rules`),
   createAlertRule: (
     wsId: string,
     payload: {
@@ -193,28 +197,28 @@ export const nodesApi = {
       cooldown_sec: number;
       webhook_url?: string;
     }
-  ) => api.postData<NodeAlertRule>(`/api/v1/workspaces/${wsId}/nodes/alerts/rules`, payload),
+  ) => api.postData<NodeAlertRule>(`/api/v1/workspaces/${enc(wsId)}/nodes/alerts/rules`, payload),
   deleteAlertRule: (wsId: string, ruleId: string) =>
-    api.delete(`/api/v1/workspaces/${wsId}/nodes/alerts/rules/${ruleId}`),
+    api.delete(`/api/v1/workspaces/${enc(wsId)}/nodes/alerts/rules/${enc(ruleId)}`),
   listAlertEvents: (wsId: string) =>
-    api.getList<NodeAlertEvent>(`/api/v1/workspaces/${wsId}/nodes/alerts/events`),
+    api.getList<NodeAlertEvent>(`/api/v1/workspaces/${enc(wsId)}/nodes/alerts/events`),
   resolveAlertEvent: (wsId: string, eventId: string) =>
-    api.post(`/api/v1/workspaces/${wsId}/nodes/alerts/events/${eventId}/resolve`),
+    api.post(`/api/v1/workspaces/${enc(wsId)}/nodes/alerts/events/${enc(eventId)}/resolve`),
 
   // Releases & Auto-Update
-  listReleases: (wsId: string) => api.getList<NodeRelease>(`/api/v1/workspaces/${wsId}/nodes/releases`),
+  listReleases: (wsId: string) => api.getList<NodeRelease>(`/api/v1/workspaces/${enc(wsId)}/nodes/releases`),
   uploadRelease: (wsId: string, formData: FormData) =>
-    api.upload<NodeRelease>(`/api/v1/workspaces/${wsId}/nodes/releases`, formData),
+    api.upload<NodeRelease>(`/api/v1/workspaces/${enc(wsId)}/nodes/releases`, formData),
   deleteRelease: (wsId: string, releaseId: string) =>
-    api.delete(`/api/v1/workspaces/${wsId}/nodes/releases/${releaseId}`),
+    api.delete(`/api/v1/workspaces/${enc(wsId)}/nodes/releases/${enc(releaseId)}`),
   setLatestRelease: (wsId: string, releaseId: string) =>
-    api.post(`/api/v1/workspaces/${wsId}/nodes/releases/${releaseId}/latest`),
+    api.post(`/api/v1/workspaces/${enc(wsId)}/nodes/releases/${enc(releaseId)}/latest`),
   triggerUpdate: (wsId: string, nodeId: string, releaseId?: string) =>
-    api.postData(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/update`, releaseId ? { release_id: releaseId } : {}),
+    api.postData(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/update`, releaseId ? { release_id: releaseId } : {}),
   batchUpdate: (wsId: string, payload?: { node_ids?: string[]; node_group?: string; release_id?: string }) =>
-    api.postData(`/api/v1/workspaces/${wsId}/nodes/update/batch`, payload ?? {}),
+    api.postData(`/api/v1/workspaces/${enc(wsId)}/nodes/update/batch`, payload ?? {}),
 
   // Audit logs
   listAuditLogs: (wsId: string, query?: { node_id?: string; action?: string; limit?: number; offset?: number }) =>
-    api.getList<NodeAuditLog>(`/api/v1/workspaces/${wsId}/nodes/audit-logs`, query),
+    api.getList<NodeAuditLog>(`/api/v1/workspaces/${enc(wsId)}/nodes/audit-logs`, query),
 };

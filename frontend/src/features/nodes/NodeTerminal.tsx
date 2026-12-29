@@ -39,6 +39,8 @@ export function NodeTerminal({
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
+  const nodeNameRef = useRef(nodeName);
+  nodeNameRef.current = nodeName;
   const [status, setStatus] = useState<"idle" | "connecting" | "connected" | "closed" | "error">("idle");
   const [statusMsg, setStatusMsg] = useState("");
   const [connectSeq, setConnectSeq] = useState(0);
@@ -70,18 +72,21 @@ export function NodeTerminal({
     const connect = async () => {
       setStatus("connecting");
       setStatusMsg("Requesting terminal ticket...");
-      term.writeln(`\x1b[36mConnecting to ${nodeName}...\x1b[0m`);
+      term.writeln(`\x1b[36mConnecting to ${nodeNameRef.current}...\x1b[0m`);
       try {
         const { ticket } = await nodesApi.createTerminalTicket(wsId, nodeId);
         if (cancelled) return;
         const url = buildWsUrl(
-          `/api/v1/workspaces/${wsId}/nodes/${nodeId}/terminal/ws?ticket=${encodeURIComponent(ticket)}`
+          `/api/v1/workspaces/${encodeURIComponent(wsId)}/nodes/${encodeURIComponent(nodeId)}/terminal/ws?ticket=${encodeURIComponent(ticket)}`
         );
         ws = new WebSocket(url);
         socketRef.current = ws;
 
         ws.onopen = () => {
-          if (cancelled) return;
+          if (cancelled) {
+            ws?.close();
+            return;
+          }
           setStatus("connected");
           setStatusMsg("");
           fitAddon.fit();
@@ -90,6 +95,7 @@ export function NodeTerminal({
         };
 
         ws.onmessage = (ev) => {
+          if (cancelled) return;
           try {
             const msg = JSON.parse(String(ev.data)) as {
               type: string;
@@ -123,7 +129,7 @@ export function NodeTerminal({
         };
 
         term.onData((data) => {
-          if (ws?.readyState === WebSocket.OPEN) {
+          if (!cancelled && ws?.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: "input", data: utf8ToBase64(data) }));
           }
         });
@@ -151,15 +157,21 @@ export function NodeTerminal({
     return () => {
       cancelled = true;
       window.removeEventListener("resize", onResize);
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.close();
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        if (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN) {
+          ws.close();
+        }
       }
       socketRef.current = null;
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
     };
-  }, [wsId, nodeId, nodeName, disabled, connectSeq]);
+  }, [wsId, nodeId, disabled, connectSeq]);
 
   const badgeVariant =
     status === "connected" ? "success" : status === "connecting" ? "warning" : status === "error" ? "danger" : "neutral";
