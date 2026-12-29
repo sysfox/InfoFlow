@@ -15,6 +15,7 @@ import {
   Send,
   Settings2,
   Scissors,
+  SlidersHorizontal,
   Square,
   Trash2,
   Undo2,
@@ -26,6 +27,8 @@ import type { ComputeSlicerNodeDTO, SlicerWorkerDTO, TransformMode } from "./eng
 interface SlicerTopBarProps {
   wsId: string;
   linkedPrinterId?: string;
+  mobilePanelOpen?: boolean;
+  onToggleMobilePanel?: () => void;
   mode: "prepare" | "preview";
   onModeChange: (m: "prepare" | "preview") => void;
   transformMode: TransformMode;
@@ -71,9 +74,26 @@ export function SlicerTopBar(props: SlicerTopBarProps) {
   const externalWorkers = props.workers.filter((w) => w.enabled);
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-subtle bg-surface-1 px-3 py-1.5 shrink-0">
-      {/* Left: Mode switcher */}
-      <div className="flex items-center gap-1">
+    <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 border-b border-subtle bg-surface-1 px-2.5 sm:px-3 py-1.5 shrink-0">
+      {/* Left: Mobile panel toggle + Mode switcher */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        {props.onToggleMobilePanel && (
+          <button
+            type="button"
+            onClick={props.onToggleMobilePanel}
+            aria-label={t("toolbar.togglePanel")}
+            aria-expanded={Boolean(props.mobilePanelOpen)}
+            title={t("toolbar.togglePanel")}
+            className={cn(
+              "lg:hidden inline-flex h-8 w-8 items-center justify-center rounded-md border transition-colors",
+              props.mobilePanelOpen
+                ? "border-accent-primary bg-accent-subtle text-accent-primary"
+                : "border-subtle bg-layer-1 text-secondary hover:text-primary"
+            )}
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+          </button>
+        )}
         <div className="inline-flex rounded-md border border-subtle bg-layer-1 p-0.5">
           <button
             type="button"
@@ -109,7 +129,7 @@ export function SlicerTopBar(props: SlicerTopBarProps) {
 
       {/* Center: Prepare tools */}
       {props.mode === "prepare" && (
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex items-center gap-1 overflow-x-auto scrollbar-none max-w-full order-3 xl:order-2 w-full xl:w-auto pt-1 xl:pt-0 border-t border-subtle/60 xl:border-t-0">
           <input
             ref={fileInputRef}
             type="file"
@@ -233,7 +253,7 @@ export function SlicerTopBar(props: SlicerTopBarProps) {
       )}
 
       {/* Right: Engine selector + Slice / Export / Send */}
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5 order-2 xl:order-3">
         <div className="flex items-center gap-1">
           <select
             aria-label={t("engine.label")}
@@ -245,7 +265,7 @@ export function SlicerTopBar(props: SlicerTopBarProps) {
                 props.onEngineChange(e.target.value);
               }
             }}
-            className="h-7 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary focus:outline-none focus:border-accent-primary"
+            className="h-7 max-w-[140px] sm:max-w-none rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary focus:outline-none focus:border-accent-primary"
           >
             <option value="browser">{t("engine.browser")}</option>
             {props.computeNodes.length > 0 && (

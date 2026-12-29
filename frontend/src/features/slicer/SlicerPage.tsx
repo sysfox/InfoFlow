@@ -39,6 +39,7 @@ export function SlicerPage() {
   const [feedback, setFeedback] = useState("");
   const [sendOpen, setSendOpen] = useState(false);
   const [workersOpen, setWorkersOpen] = useState(false);
+  const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
 
   const [previewLayer, setPreviewLayer] = useState(1);
   const [previewStepRatio, setPreviewStepRatio] = useState(1);
@@ -92,6 +93,8 @@ export function SlicerPage() {
   wbRef.current = wb;
   const contextMenuRef = useRef(contextMenu);
   contextMenuRef.current = contextMenu;
+  const mobilePanelOpenRef = useRef(mobilePanelOpen);
+  mobilePanelOpenRef.current = mobilePanelOpen;
 
   // Reset preview sliders when a new slice result arrives
   useEffect(() => {
@@ -134,6 +137,8 @@ export function SlicerPage() {
       if (e.key === "Escape") {
         if (contextMenuRef.current) {
           setContextMenu(null);
+        } else if (mobilePanelOpenRef.current) {
+          setMobilePanelOpen(false);
         } else if (curWb.transformMode === "lay_on_face") {
           curWb.setTransformMode("translate");
         } else if (curWb.selectedObjectId) {
@@ -356,10 +361,12 @@ export function SlicerPage() {
   }
 
   return (
-    <div className="flex flex-col h-[calc(100vh-3rem)] min-h-[540px] bg-canvas overflow-hidden">
+    <div className="flex flex-col h-[calc(100dvh-3rem)] min-h-0 bg-canvas overflow-hidden">
       <SlicerTopBar
         wsId={wsId}
         linkedPrinterId={wb.selectedPrinterId || undefined}
+        mobilePanelOpen={mobilePanelOpen}
+        onToggleMobilePanel={() => setMobilePanelOpen((o) => !o)}
         mode={wb.mode}
         onModeChange={wb.setMode}
         transformMode={wb.transformMode}
@@ -398,6 +405,8 @@ export function SlicerPage() {
 
       <div className="flex flex-1 min-h-0 overflow-hidden">
         <SlicerLeftPanel
+          mobileOpen={mobilePanelOpen}
+          onCloseMobile={() => setMobilePanelOpen(false)}
           canManage={canManage}
           printers={printers}
           selectedPrinterId={wb.selectedPrinterId}
@@ -537,7 +546,7 @@ export function SlicerPage() {
 
           {/* Bottom-left compact camera view pill */}
           <div
-            className="pointer-events-auto absolute bottom-3 left-3 z-10 inline-flex items-center gap-0.5 rounded-full border border-white/15 bg-surface-1/90 px-1.5 py-1 shadow-overlay-200 backdrop-blur-sm text-11"
+            className="pointer-events-auto absolute bottom-12 left-2 sm:bottom-3 sm:left-3 z-10 inline-flex max-w-[calc(100%-1rem)] overflow-x-auto scrollbar-none items-center gap-0.5 rounded-full border border-white/15 bg-surface-1/90 px-1.5 py-1 shadow-overlay-200 backdrop-blur-sm text-11"
             data-testid="slicer-camera-pill"
           >
             {(
@@ -554,7 +563,7 @@ export function SlicerPage() {
                 type="button"
                 title={`${t(`camera.${view}` as "camera.iso")} (${shortcut})`}
                 onClick={() => viewportRef.current?.resetCamera(view)}
-                className="rounded-full px-2 py-0.5 text-secondary hover:bg-layer-transparent-hover hover:text-primary transition-colors"
+                className="shrink-0 rounded-full px-2 py-0.5 text-secondary hover:bg-layer-transparent-hover hover:text-primary transition-colors"
               >
                 {t(`camera.${view}` as "camera.iso")}
               </button>
@@ -562,7 +571,7 @@ export function SlicerPage() {
           </div>
 
           {/* Bottom-center plate switcher */}
-          <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-10">
+          <div className="pointer-events-none absolute bottom-2 sm:bottom-3 left-1/2 -translate-x-1/2 z-10 max-w-[calc(100%-1rem)]">
             <SlicerPlateStrip
               plates={wb.plates}
               activePlateIndex={wb.activePlateIndex}
@@ -643,13 +652,13 @@ export function SlicerPage() {
       </div>
 
       {/* Bottom status bar */}
-      <div className="flex items-center justify-between border-t border-subtle bg-surface-1 px-3 py-1 text-11 text-tertiary shrink-0">
-        <span className="font-code">
+      <div className="flex items-center justify-between gap-2 border-t border-subtle bg-surface-1 px-3 py-1 text-11 text-tertiary shrink-0">
+        <span className="font-code truncate">
           {wb.printerProfile.name} · {wb.printerProfile.bedWidth}×{wb.printerProfile.bedDepth}×{wb.printerProfile.bedHeight} mm
         </span>
-        <span className="font-code">
+        <span className="font-code truncate shrink-0">
           {wb.selectedObject
-            ? `${wb.selectedObject.name} · ${computeWorldBounds(wb.selectedObject).size.map((v) => v.toFixed(1)).join("×")} mm · ${wb.selectedObject.triangleCount} tris`
+            ? `${wb.selectedObject.name} · ${computeWorldBounds(wb.selectedObject).size.map((v) => v.toFixed(1)).join("×")} mm`
             : `${wb.plateObjects.length} ${t("objects.count")}`}
         </span>
       </div>

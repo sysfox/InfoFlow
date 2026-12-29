@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Copy, Eye, EyeOff, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
+import { Copy, Eye, EyeOff, Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
 import { Button, cn, Input } from "../../components/ui";
 import { computeWorldBounds } from "./engine/transformMath";
 import {
@@ -30,6 +30,8 @@ import type { ManagedPrinter } from "../printers/types";
 type ParamTab = "quality" | "strength" | "speed" | "support" | "others";
 
 interface SlicerLeftPanelProps {
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
   canManage: boolean;
   printers: ManagedPrinter[];
   selectedPrinterId: string;
@@ -199,8 +201,35 @@ export function SlicerLeftPanel(props: SlicerLeftPanelProps) {
   };
 
   return (
-    <aside className="w-76 shrink-0 border-r border-subtle bg-surface-1 flex flex-col min-h-0 overflow-hidden">
-      <div className="flex-1 overflow-y-auto p-3 space-y-4">
+    <div
+      className={cn(
+        props.mobileOpen
+          ? "fixed inset-0 z-40 flex lg:static lg:z-auto lg:h-full"
+          : "hidden lg:flex lg:h-full"
+      )}
+    >
+      {props.mobileOpen && props.onCloseMobile && (
+        <div
+          className="fixed inset-0 bg-backdrop backdrop-blur-[1px] lg:hidden"
+          onClick={props.onCloseMobile}
+          aria-hidden="true"
+        />
+      )}
+      <aside className="relative z-10 w-80 max-w-[88dvw] lg:w-76 shrink-0 border-r border-subtle bg-surface-1 flex flex-col min-h-0 h-full overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] lg:pt-0 lg:pb-0 shadow-overlay-200 lg:shadow-none">
+        {props.onCloseMobile && (
+          <div className="lg:hidden flex items-center justify-between gap-2 px-3 py-2.5 border-b border-subtle shrink-0">
+            <span className="text-13 font-semibold text-primary">{t("panel.title")}</span>
+            <button
+              type="button"
+              onClick={props.onCloseMobile}
+              aria-label={t("viewport.cancel")}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+        <div className="flex-1 overflow-y-auto overscroll-contain p-3 space-y-4">
         {/* Printer & Plate section */}
         <div className="space-y-2">
           <div className="text-11 font-semibold uppercase tracking-wider text-tertiary">
@@ -840,5 +869,6 @@ export function SlicerLeftPanel(props: SlicerLeftPanelProps) {
         </div>
       </div>
     </aside>
+    </div>
   );
 }

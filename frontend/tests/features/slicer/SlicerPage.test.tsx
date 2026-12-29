@@ -254,6 +254,21 @@ describe("SlicerPage", () => {
     expect(screen.getAllByText(/pdb_enclosure_lid/i).length).toBeGreaterThanOrEqual(1);
   });
 
+  it("toggles mobile settings panel button aria-expanded state", async () => {
+    const user = userEvent.setup();
+    renderSlicer("owner");
+    await waitFor(() => {
+      expect(screen.getByTestId("slicer-viewport-fallback")).toBeInTheDocument();
+    });
+
+    const toggleBtn = screen.getByRole("button", { name: /Settings panel/i });
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    await user.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("denies access to workspace guests", async () => {
     renderSlicer("guest");
     expect(await screen.findByText(/unavailable for guest/i)).toBeInTheDocument();

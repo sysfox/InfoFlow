@@ -1649,7 +1649,7 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
     return (
       <div
         ref={containerRef}
-        className="relative flex-1 min-w-0 min-h-0 overflow-hidden bg-[#16191f]"
+        className="relative flex-1 min-w-0 min-h-0 overflow-hidden bg-[#16191f] touch-none"
         onDragOver={(e) => {
           e.preventDefault();
           setDragOver(true);

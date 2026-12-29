@@ -21,7 +21,8 @@
     "slice": "Slice Plate",
     "cancelSlice": "Cancel",
     "export": "Export",
-    "send": "Send to Printer"
+    "send": "Send to Printer",
+    "togglePanel": "Settings panel"
   },
   "engine": {
     "label": "Slicing engine",
@@ -78,6 +79,7 @@
     "remove": "Remove plate {{n}}"
   },
   "panel": {
+    "title": "Print Settings",
     "printer": "Printer",
     "workspacePrinter": "Workspace printer",
     "choosePrinterProfile": "Profile only (no device)",
@@ -222,6 +224,7 @@
     "stepSlider": "Move slider",
     "play": "Play",
     "pause": "Pause",
+    "toggleStats": "Toggle slice summary",
     "colorMode": {
       "line_type": "Line Type",
       "filament": "Filament",

@@ -1,4 +1,5 @@
-import { Pause, Play } from "lucide-react";
+import { useState } from "react";
+import { ChevronDown, ChevronUp, Pause, Play } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { formatPrinterDuration } from "../printers/constants";
 import {
@@ -26,13 +27,32 @@ interface SlicerPreviewOverlayProps {
 export function SlicerPreviewOverlay(props: SlicerPreviewOverlayProps) {
   const { t } = useTranslation("slicer");
   const { slice, previewLayer, previewStepRatio, colorMode, showTravel, isPlaying } = props;
+  const [statsCollapsed, setStatsCollapsed] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth < 640 : false
+  );
   const layerCount = Math.max(1, slice.stats.layerCount);
   const currentZ = slice.preview.layerZ[Math.min(layerCount - 1, Math.max(0, previewLayer - 1))] ?? 0;
 
   return (
     <>
       {/* Top-right floating stats & legend card */}
-      <div className="pointer-events-auto absolute right-3 top-3 z-10 w-60 rounded-lg border border-subtle bg-surface-1/92 p-3 shadow-overlay-200 backdrop-blur-sm space-y-2.5">
+      <div className="pointer-events-auto absolute right-2 top-2 sm:right-3 sm:top-3 z-10 w-56 sm:w-60 max-w-[calc(100%-1rem)] rounded-lg border border-subtle bg-surface-1/92 p-2.5 sm:p-3 shadow-overlay-200 backdrop-blur-sm space-y-2.5">
+        <div className="flex items-center justify-between gap-2 sm:hidden">
+          <span className="text-11 font-code font-semibold text-primary truncate">
+            {formatPrinterDuration(slice.stats.estimatedSeconds)} · {slice.stats.filamentWeightG.toFixed(1)} g
+          </span>
+          <button
+            type="button"
+            onClick={() => setStatsCollapsed((c) => !c)}
+            aria-expanded={!statsCollapsed}
+            aria-label={t("preview.toggleStats")}
+            className="inline-flex h-6 w-6 items-center justify-center rounded text-tertiary hover:text-primary hover:bg-layer-transparent-hover shrink-0"
+          >
+            {statsCollapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+
+        <div className={cn("space-y-2.5", statsCollapsed && "hidden sm:block")}>
         <div className="grid grid-cols-2 gap-2 text-12">
           <div>
             <div className="text-10 text-tertiary uppercase">{t("preview.time")}</div>
@@ -108,10 +128,16 @@ export function SlicerPreviewOverlay(props: SlicerPreviewOverlayProps) {
             ))}
           </div>
         )}
+        </div>
       </div>
 
       {/* Vertical layer slider on right edge */}
-      <div className="pointer-events-auto absolute right-3 bottom-16 top-72 z-10 flex flex-col items-center gap-1.5 rounded-lg border border-subtle bg-surface-1/85 px-1.5 py-2 backdrop-blur-sm">
+      <div
+        className={cn(
+          "pointer-events-auto absolute right-2 sm:right-3 bottom-24 sm:bottom-16 z-10 flex flex-col items-center gap-1.5 rounded-lg border border-subtle bg-surface-1/85 px-1.5 py-2 backdrop-blur-sm",
+          statsCollapsed ? "top-14 sm:top-72" : "top-72"
+        )}
+      >
         <span className="text-10 font-code text-primary">{previewLayer}</span>
         <input
           type="range"
@@ -126,7 +152,7 @@ export function SlicerPreviewOverlay(props: SlicerPreviewOverlayProps) {
       </div>
 
       {/* Bottom intra-layer step slider */}
-      <div className="pointer-events-auto absolute bottom-12 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 rounded-full border border-subtle bg-surface-1/90 px-3 py-1.5 shadow-overlay-200 backdrop-blur-sm w-80 max-w-[90%]">
+      <div className="pointer-events-auto absolute bottom-20 sm:bottom-12 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 rounded-full border border-subtle bg-surface-1/90 px-3 py-1.5 shadow-overlay-200 backdrop-blur-sm w-80 max-w-[calc(100%-1rem)]">
         <button
           type="button"
           onClick={props.onTogglePlay}

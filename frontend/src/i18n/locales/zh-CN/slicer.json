@@ -21,7 +21,8 @@
     "slice": "切片",
     "cancelSlice": "取消",
     "export": "导出",
-    "send": "发送到打印机"
+    "send": "发送到打印机",
+    "togglePanel": "参数面板"
   },
   "engine": {
     "label": "切片引擎",
@@ -78,6 +79,7 @@
     "remove": "移除盘 {{n}}"
   },
   "panel": {
+    "title": "切片参数",
     "printer": "打印机",
     "workspacePrinter": "工作区设备",
     "choosePrinterProfile": "仅预设（不绑定设备）",
@@ -222,6 +224,7 @@
     "stepSlider": "步进滑块",
     "play": "播放",
     "pause": "暂停",
+    "toggleStats": "展开或收起切片统计",
     "colorMode": {
       "line_type": "线型",
       "filament": "耗材",

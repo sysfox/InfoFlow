@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowDownToLine, Crosshair, Lock, RotateCcw, Sparkles, Unlock } from "lucide-react";
+import { ArrowDownToLine, ChevronDown, ChevronUp, Crosshair, Lock, RotateCcw, Sparkles, Unlock } from "lucide-react";
 import { cn } from "../../components/ui";
 import { computeWorldBounds } from "./engine/transformMath";
 import type { SceneObject, TransformMode } from "./engine/types";
@@ -83,6 +83,9 @@ export function SlicerTransformHud({
 }: SlicerTransformHudProps) {
   const { t } = useTranslation("slicer");
   const [scaleUnit, setScaleUnit] = useState<"mm" | "%">("mm");
+  const [collapsed, setCollapsed] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth < 640 : false
+  );
 
   if (transformMode === "lay_on_face") return null;
 
@@ -121,39 +124,50 @@ export function SlicerTransformHud({
 
   return (
     <div
-      className="pointer-events-auto absolute left-3 top-3 z-10 w-60 rounded-lg border border-subtle bg-surface-1/92 p-2.5 shadow-overlay-200 backdrop-blur-sm space-y-2"
+      className="pointer-events-auto absolute left-2 top-2 sm:left-3 sm:top-3 z-10 w-56 sm:w-60 max-w-[calc(100%-1rem)] rounded-lg border border-subtle bg-surface-1/92 p-2.5 shadow-overlay-200 backdrop-blur-sm space-y-2"
       data-testid="slicer-transform-hud"
     >
       <div className="flex items-center justify-between gap-2">
         <span className="text-11 font-semibold text-primary truncate">{object.name}</span>
-        {transformMode === "scale" && (
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={onToggleUniformScale}
-              title={t("hud.uniformScale")}
-              aria-label={t("hud.uniformScale")}
-              className={cn(
-                "inline-flex h-5 w-5 items-center justify-center rounded border text-10 transition-colors",
-                uniformScale
-                  ? "border-accent-primary/50 bg-accent-primary/15 text-accent-primary"
-                  : "border-subtle text-tertiary hover:text-primary"
-              )}
-            >
-              {uniformScale ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => setScaleUnit((u) => (u === "mm" ? "%" : "mm"))}
-              className="h-5 rounded border border-subtle bg-layer-1 px-1.5 text-10 font-code text-secondary hover:text-primary"
-            >
-              {scaleUnit}
-            </button>
-          </div>
-        )}
+        <div className="flex items-center gap-1 shrink-0">
+          {transformMode === "scale" && !collapsed && (
+            <>
+              <button
+                type="button"
+                onClick={onToggleUniformScale}
+                title={t("hud.uniformScale")}
+                aria-label={t("hud.uniformScale")}
+                className={cn(
+                  "inline-flex h-5 w-5 items-center justify-center rounded border text-10 transition-colors",
+                  uniformScale
+                    ? "border-accent-primary/50 bg-accent-primary/15 text-accent-primary"
+                    : "border-subtle text-tertiary hover:text-primary"
+                )}
+              >
+                {uniformScale ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setScaleUnit((u) => (u === "mm" ? "%" : "mm"))}
+                className="h-5 rounded border border-subtle bg-layer-1 px-1.5 text-10 font-code text-secondary hover:text-primary"
+              >
+                {scaleUnit}
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => setCollapsed((c) => !c)}
+            aria-expanded={!collapsed}
+            aria-label={object.name}
+            className="sm:hidden inline-flex h-6 w-6 items-center justify-center rounded text-tertiary hover:text-primary hover:bg-layer-transparent-hover"
+          >
+            {collapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+          </button>
+        </div>
       </div>
 
-      {transformMode === "translate" && (
+      {!collapsed && transformMode === "translate" && (
         <>
           <div className="space-y-1.5">
             {AXES.map((axis, idx) => (
@@ -193,7 +207,7 @@ export function SlicerTransformHud({
         </>
       )}
 
-      {transformMode === "rotate" && (
+      {!collapsed && transformMode === "rotate" && (
         <>
           <div className="space-y-1.5">
             {AXES.map((axis, idx) => (
@@ -265,7 +279,7 @@ export function SlicerTransformHud({
         </>
       )}
 
-      {transformMode === "scale" && (
+      {!collapsed && transformMode === "scale" && (
         <>
           <div className="space-y-1.5">
             {AXES.map((axis, idx) => (
@@ -300,7 +314,7 @@ export function SlicerTransformHud({
         </>
       )}
 
-      {transformMode === "translate" && (
+      {!collapsed && transformMode === "translate" && (
         <div className="flex justify-end">
           <button
             type="button"
