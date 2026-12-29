@@ -37,6 +37,10 @@ const (
 	maxPasswordLen     = 128
 	minSlugLen         = 2
 	maxSlugLen         = 63
+
+	// dummyPasswordHash matches auth.HashPassword's Argon2id parameters (m=32768,t=2,p=2,keyLen=32)
+	// so Login executes constant-cost KDF work even when the requested email does not exist.
+	dummyPasswordHash = "$argon2id$v=19$m=32768,t=2,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 )
 
 var (
@@ -161,6 +165,24 @@ type changePasswordRequest struct {
 // Setup performs first-run initialization: creates the owner account, default workspace,
 // default General (GEN) project with 5 seeded workflow states, and issues a session.
 func (h *Handler) Setup(w http.ResponseWriter, r *http.Request) {
+	if err := h.checkRateLimit(r, "setup"); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	ctx := r.Context()
+	// Fast pre-check before JSON decoding or 32 MiB Argon2id hashing to prevent unauthenticated
+	// CPU/memory DoS against already-initialized instances.
+	var alreadyInitialized bool
+	if err := h.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM users)").Scan(&alreadyInitialized); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if alreadyInitialized {
+		httpx.WriteError(w, httpx.Conflict("ALREADY_INITIALIZED", "instance has already been initialized"))
+		return
+	}
+
 	var req setupRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, err)
@@ -210,7 +232,6 @@ func (h *Handler) Setup(w http.ResponseWriter, r *http.Request) {
 
 	avatarColor := randomAvatarColor()
 
-	ctx := r.Context()
 	tx, err := h.db.Begin(ctx)
 	if err != nil {
 		httpx.WriteError(w, err)
@@ -408,6 +429,8 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
+			// Execute dummy Argon2id verification to equalize response timing and prevent email enumeration.
+			_ = auth.VerifyPassword(dummyPasswordHash, req.Password)
 			httpx.WriteError(w, httpx.Unauthorized("invalid email or password"))
 			return
 		}
@@ -551,6 +574,14 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Unauthorized("authentication required"))
 		return
 	}
+	if err := h.checkRateLimit(r, "change_password"); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if err := h.checkRateLimitKey(r, "change_password_user:"+p.UserID.String()); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 
 	var req changePasswordRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
@@ -623,10 +654,14 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) checkRateLimit(r *http.Request, action string) error {
+	return h.checkRateLimitKey(r, action+":"+httpx.ClientIP(r))
+}
+
+func (h *Handler) checkRateLimitKey(r *http.Request, suffix string) error {
 	if h.redis == nil {
 		return nil
 	}
-	key := "if:rl:" + action + ":" + httpx.ClientIP(r)
+	key := "if:rl:" + suffix
 	allowed, err := h.redis.AllowFixedWindow(r.Context(), key, rateLimitPerMinute, time.Minute)
 	if err != nil {
 		// AllowFixedWindow falls back to in-memory on Redis outages; fail open only on unexpected errors.

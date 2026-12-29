@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -920,7 +921,39 @@ func (h *Handler) PreviewInvite(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, preview)
 }
 
+const (
+	inviteRateLimitPerMinute = 10
+	minInvitePasswordLen     = 8
+	maxInvitePasswordLen     = 128
+)
+
+func (h *Handler) checkRateLimit(r *http.Request, action string) error {
+	if h.redis == nil {
+		return nil
+	}
+	key := "if:rl:" + action + ":" + httpx.ClientIP(r)
+	allowed, err := h.redis.AllowFixedWindow(r.Context(), key, inviteRateLimitPerMinute, time.Minute)
+	if err != nil {
+		return nil
+	}
+	if !allowed {
+		return httpx.TooManyRequests("too many requests, please try again later")
+	}
+	return nil
+}
+
+func validateInvitePassword(pw string) error {
+	if len(pw) < minInvitePasswordLen || len(pw) > maxInvitePasswordLen {
+		return httpx.BadRequest("INVALID_PASSWORD", "password must be between 8 and 128 characters")
+	}
+	return nil
+}
+
 func (h *Handler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
+	if err := h.checkRateLimit(r, "accept_invite"); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 	rawToken := strings.TrimSpace(chi.URLParam(r, "token"))
 	if rawToken == "" {
 		httpx.WriteError(w, httpx.NotFound("invite not found"))
@@ -1030,7 +1063,7 @@ func (h *Handler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 	} else {
 		name := strings.TrimSpace(req.Name)
 		email := strings.ToLower(strings.TrimSpace(req.Email))
-		if name == "" || len(name) > 120 {
+		if name == "" || utf8.RuneCountInString(name) > 120 {
 			httpx.WriteError(w, httpx.BadRequest("INVALID_NAME", "name must be between 1 and 120 characters"))
 			return
 		}
@@ -1042,8 +1075,8 @@ func (h *Handler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, httpx.Forbidden("INVITE_EMAIL_MISMATCH", "this invite is bound to a different email address"))
 			return
 		}
-		if len(req.Password) < 8 {
-			httpx.WriteError(w, httpx.BadRequest("INVALID_PASSWORD", "password must be at least 8 characters"))
+		if err := validateInvitePassword(req.Password); err != nil {
+			httpx.WriteError(w, err)
 			return
 		}
 

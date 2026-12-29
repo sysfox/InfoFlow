@@ -373,6 +373,7 @@ type Authenticator struct {
 	sessions       *SessionStore
 	db             *db.Manager
 	allowedOrigins []string
+	cookieSecure   bool
 }
 
 func NewAuthenticator(sessions *SessionStore, db *db.Manager, allowedOrigins []string) *Authenticator {
@@ -381,6 +382,13 @@ func NewAuthenticator(sessions *SessionStore, db *db.Manager, allowedOrigins []s
 		db:             db,
 		allowedOrigins: allowedOrigins,
 	}
+}
+
+// WithCookieSecure configures whether the instance serves over HTTPS (CookieSecure),
+// causing cookie CSRF Origin checks to strictly reject http:// origins.
+func (a *Authenticator) WithCookieSecure(secure bool) *Authenticator {
+	a.cookieSecure = secure
+	return a
 }
 
 func (a *Authenticator) resolve(r *http.Request) (Principal, bool, error) {
@@ -462,6 +470,24 @@ func isUnsafeMethod(m string) bool {
 	return m == http.MethodPost || m == http.MethodPut || m == http.MethodPatch || m == http.MethodDelete
 }
 
+func (a *Authenticator) validateCookieCSRF(r *http.Request) error {
+	if !isUnsafeMethod(r.Method) {
+		return nil
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Requested-With")), "InfoFlow") {
+		return nil
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		// Require either matching Origin or X-Requested-With for cookie-authenticated mutations.
+		return httpx.Forbidden("CSRF_REJECTED", "missing Origin or X-Requested-With header")
+	}
+	if !httpx.IsSameOriginOrAllowedRequest(r, origin, a.allowedOrigins, a.cookieSecure) {
+		return httpx.Forbidden("CSRF_REJECTED", "cross-site cookie request rejected")
+	}
+	return nil
+}
+
 // RequireAuth enforces valid session or PAT authentication, plus CSRF check for cookie mutations.
 func (a *Authenticator) RequireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -470,16 +496,9 @@ func (a *Authenticator) RequireAuth(next http.Handler) http.Handler {
 			httpx.WriteError(w, err)
 			return
 		}
-		if usedCookie && isUnsafeMethod(r.Method) {
-			origin := r.Header.Get("Origin")
-			hasHeader := strings.EqualFold(r.Header.Get("X-Requested-With"), "InfoFlow")
-			if !hasHeader && !httpx.IsSameOriginOrAllowed(origin, r.Host, a.allowedOrigins) {
-				httpx.WriteError(w, httpx.Forbidden("CSRF_REJECTED", "cross-site cookie request rejected"))
-				return
-			}
-			if !hasHeader && origin == "" {
-				// Require either matching Origin or X-Requested-With for cookie-authenticated mutations.
-				httpx.WriteError(w, httpx.Forbidden("CSRF_REJECTED", "missing Origin or X-Requested-With header"))
+		if usedCookie {
+			if err := a.validateCookieCSRF(r); err != nil {
+				httpx.WriteError(w, err)
 				return
 			}
 		}
@@ -504,9 +523,16 @@ func RequireSessionOnly(next http.Handler) http.Handler {
 }
 
 // OptionalAuth populates principal context if a valid credential is provided, without rejecting anonymous requests.
+// When an unsafe method is authenticated via session cookie, CSRF Origin/X-Requested-With validation is enforced.
 func (a *Authenticator) OptionalAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if p, _, err := a.resolve(r); err == nil {
+		if p, usedCookie, err := a.resolve(r); err == nil {
+			if usedCookie {
+				if csrfErr := a.validateCookieCSRF(r); csrfErr != nil {
+					httpx.WriteError(w, csrfErr)
+					return
+				}
+			}
 			r = r.WithContext(ContextWithPrincipal(r.Context(), p))
 		}
 		next.ServeHTTP(w, r)

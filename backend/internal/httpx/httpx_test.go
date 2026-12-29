@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -193,5 +194,62 @@ func TestClientIPTrustedProxies(t *testing.T) {
 
 	if err := ConfigureTrustedProxies([]string{"bad-cidr/999"}); err == nil {
 		t.Fatal("expected error for invalid CIDR")
+	}
+}
+
+func TestIsSameOriginOrAllowedRequestSchemeEnforcement(t *testing.T) {
+	t.Cleanup(func() { _ = ConfigureTrustedProxies(nil) })
+
+	// 1. HTTPS via r.TLS rejects http:// origin with matching host.
+	tlsReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/workspaces", nil)
+	tlsReq.Host = "app.example.com"
+	tlsReq.TLS = &tls.ConnectionState{}
+	if IsSameOriginOrAllowedRequest(tlsReq, "http://app.example.com", nil, false) {
+		t.Fatal("expected http:// origin to be rejected against TLS request")
+	}
+	if !IsSameOriginOrAllowedRequest(tlsReq, "https://app.example.com", nil, false) {
+		t.Fatal("expected https:// origin to be accepted against TLS request")
+	}
+
+	// 2. HTTPS via requireHTTPS (CookieSecure) rejects http:// origin even when backend TLS is terminated by proxy.
+	plainReq := httptest.NewRequest(http.MethodPost, "http://app.example.com/api/v1/workspaces", nil)
+	plainReq.Host = "app.example.com"
+	if IsSameOriginOrAllowedRequest(plainReq, "http://app.example.com", nil, true) {
+		t.Fatal("expected http:// origin to be rejected when requireHTTPS=true")
+	}
+	if !IsSameOriginOrAllowedRequest(plainReq, "https://app.example.com", nil, true) {
+		t.Fatal("expected https:// origin to be accepted when requireHTTPS=true")
+	}
+
+	// 3. Trusted proxy X-Forwarded-Proto: https rejects http:// origin.
+	_ = ConfigureTrustedProxies([]string{"10.0.0.0/8"})
+	proxyReq := httptest.NewRequest(http.MethodPost, "http://app.example.com/api/v1/workspaces", nil)
+	proxyReq.Host = "app.example.com"
+	proxyReq.RemoteAddr = "10.0.0.2:12345"
+	proxyReq.Header.Set("X-Forwarded-Proto", "https")
+	if IsSameOriginOrAllowedRequest(proxyReq, "http://app.example.com", nil, false) {
+		t.Fatal("expected http:// origin to be rejected when trusted proxy sends X-Forwarded-Proto: https")
+	}
+
+	// 4. Plain local HTTP without TLS or requireHTTPS accepts http:// same-host.
+	localReq := httptest.NewRequest(http.MethodPost, "http://localhost:8080/api/v1/workspaces", nil)
+	localReq.Host = "localhost:8080"
+	if !IsSameOriginOrAllowedRequest(localReq, "http://localhost:8080", nil, false) {
+		t.Fatal("expected http://localhost:8080 to be accepted on local HTTP")
+	}
+
+	// 5. Non-http(s) schemes and malformed origins are rejected.
+	for _, bad := range []string{"javascript://app.example.com", "https://user@app.example.com", "https://app.example.com/path"} {
+		if IsSameOriginOrAllowedRequest(tlsReq, bad, nil, true) {
+			t.Fatalf("expected malformed/non-http origin %q to be rejected", bad)
+		}
+		if IsSameOriginOrAllowed(bad, "app.example.com", nil) {
+			t.Fatalf("expected IsSameOriginOrAllowed to reject %q", bad)
+		}
+	}
+
+	// 6. Explicitly allowed CORS origin succeeds.
+	if !IsSameOriginOrAllowedRequest(tlsReq, "https://portal.other.test", []string{"https://portal.other.test"}, true) {
+		t.Fatal("expected explicitly allowed CORS origin to pass")
 	}
 }

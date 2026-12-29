@@ -353,20 +353,75 @@ func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 	}
 }
 
+func isTrustedHTTPSForwarded(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	_, remoteIP := parseRemoteAddr(r.RemoteAddr)
+	if !remoteIP.IsValid() || !isTrustedProxyAddr(remoteIP) {
+		return false
+	}
+	proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))
+	if idx := strings.IndexByte(proto, ','); idx >= 0 {
+		proto = strings.TrimSpace(proto[:idx])
+	}
+	return strings.EqualFold(proto, "https")
+}
+
+func parseOriginURL(origin string) (*url.URL, bool) {
+	trimmed := strings.TrimRight(strings.TrimSpace(origin), "/")
+	if trimmed == "" {
+		return nil, false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return nil, false
+	}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return nil, false
+	}
+	return u, true
+}
+
 // IsSameOriginOrAllowed verifies whether an Origin header matches the request Host or allowed CORS origins.
 func IsSameOriginOrAllowed(origin, reqHost string, allowedOrigins []string) bool {
 	if origin == "" {
 		return true
 	}
-	trimmed := strings.TrimRight(origin, "/")
+	trimmed := strings.TrimRight(strings.TrimSpace(origin), "/")
 	if slices.Contains(allowedOrigins, trimmed) {
 		return true
 	}
-	u, err := url.Parse(trimmed)
-	if err != nil {
+	u, ok := parseOriginURL(trimmed)
+	if !ok {
 		return false
 	}
 	return strings.EqualFold(u.Host, reqHost)
+}
+
+// IsSameOriginOrAllowedRequest verifies whether an Origin header matches the request Host AND
+// scheme (requiring https when the request arrived over TLS, CookieSecure is enabled, or a trusted
+// reverse proxy set X-Forwarded-Proto: https), or matches an explicitly allowed CORS origin.
+func IsSameOriginOrAllowedRequest(r *http.Request, origin string, allowedOrigins []string, requireHTTPS bool) bool {
+	if origin == "" {
+		return true
+	}
+	trimmed := strings.TrimRight(strings.TrimSpace(origin), "/")
+	if slices.Contains(allowedOrigins, trimmed) {
+		return true
+	}
+	if r == nil {
+		return false
+	}
+	u, ok := parseOriginURL(trimmed)
+	if !ok {
+		return false
+	}
+	httpsTarget := requireHTTPS || r.TLS != nil || isTrustedHTTPSForwarded(r)
+	if httpsTarget && !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
 }
 
 // RecovererMiddleware catches panics, emits a structured slog.Error record (captured by telemetry),

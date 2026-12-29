@@ -300,3 +300,75 @@ func TestSessionRevokeAllDuringRedisOutageNotResurrected(t *testing.T) {
 		t.Fatal("session 2 was resurrected after RevokeAll during outage")
 	}
 }
+
+func TestOptionalAuthEnforcesCookieCSRFAndSchemeCheck(t *testing.T) {
+	ctx := context.Background()
+	uid := uuid.New()
+	fdb := &fakeSessionDB{sessions: make(map[string]fakeSessionRow)}
+	store := &SessionStore{db: fdb, ttl: time.Hour}
+
+	raw, _, err := store.Create(ctx, uid, "alice@example.com", "Alice")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	authenticator := NewAuthenticator(store, nil, nil).WithCookieSecure(true)
+	called := false
+	h := authenticator.OptionalAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	// 1. Cross-site cookie POST to OptionalAuth endpoint (e.g., /auth/logout or /invites/{tok}/accept) rejected with 403.
+	req1 := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/auth/logout", nil)
+	req1.Host = "app.example.com"
+	req1.AddCookie(&http.Cookie{Name: CookieName, Value: raw})
+	req1.Header.Set("Origin", "https://evil.example.net")
+	rec1 := httptest.NewRecorder()
+	h.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusForbidden || called {
+		t.Fatalf("expected 403 CSRF rejection on cross-site OptionalAuth cookie POST, got status=%d called=%v", rec1.Code, called)
+	}
+
+	// 2. Downgraded http:// Origin on cookieSecure=true rejected with 403.
+	req2 := httptest.NewRequest(http.MethodPost, "http://app.example.com/api/v1/auth/logout", nil)
+	req2.Host = "app.example.com"
+	req2.AddCookie(&http.Cookie{Name: CookieName, Value: raw})
+	req2.Header.Set("Origin", "http://app.example.com")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusForbidden || called {
+		t.Fatalf("expected 403 for downgraded http:// origin, got status=%d called=%v", rec2.Code, called)
+	}
+
+	// 3. Missing Origin and missing X-Requested-With on cookie POST rejected with 403.
+	req3 := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/auth/logout", nil)
+	req3.Host = "app.example.com"
+	req3.AddCookie(&http.Cookie{Name: CookieName, Value: raw})
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusForbidden || called {
+		t.Fatalf("expected 403 for missing Origin/X-Requested-With, got status=%d called=%v", rec3.Code, called)
+	}
+
+	// 4. Matching https:// Origin passes.
+	req4 := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/auth/logout", nil)
+	req4.Host = "app.example.com"
+	req4.AddCookie(&http.Cookie{Name: CookieName, Value: raw})
+	req4.Header.Set("Origin", "https://app.example.com")
+	rec4 := httptest.NewRecorder()
+	h.ServeHTTP(rec4, req4)
+	if rec4.Code != http.StatusNoContent || !called {
+		t.Fatalf("expected 204 for same-origin https cookie POST, got status=%d called=%v", rec4.Code, called)
+	}
+
+	// 5. Anonymous POST without cookie (e.g., anonymous invite acceptance) passes through.
+	called = false
+	req5 := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/invites/abc/accept", nil)
+	req5.Host = "app.example.com"
+	rec5 := httptest.NewRecorder()
+	h.ServeHTTP(rec5, req5)
+	if rec5.Code != http.StatusNoContent || !called {
+		t.Fatalf("expected 204 for anonymous OptionalAuth POST, got status=%d called=%v", rec5.Code, called)
+	}
+}

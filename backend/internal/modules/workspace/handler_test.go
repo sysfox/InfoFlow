@@ -2,10 +2,14 @@ package workspace
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -90,4 +94,38 @@ func TestLockRemainingOwnersAndReassignWorkspaceOwner(t *testing.T) {
 			t.Fatalf("unexpected reassign args: %#v", tx.execArgs)
 		}
 	})
+}
+
+func TestAcceptInviteRateLimitAndPasswordCap(t *testing.T) {
+	if err := validateInvitePassword("short"); err == nil {
+		t.Fatal("expected error for short password")
+	}
+	if err := validateInvitePassword(strings.Repeat("a", 129)); err == nil {
+		t.Fatal("expected error for >128 char password")
+	}
+	if err := validateInvitePassword(strings.Repeat("a", 128)); err != nil {
+		t.Fatalf("expected 128 char password to be valid, got: %v", err)
+	}
+
+	rdb, err := redisx.ConnectOptional(context.Background(), "", redisx.Options{})
+	if err != nil {
+		t.Fatalf("ConnectOptional: %v", err)
+	}
+	defer func() { _ = rdb.Close() }()
+
+	h := NewHandler(nil, rdb, nil, auth.CookieConfig{}, nil)
+	for i := 0; i < inviteRateLimitPerMinute; i++ {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/invites/tok/accept", nil)
+		r.RemoteAddr = "198.51.100.30:4444"
+		if err := h.checkRateLimit(r, "accept_invite"); err != nil {
+			t.Fatalf("accept_invite call %d unexpectedly limited: %v", i+1, err)
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/invites/tok/accept", nil)
+	req.RemoteAddr = "198.51.100.30:4444"
+	rec := httptest.NewRecorder()
+	h.AcceptInvite(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on rate-limited AcceptInvite, got %d", rec.Code)
+	}
 }

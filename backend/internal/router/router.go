@@ -79,7 +79,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 		Domain: cfg.CookieDomain,
 		TTL:    cfg.SessionTTL,
 	}
-	authenticator := auth.NewAuthenticator(sessions, pool, cfg.CORSOrigins)
+	authenticator := auth.NewAuthenticator(sessions, pool, cfg.CORSOrigins).WithCookieSecure(cfg.CookieSecure)
 	adminH := admin.NewHandler(pool, rdb, deps.Backup, deps.Reporter)
 
 	sysH := system.NewHandler(pool, rdb, cfg.AllowRegistration, cfg.ServeUI, cfg.ReadyRequireRedis)
