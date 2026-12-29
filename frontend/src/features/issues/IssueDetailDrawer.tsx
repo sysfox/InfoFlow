@@ -906,11 +906,7 @@ export function IssueDetailDrawer({
                         )}
                       </div>
                     )}
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-11 text-tertiary">
-                        {t("issues:drawer.markdownHint")}
-                      </span>
-                      <div className="flex items-center gap-1.5">
+                    <div className="flex items-center justify-end gap-1.5">
                         <Button
                           variant="ghost"
                           size="xs"
@@ -929,7 +925,6 @@ export function IssueDetailDrawer({
                         >
                           {t("issues:drawer.save")}
                         </Button>
-                      </div>
                     </div>
                   </div>
                 ) : (

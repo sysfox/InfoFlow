@@ -63,7 +63,6 @@ export function LoginPage() {
   return (
     <AuthLayout
       title={t("login.title")}
-      subtitle={t("login.subtitle")}
       footer={
         status?.registration_open ? (
           <span>

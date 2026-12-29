@@ -116,10 +116,7 @@ export function TableView({
   if (issues.length === 0) {
     return (
       <div className="p-6">
-        <EmptyState
-          title={t("issues:table.emptyTitle")}
-          description={t("issues:table.emptyDescription")}
-        />
+        <EmptyState title={t("issues:table.emptyTitle")} />
       </div>
     );
   }

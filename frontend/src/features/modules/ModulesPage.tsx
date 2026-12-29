@@ -390,7 +390,6 @@ export function ModulesPage() {
         <EmptyState
           icon={<Layers className="h-5 w-5" />}
           title={t("modules:noProjectTitle")}
-          description={t("modules:noProjectDescription")}
         />
       </div>
     );
@@ -411,7 +410,6 @@ export function ModulesPage() {
                 {modules.length}
               </Badge>
             </div>
-            <p className="text-12 text-tertiary truncate">{t("modules:subtitle")}</p>
           </div>
         </div>
 
@@ -516,11 +514,6 @@ export function ModulesPage() {
               filter === "all"
                 ? t("modules:emptyAllTitle")
                 : t("modules:emptyFilteredTitle", { status: t(STATUS_META[filter].labelKey) })
-            }
-            description={
-              filter === "all"
-                ? t("modules:emptyAllDescription")
-                : t("modules:emptyFilteredDescription")
             }
             action={
               canWrite ? (
@@ -948,11 +941,6 @@ export function ModulesPage() {
                 ) : moduleIssues.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-subtle bg-layer-1/50 px-4 py-10 text-center">
                     <p className="text-13 font-medium text-secondary">{t("modules:drawer.emptyIssuesTitle")}</p>
-                    <p className="mt-1 text-12 text-tertiary">
-                      {canWrite
-                        ? t("modules:drawer.emptyIssuesEditable")
-                        : t("modules:drawer.emptyIssuesReadonly")}
-                    </p>
                   </div>
                 ) : (
                   <div className="rounded-lg border border-subtle bg-surface-1 overflow-hidden">
@@ -1043,11 +1031,6 @@ export function ModulesPage() {
           setFormError("");
         }}
         title={editingModule ? t("modules:modal.editTitle") : t("modules:modal.createTitle")}
-        description={
-          editingModule
-            ? t("modules:modal.editDescription")
-            : t("modules:modal.createDescription")
-        }
         footer={
           <>
             <Button

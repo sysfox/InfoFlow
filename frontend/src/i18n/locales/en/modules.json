@@ -1,6 +1,5 @@
 {
   "title": "Modules",
-  "subtitle": "Group work by feature area and assign module leads",
   "filterAria": "Module status filter",
   "filters": {
     "all": "All",
@@ -25,10 +24,7 @@
   "retry": "Retry",
   "emptyAllTitle": "No modules yet",
   "emptyFilteredTitle": "No \"{{status}}\" modules",
-  "emptyAllDescription": "Create feature modules to group related issues, assign leads, and set target dates.",
-  "emptyFilteredDescription": "Switch to another status or create a new module.",
   "noProjectTitle": "No project selected",
-  "noProjectDescription": "Select a project from the left sidebar to manage modules.",
   "editModule": "Edit module",
   "deleteModule": "Delete module",
   "editAria": "Edit {{name}}",
@@ -59,16 +55,12 @@
     "issuesTruncated": "Showing first {{shown}} issues (of {{total}}). Use the module filter in Issues to view the rest.",
     "loadingIssues": "Loading module issues...",
     "emptyIssuesTitle": "No issues in this module",
-    "emptyIssuesEditable": "Click \"Add issue\" above to group project issues in this module.",
-    "emptyIssuesReadonly": "Waiting for project members to add issues to this module.",
     "removeFromModule": "Remove from module",
     "removeAria": "Remove {{identifier}}"
   },
   "modal": {
     "createTitle": "New module",
     "editTitle": "Edit module",
-    "createDescription": "Create a feature module to organize related issues and milestones.",
-    "editDescription": "Update module properties, lead, and target delivery date.",
     "cancel": "Cancel",
     "saveChanges": "Save changes",
     "createSubmit": "Create module",

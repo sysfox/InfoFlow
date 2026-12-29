@@ -1,6 +1,5 @@
 {
   "title": "迭代",
-  "subtitle": "规划冲刺周期并追踪任务完成进度",
   "filterAria": "迭代状态筛选",
   "filters": {
     "all": "全部",
@@ -21,10 +20,7 @@
   "retry": "重新加载",
   "emptyAllTitle": "暂无迭代",
   "emptyFilteredTitle": "暂无{{status}}的迭代",
-  "emptyAllDescription": "创建第一个迭代，将任务按时间盒组织并追踪燃尽进度。",
-  "emptyFilteredDescription": "可以切换其他状态标签或创建一个新迭代。",
   "noProjectTitle": "未选择项目",
-  "noProjectDescription": "请从左侧导航栏选择一个项目以管理迭代。",
   "editCycle": "编辑迭代",
   "deleteCycle": "删除迭代",
   "editAria": "编辑 {{name}}",
@@ -53,16 +49,12 @@
     "issuesTruncated": "当前仅展示前 {{shown}} 条任务（共 {{total}} 条），其余任务请在任务列表中使用迭代筛选查看。",
     "loadingIssues": "加载迭代任务...",
     "emptyIssuesTitle": "此迭代暂无任务",
-    "emptyIssuesEditable": "点击上方“添加任务”将项目任务加入本迭代。",
-    "emptyIssuesReadonly": "待项目成员将任务添加到本迭代。",
     "removeFromCycle": "从迭代中移除",
     "removeAria": "移除 {{identifier}}"
   },
   "modal": {
     "createTitle": "新建迭代",
     "editTitle": "编辑迭代",
-    "createDescription": "创建一个新的时间盒迭代用于组织冲刺任务。",
-    "editDescription": "修改迭代信息、时间范围与当前状态。",
     "cancel": "取消",
     "saveChanges": "保存更改",
     "createSubmit": "创建迭代",

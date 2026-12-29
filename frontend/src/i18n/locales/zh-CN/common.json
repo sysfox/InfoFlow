@@ -183,28 +183,22 @@
   },
   "home": {
     "noWorkspacesTitle": "暂无工作区",
-    "noWorkspacesDescription": "请使用左上角侧边栏的工作区切换器创建你的第一个工作区。",
     "overviewTitle": "工作区概览",
-    "overviewDescription": "从侧边栏选择一个项目以管理任务、迭代、模块和文档。",
-    "noProjectsTitle": "当前工作区暂无项目",
-    "noProjectsDescription": "点击侧边栏“项目”旁的 + 按钮创建你的第一个项目。"
+    "noProjectsTitle": "当前工作区暂无项目"
   },
   "modals": {
     "createProject": {
       "title": "创建项目",
-      "description": "项目用于组织任务、迭代、模块和文档。",
       "submit": "创建项目",
       "nameLabel": "项目名称",
       "namePlaceholder": "核心平台",
       "identifierLabel": "项目标识",
       "identifierPlaceholder": "INF",
-      "identifierHint": "2–8 位大写字母或数字，用于生成任务编号（如 INF-12）。",
       "validationError": "项目名称和标识不能为空。",
       "failed": "创建项目失败"
     },
     "createWorkspace": {
       "title": "创建工作区",
-      "description": "工作区用于集中管理团队的项目、成员和文档。",
       "submit": "创建工作区",
       "nameLabel": "工作区名称",
       "namePlaceholder": "Acme 研发团队",
@@ -256,9 +250,6 @@
       "workspace": "工作区"
     },
     "hints": {
-      "select": "选择",
-      "open": "打开",
-      "close": "关闭",
       "resultSummary": "找到 {{issues}} 个任务 · {{pages}} 篇文档"
     }
   }

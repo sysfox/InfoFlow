@@ -834,7 +834,6 @@ export function PagesPage() {
         <EmptyState
           icon={<FileText className="h-5 w-5" />}
           title={t("editor.noWorkspaceTitle")}
-          description={t("editor.noWorkspaceDescription")}
         />
       </div>
     );
@@ -1067,11 +1066,6 @@ export function PagesPage() {
             <EmptyState
               icon={<FileText className="h-5 w-5" />}
               title={pages.length === 0 ? t("editor.emptyStartTitle") : t("editor.emptySelectTitle")}
-              description={
-                pages.length === 0
-                  ? t("editor.emptyStartDescription")
-                  : t("editor.emptySelectDescription")
-              }
               action={
                 canWrite ? (
                   <Button variant="primary" onClick={() => openCreateModal(null)}>
@@ -1102,7 +1096,6 @@ export function PagesPage() {
               {selectedPage.author && (
                 <p className="mt-1 text-11 text-tertiary">
                   {t("editor.authorLine", { name: selectedPage.author.name })}
-                  {canEditCurrent && t("editor.authorShortcutHint")}
                 </p>
               )}
             </div>
@@ -1175,9 +1168,7 @@ export function PagesPage() {
             ? t("createModal.descSub", {
                 parent: pageMap.get(createParentId)?.title ?? t("createModal.parentFallback"),
               })
-            : isProjectMode
-              ? t("createModal.descProject")
-              : t("createModal.descWorkspace")
+            : undefined
         }
         size="sm"
         footer={

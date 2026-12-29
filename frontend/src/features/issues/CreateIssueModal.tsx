@@ -141,13 +141,6 @@ export function CreateIssueModal({
       open={open}
       onClose={onClose}
       title={parentId ? t("issues:createModal.subIssueTitle") : t("issues:createModal.title")}
-      description={
-        parentId
-          ? t("issues:createModal.subIssueDescription", {
-              parent: parentIdentifier || t("issues:createModal.parentFallback"),
-            })
-          : t("issues:createModal.description")
-      }
       size="lg"
       footer={
         <>
@@ -192,8 +185,7 @@ export function CreateIssueModal({
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
             <label htmlFor="create-issue-desc" className="text-12 font-medium text-secondary">
-              {t("issues:createModal.descriptionLabel")}{" "}
-              <span className="text-tertiary font-normal">{t("issues:createModal.markdownHint")}</span>
+              {t("issues:createModal.descriptionLabel")}
             </label>
             <div className="inline-flex items-center rounded-md border border-subtle bg-layer-1 p-0.5">
               <button

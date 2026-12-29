@@ -62,7 +62,6 @@ export function RegisterPage() {
     return (
       <AuthLayout
         title={t("register.unavailableTitle")}
-        subtitle={t("register.unavailableSubtitle")}
         footer={
           <Link to="/login" className="text-link-primary font-medium hover:underline">
             {t("register.backToSignIn")}
@@ -88,24 +87,18 @@ export function RegisterPage() {
     return (
       <AuthLayout
         title={t("register.disabledTitle")}
-        subtitle={t("register.disabledSubtitle")}
         footer={
           <Link to="/login" className="text-link-primary font-medium hover:underline">
             {t("register.backToSignIn")}
           </Link>
         }
-      >
-        <p className="text-13 text-secondary">
-          {t("register.disabledBody")}
-        </p>
-      </AuthLayout>
+      />
     );
   }
 
   return (
     <AuthLayout
       title={t("register.title")}
-      subtitle={t("register.subtitle")}
       footer={
         <span>
           {t("register.alreadyHave")}{" "}

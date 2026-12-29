@@ -79,10 +79,7 @@ export function SetupPage() {
 
   if (!submitting && !completedRef.current && (statusError || !status)) {
     return (
-      <AuthLayout
-        title={t("setup.unavailableTitle")}
-        subtitle={t("setup.unavailableSubtitle")}
-      >
+      <AuthLayout title={t("setup.unavailableTitle")}>
         <Button type="button" variant="secondary" onClick={() => void refetchAuth()} className="w-full">
           {t("setup.retry")}
         </Button>
@@ -91,10 +88,7 @@ export function SetupPage() {
   }
 
   return (
-    <AuthLayout
-      title={t("setup.title")}
-      subtitle={t("setup.subtitle")}
-    >
+    <AuthLayout title={t("setup.title")}>
       <form onSubmit={handleSubmit} className="space-y-4">
         <Input
           id="setup-name"

@@ -1,6 +1,5 @@
 {
   "title": "模块",
-  "subtitle": "按功能域拆分工作并指派模块负责人",
   "filterAria": "模块状态筛选",
   "filters": {
     "all": "全部",
@@ -25,10 +24,7 @@
   "retry": "重新加载",
   "emptyAllTitle": "暂无模块",
   "emptyFilteredTitle": "暂无“{{status}}”状态的模块",
-  "emptyAllDescription": "创建功能模块来聚合相关任务、设置负责人和目标交付日期。",
-  "emptyFilteredDescription": "切换其他状态或新建一个模块。",
   "noProjectTitle": "未选择项目",
-  "noProjectDescription": "请从左侧导航栏选择一个项目以管理模块。",
   "editModule": "编辑模块",
   "deleteModule": "删除模块",
   "editAria": "编辑 {{name}}",
@@ -59,16 +55,12 @@
     "issuesTruncated": "当前仅展示前 {{shown}} 条任务（共 {{total}} 条），其余任务请在任务列表中使用模块筛选查看。",
     "loadingIssues": "加载模块任务...",
     "emptyIssuesTitle": "此模块暂无任务",
-    "emptyIssuesEditable": "点击上方“添加任务”将项目任务归入此模块。",
-    "emptyIssuesReadonly": "待项目成员将任务添加到此模块。",
     "removeFromModule": "从模块中移除",
     "removeAria": "移除 {{identifier}}"
   },
   "modal": {
     "createTitle": "新建模块",
     "editTitle": "编辑模块",
-    "createDescription": "创建功能模块以清晰组织相关任务与里程碑。",
-    "editDescription": "更新模块属性、负责人与目标交付日期。",
     "cancel": "取消",
     "saveChanges": "保存更改",
     "createSubmit": "创建模块",

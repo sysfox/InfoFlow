@@ -69,7 +69,6 @@ function HomeRedirect() {
         <EmptyState
           icon={<FolderKanban className="h-5 w-5" />}
           title={t("home.noWorkspacesTitle")}
-          description={t("home.noWorkspacesDescription")}
         />
       </div>
     </AppShell>
@@ -92,18 +91,12 @@ function WorkspaceOverview() {
 
   return (
     <div className="p-6 lg:p-8 max-w-5xl mx-auto space-y-6">
-      <div>
-        <h1 className="text-20 font-semibold text-primary">{t("home.overviewTitle")}</h1>
-        <p className="mt-1 text-13 text-secondary">
-          {t("home.overviewDescription")}
-        </p>
-      </div>
+      <h1 className="text-20 font-semibold text-primary">{t("home.overviewTitle")}</h1>
 
       {projects.length === 0 && !projectsQuery.isLoading ? (
         <EmptyState
           icon={<FolderKanban className="h-5 w-5" />}
           title={t("home.noProjectsTitle")}
-          description={t("home.noProjectsDescription")}
         />
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">

@@ -12,7 +12,7 @@ export function AuthLayout({
 }: {
   title: string;
   subtitle?: string;
-  children: ReactNode;
+  children?: ReactNode;
   footer?: ReactNode;
 }) {
   const { t } = useTranslation("common");

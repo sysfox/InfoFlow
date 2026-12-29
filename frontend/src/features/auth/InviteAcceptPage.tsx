@@ -105,24 +105,18 @@ export function InviteAcceptPage() {
     return (
       <AuthLayout
         title={t("invite.unavailableTitle")}
-        subtitle={t("invite.unavailableSubtitle")}
         footer={
           <Link to="/login" className="text-link-primary font-medium hover:underline">
             {t("invite.goToSignIn")}
           </Link>
         }
-      >
-        <p className="text-13 text-secondary">
-          {t("invite.unavailableBody")}
-        </p>
-      </AuthLayout>
+      />
     );
   }
 
   return (
     <AuthLayout
       title={t("invite.joinTitle", { workspace: invite.workspace_name })}
-      subtitle={t("invite.joinSubtitle")}
       footer={
         !isAuthenticated ? (
           <span>

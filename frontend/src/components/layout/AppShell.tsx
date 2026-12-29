@@ -672,12 +672,10 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
         </main>
       </div>
 
-      {/* Create Project Modal */}
       <Modal
         open={createProjectOpen}
         onClose={closeCreateProjectModal}
         title={t("modals.createProject.title")}
-        description={t("modals.createProject.description")}
         footer={
           <>
             <Button variant="ghost" onClick={closeCreateProjectModal}>
@@ -726,7 +724,6 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
             id="new-proj-ident"
             label={t("modals.createProject.identifierLabel")}
             placeholder={t("modals.createProject.identifierPlaceholder")}
-            hint={t("modals.createProject.identifierHint")}
             maxLength={8}
             value={newProjIdent}
             onChange={(e) => {
@@ -739,12 +736,10 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
         </div>
       </Modal>
 
-      {/* Create Workspace Modal */}
       <Modal
         open={createWsOpen}
         onClose={() => setCreateWsOpen(false)}
         title={t("modals.createWorkspace.title")}
-        description={t("modals.createWorkspace.description")}
         footer={
           <>
             <Button variant="ghost" onClick={() => setCreateWsOpen(false)}>

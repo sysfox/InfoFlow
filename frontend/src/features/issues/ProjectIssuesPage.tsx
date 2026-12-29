@@ -791,11 +791,7 @@ export function ProjectIssuesPage() {
           <div className="flex h-full items-center justify-center p-6">
             <EmptyState
               title={t("issues:page.loadFailedTitle")}
-              description={
-                issuesQuery.error instanceof ApiError
-                  ? issuesQuery.error.message
-                  : t("issues:page.loadFailedDescription")
-              }
+              description={issuesQuery.error instanceof ApiError ? issuesQuery.error.message : undefined}
               action={
                 <Button variant="secondary" size="sm" onClick={() => void issuesQuery.refetch()}>
                   {t("issues:page.retry")}
@@ -807,7 +803,6 @@ export function ProjectIssuesPage() {
           <div className="flex h-full items-center justify-center p-6">
             <EmptyState
               title={t("issues:page.emptyFilteredTitle")}
-              description={t("issues:page.emptyFilteredDescription")}
               action={
                 <Button variant="secondary" size="sm" onClick={clearAllFilters}>
                   {t("issues:page.clearFilters")}

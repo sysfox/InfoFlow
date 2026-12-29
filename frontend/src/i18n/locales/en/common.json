@@ -183,28 +183,22 @@
   },
   "home": {
     "noWorkspacesTitle": "No workspaces yet",
-    "noWorkspacesDescription": "Use the workspace switcher in the top-left sidebar to create your first workspace.",
     "overviewTitle": "Workspace Overview",
-    "overviewDescription": "Select a project from the sidebar to manage issues, cycles, modules, and pages.",
-    "noProjectsTitle": "No projects in this workspace",
-    "noProjectsDescription": "Click the + button next to Projects in the sidebar to create your first project."
+    "noProjectsTitle": "No projects in this workspace"
   },
   "modals": {
     "createProject": {
       "title": "Create project",
-      "description": "Projects organize issues, cycles, modules, and pages.",
       "submit": "Create project",
       "nameLabel": "Project name",
       "namePlaceholder": "Core Platform",
       "identifierLabel": "Identifier",
       "identifierPlaceholder": "INF",
-      "identifierHint": "2–8 uppercase letters or digits used for issue keys (e.g. INF-12).",
       "validationError": "Project name and identifier are required.",
       "failed": "Failed to create project"
     },
     "createWorkspace": {
       "title": "Create workspace",
-      "description": "A workspace holds your team's projects, members, and pages.",
       "submit": "Create workspace",
       "nameLabel": "Workspace name",
       "namePlaceholder": "Acme Engineering",
@@ -256,9 +250,6 @@
       "workspace": "Workspace"
     },
     "hints": {
-      "select": "Select",
-      "open": "Open",
-      "close": "Close",
       "resultSummary": "{{issues}} issues · {{pages}} pages"
     }
   }

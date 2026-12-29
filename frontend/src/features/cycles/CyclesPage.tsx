@@ -367,7 +367,6 @@ export function CyclesPage() {
         <EmptyState
           icon={<Contrast className="h-5 w-5" />}
           title={t("cycles:noProjectTitle")}
-          description={t("cycles:noProjectDescription")}
         />
       </div>
     );
@@ -388,7 +387,6 @@ export function CyclesPage() {
                 {cycles.length}
               </Badge>
             </div>
-            <p className="text-12 text-tertiary truncate">{t("cycles:subtitle")}</p>
           </div>
         </div>
 
@@ -483,11 +481,6 @@ export function CyclesPage() {
               filter === "all"
                 ? t("cycles:emptyAllTitle")
                 : t("cycles:emptyFilteredTitle", { status: t(STATUS_META[filter].labelKey) })
-            }
-            description={
-              filter === "all"
-                ? t("cycles:emptyAllDescription")
-                : t("cycles:emptyFilteredDescription")
             }
             action={
               canWrite ? (
@@ -897,11 +890,6 @@ export function CyclesPage() {
                 ) : cycleIssues.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-subtle bg-layer-1/50 px-4 py-10 text-center">
                     <p className="text-13 font-medium text-secondary">{t("cycles:drawer.emptyIssuesTitle")}</p>
-                    <p className="mt-1 text-12 text-tertiary">
-                      {canWrite
-                        ? t("cycles:drawer.emptyIssuesEditable")
-                        : t("cycles:drawer.emptyIssuesReadonly")}
-                    </p>
                   </div>
                 ) : (
                   <div className="rounded-lg border border-subtle bg-surface-1 overflow-hidden">
@@ -992,11 +980,6 @@ export function CyclesPage() {
           setFormError("");
         }}
         title={editingCycle ? t("cycles:modal.editTitle") : t("cycles:modal.createTitle")}
-        description={
-          editingCycle
-            ? t("cycles:modal.editDescription")
-            : t("cycles:modal.createDescription")
-        }
         footer={
           <>
             <Button

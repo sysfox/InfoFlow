@@ -512,37 +512,16 @@ export function CommandPalette({
             )}
           </Command.List>
 
-          {/* Footer hints */}
-          <div className="flex items-center justify-between gap-3 px-4 py-2 border-t border-subtle bg-layer-1 text-11 text-tertiary shrink-0">
-            <div className="flex items-center gap-3">
-              <span className="inline-flex items-center gap-1">
-                <kbd className="rounded border border-subtle bg-surface-1 px-1 py-0.5 font-code text-10">
-                  ↑↓
-                </kbd>
-                <span>{t("commandPalette.hints.select")}</span>
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <kbd className="rounded border border-subtle bg-surface-1 px-1 py-0.5 font-code text-10">
-                  ↵
-                </kbd>
-                <span>{t("commandPalette.hints.open")}</span>
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <kbd className="rounded border border-subtle bg-surface-1 px-1 py-0.5 font-code text-10">
-                  ESC
-                </kbd>
-                <span>{t("commandPalette.hints.close")}</span>
-              </span>
-            </div>
-            {debouncedQuery && (
+          {debouncedQuery && (
+            <div className="flex items-center justify-end px-4 py-2 border-t border-subtle bg-layer-1 text-11 text-tertiary shrink-0">
               <span>
                 {t("commandPalette.hints.resultSummary", {
                   issues: issueHits.length,
                   pages: pageHits.length,
                 })}
               </span>
-            )}
-          </div>
+            </div>
+          )}
         </Command>
       </div>
     </div>

@@ -1,6 +1,5 @@
 {
   "title": "Cycles",
-  "subtitle": "Plan sprint periods and track issue completion progress",
   "filterAria": "Cycle status filter",
   "filters": {
     "all": "All",
@@ -21,10 +20,7 @@
   "retry": "Retry",
   "emptyAllTitle": "No cycles yet",
   "emptyFilteredTitle": "No {{status}} cycles",
-  "emptyAllDescription": "Create your first cycle to time-box issues and track completion.",
-  "emptyFilteredDescription": "Switch to another status filter or create a new cycle.",
   "noProjectTitle": "No project selected",
-  "noProjectDescription": "Select a project from the left sidebar to manage cycles.",
   "editCycle": "Edit cycle",
   "deleteCycle": "Delete cycle",
   "editAria": "Edit {{name}}",
@@ -53,16 +49,12 @@
     "issuesTruncated": "Showing first {{shown}} issues (of {{total}}). Use the cycle filter in Issues to view the rest.",
     "loadingIssues": "Loading cycle issues...",
     "emptyIssuesTitle": "No issues in this cycle",
-    "emptyIssuesEditable": "Click \"Add issue\" above to include project issues in this cycle.",
-    "emptyIssuesReadonly": "Waiting for project members to add issues to this cycle.",
     "removeFromCycle": "Remove from cycle",
     "removeAria": "Remove {{identifier}}"
   },
   "modal": {
     "createTitle": "New cycle",
     "editTitle": "Edit cycle",
-    "createDescription": "Create a new time-boxed cycle to organize sprint work.",
-    "editDescription": "Update cycle details, date range, and status.",
     "cancel": "Cancel",
     "saveChanges": "Save changes",
     "createSubmit": "Create cycle",
