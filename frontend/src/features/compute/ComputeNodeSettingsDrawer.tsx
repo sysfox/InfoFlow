@@ -240,7 +240,7 @@ export function ComputeNodeSettingsDrawer({
         aria-hidden="true"
       />
       <aside className="relative z-10 w-full max-w-md h-full bg-surface-1 border-l border-subtle shadow-overlay-200 flex flex-col">
-        <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-subtle shrink-0">
+        <div className="flex items-center justify-between gap-3 px-4 sm:px-5 pt-[max(1rem,env(safe-area-inset-top))] pb-3.5 sm:pb-4 border-b border-subtle shrink-0">
           <div className="min-w-0">
             <h2 className="text-15 font-semibold text-primary truncate">{t("settings.title")}</h2>
             <p className="text-11 font-code text-tertiary truncate">{node.name}</p>
@@ -250,7 +250,7 @@ export function ComputeNodeSettingsDrawer({
           </Button>
         </div>
 
-        <div className="flex-1 overflow-y-auto scrollbar-sm px-5 py-4 space-y-6">
+        <div className="flex-1 overflow-y-auto overscroll-contain scrollbar-sm px-4 sm:px-5 py-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-6">
           {/* Workspace binding policy */}
           <div className="space-y-3">
             <Input

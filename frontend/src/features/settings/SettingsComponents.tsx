@@ -104,7 +104,7 @@ export function SettingsLayout<T extends string>({
 
         {/* Mobile/tablet horizontal tabs */}
         <div
-          className="-mx-4 flex gap-1 overflow-x-auto border-b border-subtle px-4 pb-2 scrollbar-sm lg:hidden"
+          className="-mx-4 flex gap-1 overflow-x-auto border-b border-subtle px-4 pb-2 scrollbar-none lg:hidden"
           role="tablist"
           aria-label={t("layout.navAriaLabel")}
         >
@@ -118,7 +118,7 @@ export function SettingsLayout<T extends string>({
                 aria-selected={isActive}
                 onClick={() => onSelectTab(item.id)}
                 className={cn(
-                  "inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-12 transition-colors whitespace-nowrap",
+                  "inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-2 text-12 transition-colors whitespace-nowrap",
                   isActive
                     ? "bg-accent-subtle font-medium text-accent-primary"
                     : "text-secondary hover:bg-layer-transparent-hover hover:text-primary"
@@ -166,7 +166,7 @@ export function SettingsCard({
       {(title || description || actions) && (
         <div
           className={cn(
-            "flex flex-wrap items-start justify-between gap-3 px-5 py-4",
+            "flex flex-wrap items-start justify-between gap-3 px-4 py-3.5 sm:px-5 sm:py-4",
             Boolean(children || footer) && "border-b",
             danger ? "border-danger-subtle" : "border-subtle"
           )}
@@ -187,11 +187,11 @@ export function SettingsCard({
           {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
         </div>
       )}
-      {children && <div className="px-5 py-4">{children}</div>}
+      {children && <div className="px-4 py-3.5 sm:px-5 sm:py-4">{children}</div>}
       {footer && (
         <div
           className={cn(
-            "flex flex-wrap items-center justify-between gap-3 rounded-b-xl border-t px-5 py-3",
+            "flex flex-wrap items-center justify-between gap-3 rounded-b-xl border-t px-4 py-3 sm:px-5",
             danger ? "border-danger-subtle bg-danger-subtle/30" : "border-subtle bg-layer-1/60"
           )}
         >

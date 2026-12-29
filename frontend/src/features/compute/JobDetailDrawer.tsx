@@ -193,7 +193,7 @@ export function JobDetailDrawer({
       />
       <aside className="relative z-10 w-full max-w-3xl h-full bg-surface-1 border-l border-subtle shadow-overlay-200 flex flex-col">
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-subtle shrink-0">
+        <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-2 sm:gap-3 px-4 sm:px-5 pt-[max(1rem,env(safe-area-inset-top))] pb-3.5 sm:pb-4 border-b border-subtle shrink-0">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-15 font-semibold text-primary truncate">
@@ -264,7 +264,7 @@ export function JobDetailDrawer({
             )}
 
             {/* Metadata summary */}
-            <div className="px-5 py-3 border-b border-subtle bg-layer-1/50 grid grid-cols-2 sm:grid-cols-4 gap-3 text-11 shrink-0">
+            <div className="px-4 sm:px-5 py-3 border-b border-subtle bg-layer-1/50 grid grid-cols-2 sm:grid-cols-4 gap-3 text-11 shrink-0">
               <div>
                 <div className="text-tertiary">{t("detail.envPreset")}</div>
                 <div className="font-code text-primary truncate">{job.env_preset || "-"}</div>
@@ -337,15 +337,15 @@ export function JobDetailDrawer({
                 )}
 
                 {/* Tabs */}
-                <div className="flex items-center justify-between gap-2 px-5 pt-3 border-b border-subtle shrink-0">
-                  <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 pt-3 border-b border-subtle shrink-0">
+                  <div className="flex items-center gap-1 overflow-x-auto scrollbar-none">
                     {(["logs", "metrics", "artifacts"] as const).map((key) => (
                       <button
                         key={key}
                         type="button"
                         onClick={() => setTab(key)}
                         className={cn(
-                          "px-3 pb-2 text-12 font-medium border-b-2 transition-colors",
+                          "px-3 pb-2 text-12 font-medium border-b-2 transition-colors whitespace-nowrap shrink-0",
                           tab === key
                             ? "border-accent-primary text-accent-primary"
                             : "border-transparent text-secondary hover:text-primary"
@@ -357,7 +357,7 @@ export function JobDetailDrawer({
                   </div>
 
                   {tab === "logs" && (
-                    <div className="flex items-center gap-3 pb-2 text-11">
+                    <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 pb-2 text-11">
                       {logStreamState !== "idle" && (
                         <span className="inline-flex items-center gap-1 text-secondary">
                           <span
@@ -409,7 +409,7 @@ export function JobDetailDrawer({
                 </div>
 
                 {/* Tab Content */}
-                <div className="flex-1 min-h-0 overflow-y-auto scrollbar-sm p-5">
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain scrollbar-sm p-4 sm:p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
                   {tab === "logs" && (
                     <div className="space-y-2">
                       {logError && (
@@ -417,7 +417,7 @@ export function JobDetailDrawer({
                           {logError}
                         </div>
                       )}
-                      <div className="rounded-xl border border-subtle bg-surface-2 p-3 font-code text-12 min-h-[260px] max-h-[60vh] overflow-auto">
+                      <div className="rounded-xl border border-subtle bg-surface-2 p-3 font-code text-12 min-h-[220px] sm:min-h-[260px] max-h-[55dvh] sm:max-h-[60dvh] overflow-auto">
                         {logChunks.length === 0 ? (
                           <div className="text-tertiary">{t("detail.waitingLogs")}</div>
                         ) : (

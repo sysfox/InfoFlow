@@ -188,12 +188,12 @@ export function PrintersPage() {
   const modelOptions = pairBrand === "bambulab" ? BAMBU_MODELS : FLASHFORGE_MODELS;
 
   return (
-    <div className="p-5 lg:p-6 max-w-7xl mx-auto space-y-5">
+    <div className="p-4 sm:p-5 lg:p-6 max-w-7xl mx-auto space-y-5">
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <h1 className="text-20 font-semibold text-primary">{t("printers:hub.title")}</h1>
         {canManage && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Link
               to={`/w/${wsId}/slicer`}
               className="inline-flex items-center gap-1.5 h-8 rounded-md border border-subtle bg-surface-1 px-2.5 text-12 font-medium text-primary hover:bg-layer-transparent-hover transition-colors"
@@ -299,7 +299,7 @@ export function PrintersPage() {
               />
             </div>
             <select
-              className="h-9 rounded-md border border-subtle bg-layer-1 px-2.5 text-13 text-primary"
+              className="h-9 flex-1 sm:flex-initial min-w-[120px] rounded-md border border-subtle bg-layer-1 px-2.5 text-13 text-primary"
               value={nodeFilter}
               onChange={(e) => setNodeFilter(e.target.value)}
             >
@@ -311,7 +311,7 @@ export function PrintersPage() {
               ))}
             </select>
             <select
-              className="h-9 rounded-md border border-subtle bg-layer-1 px-2.5 text-13 text-primary"
+              className="h-9 flex-1 sm:flex-initial min-w-[120px] rounded-md border border-subtle bg-layer-1 px-2.5 text-13 text-primary"
               value={brandFilter}
               onChange={(e) => setBrandFilter(e.target.value as PrinterBrand | "")}
             >

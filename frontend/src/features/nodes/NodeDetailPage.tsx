@@ -229,7 +229,7 @@ export function NodeDetailPage() {
     : t("fleet.checkAndUpdate");
 
   return (
-    <div className="p-5 lg:p-6 max-w-7xl mx-auto space-y-5">
+    <div className="p-4 sm:p-5 lg:p-6 max-w-7xl mx-auto space-y-5">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1 min-w-0">
@@ -375,7 +375,7 @@ export function NodeDetailPage() {
       )}
 
       {/* Tabs */}
-      <nav aria-label={node.name} className="flex items-center gap-1 border-b border-subtle overflow-x-auto">
+      <nav aria-label={node.name} className="flex items-center gap-1 border-b border-subtle overflow-x-auto scrollbar-none">
         {(
           [
             { id: "overview", label: t("detail.tabs.overview"), icon: Activity, adminOnly: false },
@@ -397,7 +397,7 @@ export function NodeDetailPage() {
                 aria-current={active ? "page" : undefined}
                 onClick={() => setTab(item.id)}
                 className={cn(
-                  "inline-flex items-center gap-1.5 px-3 py-2 text-13 font-medium border-b-2 transition-colors whitespace-nowrap",
+                  "inline-flex items-center gap-1.5 px-3 py-2.5 sm:py-2 text-13 font-medium border-b-2 transition-colors whitespace-nowrap shrink-0",
                   active
                     ? "border-accent-primary text-accent-primary"
                     : "border-transparent text-secondary hover:text-primary"
@@ -448,7 +448,7 @@ export function NodeDetailPage() {
           </div>
 
           {/* Range selector + charts */}
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-14 font-semibold text-primary">{t("detail.telemetryHistory")}</h2>
             <div className="flex items-center gap-1 rounded-lg bg-surface-2 p-0.5 border border-subtle">
               {(["15m", "1h", "6h", "24h", "7d"] as const).map((r) => (
@@ -1185,10 +1185,10 @@ function ExecPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; d
           className="w-full rounded-lg border border-subtle bg-layer-1 px-3 py-2 font-code text-12 text-primary focus:outline-none focus:border-accent-primary"
         />
         <div className="flex flex-wrap items-end gap-3">
-          <div className="w-60">
+          <div className="w-full sm:w-60">
             <Input id="exec-wd" label={t("exec.workingDir")} value={workingDir} onChange={(e) => setWorkingDir(e.target.value)} placeholder="/root" />
           </div>
-          <div className="w-28">
+          <div className="flex-1 sm:flex-initial sm:w-28">
             <Input id="exec-timeout" type="number" label={t("exec.timeout")} value={timeoutSec} onChange={(e) => setTimeoutSec(Number(e.target.value) || 30)} />
           </div>
           <Button variant="primary" disabled={disabled || !command.trim()} loading={execMut.isPending} onClick={() => execMut.mutate()}>
@@ -1331,7 +1331,7 @@ function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; 
           value={pathInput}
           onChange={(e) => setPathInput(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && navigateTo(pathInput || "/")}
-          className="flex-1 min-w-[200px] h-8 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 font-code text-primary"
+          className="flex-1 min-w-[160px] h-8 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 font-code text-primary"
         />
         <Button size="sm" variant="secondary" onClick={() => navigateTo(pathInput || "/")}>
           {t("files.go")}
@@ -1375,32 +1375,37 @@ function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; 
         </div>
       )}
 
-      <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
+      <div
+        tabIndex={0}
+        role="region"
+        aria-label={t("detail.tabs.files")}
+        className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto overscroll-x-contain"
+      >
         <table className="w-full text-12">
           <thead className="bg-surface-2 text-tertiary border-b border-subtle">
             <tr>
               <th className="text-left px-3 py-2 font-medium">{t("files.columns.name")}</th>
               <th className="text-left px-3 py-2 font-medium">{t("files.columns.size")}</th>
-              <th className="text-left px-3 py-2 font-medium">{t("files.columns.mode")}</th>
+              <th className="text-left px-3 py-2 font-medium hidden sm:table-cell">{t("files.columns.mode")}</th>
               <th className="text-right px-3 py-2 font-medium">{t("files.columns.actions")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-subtle/60">
             {(listQuery.data?.entries ?? []).map((entry) => (
               <tr key={entry.path} className="hover:bg-layer-transparent-hover">
-                <td className="px-3 py-2">
+                <td className="px-3 py-2.5 sm:py-2">
                   <button
                     type="button"
                     onClick={() => void openFile(entry)}
                     className="inline-flex items-center gap-2 text-primary hover:text-accent-primary font-code"
                   >
-                    {entry.is_dir ? <Folder className="h-4 w-4 text-accent-primary" /> : <FileText className="h-4 w-4 text-tertiary" />}
-                    {entry.name}
+                    {entry.is_dir ? <Folder className="h-4 w-4 text-accent-primary shrink-0" /> : <FileText className="h-4 w-4 text-tertiary shrink-0" />}
+                    <span className="break-all text-left">{entry.name}</span>
                   </button>
                 </td>
-                <td className="px-3 py-2 text-tertiary font-code">{entry.is_dir ? "-" : formatBytes(entry.size)}</td>
-                <td className="px-3 py-2 text-tertiary font-code">{entry.mode}</td>
-                <td className="px-3 py-2 text-right space-x-1">
+                <td className="px-3 py-2.5 sm:py-2 text-tertiary font-code whitespace-nowrap">{entry.is_dir ? "-" : formatBytes(entry.size)}</td>
+                <td className="px-3 py-2.5 sm:py-2 text-tertiary font-code hidden sm:table-cell">{entry.mode}</td>
+                <td className="px-3 py-2.5 sm:py-2 text-right space-x-1 whitespace-nowrap">
                   {!entry.is_dir && (
                     <button
                       type="button"
@@ -1409,10 +1414,10 @@ function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; 
                           setMsg(t("files.downloadError", { message: (err as Error).message }));
                         });
                       }}
-                      className="inline-flex items-center gap-1 rounded px-2 py-1 text-11 text-secondary hover:bg-layer-2"
+                      className="inline-flex items-center gap-1 rounded px-2 py-1.5 sm:py-1 text-11 text-secondary hover:bg-layer-2"
                     >
                       <Download className="h-3 w-3" />
-                      {t("files.download")}
+                      <span className="hidden sm:inline">{t("files.download")}</span>
                     </button>
                   )}
                   <button
@@ -1420,7 +1425,7 @@ function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; 
                     onClick={() => {
                       if (window.confirm(t("files.confirmDelete", { path: entry.path }))) delMut.mutate(entry.path);
                     }}
-                    className="inline-flex items-center gap-1 rounded px-2 py-1 text-11 text-danger-primary hover:bg-danger-subtle"
+                    className="inline-flex items-center gap-1 rounded px-2 py-1.5 sm:py-1 text-11 text-danger-primary hover:bg-danger-subtle"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
@@ -1524,7 +1529,12 @@ function ProcessesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: stri
         </div>
       )}
 
-      <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
+      <div
+        tabIndex={0}
+        role="region"
+        aria-label={t("processes.procsTitle", { count: procs.length })}
+        className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto overscroll-x-contain"
+      >
         <div className="px-4 py-2.5 border-b border-subtle text-12 font-semibold text-primary">{t("processes.procsTitle", { count: procs.length })}</div>
         <table className="w-full text-12">
           <thead className="bg-surface-2 text-tertiary border-b border-subtle">
@@ -1532,24 +1542,24 @@ function ProcessesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: stri
               <th className="text-left px-3 py-2 font-medium">{t("processes.procColumns.pid")}</th>
               <th className="text-left px-3 py-2 font-medium">{t("processes.procColumns.name")}</th>
               <th className="text-left px-3 py-2 font-medium">{t("processes.procColumns.rss")}</th>
-              <th className="text-left px-3 py-2 font-medium">{t("processes.procColumns.command")}</th>
+              <th className="text-left px-3 py-2 font-medium hidden md:table-cell">{t("processes.procColumns.command")}</th>
               <th className="text-right px-3 py-2 font-medium">{t("processes.procColumns.signal")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-subtle/60">
             {procs.slice(0, 80).map((p) => (
               <tr key={p.pid} className="hover:bg-layer-transparent-hover">
-                <td className="px-3 py-1.5 font-code text-tertiary">{p.pid}</td>
-                <td className="px-3 py-1.5 font-medium text-primary">{p.name}</td>
-                <td className="px-3 py-1.5 font-code text-secondary">{formatBytes(p.rss_bytes)}</td>
-                <td className="px-3 py-1.5 font-code text-tertiary max-w-md truncate">{p.cmdline}</td>
-                <td className="px-3 py-1.5 text-right space-x-1">
+                <td className="px-3 py-2 sm:py-1.5 font-code text-tertiary">{p.pid}</td>
+                <td className="px-3 py-2 sm:py-1.5 font-medium text-primary">{p.name}</td>
+                <td className="px-3 py-2 sm:py-1.5 font-code text-secondary whitespace-nowrap">{formatBytes(p.rss_bytes)}</td>
+                <td className="px-3 py-2 sm:py-1.5 font-code text-tertiary max-w-md truncate hidden md:table-cell">{p.cmdline}</td>
+                <td className="px-3 py-2 sm:py-1.5 text-right space-x-1 whitespace-nowrap">
                   {p.pid > 1 && (
                     <>
-                      <button type="button" onClick={() => sigMut.mutate({ pid: p.pid, signal: "SIGTERM" })} className="rounded px-1.5 py-0.5 text-10 text-warning-primary hover:bg-warning-subtle">
+                      <button type="button" onClick={() => sigMut.mutate({ pid: p.pid, signal: "SIGTERM" })} className="rounded px-2 py-1 sm:px-1.5 sm:py-0.5 text-10 text-warning-primary hover:bg-warning-subtle">
                         TERM
                       </button>
-                      <button type="button" onClick={() => window.confirm(t("processes.confirmKill", { pid: p.pid })) && sigMut.mutate({ pid: p.pid, signal: "SIGKILL" })} className="rounded px-1.5 py-0.5 text-10 text-danger-primary hover:bg-danger-subtle">
+                      <button type="button" onClick={() => window.confirm(t("processes.confirmKill", { pid: p.pid })) && sigMut.mutate({ pid: p.pid, signal: "SIGKILL" })} className="rounded px-2 py-1 sm:px-1.5 sm:py-0.5 text-10 text-danger-primary hover:bg-danger-subtle">
                         KILL
                       </button>
                     </>
@@ -1562,29 +1572,34 @@ function ProcessesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: stri
       </div>
 
       {svcs.length > 0 && (
-        <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label={t("processes.svcsTitle", { count: svcs.length })}
+          className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto overscroll-x-contain"
+        >
           <div className="px-4 py-2.5 border-b border-subtle text-12 font-semibold text-primary">{t("processes.svcsTitle", { count: svcs.length })}</div>
           <table className="w-full text-12">
             <thead className="bg-surface-2 text-tertiary border-b border-subtle">
               <tr>
                 <th className="text-left px-3 py-2 font-medium">{t("processes.svcColumns.unit")}</th>
                 <th className="text-left px-3 py-2 font-medium">{t("processes.svcColumns.state")}</th>
-                <th className="text-left px-3 py-2 font-medium">{t("processes.svcColumns.description")}</th>
+                <th className="text-left px-3 py-2 font-medium hidden md:table-cell">{t("processes.svcColumns.description")}</th>
                 <th className="text-right px-3 py-2 font-medium">{t("processes.svcColumns.actions")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-subtle/60">
               {svcs.slice(0, 80).map((s) => (
                 <tr key={s.name} className="hover:bg-layer-transparent-hover">
-                  <td className="px-3 py-1.5 font-code text-primary">{s.name}</td>
-                  <td className="px-3 py-1.5">
+                  <td className="px-3 py-2 sm:py-1.5 font-code text-primary">{s.name}</td>
+                  <td className="px-3 py-2 sm:py-1.5 whitespace-nowrap">
                     <Badge variant={s.active_state === "active" ? "success" : "neutral"}>{s.active_state}/{s.sub_state}</Badge>
                   </td>
-                  <td className="px-3 py-1.5 text-tertiary truncate max-w-md">{s.description}</td>
-                  <td className="px-3 py-1.5 text-right space-x-1 whitespace-nowrap">
-                    <button type="button" onClick={() => svcMut.mutate({ name: s.name, action: "start" })} className="rounded px-1.5 py-0.5 text-10 text-success-primary hover:bg-success-subtle">{t("processes.start")}</button>
-                    <button type="button" onClick={() => svcMut.mutate({ name: s.name, action: "restart" })} className="rounded px-1.5 py-0.5 text-10 text-accent-primary hover:bg-accent-subtle">{t("processes.restart")}</button>
-                    <button type="button" onClick={() => svcMut.mutate({ name: s.name, action: "stop" })} className="rounded px-1.5 py-0.5 text-10 text-danger-primary hover:bg-danger-subtle">{t("processes.stop")}</button>
+                  <td className="px-3 py-2 sm:py-1.5 text-tertiary truncate max-w-md hidden md:table-cell">{s.description}</td>
+                  <td className="px-3 py-2 sm:py-1.5 text-right space-x-1 whitespace-nowrap">
+                    <button type="button" onClick={() => svcMut.mutate({ name: s.name, action: "start" })} className="rounded px-2 py-1 sm:px-1.5 sm:py-0.5 text-10 text-success-primary hover:bg-success-subtle">{t("processes.start")}</button>
+                    <button type="button" onClick={() => svcMut.mutate({ name: s.name, action: "restart" })} className="rounded px-2 py-1 sm:px-1.5 sm:py-0.5 text-10 text-accent-primary hover:bg-accent-subtle">{t("processes.restart")}</button>
+                    <button type="button" onClick={() => svcMut.mutate({ name: s.name, action: "stop" })} className="rounded px-2 py-1 sm:px-1.5 sm:py-0.5 text-10 text-danger-primary hover:bg-danger-subtle">{t("processes.stop")}</button>
                   </td>
                 </tr>
               ))}

@@ -174,7 +174,7 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
                 setSelectedFile(e.target.files?.[0] ?? null);
                 setInspected(null);
               }}
-              className="text-12 text-secondary"
+              className="w-full sm:w-auto max-w-full text-12 text-secondary"
             />
             {selectedFile && selectedFile.name.toLowerCase().endsWith(".3mf") && (
               <Button size="sm" variant="secondary" disabled={disabled || busy} onClick={() => void handleInspect()}>

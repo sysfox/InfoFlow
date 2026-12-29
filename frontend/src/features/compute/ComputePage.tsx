@@ -181,7 +181,7 @@ export function ComputePage() {
   if (!wsId) return null;
 
   return (
-    <div className="p-5 lg:p-6 max-w-7xl mx-auto space-y-5">
+    <div className="p-4 sm:p-5 lg:p-6 max-w-7xl mx-auto space-y-5">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-20 font-semibold text-primary">{t("title")}</h1>
@@ -258,7 +258,7 @@ export function ComputePage() {
           {/* Underline Tabs matching NodesPage */}
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-subtle">
-              <nav aria-label={t("title")} className="flex items-center gap-1">
+              <nav aria-label={t("title")} className="flex items-center gap-1 overflow-x-auto scrollbar-none">
                 <button
                   type="button"
                   onClick={() => setTab("queue")}
@@ -430,7 +430,12 @@ function QueueTable({
   }
 
   return (
-    <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto shadow-raised-100">
+    <div
+      tabIndex={0}
+      role="region"
+      aria-label={t("tabs.queue")}
+      className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto overscroll-x-contain shadow-raised-100"
+    >
       <table className="w-full text-12">
         <thead className="bg-surface-2 border-b border-subtle text-tertiary text-left">
           <tr>
@@ -603,7 +608,12 @@ function JobsTable({
   }
 
   return (
-    <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto shadow-raised-100">
+    <div
+      tabIndex={0}
+      role="region"
+      aria-label={t("tabs.jobs")}
+      className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto overscroll-x-contain shadow-raised-100"
+    >
       <table className="w-full text-12">
         <thead className="bg-surface-2 border-b border-subtle text-tertiary text-left">
           <tr>

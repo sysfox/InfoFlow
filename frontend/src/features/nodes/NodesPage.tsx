@@ -130,7 +130,7 @@ export function NodesPage() {
   }
 
   return (
-    <div className="p-5 lg:p-6 max-w-7xl mx-auto space-y-5">
+    <div className="p-4 sm:p-5 lg:p-6 max-w-7xl mx-auto space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-20 font-semibold text-primary">{t("hub.title")}</h1>
         {canManage && (
@@ -141,7 +141,7 @@ export function NodesPage() {
         )}
       </div>
 
-      <nav aria-label={t("hub.title")} className="flex items-center gap-1 border-b border-subtle overflow-x-auto">
+      <nav aria-label={t("hub.title")} className="flex items-center gap-1 border-b border-subtle overflow-x-auto scrollbar-none">
         {tabs.map((item) => {
           const Icon = item.icon;
           const active = tab === item.id;
@@ -152,7 +152,7 @@ export function NodesPage() {
               aria-current={active ? "page" : undefined}
               onClick={() => setTab(item.id)}
               className={cn(
-                "inline-flex items-center gap-1.5 px-3 py-2 text-13 font-medium border-b-2 transition-colors whitespace-nowrap",
+                "inline-flex items-center gap-1.5 px-3 py-2.5 sm:py-2 text-13 font-medium border-b-2 transition-colors whitespace-nowrap shrink-0",
                 active
                   ? "border-accent-primary text-accent-primary"
                   : "border-transparent text-secondary hover:text-primary"
@@ -257,17 +257,17 @@ function FleetTab({
 
       {/* Filters */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t("fleet.searchPlaceholder")}
-            className="h-8 w-60 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 text-primary"
+            className="h-9 sm:h-8 w-full sm:w-60 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 text-primary"
           />
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="h-8 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 text-primary"
+            className="h-9 sm:h-8 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 text-primary"
           >
             <option value="">{t("fleet.allStatuses")}</option>
             <option value="online">{t("fleet.statuses.online")}</option>
@@ -352,7 +352,12 @@ function FleetTab({
           ))}
         </div>
       ) : (
-        <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label={t("hub.tabs.fleet")}
+          className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto overscroll-x-contain"
+        >
           <table className="w-full text-12">
             <thead className="bg-surface-2 text-tertiary border-b border-subtle">
               <tr>
@@ -673,7 +678,12 @@ function AuthCodesTab({
         </div>
       )}
 
-      <div className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto">
+      <div
+        tabIndex={0}
+        role="region"
+        aria-label={t("hub.tabs.authCodes")}
+        className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto overscroll-x-contain"
+      >
         <table className="w-full text-12">
           <thead className="bg-surface-2 text-tertiary border-b border-subtle">
             <tr>

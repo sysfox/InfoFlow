@@ -81,42 +81,42 @@ export function PrinterMotionTab({ printer, canManage, onCommand }: PrinterMotio
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-4 items-center justify-items-center py-2">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-center justify-items-center py-2">
           {/* XY Pad */}
-          <div className="col-span-2 grid grid-cols-3 gap-2">
+          <div className="w-full max-w-[260px] sm:max-w-none sm:col-span-2 grid grid-cols-3 gap-2">
             <div />
-            <Button size="sm" variant="secondary" disabled={disabled} onClick={() => jog("Y", 1)}>
+            <Button size="sm" variant="secondary" className="min-h-10 sm:min-h-0" disabled={disabled} onClick={() => jog("Y", 1)}>
               <ArrowUp className="h-4 w-4" /> +Y
             </Button>
             <div />
-            <Button size="sm" variant="secondary" disabled={disabled} onClick={() => jog("X", -1)}>
+            <Button size="sm" variant="secondary" className="min-h-10 sm:min-h-0" disabled={disabled} onClick={() => jog("X", -1)}>
               <ArrowLeft className="h-4 w-4" /> -X
             </Button>
-            <Button size="sm" variant="primary" disabled={disabled} onClick={() => void onCommand("home", { axes: [] })}>
+            <Button size="sm" variant="primary" className="min-h-10 sm:min-h-0" disabled={disabled} onClick={() => void onCommand("home", { axes: [] })}>
               <Home className="h-4 w-4" />
             </Button>
-            <Button size="sm" variant="secondary" disabled={disabled} onClick={() => jog("X", 1)}>
+            <Button size="sm" variant="secondary" className="min-h-10 sm:min-h-0" disabled={disabled} onClick={() => jog("X", 1)}>
               +X <ArrowRight className="h-4 w-4" />
             </Button>
             <div />
-            <Button size="sm" variant="secondary" disabled={disabled} onClick={() => jog("Y", -1)}>
+            <Button size="sm" variant="secondary" className="min-h-10 sm:min-h-0" disabled={disabled} onClick={() => jog("Y", -1)}>
               <ArrowDown className="h-4 w-4" /> -Y
             </Button>
             <div />
           </div>
 
           {/* Z & E */}
-          <div className="flex flex-col gap-2 w-full">
-            <Button size="sm" variant="secondary" disabled={disabled} onClick={() => jog("Z", 1)}>
+          <div className="grid grid-cols-2 sm:flex sm:flex-col gap-2 w-full">
+            <Button size="sm" variant="secondary" className="min-h-10 sm:min-h-0" disabled={disabled} onClick={() => jog("Z", 1)}>
               +Z
             </Button>
-            <Button size="sm" variant="secondary" disabled={disabled} onClick={() => jog("Z", -1)}>
+            <Button size="sm" variant="secondary" className="min-h-10 sm:min-h-0" disabled={disabled} onClick={() => jog("Z", -1)}>
               -Z
             </Button>
-            <Button size="sm" variant="ghost" disabled={disabled} onClick={() => jog("E", 1)}>
+            <Button size="sm" variant="ghost" className="min-h-10 sm:min-h-0" disabled={disabled} onClick={() => jog("E", 1)}>
               {t("motion.extrude")} (+E)
             </Button>
-            <Button size="sm" variant="ghost" disabled={disabled} onClick={() => jog("E", -1)}>
+            <Button size="sm" variant="ghost" className="min-h-10 sm:min-h-0" disabled={disabled} onClick={() => jog("E", -1)}>
               {t("motion.retract")} (-E)
             </Button>
           </div>

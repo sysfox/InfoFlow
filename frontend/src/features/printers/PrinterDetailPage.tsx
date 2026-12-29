@@ -161,7 +161,7 @@ export function PrinterDetailPage() {
   ];
 
   return (
-    <div className="p-5 lg:p-6 max-w-7xl mx-auto space-y-5">
+    <div className="p-4 sm:p-5 lg:p-6 max-w-7xl mx-auto space-y-5">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1 min-w-0">
@@ -264,7 +264,7 @@ export function PrinterDetailPage() {
       )}
 
       {/* Tabs */}
-      <nav aria-label={printer.name} className="flex items-center gap-1 border-b border-subtle overflow-x-auto">
+      <nav aria-label={printer.name} className="flex items-center gap-1 border-b border-subtle overflow-x-auto scrollbar-none">
         {tabs
           .filter((tb) => !tb.adminOnly || canManage)
           .map((tb) => {
@@ -277,7 +277,7 @@ export function PrinterDetailPage() {
                 aria-current={active ? "page" : undefined}
                 onClick={() => setTab(tb.id)}
                 className={cn(
-                  "inline-flex items-center gap-1.5 px-3 py-2 text-13 font-medium border-b-2 transition-colors whitespace-nowrap",
+                  "inline-flex items-center gap-1.5 px-3 py-2.5 sm:py-2 text-13 font-medium border-b-2 transition-colors whitespace-nowrap shrink-0",
                   active
                     ? "border-accent-primary text-accent-primary"
                     : "border-transparent text-secondary hover:text-primary"

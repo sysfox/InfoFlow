@@ -437,7 +437,7 @@ function TempRow({
   onSet: (val: number) => void;
 }) {
   return (
-    <div className="flex items-center justify-between gap-2 text-12">
+    <div className="flex flex-wrap items-center justify-between gap-2 text-12">
       <div className="min-w-0">
         <div className="text-secondary">{label}</div>
         <div className="font-code text-primary">
@@ -478,22 +478,26 @@ function FanRow({
   onApply: (pct: number) => void;
 }) {
   return (
-    <div className="flex items-center gap-2 text-12">
-      <Fan className={cn("h-3.5 w-3.5 text-tertiary shrink-0", (current ?? 0) > 0 && "text-accent-primary")} />
-      <span className="w-24 truncate text-secondary">{label}</span>
-      <input
-        type="range"
-        min={0}
-        max={100}
-        value={value}
-        onChange={(e) => setValue(Number(e.target.value))}
-        disabled={disabled}
-        className="flex-1"
-      />
-      <span className="w-9 text-right font-code text-primary">{value}%</span>
-      <Button size="sm" variant="ghost" disabled={disabled} onClick={() => onApply(value)}>
-        {setLabel}
-      </Button>
+    <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 text-12">
+      <div className="flex items-center gap-1.5 min-w-0 w-24 shrink-0">
+        <Fan className={cn("h-3.5 w-3.5 text-tertiary shrink-0", (current ?? 0) > 0 && "text-accent-primary")} />
+        <span className="truncate text-secondary">{label}</span>
+      </div>
+      <div className="flex items-center gap-2 flex-1 min-w-[140px]">
+        <input
+          type="range"
+          min={0}
+          max={100}
+          value={value}
+          onChange={(e) => setValue(Number(e.target.value))}
+          disabled={disabled}
+          className="flex-1 min-w-[80px]"
+        />
+        <span className="w-9 text-right font-code text-primary shrink-0">{value}%</span>
+        <Button size="sm" variant="ghost" disabled={disabled} onClick={() => onApply(value)}>
+          {setLabel}
+        </Button>
+      </div>
     </div>
   );
 }

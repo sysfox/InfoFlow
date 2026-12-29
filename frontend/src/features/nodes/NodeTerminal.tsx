@@ -161,10 +161,18 @@ export function NodeTerminal({
       }
     };
     window.addEventListener("resize", onResize);
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined" && containerRef.current
+        ? new ResizeObserver(() => onResize())
+        : null;
+    if (resizeObserver && containerRef.current) {
+      resizeObserver.observe(containerRef.current);
+    }
 
     return () => {
       cancelled = true;
       window.removeEventListener("resize", onResize);
+      resizeObserver?.disconnect();
       if (ws) {
         ws.onopen = null;
         ws.onmessage = null;
@@ -181,12 +189,32 @@ export function NodeTerminal({
     };
   }, [wsId, nodeId, disabled, connectSeq]);
 
+  const sendTerminalInput = (seq: string) => {
+    if (socketRef.current?.readyState === WebSocket.OPEN) {
+      socketRef.current.send(JSON.stringify({ type: "input", data: utf8ToBase64(seq) }));
+    }
+    termRef.current?.focus();
+  };
+
+  const quickKeys: ReadonlyArray<{ label: string; seq: string }> = [
+    { label: "ESC", seq: "\x1b" },
+    { label: "TAB", seq: "\t" },
+    { label: "^C", seq: "\x03" },
+    { label: "^D", seq: "\x04" },
+    { label: "↑", seq: "\x1b[A" },
+    { label: "↓", seq: "\x1b[B" },
+    { label: "←", seq: "\x1b[D" },
+    { label: "→", seq: "\x1b[C" },
+    { label: "|", seq: "|" },
+    { label: "/", seq: "/" },
+  ];
+
   const badgeVariant =
     status === "connected" ? "success" : status === "connecting" ? "warning" : status === "error" ? "danger" : "neutral";
 
   return (
     <div className="rounded-xl border border-subtle bg-surface-1 overflow-hidden flex flex-col">
-      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-subtle bg-surface-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-subtle bg-surface-2">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-12 font-semibold text-primary truncate">WebSSH · {nodeName}</span>
           <Badge
@@ -202,11 +230,11 @@ export function NodeTerminal({
         <div className="flex items-center gap-1.5 shrink-0">
           <Button size="sm" variant="ghost" onClick={() => termRef.current?.clear()}>
             <Trash2 className="h-3.5 w-3.5" />
-            {t("terminal.clear")}
+            <span className="hidden sm:inline">{t("terminal.clear")}</span>
           </Button>
           <Button size="sm" variant="secondary" disabled={disabled} onClick={() => setConnectSeq((s) => s + 1)}>
             <RefreshCw className="h-3.5 w-3.5" />
-            {t("terminal.reconnect")}
+            <span>{t("terminal.reconnect")}</span>
           </Button>
         </div>
       </div>
@@ -215,7 +243,23 @@ export function NodeTerminal({
           {t("terminal.unavailable")}
         </div>
       ) : (
-        <div ref={containerRef} className="w-full h-[520px] bg-[#0d1117] p-2" />
+        <>
+          <div ref={containerRef} className="w-full h-[min(58dvh,520px)] sm:h-[520px] bg-[#0d1117] p-2" />
+          <div className="md:hidden flex items-center gap-1 overflow-x-auto scrollbar-none border-t border-subtle bg-surface-2 px-2 py-1.5">
+            {quickKeys.map((k) => (
+              <button
+                key={k.label}
+                type="button"
+                disabled={status !== "connected"}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => sendTerminalInput(k.seq)}
+                className="shrink-0 h-8 min-w-9 px-2 rounded-md border border-subtle bg-surface-1 font-code text-11 font-medium text-primary active:bg-accent-subtle disabled:opacity-40"
+              >
+                {k.label}
+              </button>
+            ))}
+          </div>
+        </>
       )}
     </div>
   );
