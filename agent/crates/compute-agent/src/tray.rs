@@ -73,12 +73,20 @@ fn run_windows_tray(rt: Arc<ComputeRuntime>, gui_port: u16) {
     const CMD_CHECK_UPDATE: usize = 1005;
 
     fn open_url_hidden(url: &str) {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let op = to_wide("open");
+        let target = to_wide(url);
+        unsafe {
+            ShellExecuteW(
+                0,
+                op.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+        }
     }
 
     static TRAY_CTX: std::sync::OnceLock<(Arc<ComputeRuntime>, u16)> = std::sync::OnceLock::new();

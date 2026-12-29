@@ -135,7 +135,9 @@ fn detect_matlab(
     {
         // Probe HKLM\SOFTWARE\MathWorks\MATLAB via reg.exe (avoids extra winreg crate).
         let mut reg_cmd = Command::new("reg");
-        reg_cmd.args(["query", r"HKLM\SOFTWARE\MathWorks\MATLAB"]);
+        reg_cmd
+            .args(["query", r"HKLM\SOFTWARE\MathWorks\MATLAB"])
+            .stdin(std::process::Stdio::null());
         {
             use std::os::windows::process::CommandExt;
             reg_cmd.creation_flags(0x0800_0000);
@@ -148,7 +150,8 @@ fn detect_matlab(
                     if sub.starts_with(r"HKEY_LOCAL_MACHINE\SOFTWARE\MathWorks\MATLAB\") {
                         if let Ok(root_out) = {
                             let mut q = Command::new("reg");
-                            q.args(["query", sub, "/v", "MATLABROOT"]);
+                            q.args(["query", sub, "/v", "MATLABROOT"])
+                                .stdin(std::process::Stdio::null());
                             use std::os::windows::process::CommandExt;
                             q.creation_flags(0x0800_0000);
                             q.output()
@@ -517,7 +520,7 @@ pub fn which_in_path(bin: &str) -> Option<PathBuf> {
 
 fn probe_version(bin: &Path, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new(bin);
-    cmd.args(args);
+    cmd.args(args).stdin(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -566,7 +569,8 @@ pub fn ensure_workspace_venv(ws_root: &Path) -> Result<PathBuf, String> {
     let uv_bin = if cfg!(windows) { "uv.exe" } else { "uv" };
     if let Some(uv) = which_in_path(uv_bin) {
         let mut cmd = Command::new(&uv);
-        cmd.args(["venv", &venv_dir.to_string_lossy()]);
+        cmd.args(["venv", &venv_dir.to_string_lossy()])
+            .stdin(std::process::Stdio::null());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -588,7 +592,9 @@ pub fn ensure_workspace_venv(ws_root: &Path) -> Result<PathBuf, String> {
     let mut last_err = String::from("no suitable python/uv found to create workspace venv");
     for (bin, args) in fallbacks {
         let mut cmd = Command::new(bin);
-        cmd.args(*args).arg(&venv_dir);
+        cmd.args(*args)
+            .arg(&venv_dir)
+            .stdin(std::process::Stdio::null());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

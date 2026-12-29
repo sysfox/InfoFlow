@@ -84,7 +84,10 @@ function sendJson(res, status, obj) {
 
 function runCommand(bin, args, timeoutMs) {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(bin, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: process.platform === "win32",
+    });
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => {
@@ -158,6 +161,95 @@ function parseMultipart(bodyBuf, contentType) {
   return parts;
 }
 
+function formatNum(v) {
+  return Math.abs(v - Math.round(v)) < 1e-9 ? String(Math.round(v)) : String(Number(v.toFixed(4)));
+}
+
+async function writeOrcaProfiles(tmpDir, settings) {
+  const printer = settings?.printer ?? {};
+  const bedW = formatNum(Number(printer.bedWidth) >= 50 && Number(printer.bedWidth) <= 1000 ? Number(printer.bedWidth) : 256);
+  const bedD = formatNum(Number(printer.bedDepth) >= 50 && Number(printer.bedDepth) <= 1000 ? Number(printer.bedDepth) : 256);
+  const bedH = formatNum(Number(printer.bedHeight) >= 50 && Number(printer.bedHeight) <= 1000 ? Number(printer.bedHeight) : 256);
+  const nozzleD = formatNum(Number(printer.nozzleDiameter) >= 0.1 && Number(printer.nozzleDiameter) <= 2 ? Number(printer.nozzleDiameter) : 0.4);
+  const layerChangeGcode =
+    typeof printer.layerChangeGcode === "string" && /G92\s+E0/i.test(printer.layerChangeGcode)
+      ? printer.layerChangeGcode.trim()
+      : "G92 E0";
+
+  const machineJson = path.join(tmpDir, "machine.json");
+  const processJson = path.join(tmpDir, "process.json");
+  const filamentJson = path.join(tmpDir, "filament.json");
+
+  await fs.writeFile(
+    machineJson,
+    JSON.stringify({
+      type: "machine",
+      name: "InfoFlow Machine",
+      from: "User",
+      printable_area: ["0x0", `${bedW}x0`, `${bedW}x${bedD}`, `0x${bedD}`],
+      printable_height: bedH,
+      nozzle_diameter: [nozzleD],
+      gcode_flavor: "marlin2",
+      use_relative_e_distances: "1",
+      layer_change_gcode: layerChangeGcode,
+      machine_start_gcode: typeof printer.startGcode === "string" && printer.startGcode.trim() ? printer.startGcode.trim() : "G28\nG92 E0",
+      machine_end_gcode: typeof printer.endGcode === "string" && printer.endGcode.trim() ? printer.endGcode.trim() : "M104 S0\nM140 S0",
+    })
+  );
+
+  const proc = settings?.process ?? {};
+  const lh = Number(proc.quality?.layerHeight);
+  const layerHeight = Number.isFinite(lh) && lh >= 0.04 && lh <= 1.2 ? lh : 0.2;
+  const flh = Number(proc.quality?.firstLayerHeight);
+  const firstLayerHeight = Number.isFinite(flh) && flh >= 0.04 && flh <= 1.2 ? flh : layerHeight;
+  const inf = Number(proc.strength?.infillDensityPct);
+  const infillPct = Number.isFinite(inf) && inf >= 0 && inf <= 100 ? inf : 15;
+  const wl = Number(proc.strength?.wallLoops);
+  const wallLoops = Number.isFinite(wl) && wl >= 1 && wl <= 20 ? Math.round(wl) : 2;
+  await fs.writeFile(
+    processJson,
+    JSON.stringify({
+      type: "process",
+      name: "InfoFlow Process",
+      from: "User",
+      layer_height: formatNum(layerHeight),
+      initial_layer_print_height: formatNum(firstLayerHeight),
+      sparse_infill_density: `${formatNum(infillPct)}%`,
+      wall_loops: String(wallLoops),
+      enable_support: proc.support?.enabled ? "1" : "0",
+      support_type: String(proc.support?.type || "").toLowerCase() === "tree" ? "tree(auto)" : "normal(auto)",
+    })
+  );
+
+  const fil0 = Array.isArray(settings?.filaments) ? settings.filaments[0] : undefined;
+  const mat = typeof fil0?.material === "string" && fil0.material.trim() ? fil0.material.trim() : "PLA";
+  const nt = Number.isFinite(Number(fil0?.nozzleTemp)) && Number(fil0.nozzleTemp) >= 150 ? formatNum(Number(fil0.nozzleTemp)) : "220";
+  const ntf = Number.isFinite(Number(fil0?.nozzleTempFirstLayer)) && Number(fil0.nozzleTempFirstLayer) >= 150 ? formatNum(Number(fil0.nozzleTempFirstLayer)) : nt;
+  const bt = Number.isFinite(Number(fil0?.bedTemp)) && Number(fil0.bedTemp) >= 0 ? formatNum(Number(fil0.bedTemp)) : "60";
+  const btf = Number.isFinite(Number(fil0?.bedTempFirstLayer)) && Number(fil0.bedTempFirstLayer) >= 0 ? formatNum(Number(fil0.bedTempFirstLayer)) : bt;
+  await fs.writeFile(
+    filamentJson,
+    JSON.stringify({
+      type: "filament",
+      name: "InfoFlow Filament",
+      from: "User",
+      filament_type: [mat],
+      nozzle_temperature: [nt],
+      nozzle_temperature_initial_layer: [ntf],
+      hot_plate_temp: [bt],
+      hot_plate_temp_initial_layer: [btf],
+      textured_plate_temp: [bt],
+      textured_plate_temp_initial_layer: [btf],
+      cool_plate_temp: [bt],
+      cool_plate_temp_initial_layer: [btf],
+      eng_plate_temp: [bt],
+      eng_plate_temp_initial_layer: [btf],
+    })
+  );
+
+  return { machineJson, processJson, filamentJson };
+}
+
 function buildCliOverrideArgs(settings) {
   const args = [];
   const proc = settings?.process;
@@ -229,21 +321,35 @@ const server = http.createServer(async (req, res) => {
       }
 
       const safeName = filePart.filename.replace(/[^\w.-]+/g, "_") || "model.stl";
+      const safeLower = safeName.toLowerCase();
+      if (safeLower.endsWith(".step") || safeLower.endsWith(".stp")) {
+        sendJson(res, 400, {
+          error: "OrcaSlicer CLI does not accept raw STEP files directly; convert STEP to STL/3MF before slicing",
+        });
+        return;
+      }
       tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "infoflow-orca-"));
       const inputPath = path.join(tmpDir, safeName);
       const outputDir = path.join(tmpDir, "out");
       await fs.mkdir(outputDir, { recursive: true });
       await fs.writeFile(inputPath, filePart.data);
 
-      const out3mf = path.join(outputDir, "plate_1.gcode.3mf");
+      const { machineJson, processJson, filamentJson } = await writeOrcaProfiles(tmpDir, settings);
+      const exportName = "plate_1.gcode.3mf";
+      const out3mf = path.join(outputDir, exportName);
       const cliArgs = [
         "--slice",
         "0",
+        "--arrange",
+        "1",
+        "--load-settings",
+        `${machineJson};${processJson}`,
+        "--load-filaments",
+        filamentJson,
         "--export-3mf",
-        out3mf,
+        exportName,
         "--outputdir",
         outputDir,
-        ...buildCliOverrideArgs(settings),
         inputPath,
       ];
 

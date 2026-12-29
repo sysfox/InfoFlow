@@ -70,7 +70,8 @@ pub fn probe_nvidia_gpus() -> Vec<GpuMetric> {
     cmd.args([
         "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw",
         "--format=csv,noheader,nounits",
-    ]);
+    ])
+    .stdin(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +23,7 @@ const MAX_INSTALL_UNPACKED_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
 const DEFAULT_SLICE_TIMEOUT_SEC: u64 = 180;
 const MIN_SLICE_TIMEOUT_SEC: u64 = 15;
 const MAX_SLICE_TIMEOUT_SEC: u64 = 600;
+#[cfg(not(windows))]
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONCURRENT_SLICES: usize = 2;
 const ORCA_LATEST_RELEASE_API: &str =
@@ -153,21 +155,46 @@ fn scan_dir_for_orca(dir: &Path, depth: usize, max_depth: usize) -> Option<PathB
     fallback_appimage
 }
 
-/// Finds an OrcaSlicer binary installed under `<data_root>/tools/orcaslicer/`.
-pub fn find_managed_binary(data_root: &Path) -> Option<PathBuf> {
+/// Reads `<data_root>/tools/orcaslicer/managed-manifest.json` without spawning the binary.
+fn read_managed_manifest(data_root: &Path) -> Option<(PathBuf, String)> {
     let root = managed_orcaslicer_dir(data_root);
     if !root.is_dir() {
         return None;
     }
     let manifest_path = root.join("managed-manifest.json");
-    if let Ok(text) = fs::read_to_string(&manifest_path) {
-        if let Ok(m) = serde_json::from_str::<ManagedManifest>(&text) {
-            let p = PathBuf::from(&m.executable);
-            let resolved = if p.is_absolute() { p } else { root.join(p) };
-            if resolved.is_file() && is_path_within(&resolved, &root) {
-                return Some(resolved);
-            }
-        }
+    let text = fs::read_to_string(&manifest_path).ok()?;
+    let m = serde_json::from_str::<ManagedManifest>(&text).ok()?;
+    let p = PathBuf::from(&m.executable);
+    let resolved = if p.is_absolute() { p } else { root.join(p) };
+    if resolved.is_file() && is_path_within(&resolved, &root) {
+        let ver = m.version.trim();
+        let version = if ver.is_empty() {
+            "installed".to_string()
+        } else {
+            ver.to_string()
+        };
+        return Some((resolved, version));
+    }
+    None
+}
+
+fn read_adjacent_manifest_version(bin: &Path) -> Option<String> {
+    let parent = bin.parent()?;
+    let manifest_path = parent.join("managed-manifest.json");
+    let text = fs::read_to_string(&manifest_path).ok()?;
+    let m = serde_json::from_str::<ManagedManifest>(&text).ok()?;
+    let ver = m.version.trim();
+    (!ver.is_empty()).then(|| ver.to_string())
+}
+
+/// Finds an OrcaSlicer binary installed under `<data_root>/tools/orcaslicer/`.
+pub fn find_managed_binary(data_root: &Path) -> Option<PathBuf> {
+    if let Some((resolved, _)) = read_managed_manifest(data_root) {
+        return Some(resolved);
+    }
+    let root = managed_orcaslicer_dir(data_root);
+    if !root.is_dir() {
+        return None;
     }
     scan_dir_for_orca(&root, 0, 3)
 }
@@ -291,17 +318,13 @@ fn candidate_binaries(data_root: &Path, override_bin: &str) -> Vec<PathBuf> {
     out
 }
 
+#[cfg(not(windows))]
 fn probe_version(bin: &Path) -> Option<String> {
     let mut cmd = Command::new(bin);
     cmd.arg("--version")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
 
     let mut child = cmd.spawn().ok()?;
     let start = std::time::Instant::now();
@@ -312,11 +335,11 @@ fn probe_version(bin: &Path) -> Option<String> {
                 if start.elapsed() >= PROBE_TIMEOUT {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Some("detected".to_string());
+                    return Some("installed".to_string());
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            Err(_) => return Some("detected".to_string()),
+            Err(_) => return Some("installed".to_string()),
         }
     }
     let out = child.wait_with_output().ok()?;
@@ -327,19 +350,61 @@ fn probe_version(bin: &Path) -> Option<String> {
         .chain(stderr.lines())
         .map(str::trim)
         .find(|l| !l.is_empty());
-    Some(first.unwrap_or("detected").chars().take(120).collect())
+    match first {
+        Some(line) if line.to_ascii_lowercase().starts_with("invalid option") => {
+            Some("installed".to_string())
+        }
+        Some(line) => Some(line.chars().take(120).collect()),
+        None => Some("installed".to_string()),
+    }
 }
 
 /// Detects an installed OrcaSlicer CLI binary (explicit override > managed tool dir > host PATH/standard dirs).
+/// Never spawns `orca-slicer.exe --version` on Windows because OrcaSlicer 2.x is a GUI-subsystem
+/// binary that rejects `--version` and can flash a console/window.
 pub fn detect_orcaslicer(data_root: &Path, override_bin: &str) -> ComputeSlicerInfo {
+    if override_bin.trim().is_empty() {
+        if let Some((path, version)) = read_managed_manifest(data_root) {
+            return ComputeSlicerInfo {
+                available: true,
+                engine: "orcaslicer".to_string(),
+                version,
+                path: path.to_string_lossy().into_owned(),
+            };
+        }
+    }
+
     for bin in candidate_binaries(data_root, override_bin) {
-        if let Some(version) = probe_version(&bin) {
+        if !bin.is_file() {
+            continue;
+        }
+        if let Some(version) = read_adjacent_manifest_version(&bin) {
             return ComputeSlicerInfo {
                 available: true,
                 engine: "orcaslicer".to_string(),
                 version,
                 path: bin.to_string_lossy().into_owned(),
             };
+        }
+        #[cfg(windows)]
+        {
+            return ComputeSlicerInfo {
+                available: true,
+                engine: "orcaslicer".to_string(),
+                version: "installed".to_string(),
+                path: bin.to_string_lossy().into_owned(),
+            };
+        }
+        #[cfg(not(windows))]
+        {
+            if let Some(version) = probe_version(&bin) {
+                return ComputeSlicerInfo {
+                    available: true,
+                    engine: "orcaslicer".to_string(),
+                    version,
+                    path: bin.to_string_lossy().into_owned(),
+                };
+            }
         }
     }
     ComputeSlicerInfo {
@@ -851,6 +916,543 @@ pub fn sanitize_mesh_filename(raw: &str) -> String {
     }
 }
 
+/// Quotes a single argument following Windows `CommandLineToArgvW` rules.
+#[cfg(any(windows, test))]
+pub fn quote_win32_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && !arg
+            .chars()
+            .any(|c| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '"'))
+    {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+fn format_num(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-9 {
+        format!("{}", v.round() as i64)
+    } else {
+        let s = format!("{:.4}", v);
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+/// Generates minimal valid OrcaSlicer `machine.json`, `process.json`, and `filament.json`
+/// profile files so headless CLI slicing always has `G92 E0` in `layer_change_gcode` and
+/// honors workbench parameters.
+pub fn write_orca_profile_files(
+    tmp_dir: &Path,
+    settings: &Value,
+) -> Result<(PathBuf, PathBuf, PathBuf), String> {
+    let printer = settings.get("printer");
+    let bed_w = printer
+        .and_then(|p| p.get("bedWidth"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (50.0..=1000.0).contains(v))
+        .unwrap_or(256.0);
+    let bed_d = printer
+        .and_then(|p| p.get("bedDepth"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (50.0..=1000.0).contains(v))
+        .unwrap_or(256.0);
+    let bed_h = printer
+        .and_then(|p| p.get("bedHeight"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (50.0..=1000.0).contains(v))
+        .unwrap_or(256.0);
+    let nozzle_d = printer
+        .and_then(|p| p.get("nozzleDiameter"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (0.1..=2.0).contains(v))
+        .unwrap_or(0.4);
+
+    let layer_change_gcode = printer
+        .and_then(|p| p.get("layerChangeGcode"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 4096 && s.to_ascii_uppercase().contains("G92 E0"))
+        .unwrap_or("G92 E0");
+    let machine_start_gcode = printer
+        .and_then(|p| p.get("startGcode"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 16384)
+        .unwrap_or("G28\nG92 E0");
+    let machine_end_gcode = printer
+        .and_then(|p| p.get("endGcode"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 16384)
+        .unwrap_or("M104 S0\nM140 S0");
+
+    let bw = format_num(bed_w);
+    let bd = format_num(bed_d);
+    let machine_profile = json!({
+        "type": "machine",
+        "name": "InfoFlow Machine",
+        "from": "User",
+        "printable_area": ["0x0", format!("{}x0", bw), format!("{}x{}", bw, bd), format!("0x{}", bd)],
+        "printable_height": format_num(bed_h),
+        "nozzle_diameter": [format_num(nozzle_d)],
+        "gcode_flavor": "marlin2",
+        "use_relative_e_distances": "1",
+        "layer_change_gcode": layer_change_gcode,
+        "machine_start_gcode": machine_start_gcode,
+        "machine_end_gcode": machine_end_gcode,
+    });
+
+    let proc_cfg = settings.get("process");
+    let layer_height = proc_cfg
+        .and_then(|p| p.get("quality"))
+        .and_then(|q| q.get("layerHeight"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (0.04..=1.2).contains(v))
+        .unwrap_or(0.2);
+    let first_layer_height = proc_cfg
+        .and_then(|p| p.get("quality"))
+        .and_then(|q| q.get("firstLayerHeight"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (0.04..=1.2).contains(v))
+        .unwrap_or(layer_height);
+    let infill_pct = proc_cfg
+        .and_then(|p| p.get("strength"))
+        .and_then(|s| s.get("infillDensityPct"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (0.0..=100.0).contains(v))
+        .unwrap_or(15.0);
+    let wall_loops = proc_cfg
+        .and_then(|p| p.get("strength"))
+        .and_then(|s| s.get("wallLoops"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (1.0..=20.0).contains(v))
+        .map(|v| v.round() as u32)
+        .unwrap_or(2);
+    let top_shell_layers = proc_cfg
+        .and_then(|p| p.get("strength"))
+        .and_then(|s| s.get("topShellLayers"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (0.0..=30.0).contains(v))
+        .map(|v| v.round() as u32);
+    let bottom_shell_layers = proc_cfg
+        .and_then(|p| p.get("strength"))
+        .and_then(|s| s.get("bottomShellLayers"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (0.0..=30.0).contains(v))
+        .map(|v| v.round() as u32);
+    let support_enabled = proc_cfg
+        .and_then(|p| p.get("support"))
+        .and_then(|s| s.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let support_type_raw = proc_cfg
+        .and_then(|p| p.get("support"))
+        .and_then(|s| s.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or("normal");
+    let support_type = if support_type_raw.eq_ignore_ascii_case("tree") {
+        "tree(auto)"
+    } else {
+        "normal(auto)"
+    };
+
+    let mut process_map = serde_json::Map::new();
+    process_map.insert("type".into(), json!("process"));
+    process_map.insert("name".into(), json!("InfoFlow Process"));
+    process_map.insert("from".into(), json!("User"));
+    process_map.insert("layer_height".into(), json!(format_num(layer_height)));
+    process_map.insert(
+        "initial_layer_print_height".into(),
+        json!(format_num(first_layer_height)),
+    );
+    process_map.insert(
+        "sparse_infill_density".into(),
+        json!(format!("{}%", format_num(infill_pct))),
+    );
+    process_map.insert("wall_loops".into(), json!(wall_loops.to_string()));
+    if let Some(top) = top_shell_layers {
+        process_map.insert("top_shell_layers".into(), json!(top.to_string()));
+    }
+    if let Some(bot) = bottom_shell_layers {
+        process_map.insert("bottom_shell_layers".into(), json!(bot.to_string()));
+    }
+    process_map.insert(
+        "enable_support".into(),
+        json!(if support_enabled { "1" } else { "0" }),
+    );
+    process_map.insert("support_type".into(), json!(support_type));
+    let process_profile = Value::Object(process_map);
+
+    let fil0 = settings
+        .get("filaments")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first());
+    let fil_type = fil0
+        .and_then(|f| f.get("material"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 32)
+        .unwrap_or("PLA");
+    let nozzle_temp = fil0
+        .and_then(|f| f.get("nozzleTemp"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (150.0..=400.0).contains(v))
+        .unwrap_or(220.0);
+    let nozzle_temp_first = fil0
+        .and_then(|f| f.get("nozzleTempFirstLayer"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (150.0..=400.0).contains(v))
+        .unwrap_or(nozzle_temp);
+    let bed_temp = fil0
+        .and_then(|f| f.get("bedTemp"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (0.0..=150.0).contains(v))
+        .unwrap_or(60.0);
+    let bed_temp_first = fil0
+        .and_then(|f| f.get("bedTempFirstLayer"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (0.0..=150.0).contains(v))
+        .unwrap_or(bed_temp);
+
+    let nt = format_num(nozzle_temp);
+    let ntf = format_num(nozzle_temp_first);
+    let bt = format_num(bed_temp);
+    let btf = format_num(bed_temp_first);
+    let filament_profile = json!({
+        "type": "filament",
+        "name": "InfoFlow Filament",
+        "from": "User",
+        "filament_type": [fil_type],
+        "nozzle_temperature": [nt],
+        "nozzle_temperature_initial_layer": [ntf],
+        "hot_plate_temp": [bt],
+        "hot_plate_temp_initial_layer": [btf],
+        "textured_plate_temp": [bt],
+        "textured_plate_temp_initial_layer": [btf],
+        "cool_plate_temp": [bt],
+        "cool_plate_temp_initial_layer": [btf],
+        "eng_plate_temp": [bt],
+        "eng_plate_temp_initial_layer": [btf],
+    });
+
+    let machine_path = tmp_dir.join("machine.json");
+    let process_path = tmp_dir.join("process.json");
+    let filament_path = tmp_dir.join("filament.json");
+
+    fs::write(
+        &machine_path,
+        serde_json::to_vec_pretty(&machine_profile).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("failed to write machine profile: {}", e))?;
+    fs::write(
+        &process_path,
+        serde_json::to_vec_pretty(&process_profile).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("failed to write process profile: {}", e))?;
+    fs::write(
+        &filament_path,
+        serde_json::to_vec_pretty(&filament_profile).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("failed to write filament profile: {}", e))?;
+
+    Ok((machine_path, process_path, filament_path))
+}
+
+const MAX_ORCA_LOG_BYTES: usize = 256 * 1024;
+
+#[cfg(windows)]
+fn run_hidden_windows_process(
+    bin: &Path,
+    args: &[String],
+    timeout: Duration,
+) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, SetHandleInformation, GENERIC_READ, HANDLE, HANDLE_FLAG_INHERIT,
+        INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessW, GetExitCodeProcess, TerminateProcess, WaitForSingleObject,
+        CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, PROCESS_INFORMATION, STARTF_USESHOWWINDOW,
+        STARTF_USESTDHANDLES, STARTUPINFOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    struct WinHandle(HANDLE);
+    impl Drop for WinHandle {
+        fn drop(&mut self) {
+            if self.0 != 0 && self.0 != INVALID_HANDLE_VALUE {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+                self.0 = 0;
+            }
+        }
+    }
+
+    fn drain_pipe_tail(pipe_usize: usize) -> Vec<u8> {
+        use std::io::Read;
+        use std::os::windows::io::FromRawHandle;
+        if pipe_usize == 0 || pipe_usize == INVALID_HANDLE_VALUE as usize {
+            return Vec::new();
+        }
+        let mut file = unsafe { fs::File::from_raw_handle(pipe_usize as *mut std::ffi::c_void) };
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match file.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.len() > MAX_ORCA_LOG_BYTES * 2 {
+                        let keep_from = buf.len() - MAX_ORCA_LOG_BYTES;
+                        buf.drain(..keep_from);
+                    }
+                }
+            }
+        }
+        if buf.len() > MAX_ORCA_LOG_BYTES {
+            let keep_from = buf.len() - MAX_ORCA_LOG_BYTES;
+            buf.drain(..keep_from);
+        }
+        buf
+    }
+
+    let bin_str = bin.to_string_lossy();
+    let mut cmd_parts = Vec::with_capacity(args.len() + 1);
+    cmd_parts.push(quote_win32_arg(&bin_str));
+    for a in args {
+        cmd_parts.push(quote_win32_arg(a));
+    }
+    let mut cmd_wide: Vec<u16> = OsStr::new(&cmd_parts.join(" "))
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let app_wide: Vec<u16> = bin
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    unsafe {
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: std::ptr::null_mut(),
+            bInheritHandle: 1,
+        };
+
+        let mut stdout_read: HANDLE = 0;
+        let mut stdout_write: HANDLE = 0;
+        if CreatePipe(&mut stdout_read, &mut stdout_write, &sa, 0) == 0 {
+            return Err("failed to create stdout pipe".to_string());
+        }
+        let stdout_read_g = WinHandle(stdout_read);
+        let stdout_write_g = WinHandle(stdout_write);
+        SetHandleInformation(stdout_read_g.0, HANDLE_FLAG_INHERIT, 0);
+
+        let mut stderr_read: HANDLE = 0;
+        let mut stderr_write: HANDLE = 0;
+        if CreatePipe(&mut stderr_read, &mut stderr_write, &sa, 0) == 0 {
+            return Err("failed to create stderr pipe".to_string());
+        }
+        let stderr_read_g = WinHandle(stderr_read);
+        let stderr_write_g = WinHandle(stderr_write);
+        SetHandleInformation(stderr_read_g.0, HANDLE_FLAG_INHERIT, 0);
+
+        let nul_wide: Vec<u16> = OsStr::new("NUL")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let stdin_nul = CreateFileW(
+            nul_wide.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            &sa,
+            OPEN_EXISTING,
+            0,
+            0,
+        );
+        let stdin_g = WinHandle(stdin_nul);
+
+        let mut si: STARTUPINFOW = std::mem::zeroed();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE as u16;
+        si.hStdInput = if stdin_g.0 == INVALID_HANDLE_VALUE {
+            0
+        } else {
+            stdin_g.0
+        };
+        si.hStdOutput = stdout_write_g.0;
+        si.hStdError = stderr_write_g.0;
+
+        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        let ok = CreateProcessW(
+            app_wide.as_ptr(),
+            cmd_wide.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+            CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
+            std::ptr::null(),
+            std::ptr::null(),
+            &si,
+            &mut pi,
+        );
+        if ok == 0 {
+            return Err(format!(
+                "failed to spawn OrcaSlicer: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+
+        // Close child-side handles immediately so parent reads observe EOF on exit.
+        drop(stdout_write_g);
+        drop(stderr_write_g);
+        drop(stdin_g);
+
+        let proc_g = WinHandle(pi.hProcess);
+        let _thread_g = WinHandle(pi.hThread);
+
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        let job_g = WinHandle(job);
+        if job_g.0 != 0 {
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                job_g.0,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const _,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            let _ = AssignProcessToJobObject(job_g.0, proc_g.0);
+        }
+
+        let out_raw = stdout_read_g.0 as usize;
+        let err_raw = stderr_read_g.0 as usize;
+        std::mem::forget(stdout_read_g);
+        std::mem::forget(stderr_read_g);
+
+        let out_thread = std::thread::spawn(move || drain_pipe_tail(out_raw));
+        let err_thread = std::thread::spawn(move || drain_pipe_tail(err_raw));
+
+        let start = std::time::Instant::now();
+        let timed_out = loop {
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                break true;
+            }
+            let wait_ms = remaining.as_millis().min(200) as u32;
+            match WaitForSingleObject(proc_g.0, wait_ms) {
+                WAIT_OBJECT_0 => break false,
+                WAIT_TIMEOUT => continue,
+                _ => break false,
+            }
+        };
+
+        if timed_out {
+            if job_g.0 != 0 {
+                TerminateJobObject(job_g.0, 1);
+            }
+            TerminateProcess(proc_g.0, 1);
+            let _ = WaitForSingleObject(proc_g.0, 3000);
+            let _ = out_thread.join();
+            let _ = err_thread.join();
+            return Err(format!(
+                "OrcaSlicer timed out after {}s",
+                timeout.as_secs()
+            ));
+        }
+
+        let mut exit_code: u32 = 1;
+        let code = if GetExitCodeProcess(proc_g.0, &mut exit_code) != 0 {
+            Some(exit_code as i32)
+        } else {
+            None
+        };
+        drop(job_g);
+        drop(proc_g);
+
+        let stdout_bytes = out_thread.join().unwrap_or_default();
+        let stderr_bytes = err_thread.join().unwrap_or_default();
+        Ok((code, stdout_bytes, stderr_bytes))
+    }
+}
+
+async fn run_orca_command_with_timeout(
+    bin: &Path,
+    args: &[String],
+    timeout: Duration,
+) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), String> {
+    #[cfg(windows)]
+    {
+        let bin_owned = bin.to_path_buf();
+        let args_owned = args.to_vec();
+        return tokio::task::spawn_blocking(move || {
+            run_hidden_windows_process(&bin_owned, &args_owned, timeout)
+        })
+        .await
+        .map_err(|e| format!("failed to join OrcaSlicer task: {}", e))?;
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = tokio::process::Command::new(bin);
+        for arg in args {
+            cmd.arg(arg);
+        }
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let out = match tokio::time::timeout(timeout, cmd.output()).await {
+            Ok(Ok(o)) => o,
+            Ok(Err(e)) => return Err(format!("failed to spawn OrcaSlicer: {}", e)),
+            Err(_) => {
+                return Err(format!(
+                    "OrcaSlicer timed out after {}s",
+                    timeout.as_secs()
+                ))
+            }
+        };
+        Ok((out.status.code(), out.stdout, out.stderr))
+    }
+}
+
 /// Converts JSON slicer process settings into safe, clamped OrcaSlicer CLI arguments.
 pub fn build_cli_override_args(settings: &Value) -> Vec<String> {
     let mut args = Vec::new();
@@ -1023,6 +1625,14 @@ pub async fn execute_slice_rpc(rt: Arc<ComputeRuntime>, payload: Value) -> RpcRe
         );
     }
 
+    let safe_name = sanitize_mesh_filename(&req.filename);
+    let safe_lower = safe_name.to_ascii_lowercase();
+    if safe_lower.ends_with(".step") || safe_lower.ends_with(".stp") {
+        return RpcResponse::err(
+            "OrcaSlicer CLI does not accept raw STEP files directly; convert STEP to STL/3MF before slicing",
+        );
+    }
+
     let tmp_dir = cfg
         .data_root_path()
         .join("tmp")
@@ -1033,7 +1643,6 @@ pub async fn execute_slice_rpc(rt: Arc<ComputeRuntime>, payload: Value) -> RpcRe
     }
     let _guard = TempDirGuard(tmp_dir.clone());
 
-    let safe_name = sanitize_mesh_filename(&req.filename);
     let input_path = tmp_dir.join(&safe_name);
     let max_in = if req.max_input_bytes > 0 {
         req.max_input_bytes.min(MAX_SLICE_BYTES)
@@ -1059,7 +1668,15 @@ pub async fn execute_slice_rpc(rt: Arc<ComputeRuntime>, payload: Value) -> RpcRe
         return RpcResponse::err(format!("failed to download mesh input: {}", e));
     }
 
-    let preferred_out = output_dir.join("plate_1.gcode.3mf");
+    let (machine_json, process_json, filament_json) =
+        match write_orca_profile_files(&tmp_dir, &req.settings) {
+            Ok(p) => p,
+            Err(e) => return RpcResponse::err(e),
+        };
+
+    // OrcaSlicer concatenates `--outputdir` with `--export-3mf`, so pass basename only.
+    let export_name = "plate_1.gcode.3mf";
+    let preferred_out = output_dir.join(export_name);
     let timeout_sec = if req.timeout_sec > 0 {
         req.timeout_sec
             .clamp(MIN_SLICE_TIMEOUT_SEC, MAX_SLICE_TIMEOUT_SEC)
@@ -1067,35 +1684,36 @@ pub async fn execute_slice_rpc(rt: Arc<ComputeRuntime>, payload: Value) -> RpcRe
         DEFAULT_SLICE_TIMEOUT_SEC
     };
 
-    let mut cmd = tokio::process::Command::new(&info.path);
-    cmd.arg("--slice")
-        .arg("0")
-        .arg("--export-3mf")
-        .arg(&preferred_out)
-        .arg("--outputdir")
-        .arg(&output_dir);
-    for arg in build_cli_override_args(&req.settings) {
-        cmd.arg(arg);
-    }
-    cmd.arg(&input_path)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(0x0800_0000);
-    }
+    let cli_args = vec![
+        "--slice".to_string(),
+        "0".to_string(),
+        "--arrange".to_string(),
+        "1".to_string(),
+        "--load-settings".to_string(),
+        format!("{};{}", machine_json.display(), process_json.display()),
+        "--load-filaments".to_string(),
+        filament_json.display().to_string(),
+        "--export-3mf".to_string(),
+        export_name.to_string(),
+        "--outputdir".to_string(),
+        output_dir.display().to_string(),
+        input_path.display().to_string(),
+    ];
 
     info!(slice_id = %req.slice_id, bin = %info.path, file = %safe_name, "starting OrcaSlicer job");
-    let out = match tokio::time::timeout(Duration::from_secs(timeout_sec), cmd.output()).await {
-        Ok(Ok(o)) => o,
-        Ok(Err(e)) => return RpcResponse::err(format!("failed to spawn OrcaSlicer: {}", e)),
-        Err(_) => return RpcResponse::err(format!("OrcaSlicer timed out after {}s", timeout_sec)),
+    let (exit_code, stdout_bytes, stderr_bytes) = match run_orca_command_with_timeout(
+        Path::new(&info.path),
+        &cli_args,
+        Duration::from_secs(timeout_sec),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => return RpcResponse::err(err),
     };
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let stdout = String::from_utf8_lossy(&out.stdout);
+    if exit_code != Some(0) {
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
+        let stdout = String::from_utf8_lossy(&stdout_bytes);
         let tail: String = if !stderr.trim().is_empty() {
             stderr
                 .chars()
@@ -1115,12 +1733,8 @@ pub async fn execute_slice_rpc(rt: Arc<ComputeRuntime>, payload: Value) -> RpcRe
                 .rev()
                 .collect()
         };
-        warn!(slice_id = %req.slice_id, code = ?out.status.code(), "OrcaSlicer failed");
-        return RpcResponse::err(format!(
-            "OrcaSlicer exited with {:?}: {}",
-            out.status.code(),
-            tail
-        ));
+        warn!(slice_id = %req.slice_id, code = ?exit_code, "OrcaSlicer failed");
+        return RpcResponse::err(format!("OrcaSlicer exited with {:?}: {}", exit_code, tail));
     }
 
     let Some(result_path) = find_slice_output(&output_dir, &preferred_out) else {
@@ -1344,5 +1958,141 @@ mod tests {
         .await;
         assert!(!resp.ok);
         assert!(resp.error.unwrap_or_default().contains("disabled"));
+    }
+
+    #[tokio::test]
+    async fn execute_slice_rpc_rejects_raw_step_files() {
+        let root =
+            std::env::temp_dir().join(format!("infoflow-slicer-step-{}", uuid::Uuid::new_v4()));
+        let dir = managed_orcaslicer_dir(&root);
+        fs::create_dir_all(&dir).unwrap();
+        let fake_exe = dir.join(if cfg!(windows) {
+            "orca-slicer.exe"
+        } else {
+            "orca-slicer"
+        });
+        fs::write(&fake_exe, b"demo").unwrap();
+        let manifest = ManagedManifest {
+            version: "v2.5.5".into(),
+            executable: fake_exe.file_name().unwrap().to_string_lossy().into_owned(),
+            installed_at: "2026-12-29T00:00:00Z".into(),
+        };
+        fs::write(
+            dir.join("managed-manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let mut cfg = crate::config::ComputeAgentConfig::default();
+        cfg.allow_slicer = true;
+        cfg.master_url = "https://panel.example.com".to_string();
+        cfg.data_root = root.to_string_lossy().into_owned();
+        let rt = Arc::new(ComputeRuntime::new(cfg, root.join("config.toml")));
+
+        for fname in ["enclosure.step", "bracket.STP"] {
+            let resp = execute_slice_rpc(
+                rt.clone(),
+                json!({
+                    "slice_id": "slice-step-1",
+                    "filename": fname,
+                    "input_transfer_url": "/api/v1/agent/compute/transfers/in",
+                    "output_transfer_url": "/api/v1/agent/compute/transfers/out",
+                }),
+            )
+            .await;
+            assert!(!resp.ok);
+            assert!(resp.error.unwrap_or_default().contains("STEP"));
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_managed_orcaslicer_from_manifest_without_spawning() {
+        let root =
+            std::env::temp_dir().join(format!("infoflow-slicer-det-{}", uuid::Uuid::new_v4()));
+        let dir = managed_orcaslicer_dir(&root);
+        fs::create_dir_all(&dir).unwrap();
+        // Deliberately write non-executable junk so any spawn attempt would fail.
+        let fake_exe = dir.join(if cfg!(windows) {
+            "orca-slicer.exe"
+        } else {
+            "orca-slicer"
+        });
+        fs::write(&fake_exe, b"not-a-real-binary").unwrap();
+        let manifest = ManagedManifest {
+            version: "v2.5.5".into(),
+            executable: fake_exe.file_name().unwrap().to_string_lossy().into_owned(),
+            installed_at: "2026-12-29T00:00:00Z".into(),
+        };
+        fs::write(
+            dir.join("managed-manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let info = detect_orcaslicer(&root, "");
+        assert!(info.available);
+        assert_eq!(info.engine, "orcaslicer");
+        assert_eq!(info.version, "v2.5.5");
+        assert_eq!(PathBuf::from(info.path), fake_exe);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn writes_valid_orca_profile_files_with_g92_e0_and_clamping() {
+        let dir =
+            std::env::temp_dir().join(format!("infoflow-slicer-prof-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let settings = json!({
+            "printer": {
+                "bedWidth": 220,
+                "bedDepth": 220,
+                "bedHeight": 250,
+                "nozzleDiameter": 0.6,
+                "layerChangeGcode": "; no reset here"
+            },
+            "process": {
+                "quality": { "layerHeight": 0.24, "firstLayerHeight": 0.28 },
+                "strength": { "infillDensityPct": 25, "wallLoops": 4, "topShellLayers": 5, "bottomShellLayers": 4 },
+                "support": { "enabled": true, "type": "tree" }
+            },
+            "filaments": [{
+                "material": "PETG",
+                "nozzleTemp": 245,
+                "nozzleTempFirstLayer": 250,
+                "bedTemp": 80,
+                "bedTempFirstLayer": 85
+            }]
+        });
+
+        let (m_path, p_path, f_path) = write_orca_profile_files(&dir, &settings).unwrap();
+        let m: Value = serde_json::from_slice(&fs::read(m_path).unwrap()).unwrap();
+        let p: Value = serde_json::from_slice(&fs::read(p_path).unwrap()).unwrap();
+        let f: Value = serde_json::from_slice(&fs::read(f_path).unwrap()).unwrap();
+
+        assert_eq!(m["layer_change_gcode"], "G92 E0");
+        assert_eq!(m["printable_area"], json!(["0x0", "220x0", "220x220", "0x220"]));
+        assert_eq!(m["nozzle_diameter"], json!(["0.6"]));
+        assert_eq!(p["layer_height"], "0.24");
+        assert_eq!(p["sparse_infill_density"], "25%");
+        assert_eq!(p["wall_loops"], "4");
+        assert_eq!(p["enable_support"], "1");
+        assert_eq!(p["support_type"], "tree(auto)");
+        assert_eq!(f["filament_type"], json!(["PETG"]));
+        assert_eq!(f["nozzle_temperature"], json!(["245"]));
+        assert_eq!(f["hot_plate_temp_initial_layer"], json!(["85"]));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quotes_win32_args_accurately() {
+        assert_eq!(quote_win32_arg("--slice"), "--slice");
+        assert_eq!(quote_win32_arg("a;b"), "a;b");
+        assert_eq!(quote_win32_arg(r"C:\My Dir\file.stl"), r#""C:\My Dir\file.stl""#);
+        assert_eq!(quote_win32_arg(r"C:\My Dir\"), r#""C:\My Dir\\""#);
+        assert_eq!(quote_win32_arg(r#"say "hi""#), r#""say \"hi\"""#);
     }
 }

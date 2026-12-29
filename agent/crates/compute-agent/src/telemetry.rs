@@ -120,6 +120,7 @@ fn read_cpu_model() -> String {
                         "/v",
                         "ProcessorNameString",
                     ])
+                    .stdin(std::process::Stdio::null())
                     .creation_flags(0x0800_0000)
                     .output()
                 {

@@ -412,26 +412,36 @@ impl JobExecutor {
                     let install_res = tokio::task::spawn_blocking(move || {
                         let uv_bin = if cfg!(windows) { "uv.exe" } else { "uv" };
                         if let Some(uv) = env_probe::which_in_path(uv_bin) {
-                            let st = std::process::Command::new(uv)
-                                .args([
-                                    "pip",
-                                    "install",
-                                    "--python",
-                                    &py.to_string_lossy(),
-                                    "-r",
-                                    &req_path.to_string_lossy(),
-                                ])
-                                .status();
-                            if let Ok(s) = st {
+                            let mut cmd = std::process::Command::new(uv);
+                            cmd.args([
+                                "pip",
+                                "install",
+                                "--python",
+                                &py.to_string_lossy(),
+                                "-r",
+                                &req_path.to_string_lossy(),
+                            ])
+                            .stdin(std::process::Stdio::null());
+                            #[cfg(windows)]
+                            {
+                                use std::os::windows::process::CommandExt;
+                                cmd.creation_flags(0x0800_0000);
+                            }
+                            if let Ok(s) = cmd.status() {
                                 if s.success() {
                                     return Ok(());
                                 }
                             }
                         }
-                        let st = std::process::Command::new(&py)
-                            .args(["-m", "pip", "install", "-r", &req_path.to_string_lossy()])
-                            .status()
-                            .map_err(|e| e.to_string())?;
+                        let mut cmd = std::process::Command::new(&py);
+                        cmd.args(["-m", "pip", "install", "-r", &req_path.to_string_lossy()])
+                            .stdin(std::process::Stdio::null());
+                        #[cfg(windows)]
+                        {
+                            use std::os::windows::process::CommandExt;
+                            cmd.creation_flags(0x0800_0000);
+                        }
+                        let st = cmd.status().map_err(|e| e.to_string())?;
                         if st.success() {
                             Ok(())
                         } else {
