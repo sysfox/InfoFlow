@@ -140,11 +140,13 @@ docker compose -p infoflow-test -f tests/docker-compose.test.yml --profile fulls
 
 ## GitHub Actions CI Pipeline
 
-`.github/workflows/ci-tests.yml` runs 6 parallel jobs on pushes to `master` / `main`, pull requests, and manual dispatch:
+`.github/workflows/ci-tests.yml` starts with a lightweight `changes` gate job: pushes to `master` / `main` and manual dispatches run the full suite, while pull requests only run jobs matching their changed paths (and Renovate PRs skip the heavy `fullstack-e2e` job, which still runs on merge to `master`):
 
-1. **`deploy-config-guard`**: Static guard suite + Docker Compose config validation across all profiles + shell syntax checks (`bash -n` / `sh -n`).
-2. **`backend-unit`**: `go vet` + `go test -race -count=1` with coverage profile upload.
-3. **`backend-integration`**: Ephemeral GitHub Actions `postgres:16-alpine` + `redis:7-alpine` service containers running `go test -tags=integration -race -count=1 -v ./tests/integration/...`.
-4. **`agent-tests`**: `cargo test --manifest-path agent/Cargo.toml` with Cargo cache.
-5. **`frontend-tests`**: `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm test:coverage`, and `pnpm build`.
-6. **`fullstack-e2e`**: Builds and boots the `fullstack` profile of `tests/docker-compose.test.yml`, runs `tests/e2e/api_security_suite.py`, dumps backend logs on failure, and always cleans up with `down -v --remove-orphans`.
+1. **`changes`**: Detects event type, Renovate PRs, and changed paths via the GitHub API to fan out only affected jobs (fails open on API errors or 3000+ changed files).
+2. **`version-check`**: Unified version alignment check (`scripts/version.mjs check`) + release script unit tests (`scripts/version.test.mjs`).
+3. **`deploy-config-guard`**: Static guard suite + Docker Compose config validation across all profiles + shell syntax checks (`bash -n` / `sh -n`).
+4. **`backend-unit`**: `go vet` + `go test -race -count=1` with coverage profile upload.
+5. **`backend-integration`**: Ephemeral GitHub Actions `postgres:16-alpine` + `redis:7-alpine` service containers running `go test -tags=integration -race -count=1 -v ./tests/integration/...`.
+6. **`agent-tests`**: `cargo test --manifest-path agent/Cargo.toml --workspace` with Cargo cache.
+7. **`frontend-tests`**: `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm test:coverage`, and `pnpm build`.
+8. **`fullstack-e2e`**: Builds and boots the `fullstack` profile of `tests/docker-compose.test.yml`, runs `tests/e2e/api_security_suite.py`, dumps backend logs on failure, and always cleans up with `down -v --remove-orphans` (skipped for Renovate PRs).

@@ -15,9 +15,125 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Detect Changed Paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      is_renovate: ${{ steps.filter.outputs.is_renovate }}
+      version_check: ${{ steps.filter.outputs.version_check }}
+      deploy_config_guard: ${{ steps.filter.outputs.deploy_config_guard }}
+      backend: ${{ steps.filter.outputs.backend }}
+      agent: ${{ steps.filter.outputs.agent }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      fullstack_e2e: ${{ steps.filter.outputs.fullstack_e2e }}
+    steps:
+      - name: Classify event and changed paths
+        id: filter
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          ACTOR: ${{ github.actor }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+
+          is_renovate="false"
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            if [[ "${PR_AUTHOR}" == "renovate[bot]" || "${ACTOR}" == "renovate[bot]" || "${HEAD_REF}" == renovate/* ]]; then
+              is_renovate="true"
+            fi
+          fi
+
+          write_outputs() {
+            {
+              echo "is_renovate=${is_renovate}"
+              echo "version_check=$1"
+              echo "deploy_config_guard=$2"
+              echo "backend=$3"
+              echo "agent=$4"
+              echo "frontend=$5"
+              echo "fullstack_e2e=$6"
+            } >> "${GITHUB_OUTPUT}"
+          }
+
+          if [[ "${EVENT_NAME}" != "pull_request" ]]; then
+            echo "Event '${EVENT_NAME}' runs the full CI suite."
+            write_outputs true true true true true true
+            exit 0
+          fi
+
+          echo "Detected PR #${PR_NUMBER} (author=${PR_AUTHOR}, actor=${ACTOR}, head=${HEAD_REF}, is_renovate=${is_renovate})"
+
+          FILES=""
+          if ! FILES="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename')"; then
+            echo "::warning::Failed to list PR files via GitHub API; failing open."
+            if [[ "${is_renovate}" == "true" ]]; then
+              write_outputs true true true true true false
+            else
+              write_outputs true true true true true true
+            fi
+            exit 0
+          fi
+
+          FILE_COUNT="$(printf '%s\n' "${FILES}" | sed '/^$/d' | wc -l | tr -d '[:space:]')"
+          echo "Changed files count: ${FILE_COUNT}"
+
+          if [[ "${FILE_COUNT}" -eq 0 || "${FILE_COUNT}" -ge 3000 ]]; then
+            echo "::warning::Changed file count (${FILE_COUNT}) outside API filter bounds; failing open."
+            if [[ "${is_renovate}" == "true" ]]; then
+              write_outputs true true true true true false
+            else
+              write_outputs true true true true true true
+            fi
+            exit 0
+          fi
+
+          matches() {
+            printf '%s\n' "${FILES}" | grep -Eq "$1"
+          }
+
+          run_version_check="false"
+          run_deploy_config_guard="false"
+          run_backend="false"
+          run_agent="false"
+          run_frontend="false"
+          run_fullstack_e2e="false"
+
+          if matches '^(scripts/|release\.config\.json$|backend/internal/buildinfo/|frontend/package\.json$|agent/Cargo\.toml$|agent/crates/(agent-common|compute-agent)/Cargo\.toml$|deploy/Dockerfile\.agent$|\.github/workflows/ci-tests\.yml$)'; then
+            run_version_check="true"
+          fi
+          if matches '^(deploy/|tests/|scripts/|backend/internal/modules/node/install_agent\.sh$|Dockerfile$|vercel\.json$|frontend/vercel\.json$|frontend/index\.html$|frontend/public/theme-init\.js$|\.gitignore$|\.github/workflows/ci-tests\.yml$)'; then
+            run_deploy_config_guard="true"
+          fi
+          if matches '^(backend/|\.github/workflows/ci-tests\.yml$)'; then
+            run_backend="true"
+          fi
+          if matches '^(agent/|\.github/workflows/ci-tests\.yml$)'; then
+            run_agent="true"
+          fi
+          if matches '^(frontend/|\.github/workflows/ci-tests\.yml$)'; then
+            run_frontend="true"
+          fi
+          if [[ "${is_renovate}" != "true" ]] && matches '^(backend/|frontend/|deploy/|Dockerfile$|tests/|\.github/workflows/ci-tests\.yml$)'; then
+            run_fullstack_e2e="true"
+          fi
+
+          echo "Selected jobs: version_check=${run_version_check} deploy_config_guard=${run_deploy_config_guard} backend=${run_backend} agent=${run_agent} frontend=${run_frontend} fullstack_e2e=${run_fullstack_e2e}"
+          write_outputs "${run_version_check}" "${run_deploy_config_guard}" "${run_backend}" "${run_agent}" "${run_frontend}" "${run_fullstack_e2e}"
+
   version-check:
     name: Version & Release Script Check
+    needs: changes
+    if: needs.changes.outputs.version_check == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -35,7 +151,10 @@ jobs:
 
   deploy-config-guard:
     name: Deploy & Config Guard
+    needs: changes
+    if: needs.changes.outputs.deploy_config_guard == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -62,7 +181,10 @@ jobs:
 
   backend-unit:
     name: Backend Unit Tests
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: backend
@@ -94,7 +216,10 @@ jobs:
 
   backend-integration:
     name: Backend Integration Tests
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16-alpine
@@ -139,7 +264,10 @@ jobs:
 
   agent-tests:
     name: Rust Agent Tests
+    needs: changes
+    if: needs.changes.outputs.agent == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -157,7 +285,10 @@ jobs:
 
   frontend-tests:
     name: Frontend Typecheck, Unit & Build
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
@@ -199,7 +330,10 @@ jobs:
 
   fullstack-e2e:
     name: Full-Stack E2E & Security Suite
+    needs: changes
+    if: needs.changes.outputs.fullstack_e2e == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
