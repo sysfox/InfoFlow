@@ -6,6 +6,28 @@ InfoFlow 的所有重要变更均记录于此文件。
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
+### Added
+- **跨平台算力子节点（Compute Nodes & `infoflow-compute-agent`）**：
+  - **Rust Agent**：拆分共享协议与 OTA 校验 crate `agent-common` 并新增跨平台 `infoflow-compute-agent`（Windows / Linux），支持 GPU 与 Python/Conda/MATLAB 环境探测、进程树强杀（Windows Job Object / Unix PGID）、零落盘流式传输、磁盘 GC、双击图形化安装向导与开机自启、严格绑定 `127.0.0.1` 的本地桌面 Web GUI（含趋势图、GPU 图表与更新中心）与系统托盘，以及远程/手动/离线 OTA 更新。
+  - **Go 后端**：新增数据库迁移 `0010_compute_nodes`、`gateway`/`compute` 节点分类与多平台 OTA 同步、多工作区共享绑定与成员 ACL、脱敏队列视图、零落盘 HMAC 流式传输中继、实时日志 SSE（带 `LogHub` 上限保护）以及面向算力任务的 Streamable HTTP MCP 服务端。
+  - **前端与安装器**：新增算力中心（Compute Center）、节点详情/设置抽屉中的远程与手动更新控制、双平台安装脚本（`scripts/install-compute.sh`、`scripts/install-compute.ps1`）与 Windows 图形化双击安装指引。
+- **Web 3D 切片工作台（MIT 纯前端引擎）**：
+  - **前端切片引擎**：新增浏览器端纯 TypeScript MIT 3D 切片引擎（基于扁平 TypedArray 流水线、2D 扫描线填充与并行 Web Worker 池）、按需渲染与 GPU 缓存的 3D 视口、中心枢轴变换 HUD、右键菜单、贴面/自动朝向及相机控制。
+  - **后端与外部 Worker**：新增数据库迁移 `0009_slicer`、切片预设管理与防 SSRF 外部 Worker 代理 API；新增零依赖 OrcaSlicer 伴生 Worker（`scripts/orca-worker/server.mjs`）及设计与使用文档（`docs/slicer-worker.md`）。
+
+### Changed
+- **子节点更新中心重构**：重写 `NodeUpdateCenter` 为单按钮操作并如实展示 OTA 状态与错误信息，完善相关安全与回归测试。
+- **界面与布局精简**：移除右上角冗余实时状态指示器；将 3D 切片入口移至工作区侧边栏分组；对齐算力中心与节点详情页面样式，补全中英文 `compute` / `slicer` 国际化字典；精简本地桌面 Web GUI 宽屏 Bento 布局。
+- **发版流水线扩展**：扩展 `.github/workflows/release.yml`、`scripts/gen-latest-release.mjs`、`scripts/version.test.mjs` 与 `docs/RELEASING.md`，支持构建并打包 `infoflow-compute-agent`（`linux/amd64`、`linux/arm64`、`windows/amd64.exe`）及双平台算力安装脚本。
+
+### Fixed
+- **OTA 与节点管理**：修复远端 OTA 检查始终执行并停止将同步失败误报为“已是最新”的问题；修复 `normalizeReleaseOs` 将 `darwin` 误判为 `windows` 的问题；修复 OTA 回退查询、主机能力守卫、OS 规范化以及注册接口接受可选 `node_kind` 提示的问题。
+- **Compute Agent 跨平台稳定性**：修复 Windows 进程输出 UTF-8/ACP 解码、Unix 主机处理 Windows 反斜杠路径、Python 预设去重 / MATLAB 2026b / 自定义 Conda 根目录探测、Windows 安装脚本与更新器保留 `.exe` 后缀以及 Windows 替换重启遥测问题。
+- **后端 CORS 与算力安全加固**：CORS 允许 `Cache-Control`（跨域 SSE）与 `X-Bundle-Size`（算力包上传）；修复算力模块配额错误码、`bigint` 溢出、写库路由（绑定/成员/前置条件读取）、`LogHub` 容量上限与 EOF 后分片忽略、MCP 文本/日志截断与工作区角色校验。
+- **前端算力交互**：修复环境预设标签重复显示版本号的问题，以及 `SubmitJobModal` 与设置抽屉在轮询刷新时丢失状态的问题。
+
 ## [0.3.1] - 2026-12-29
 
 ### Fixed
@@ -99,7 +121,8 @@ InfoFlow 的所有重要变更均记录于此文件。
 - **前端**：搭建独立 Vitest + Testing Library 测试环境，覆盖 API 客户端、SSE、认证、实时同步、组件与安全回归测试，以及中英语言包一致性、语言切换与格式化测试。
 - **基础设施、E2E 与 CI**：新增隔离测试 Docker Compose 栈、黑盒 HTTP/SSE/安全 E2E 回归套件、静态部署与配置守卫（`tests/e2e/deploy_config_suite.py`）与跨平台统一测试入口 `tests/run-all.{sh,ps1}`；GitHub Actions CI 配置有界并发、保留标准输出、执行 `go vet`、`version-check` 门禁并在 `master` 触发。
 
-[Unreleased]: https://github.com/sysfox/InfoFlow/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/sysfox/InfoFlow/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/sysfox/InfoFlow/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/sysfox/InfoFlow/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/sysfox/InfoFlow/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/sysfox/InfoFlow/compare/v0.1.0...v0.2.0
