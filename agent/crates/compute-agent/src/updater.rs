@@ -1341,7 +1341,7 @@ pub fn apply_update_helper(
     Ok(())
 }
 
-fn wait_for_pid_exit(pid: u32, max_wait: Duration) {
+pub fn wait_for_pid_exit(pid: u32, max_wait: Duration) {
     let deadline = std::time::Instant::now() + max_wait;
     while std::time::Instant::now() < deadline {
         if !pid_is_running(pid) {

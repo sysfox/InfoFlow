@@ -223,6 +223,8 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                     "update_status": update_status,
                     "gpus": snap.as_ref().map(|s| &s.gpus).cloned().unwrap_or_default(),
                     "active_jobs": active_jobs,
+                    "installed_in_standard_dir": crate::install::is_running_from_standard_dir(),
+                    "executable_path": std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
                 }),
             )
         }
@@ -603,12 +605,17 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                 Err(e) => return LocalHttpResponse::json(400, json!({ "error": e })),
             };
 
-            let mut installed_path = std::env::current_exe()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default();
+            let mut installed_path_buf = std::env::current_exe()
+                .unwrap_or_else(|_| std::path::PathBuf::new());
             if b.install_to_standard_dir {
-                match install_self_to_standard_dir() {
-                    Ok(p) => installed_path = p.to_string_lossy().into_owned(),
+                match crate::install::install_self_to_standard_dir() {
+                    Ok(p) => {
+                        installed_path_buf = p;
+                        crate::install::register_desktop_integration(
+                            &installed_path_buf,
+                            &rt.config_path,
+                        );
+                    }
                     Err(e) => {
                         return LocalHttpResponse::json(
                             500,
@@ -621,7 +628,7 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
             let mut autostart_registered = false;
             if b.register_autostart {
                 if let Err(e) =
-                    register_login_autostart(std::path::Path::new(&installed_path), &rt.config_path)
+                    crate::install::register_login_autostart(&installed_path_buf, &rt.config_path)
                 {
                     return LocalHttpResponse::json(
                         500,
@@ -633,14 +640,32 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
 
             *rt.cfg.write().await = new_cfg.clone();
             rt.notify_config_changed();
+
+            let handed_off = b.install_to_standard_dir
+                && !installed_path_buf.as_os_str().is_empty()
+                && !crate::install::is_running_from_standard_dir();
+            if handed_off {
+                let exe_owned = installed_path_buf.clone();
+                let cfg_owned = rt.config_path.clone();
+                let my_pid = std::process::id();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                    match crate::install::spawn_handoff_daemon(&exe_owned, &cfg_owned, my_pid) {
+                        Ok(()) => std::process::exit(0),
+                        Err(e) => warn!(error = %e, "failed to hand off to solidified daemon"),
+                    }
+                });
+            }
+
             LocalHttpResponse::json(
                 200,
                 json!({
                     "ok": true,
                     "node_id": new_cfg.node_id,
                     "master_url": new_cfg.master_url,
-                    "installed_path": installed_path,
+                    "installed_path": installed_path_buf.to_string_lossy(),
                     "autostart_registered": autostart_registered,
+                    "handed_off": handed_off,
                 }),
             )
         }
@@ -649,99 +674,6 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
             LocalHttpResponse::json(200, json!({ "lines": lines }))
         }
         _ => LocalHttpResponse::json(404, json!({ "error": "not found" })),
-    }
-}
-
-fn standard_install_binary_path() -> Result<std::path::PathBuf, String> {
-    #[cfg(windows)]
-    {
-        let base = std::env::var_os("LOCALAPPDATA")
-            .map(std::path::PathBuf::from)
-            .ok_or_else(|| "LOCALAPPDATA not set".to_string())?;
-        Ok(base.join("InfoFlowCompute").join("infoflow-compute-agent.exe"))
-    }
-    #[cfg(not(windows))]
-    {
-        let home = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .ok_or_else(|| "HOME not set".to_string())?;
-        Ok(home.join(".local").join("bin").join("infoflow-compute-agent"))
-    }
-}
-
-fn install_self_to_standard_dir() -> Result<std::path::PathBuf, String> {
-    let current = std::env::current_exe().map_err(|e| format!("cannot locate current executable: {}", e))?;
-    let target = standard_install_binary_path()?;
-    if current
-        .canonicalize()
-        .ok()
-        .zip(target.canonicalize().ok())
-        .is_some_and(|(a, b)| a == b)
-    {
-        return Ok(target);
-    }
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
-    }
-    let tmp = target.with_extension("installing");
-    std::fs::copy(&current, &tmp)
-        .map_err(|e| format!("cannot copy to {}: {}", tmp.display(), e))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
-    }
-    if target.exists() {
-        let _ = std::fs::remove_file(&target);
-    }
-    std::fs::rename(&tmp, &target).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("cannot replace {}: {}", target.display(), e)
-    })?;
-    Ok(target)
-}
-
-fn register_login_autostart(exe: &std::path::Path, cfg_path: &std::path::Path) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let val = format!("\"{}\" run --config \"{}\"", exe.display(), cfg_path.display());
-        let out = std::process::Command::new("reg")
-            .args([
-                "add",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "InfoFlowComputeAgent",
-                "/t",
-                "REG_SZ",
-                "/d",
-                &val,
-                "/f",
-            ])
-            .creation_flags(0x0800_0000)
-            .output()
-            .map_err(|e| format!("reg command failed: {}", e))?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-        }
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        let home = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .ok_or_else(|| "HOME not set".to_string())?;
-        let dir = home.join(".config").join("autostart");
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
-        let desktop = format!(
-            "[Desktop Entry]\nType=Application\nName=InfoFlow Compute Node\nExec=\"{}\" run --config \"{}\"\nX-GNOME-Autostart-enabled=true\n",
-            exe.display(),
-            cfg_path.display()
-        );
-        std::fs::write(dir.join("infoflow-compute-agent.desktop"), desktop)
-            .map_err(|e| format!("cannot write autostart file: {}", e))
     }
 }
 

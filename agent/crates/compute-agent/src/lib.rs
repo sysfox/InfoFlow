@@ -5,6 +5,7 @@ pub mod executor;
 pub mod files;
 pub mod gc;
 pub mod gpu;
+pub mod install;
 pub mod local_gui;
 pub mod process_tree;
 pub mod telemetry;

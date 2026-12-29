@@ -1,6 +1,9 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 use clap::{Parser, Subcommand};
 use compute_agent::config::{default_config_path, ComputeAgentConfig, AGENT_VERSION};
 use compute_agent::enroll::{run_enroll, EnrollOptions};
+use compute_agent::install;
 use compute_agent::local_gui;
 use compute_agent::tray;
 use compute_agent::updater;
@@ -45,6 +48,8 @@ enum Commands {
         no_tray: bool,
         #[arg(long)]
         no_gui: bool,
+        #[arg(long, hide = true, default_value_t = 0)]
+        wait_pid: u32,
     },
     /// Show configured compute node status
     Status {
@@ -62,6 +67,8 @@ enum Commands {
     Uninstall {
         #[arg(long)]
         config: Option<PathBuf>,
+        #[arg(long)]
+        purge: bool,
     },
     /// Check for or apply updates
     Update {
@@ -85,14 +92,42 @@ enum Commands {
     },
 }
 
+#[cfg(windows)]
+fn maybe_attach_parent_console(raw_args: &[String]) {
+    if raw_args.len() < 2 {
+        return;
+    }
+    let first = raw_args[1].as_str();
+    if first == "run" || first == "apply-update" {
+        return;
+    }
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_UNKNOWN};
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE,
+    };
+    unsafe {
+        let handle = GetStdHandle(STD_OUTPUT_HANDLE);
+        if handle == 0 || handle == INVALID_HANDLE_VALUE || GetFileType(handle) == FILE_TYPE_UNKNOWN
+        {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn maybe_attach_parent_console(_raw_args: &[String]) {}
+
 #[tokio::main]
 async fn main() {
+    let raw_args: Vec<String> = std::env::args().collect();
+    maybe_attach_parent_console(&raw_args);
+
     let _ = rustls::crypto::ring::default_provider().install_default();
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     // Ensure `--version` prints exact banner format expected by OTA smoke tests.
-    let raw_args: Vec<String> = std::env::args().collect();
     if raw_args.len() == 2 && (raw_args[1] == "--version" || raw_args[1] == "-V") {
         println!("infoflow-compute-agent {}", AGENT_VERSION);
         return;
@@ -106,6 +141,7 @@ async fn main() {
                 config: None,
                 no_tray: false,
                 no_gui: false,
+                wait_pid: 0,
             },
             true,
         ),
@@ -149,9 +185,34 @@ async fn main() {
             config,
             no_tray,
             no_gui,
+            wait_pid,
         } => {
-            updater::cleanup_stale_update_files();
+            if wait_pid > 0 {
+                updater::wait_for_pid_exit(wait_pid, std::time::Duration::from_secs(15));
+            }
             let cfg_path = config.unwrap_or_else(default_config_path);
+            let _instance_guard = match install::SingleInstanceGuard::try_acquire(&cfg_path) {
+                Ok(Some(g)) => g,
+                Ok(None) => {
+                    if auto_open_gui && !no_gui && tray::should_start_tray() {
+                        if let Ok(cfg) = ComputeAgentConfig::load_or_default(&cfg_path) {
+                            let port = install::read_runtime_port(&cfg_path).unwrap_or(cfg.gui_port);
+                            let url =
+                                format!("http://127.0.0.1:{}/?token={}", port, cfg.gui_token);
+                            open_browser_url(&url);
+                        }
+                    } else {
+                        tracing::info!("another infoflow-compute-agent instance is already running");
+                    }
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("Single-instance guard error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+
+            updater::cleanup_stale_update_files();
             let cfg = match ComputeAgentConfig::load_or_default(&cfg_path) {
                 Ok(c) => c,
                 Err(e) => {
@@ -161,11 +222,14 @@ async fn main() {
             };
             let _ = cfg.save_atomic(&cfg_path);
             let gui_port = cfg.gui_port;
-            let rt = Arc::new(ComputeRuntime::new(cfg, cfg_path));
+            let rt = Arc::new(ComputeRuntime::new(cfg, cfg_path.clone()));
 
             let bound_port = if !no_gui {
                 match local_gui::serve_local_gui(rt.clone(), gui_port).await {
-                    Ok(p) => p,
+                    Ok(p) => {
+                        let _ = install::write_runtime_state(&cfg_path, p);
+                        p
+                    }
                     Err(e) => {
                         eprintln!("Local GUI warning: {}", e);
                         gui_port
@@ -224,15 +288,23 @@ async fn main() {
             }
             let _ = tokio::signal::ctrl_c().await;
         }
-        Commands::Uninstall { config } => {
+        Commands::Uninstall { config, purge } => {
             let cfg_path = config.unwrap_or_else(default_config_path);
-            if cfg_path.exists() {
-                if let Err(e) = std::fs::remove_file(&cfg_path) {
-                    eprintln!("Failed to remove {}: {}", cfg_path.display(), e);
+            if purge {
+                if let Err(e) = install::purge_installation(&cfg_path) {
+                    eprintln!("Failed to purge compute agent installation: {}", e);
                     std::process::exit(1);
                 }
+                println!("Purged compute agent installation (config: {})", cfg_path.display());
+            } else {
+                if cfg_path.exists() {
+                    if let Err(e) = std::fs::remove_file(&cfg_path) {
+                        eprintln!("Failed to remove {}: {}", cfg_path.display(), e);
+                        std::process::exit(1);
+                    }
+                }
+                println!("Removed compute agent config at {}", cfg_path.display());
             }
-            println!("Removed compute agent config at {}", cfg_path.display());
         }
         Commands::Update {
             config,

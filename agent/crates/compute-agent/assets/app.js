@@ -93,7 +93,7 @@
       busy: '运行中', pause: '暂停接单', resume: '恢复接单',
       noGpu: '未检测到 NVIDIA GPU', noJobs: '暂无运行中任务', noLogs: '暂无日志', noEnvs: '无匹配环境',
       reqFields: '请填写主控地址和授权码', reqWsId: '请输入工作空间 ID',
-      installed: '安装并接入成功', saved: '已保存', rescanned: '环境已刷新', killed: '已发送终止信号',
+      installed: '安装并接入成功', switchingBg: '已完成固化安装，正在切换至后台常驻服务...', saved: '已保存', rescanned: '环境已刷新', killed: '已发送终止信号',
       jobCancelled: '已取消任务', copied: '已复制', copyFailed: '复制失败',
       venvOk: '隔离环境已就绪', reenrolled: '已重新接入主控',
       gcDone: '清理完成，已移除任务数：', statusErr: '状态读取失败：',
@@ -164,7 +164,7 @@
       busy: 'Running', pause: 'Pause', resume: 'Resume',
       noGpu: 'No NVIDIA GPU detected', noJobs: 'No active jobs', noLogs: 'No logs yet', noEnvs: 'No matching environments',
       reqFields: 'Master URL and auth code are required', reqWsId: 'Please enter a workspace ID',
-      installed: 'Installed & connected', saved: 'Saved', rescanned: 'Environments rescanned', killed: 'Kill signal sent',
+      installed: 'Installed & connected', switchingBg: 'Installed! Switching to background daemon...', saved: 'Saved', rescanned: 'Environments rescanned', killed: 'Kill signal sent',
       jobCancelled: 'Job cancelled', copied: 'Copied', copyFailed: 'Copy failed',
       venvOk: 'Workspace venv ready', reenrolled: 'Re-enrolled to master',
       gcDone: 'GC complete, purged jobs: ', statusErr: 'Status error: ',
@@ -874,7 +874,7 @@
     btn.disabled = true;
     spin.hidden = false;
     try {
-      await api('/api/setup/install', {
+      const res = await api('/api/setup/install', {
         method: 'POST',
         body: JSON.stringify({
           master_url: qs('#wiz-master').value.trim(),
@@ -886,8 +886,29 @@
         }),
       });
       qs('#wiz-code').value = '';
-      toast(tr('installed'));
-      await loadStatus();
+      if (res && res.handed_off) {
+        toast(tr('switchingBg'));
+        let reconnected = false;
+        for (let i = 0; i < 25; i++) {
+          await new Promise((r) => setTimeout(r, 600));
+          try {
+            const st = await api('/api/status');
+            if (st && st.enrolled) {
+              reconnected = true;
+              break;
+            }
+          } catch (_) {
+            // Expected while the temporary installer exits and the solidified daemon starts.
+          }
+        }
+        if (reconnected) {
+          toast(tr('installed'));
+        }
+        await loadStatus();
+      } else {
+        toast(tr('installed'));
+        await loadStatus();
+      }
     } catch (e) {
       errBox.textContent = e.message;
       errBox.hidden = false;
