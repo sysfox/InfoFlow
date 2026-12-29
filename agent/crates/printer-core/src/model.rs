@@ -33,6 +33,7 @@ pub enum PrinterState {
     Printing,
     Paused,
     Finished,
+    Cancelled,
     Error,
     Offline,
     Unknown(String),

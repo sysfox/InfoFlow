@@ -335,6 +335,7 @@ impl PrinterDetail {
             "printing" | "building" => PrinterState::Printing,
             "paused" | "pausing" => PrinterState::Paused,
             "completed" | "finished" => PrinterState::Finished,
+            "cancel" | "cancelled" | "canceled" | "stopped" => PrinterState::Cancelled,
             "error" | "failed" => PrinterState::Error,
             "busy" | "heating" | "calibrating" | "homing" | "leveling" => PrinterState::Preparing,
             "" => PrinterState::Unknown(String::new()),
@@ -486,5 +487,14 @@ mod tests {
         let d_missing: PrinterDetail = serde_json::from_str(r#"{}"#).unwrap();
         assert_eq!(d_missing.print_speed_adjust, None);
         assert!(serde_json::from_str::<PrinterDetail>(r#"{"printSpeedAdjust": -1.0}"#).is_err());
+    }
+
+    #[test]
+    fn detail_parses_cancelled_states() {
+        for raw in ["cancel", "cancelled", "canceled", "stopped", "CANCELLED"] {
+            let d: PrinterDetail =
+                serde_json::from_str(&format!(r#"{{"status":"{raw}"}}"#)).unwrap();
+            assert_eq!(d.parsed_state(), PrinterState::Cancelled, "status={raw}");
+        }
     }
 }

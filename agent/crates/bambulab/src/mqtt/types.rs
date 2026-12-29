@@ -20,6 +20,8 @@ pub struct PrintReport {
     #[serde(default)]
     pub gcode_state: Option<String>,
     #[serde(default)]
+    pub print_error: Option<u64>,
+    #[serde(default)]
     pub mc_percent: Option<f32>,
     #[serde(default)]
     pub mc_remaining_time: Option<u64>,
@@ -135,13 +137,37 @@ impl BambuPrinterState {
     /// Convert merged Bambu MQTT state into `printer_core::PrinterStatus`.
     pub fn to_unified(&self) -> PrinterStatus {
         let p = &self.print;
+        let mut errors: Vec<PrinterAlert> = p
+            .hms
+            .iter()
+            .map(|h| PrinterAlert {
+                code: format!("HMS_{:08X}_{:08X}", h.attr, h.code),
+                message: None,
+                url: None,
+            })
+            .collect();
+
         let state = match p.gcode_state.as_deref().unwrap_or("") {
             "IDLE" => PrinterState::Idle,
             "PREPARE" => PrinterState::Preparing,
             "RUNNING" => PrinterState::Printing,
             "PAUSE" => PrinterState::Paused,
             "FINISH" => PrinterState::Finished,
-            "FAILED" => PrinterState::Error,
+            "FAILED" => {
+                let pe = p.print_error.unwrap_or(0);
+                if p.hms.is_empty() && is_user_cancel_error(pe) {
+                    PrinterState::Cancelled
+                } else {
+                    if pe > 0 && !is_user_cancel_error(pe) && errors.is_empty() {
+                        errors.push(PrinterAlert {
+                            code: format!("0x{:08X}", pe),
+                            message: None,
+                            url: None,
+                        });
+                    }
+                    PrinterState::Error
+                }
+            }
             "" => PrinterState::Unknown(String::new()),
             other => PrinterState::Unknown(other.to_string()),
         };
@@ -200,16 +226,6 @@ impl BambuPrinterState {
             }
         });
 
-        let errors = p
-            .hms
-            .iter()
-            .map(|h| PrinterAlert {
-                code: format!("HMS_{:08X}_{:08X}", h.attr, h.code),
-                message: None,
-                url: None,
-            })
-            .collect();
-
         PrinterStatus {
             state,
             nozzle_temps,
@@ -225,8 +241,12 @@ impl BambuPrinterState {
             current_file: p
                 .subtask_name
                 .clone()
-                .filter(|s| !s.is_empty())
-                .or_else(|| p.gcode_file.clone().filter(|s| !s.is_empty())),
+                .filter(|s| !s.is_empty() && !s.contains("__no_such_file__"))
+                .or_else(|| {
+                    p.gcode_file
+                        .clone()
+                        .filter(|s| !s.is_empty() && !s.contains("__no_such_file__"))
+                }),
             fans: FanStatus {
                 part_cooling_percent: fan_val_to_percent(p.cooling_fan_speed.as_ref()),
                 aux_percent: fan_val_to_percent(p.big_fan1_speed.as_ref()),
@@ -249,4 +269,65 @@ fn fan_val_to_percent(v: Option<&Value>) -> Option<u8> {
         _ => return None,
     };
     Some(((raw.min(15) * 100) / 15) as u8)
+}
+
+fn is_user_cancel_error(code: u64) -> bool {
+    if code == 0 {
+        return true;
+    }
+    if matches!(code, 0x0500_4006 | 0x0300_400C | 0x0500_400C | 0x0500_402B) {
+        return true;
+    }
+    let module = code >> 16;
+    let sub = code & 0xFFFF;
+    matches!(module, 0x0500 | 0x0300) && matches!(sub, 0x4006 | 0x400C)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_state_maps_user_cancel_and_real_errors() {
+        let mut st = BambuPrinterState::default();
+        st.print.gcode_state = Some("FAILED".into());
+
+        // print_error = None, no HMS -> Cancelled
+        assert_eq!(st.to_unified().state, PrinterState::Cancelled);
+
+        // print_error = 0, no HMS -> Cancelled
+        st.print.print_error = Some(0);
+        assert_eq!(st.to_unified().state, PrinterState::Cancelled);
+
+        // User cancel error codes -> Cancelled
+        for code in [0x0500_4006, 0x0300_400C, 0x0500_400C, 0x0500_402B] {
+            st.print.print_error = Some(code);
+            let u = st.to_unified();
+            assert_eq!(u.state, PrinterState::Cancelled, "code=0x{code:08X}");
+            assert!(u.errors.is_empty());
+        }
+
+        // Real print_error -> Error with alert
+        st.print.print_error = Some(0x0300_0100);
+        let err_u = st.to_unified();
+        assert_eq!(err_u.state, PrinterState::Error);
+        assert_eq!(err_u.errors.len(), 1);
+        assert_eq!(err_u.errors[0].code, "0x03000100");
+
+        // print_error = 0 but HMS present -> Error
+        st.print.print_error = Some(0);
+        st.print.hms.push(HmsEntry { attr: 0x0700_0100, code: 0x0001_0001 });
+        assert_eq!(st.to_unified().state, PrinterState::Error);
+    }
+
+    #[test]
+    fn filters_no_such_file_placeholder() {
+        let mut st = BambuPrinterState::default();
+        st.print.gcode_file = Some("__no_such_file__.gcode.3mf".into());
+        assert_eq!(st.to_unified().current_file, None);
+
+        st.print.subtask_name = Some("__no_such_file__".into());
+        st.print.gcode_file = Some("real_part.gcode.3mf".into());
+        assert_eq!(st.to_unified().current_file.as_deref(), Some("real_part.gcode.3mf"));
+    }
 }
