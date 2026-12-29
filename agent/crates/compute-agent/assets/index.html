@@ -3,181 +3,371 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>InfoFlow Compute Node</title>
+  <title>InfoFlow Compute</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="dot" id="conn-dot"></span>
-      <strong>InfoFlow Compute Node</strong>
-      <span class="muted" id="agent-version"></span>
-    </div>
-    <div class="topbar-right">
-      <nav class="tabs" role="tablist" id="main-tabs">
-        <button class="tab active" data-tab="overview" data-i18n="tabs.overview">概览</button>
-        <button class="tab" data-tab="envs" data-i18n="tabs.envs">环境</button>
-        <button class="tab" data-tab="policy" data-i18n="tabs.policy">存储与策略</button>
-        <button class="tab" data-tab="logs" data-i18n="tabs.logs">日志</button>
-      </nav>
-      <button id="btn-lang" class="btn btn-sm" type="button">EN</button>
-    </div>
-  </header>
+  <!-- Un-enrolled: Centered Setup Wizard -->
+  <div id="wizard-shell" class="wizard-shell" hidden>
+    <header class="wizard-topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
+        </span>
+        <strong>InfoFlow Compute</strong>
+        <span class="tag mono" id="wiz-version"></span>
+      </div>
+      <div class="topbar-actions">
+        <button id="wiz-btn-theme" class="icon-btn" type="button" aria-label="Toggle theme" title="Theme">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        </button>
+        <button id="wiz-btn-lang" class="btn btn-sm btn-ghost" type="button">EN</button>
+      </div>
+    </header>
 
-  <main class="container">
-    <section id="wizard-view" class="wizard" hidden>
+    <main class="wizard-main">
       <div class="card wizard-card">
         <div class="wizard-head">
-          <h1 data-i18n="wizard.title">InfoFlow 计算节点安装向导</h1>
-          <div class="wizard-steps">
-            <span class="step active" data-step="1">1</span>
-            <span class="step" data-step="2">2</span>
-            <span class="step" data-step="3">3</span>
+          <h1 data-i18n="wizard.title">计算节点安装向导</h1>
+          <div class="stepper" aria-label="Setup steps">
+            <div class="step-item active" data-step="1">
+              <span class="step-num">1</span>
+              <span class="step-label" data-i18n="wizard.step1Short">环境</span>
+            </div>
+            <span class="step-line"></span>
+            <div class="step-item" data-step="2">
+              <span class="step-num">2</span>
+              <span class="step-label" data-i18n="wizard.step2Short">连接</span>
+            </div>
+            <span class="step-line"></span>
+            <div class="step-item" data-step="3">
+              <span class="step-num">3</span>
+              <span class="step-label" data-i18n="wizard.step3Short">安装</span>
+            </div>
           </div>
         </div>
 
+        <!-- Step 1: Hardware & Environment -->
         <div class="wizard-pane active" data-pane="1">
-          <div class="card-head">
-            <div class="card-title" data-i18n="wizard.step1Title">硬件与环境检测</div>
-            <button id="wiz-rescan" class="btn" type="button" data-i18n="actions.rescan">重新扫描</button>
+          <div class="section-head">
+            <span class="section-title" data-i18n="wizard.step1Title">硬件与环境检测</span>
+            <button id="wiz-rescan" class="btn btn-sm" type="button">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+              <span data-i18n="actions.rescan">重新扫描</span>
+            </button>
           </div>
-          <div class="kv"><span data-i18n="labels.host">主机</span><strong id="wiz-host">—</strong></div>
-          <div class="kv"><span data-i18n="labels.gpu">GPU</span><strong id="wiz-gpu">—</strong></div>
-          <div class="kv"><span data-i18n="labels.memory">内存</span><span id="wiz-mem">—</span></div>
-          <div class="kv"><span data-i18n="labels.disk">可用磁盘</span><span id="wiz-disk">—</span></div>
+          <div class="kpi-grid cols-2">
+            <div class="kpi-tile">
+              <div class="kpi-label" data-i18n="labels.host">主机</div>
+              <div class="kpi-value truncate" id="wiz-host">—</div>
+            </div>
+            <div class="kpi-tile">
+              <div class="kpi-label" data-i18n="labels.gpu">GPU</div>
+              <div class="kpi-value truncate" id="wiz-gpu">—</div>
+            </div>
+            <div class="kpi-tile">
+              <div class="kpi-label" data-i18n="labels.memory">内存</div>
+              <div class="kpi-value mono" id="wiz-mem">—</div>
+            </div>
+            <div class="kpi-tile">
+              <div class="kpi-label" data-i18n="labels.disk">可用磁盘</div>
+              <div class="kpi-value mono" id="wiz-disk">—</div>
+            </div>
+          </div>
+          <div class="sub-label" data-i18n="envs.title">已检测环境</div>
           <div class="env-chips" id="wiz-envs"></div>
-          <div class="actions end">
+          <div class="form-footer end">
             <button id="wiz-next-1" class="btn primary" type="button" data-i18n="wizard.next">下一步</button>
           </div>
         </div>
 
+        <!-- Step 2: Master Connection -->
         <div class="wizard-pane" data-pane="2">
-          <div class="card-title" data-i18n="wizard.step2Title">接入主控配置</div>
-          <label><span data-i18n="wizard.masterUrl">主控地址</span><input id="wiz-master" type="url" placeholder="http://127.0.0.1:8080" required></label>
-          <label><span data-i18n="wizard.authCode">计算节点授权码</span><input id="wiz-code" type="password" placeholder="ifac_..." required></label>
-          <div class="grid">
-            <label><span data-i18n="wizard.nodeName">节点名称（可选）</span><input id="wiz-name" type="text" placeholder="workstation-rtx"></label>
-            <label><span data-i18n="wizard.dataRoot">数据目录</span><input id="wiz-data-root" type="text"></label>
+          <div class="section-title" style="margin-bottom:14px" data-i18n="wizard.step2Title">接入主控配置</div>
+          <label class="field">
+            <span data-i18n="wizard.masterUrl">主控地址</span>
+            <input id="wiz-master" type="url" placeholder="http://127.0.0.1:8080" autocomplete="url" required>
+          </label>
+          <label class="field">
+            <span data-i18n="wizard.authCode">计算节点授权码</span>
+            <div class="input-with-btn">
+              <input id="wiz-code" type="password" placeholder="ifac_..." autocomplete="off" required>
+              <button id="wiz-toggle-code" class="icon-btn-inline" type="button" aria-label="Toggle visibility">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
+          </label>
+          <div class="form-grid">
+            <label class="field">
+              <span data-i18n="wizard.nodeName">节点名称（可选）</span>
+              <input id="wiz-name" type="text" placeholder="workstation-rtx">
+            </label>
+            <label class="field">
+              <span data-i18n="wizard.dataRoot">数据目录</span>
+              <input id="wiz-data-root" type="text" class="mono">
+            </label>
           </div>
-          <div class="actions between">
+          <div id="wiz-step2-error" class="error-box" hidden></div>
+          <div class="form-footer between">
             <button id="wiz-prev-2" class="btn" type="button" data-i18n="wizard.prev">上一步</button>
             <button id="wiz-next-2" class="btn primary" type="button" data-i18n="wizard.next">下一步</button>
           </div>
         </div>
 
+        <!-- Step 3: Install Options -->
         <div class="wizard-pane" data-pane="3">
-          <div class="card-title" data-i18n="wizard.step3Title">安装选项</div>
-          <label class="check"><input id="wiz-install-bin" type="checkbox" checked><span data-i18n="wizard.installBin">安装到标准用户目录</span></label>
-          <label class="check"><input id="wiz-autostart" type="checkbox" checked><span data-i18n="wizard.autostart">开机登录自动启动</span></label>
+          <div class="section-title" style="margin-bottom:14px" data-i18n="wizard.step3Title">安装选项</div>
+          <div class="toggle-list">
+            <label class="toggle-card">
+              <div>
+                <div class="toggle-title" data-i18n="wizard.installBin">安装到标准用户目录</div>
+                <div class="toggle-desc" data-i18n="wizard.installBinDesc">将可执行文件复制到系统用户目录，便于托盘常驻与升级。</div>
+              </div>
+              <span class="switch">
+                <input id="wiz-install-bin" type="checkbox" checked>
+                <span class="switch-track"></span>
+              </span>
+            </label>
+            <label class="toggle-card">
+              <div>
+                <div class="toggle-title" data-i18n="wizard.autostart">开机登录自动启动</div>
+                <div class="toggle-desc" data-i18n="wizard.autostartDesc">登录桌面后自动在后台启动节点守护进程与托盘图标。</div>
+              </div>
+              <span class="switch">
+                <input id="wiz-autostart" type="checkbox" checked>
+                <span class="switch-track"></span>
+              </span>
+            </label>
+          </div>
+          <div class="summary-box">
+            <div class="summary-row"><span data-i18n="labels.master">主控</span><span id="wiz-sum-master" class="mono truncate">—</span></div>
+            <div class="summary-row"><span data-i18n="wizard.nodeNameShort">节点名称</span><span id="wiz-sum-name" class="mono truncate">—</span></div>
+            <div class="summary-row"><span data-i18n="wizard.dataRoot">数据目录</span><span id="wiz-sum-root" class="mono truncate">—</span></div>
+          </div>
           <div id="wiz-error" class="error-box" hidden></div>
-          <div class="actions between">
+          <div class="form-footer between">
             <button id="wiz-prev-3" class="btn" type="button" data-i18n="wizard.prev">上一步</button>
-            <button id="wiz-submit" class="btn primary" type="button" data-i18n="wizard.submit">安装并接入 InfoFlow</button>
+            <button id="wiz-submit" class="btn primary" type="button">
+              <span class="btn-spinner" id="wiz-spinner" hidden></span>
+              <span data-i18n="wizard.submit">安装并接入 InfoFlow</span>
+            </button>
           </div>
         </div>
       </div>
-    </section>
+    </main>
+  </div>
 
-    <div id="dashboard-view">
+  <!-- Enrolled: Sidebar Desktop Dashboard Shell -->
+  <div id="dashboard-shell" class="app-shell" hidden>
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
+        </span>
+        <div class="brand-meta">
+          <strong>InfoFlow Compute</strong>
+          <span class="mono muted" id="agent-version"></span>
+        </div>
+      </div>
+
+      <div class="status-pill" id="sidebar-status-pill">
+        <span class="dot" id="conn-dot"></span>
+        <span id="sidebar-status-text">—</span>
+      </div>
+
+      <nav class="nav" role="tablist" aria-label="Navigation">
+        <button class="nav-item active" data-tab="overview" role="tab" aria-selected="true" type="button">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+          <span data-i18n="tabs.overview">概览</span>
+        </button>
+        <button class="nav-item" data-tab="envs" role="tab" aria-selected="false" type="button">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.29 7 12 12 20.71 7"/><line x1="12" y1="22" x2="12" y2="12"/></svg>
+          <span data-i18n="tabs.envs">环境</span>
+        </button>
+        <button class="nav-item" data-tab="policy" role="tab" aria-selected="false" type="button">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+          <span data-i18n="tabs.policy">存储与策略</span>
+        </button>
+        <button class="nav-item" data-tab="logs" role="tab" aria-selected="false" type="button">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span data-i18n="tabs.logs">日志</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button id="btn-theme" class="icon-btn" type="button" aria-label="Toggle theme" title="Theme">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        </button>
+        <button id="btn-lang" class="btn btn-sm btn-ghost" type="button">EN</button>
+      </div>
+    </aside>
+
+    <main class="content">
+      <!-- Overview -->
       <section id="tab-overview" class="panel active">
-        <div class="grid">
-          <div class="card">
-            <div class="card-title" data-i18n="overview.connection">连接状态</div>
-            <div class="kv"><span data-i18n="labels.status">状态</span><strong id="st-conn">—</strong></div>
-            <div class="kv"><span data-i18n="labels.master">主控</span><span id="st-master" class="mono">—</span></div>
-            <div class="kv"><span data-i18n="labels.nodeId">节点 ID</span><span id="st-node-id" class="mono">—</span></div>
-            <div class="kv"><span data-i18n="labels.accepting">接收任务</span><strong id="st-paused">—</strong></div>
-            <div class="actions">
-              <button id="btn-pause" class="btn">暂停</button>
-              <button id="btn-kill" class="btn danger" data-i18n="actions.kill">终止活动任务</button>
-            </div>
+        <div class="page-head">
+          <div>
+            <h1 data-i18n="tabs.overview">概览</h1>
+            <p class="page-sub mono" id="st-host">—</p>
           </div>
-          <div class="card">
-            <div class="card-title" data-i18n="overview.system">系统信息</div>
-            <div class="kv"><span data-i18n="labels.host">主机</span><span id="st-host">—</span></div>
-            <div class="kv"><span data-i18n="labels.memory">内存</span><span id="st-mem">—</span></div>
-            <div class="kv"><span data-i18n="labels.disk">可用磁盘</span><span id="st-disk">—</span></div>
-            <div class="kv"><span data-i18n="labels.activeJobs">运行中任务</span><strong id="st-active-count">0</strong></div>
+          <div class="head-actions">
+            <button id="btn-pause" class="btn" type="button">暂停</button>
+            <button id="btn-kill" class="btn danger-outline" type="button" data-i18n="actions.kill">终止活动任务</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid cols-4">
+          <div class="kpi-tile">
+            <div class="kpi-label" data-i18n="labels.status">状态</div>
+            <div class="kpi-value" id="st-conn">—</div>
+            <div class="kpi-foot" id="st-paused">—</div>
+          </div>
+          <div class="kpi-tile">
+            <div class="kpi-label" data-i18n="labels.memory">内存</div>
+            <div class="kpi-value mono" id="st-mem">—</div>
+            <div class="bar"><span id="st-mem-bar" style="width:0%"></span></div>
+          </div>
+          <div class="kpi-tile">
+            <div class="kpi-label" data-i18n="labels.disk">可用磁盘</div>
+            <div class="kpi-value mono" id="st-disk">—</div>
+            <div class="kpi-foot truncate mono" id="st-data-root">—</div>
+          </div>
+          <div class="kpi-tile">
+            <div class="kpi-label" data-i18n="labels.activeJobs">运行中任务</div>
+            <div class="kpi-value mono" id="st-active-count">0</div>
+            <div class="kpi-foot truncate mono" id="st-node-id">—</div>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-title" data-i18n="overview.gpus">NVIDIA GPU</div>
-          <div id="gpu-list" class="muted">—</div>
+          <div class="section-head">
+            <span class="section-title" data-i18n="overview.master">主控连接</span>
+            <span class="badge neutral mono" id="st-master">—</span>
+          </div>
         </div>
 
         <div class="card">
-          <div class="card-title" data-i18n="overview.activeJobs">活动任务</div>
-          <div id="active-jobs" class="muted">—</div>
+          <div class="section-head">
+            <span class="section-title" data-i18n="overview.gpus">GPU 监控</span>
+            <span class="muted small" id="gpu-count"></span>
+          </div>
+          <div id="gpu-list" class="gpu-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="section-head">
+            <span class="section-title" data-i18n="overview.activeJobs">活动任务</span>
+          </div>
+          <div id="active-jobs" class="empty-inline muted">—</div>
         </div>
       </section>
 
+      <!-- Environments -->
       <section id="tab-envs" class="panel">
-        <div class="card">
-          <div class="card-head">
-            <div class="card-title" data-i18n="envs.title">已检测环境</div>
-            <button id="btn-rescan" class="btn" data-i18n="actions.rescan">重新扫描</button>
-          </div>
+        <div class="page-head">
+          <h1 data-i18n="tabs.envs">环境</h1>
+          <button id="btn-rescan" class="btn" type="button">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+            <span data-i18n="actions.rescan">重新扫描</span>
+          </button>
+        </div>
+
+        <div class="card table-card">
           <table class="table">
             <thead>
-              <tr><th>ID</th><th>Kind</th><th>Name</th><th>Version</th><th>Access</th><th>Path</th></tr>
+              <tr>
+                <th data-i18n="envs.colId">ID</th>
+                <th data-i18n="envs.colKind">类型</th>
+                <th data-i18n="envs.colVersion">版本</th>
+                <th data-i18n="envs.colAccess">权限</th>
+                <th data-i18n="envs.colPath">路径</th>
+              </tr>
             </thead>
             <tbody id="env-tbody"></tbody>
           </table>
         </div>
+
         <div class="card">
-          <div class="card-title" data-i18n="envs.venvTitle">工作空间隔离 venv</div>
-          <div class="row">
-            <input id="venv-ws-id" type="text" placeholder="workspace-id">
-            <button id="btn-venv-create" class="btn" data-i18n="envs.ensure">创建 / 检查</button>
-            <button id="btn-venv-reset" class="btn danger" data-i18n="envs.reset">重建</button>
+          <div class="section-title" style="margin-bottom:10px" data-i18n="envs.venvTitle">工作空间隔离 venv</div>
+          <div class="inline-form">
+            <input id="venv-ws-id" type="text" class="mono" data-i18n-placeholder="envs.wsPlaceholder" placeholder="workspace-id">
+            <button id="btn-venv-create" class="btn primary" type="button" data-i18n="envs.ensure">创建 / 检查</button>
+            <button id="btn-venv-reset" class="btn danger-outline" type="button" data-i18n="envs.reset">重建</button>
           </div>
         </div>
       </section>
 
+      <!-- Storage & Policy -->
       <section id="tab-policy" class="panel">
+        <div class="page-head">
+          <h1 data-i18n="tabs.policy">存储与策略</h1>
+          <button type="button" id="btn-gc" class="btn" data-i18n="policy.gcNow">立即清理</button>
+        </div>
+
         <form id="cfg-form" class="card">
-          <div class="card-title" data-i18n="policy.title">存储与调度策略</div>
-          <label><span data-i18n="wizard.dataRoot">数据目录</span><input id="cfg-data-root" type="text"></label>
-          <div class="grid">
-            <label><span data-i18n="policy.maxConc">最大并发</span><input id="cfg-max-conc" type="number" min="1" max="64"></label>
-            <label><span data-i18n="policy.gcDays">GC 保留天数</span><input id="cfg-gc-days" type="number" min="1" max="3650"></label>
-            <label><span data-i18n="policy.gcWm">磁盘水位 (%)</span><input id="cfg-gc-wm" type="number" min="10" max="99"></label>
-            <label><span data-i18n="policy.maxBundle">最大压缩包 (MB)</span><input id="cfg-max-bundle" type="number" min="1"></label>
-          </div>
-          <label><span data-i18n="policy.sharedDirs">公共只读数据目录（JSON: workspace_id &rarr; [{alias, path}]）</span>
-            <textarea id="cfg-shared-dirs" rows="4" class="mono"></textarea>
+          <div class="section-title" style="margin-bottom:12px" data-i18n="policy.title">存储与调度策略</div>
+          <label class="field">
+            <span data-i18n="wizard.dataRoot">数据目录</span>
+            <input id="cfg-data-root" type="text" class="mono">
           </label>
-          <div class="actions">
+          <div class="form-grid cols-4">
+            <label class="field"><span data-i18n="policy.maxConc">最大并发</span><input id="cfg-max-conc" type="number" min="1" max="64" class="mono"></label>
+            <label class="field"><span data-i18n="policy.gcDays">GC 保留天数</span><input id="cfg-gc-days" type="number" min="1" max="3650" class="mono"></label>
+            <label class="field"><span data-i18n="policy.gcWm">磁盘水位 (%)</span><input id="cfg-gc-wm" type="number" min="10" max="99" class="mono"></label>
+            <label class="field"><span data-i18n="policy.maxBundle">最大压缩包 (MB)</span><input id="cfg-max-bundle" type="number" min="1" class="mono"></label>
+          </div>
+
+          <div class="shared-dirs-section">
+            <div class="section-head">
+              <span class="section-title" data-i18n="policy.sharedDirsTitle">公共只读数据目录</span>
+              <button type="button" id="btn-add-shared-dir" class="btn btn-sm" data-i18n="policy.addSharedDir">添加目录</button>
+            </div>
+            <div id="shared-dirs-list" class="shared-dirs-list"></div>
+            <div id="shared-dirs-empty" class="empty-inline muted" data-i18n="policy.noSharedDirs">未配置共享目录</div>
+          </div>
+
+          <div class="form-footer end">
             <button type="submit" class="btn primary" data-i18n="policy.save">保存策略</button>
-            <button type="button" id="btn-gc" class="btn" data-i18n="policy.gcNow">立即清理</button>
           </div>
         </form>
 
-        <form id="enroll-form" class="card">
-          <div class="card-title" data-i18n="policy.reenroll">重新接入主控</div>
-          <label><span data-i18n="wizard.masterUrl">主控地址</span><input id="enroll-master" type="url" placeholder="https://panel.example.com"></label>
-          <label><span data-i18n="wizard.authCode">计算节点授权码</span><input id="enroll-code" type="password" placeholder="ifac_..."></label>
-          <label><span data-i18n="wizard.nodeName">节点名称（可选）</span><input id="enroll-name" type="text"></label>
-          <div class="actions">
-            <button type="submit" class="btn primary" data-i18n="policy.enrollBtn">接入</button>
-          </div>
-        </form>
+        <details class="card collapsible">
+          <summary class="section-title" data-i18n="policy.reenroll">重新接入主控</summary>
+          <form id="enroll-form" class="collapsible-body">
+            <label class="field"><span data-i18n="wizard.masterUrl">主控地址</span><input id="enroll-master" type="url" placeholder="http://127.0.0.1:18088"></label>
+            <div class="form-grid">
+              <label class="field"><span data-i18n="wizard.authCode">计算节点授权码</span><input id="enroll-code" type="password" placeholder="ifac_..."></label>
+              <label class="field"><span data-i18n="wizard.nodeName">节点名称（可选）</span><input id="enroll-name" type="text"></label>
+            </div>
+            <div class="form-footer end">
+              <button type="submit" class="btn primary" data-i18n="policy.enrollBtn">接入</button>
+            </div>
+          </form>
+        </details>
       </section>
 
+      <!-- Logs -->
       <section id="tab-logs" class="panel">
-        <div class="card">
-          <div class="card-head">
-            <div class="card-title" data-i18n="logs.title">节点日志</div>
-            <button id="btn-refresh-logs" class="btn" data-i18n="actions.refresh">刷新</button>
+        <div class="page-head">
+          <h1 data-i18n="tabs.logs">日志</h1>
+          <div class="head-actions">
+            <input id="log-filter" type="search" class="search-input" data-i18n-placeholder="logs.filterPlaceholder" placeholder="筛选日志...">
+            <label class="inline-check">
+              <input id="log-auto-refresh" type="checkbox" checked>
+              <span data-i18n="logs.autoRefresh">自动刷新</span>
+            </label>
+            <button id="btn-copy-logs" class="btn btn-sm" type="button" data-i18n="actions.copy">复制</button>
+            <button id="btn-refresh-logs" class="btn btn-sm" type="button" data-i18n="actions.refresh">刷新</button>
           </div>
-          <pre id="logs-pre" class="logbox"></pre>
+        </div>
+        <div class="card log-card">
+          <pre id="logs-pre" class="logbox mono"></pre>
         </div>
       </section>
-    </div>
-  </main>
+    </main>
+  </div>
 
-  <div id="toast" class="toast" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script src="/app.js"></script>
 </body>
 </html>
