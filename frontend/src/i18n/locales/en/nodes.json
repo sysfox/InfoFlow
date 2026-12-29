@@ -1,12 +1,10 @@
 {
   "hub": {
     "title": "Sub-Node Management",
-    "subtitle": "Authorize, monitor, remotely manage, and auto-update Linux sub-nodes.",
     "addNode": "Add Node",
     "loadingPermissions": "Loading workspace permissions...",
     "loadPermissionsFailed": "Failed to load workspace permissions.",
     "guestTitle": "Sub-node management unavailable",
-    "guestDescription": "Guest members do not have access to workspace sub-nodes.",
     "tabs": {
       "fleet": "Fleet",
       "authCodes": "Auth Codes & Install",
@@ -40,8 +38,6 @@
     "loadFailed": "Failed to load sub-nodes.",
     "retry": "Retry",
     "emptyTitle": "No sub-nodes enrolled yet",
-    "emptyDescriptionAdmin": "Generate an authorization code and run the guided one-click installer on any Linux host.",
-    "emptyDescriptionMember": "Ask a workspace admin to enroll sub-nodes into this workspace.",
     "generateAuthCode": "Generate Auth Code",
     "columns": {
       "node": "Node",
@@ -57,7 +53,6 @@
     "upPrefix": "Up {{uptime}}",
     "checkUpdates": "Check Updates",
     "updateAllBanner": "{{count}} online node(s) can be updated to {{version}}",
-    "updateAllBannerDesc": "Automatically downloads and verifies the latest package if needed, then updates outdated nodes.",
     "updateAllButton": "Update All ({{count}})",
     "updateNow": "Update",
     "retryUpdate": "Retry",
@@ -89,7 +84,6 @@
   },
   "authCodes": {
     "title": "Generate Node Authorization Code",
-    "description": "Sub-nodes must present a valid authorization code from this master to enroll and receive their own per-node credentials.",
     "labelField": "Label",
     "groupField": "Group",
     "maxUsesField": "Max Uses",
@@ -116,7 +110,6 @@
     },
     "revoke": "Revoke",
     "modalTitle": "Authorization Code Created",
-    "modalDescription": "Copy this code now — for security it will not be shown again.",
     "copyCodeLabel": "Authorization Code",
     "copyGuidedLabel": "Guided One-Click Installer (Interactive)",
     "copyHeadlessLabel": "Headless One-Click Installer (Non-Interactive)",
@@ -217,7 +210,6 @@
   },
   "releases": {
     "uploadTitle": "Upload Linux Agent Binary",
-    "uploadSubtitle": "For air-gapped environments or custom builds; once uploaded, push it directly from the table above.",
     "updateAll": "Update All Online Nodes",
     "versionField": "Version",
     "archField": "Arch",
@@ -236,7 +228,6 @@
     "batchFailed": "Failed to dispatch batch update.",
     "pushVersion": "Push This Version",
     "emptyTitle": "No cached agent packages yet",
-    "emptyDescription": "Click \"Update All Online Nodes\" above to auto-fetch the latest release, or upload a binary below.",
     "columns": {
       "version": "Version",
       "platform": "Platform",
@@ -248,7 +239,6 @@
     "setLatest": "Set Latest",
     "center": {
       "title": "One-Click Sub-Node Updates",
-      "subtitle": "Automatically fetches and verifies the latest Agent binary on demand, then updates outdated online nodes in one step.",
       "localReady": "Cached Packages",
       "notSynced": "Not cached (auto-fetched on update)",
       "fleetStatus": "Workspace Nodes",

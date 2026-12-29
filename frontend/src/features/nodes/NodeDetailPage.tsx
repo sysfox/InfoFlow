@@ -501,7 +501,7 @@ function NodePrintersPanel({ wsId, nodeId }: { wsId: string; nodeId: string }) {
         </div>
       ) : list.length === 0 ? (
         <div className="rounded-xl border border-dashed border-subtle bg-surface-1 p-6 text-center text-13 text-tertiary">
-          {t("printers:fleet.emptyDescription")}
+          {t("printers:fleet.emptyTitle")}
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">

@@ -1,15 +1,13 @@
 {
   "hub": {
     "title": "3D Printers",
-    "subtitle": "Discover, pair, monitor, and fully control LAN FlashForge & Bambu Lab printers via sub-nodes.",
     "discoverBtn": "LAN Scan",
     "addPrinterBtn": "Add Printer",
     "tabs": {
       "fleet": "Fleet",
       "cloud": "Cloud Accounts"
     },
-    "guestTitle": "3D printer management unavailable",
-    "guestDescription": "Guest members do not have access to workspace 3D printers."
+    "guestTitle": "3D printer management unavailable"
   },
   "kpi": {
     "total": "Total Printers",
@@ -36,7 +34,6 @@
   },
   "fleet": {
     "emptyTitle": "No 3D printers added yet",
-    "emptyDescription": "Scan your sub-node's LAN or add a FlashForge / Bambu Lab printer manually using its authorization code.",
     "nodeOnline": "Node Online",
     "nodeOffline": "Node Offline",
     "nozzle": "Nozzle",
@@ -49,7 +46,6 @@
   },
   "discover": {
     "title": "LAN 3D Printer Discovery",
-    "description": "Broadcast UDP 19000 (FlashForge) and SSDP 2021 (Bambu Lab) from an online sub-node.",
     "selectNode": "Sub-node",
     "brandFilter": "Brand",
     "allBrands": "Both brands",
@@ -63,7 +59,6 @@
   },
   "pair": {
     "title": "Add / Pair 3D Printer",
-    "description": "Verify credentials via the sub-node and store the access code encrypted on the master.",
     "nodeField": "Sub-node",
     "brandField": "Brand",
     "modelField": "Model",
@@ -75,9 +70,7 @@
     "portField": "Port (optional)",
     "tcpPortField": "Legacy TCP Port (optional)",
     "serialField": "Serial Number",
-    "serialHint": "Optional for FlashForge with TCP 8899 or Bambu with SSDP.",
     "accessCodeField": "Access Code / Check Code",
-    "accessCodeHint": "Required for Bambu Lab LAN & FlashForge HTTP 8898 models.",
     "verifyToggle": "Verify credentials via sub-node before saving",
     "noteField": "Note",
     "submit": "Pair & Save",

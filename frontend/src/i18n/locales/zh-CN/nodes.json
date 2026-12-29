@@ -1,12 +1,10 @@
 {
   "hub": {
     "title": "子节点管理",
-    "subtitle": "授权接入、实时监控、远程运维与自动更新 Linux 子节点。",
     "addNode": "添加节点",
     "loadingPermissions": "正在加载工作区权限...",
     "loadPermissionsFailed": "加载工作区权限失败。",
     "guestTitle": "无法访问子节点管理",
-    "guestDescription": "访客成员无权访问工作区子节点。",
     "tabs": {
       "fleet": "节点总览",
       "authCodes": "授权码与安装",
@@ -40,8 +38,6 @@
     "loadFailed": "加载子节点失败。",
     "retry": "重试",
     "emptyTitle": "尚未接入任何子节点",
-    "emptyDescriptionAdmin": "生成授权码后，在任意 Linux 主机上执行引导式一键安装命令即可接入。",
-    "emptyDescriptionMember": "请联系工作区管理员为当前工作区接入子节点。",
     "generateAuthCode": "生成授权码",
     "columns": {
       "node": "节点",
@@ -57,7 +53,6 @@
     "upPrefix": "已运行 {{uptime}}",
     "checkUpdates": "检查更新",
     "updateAllBanner": "有 {{count}} 台在线节点可更新至 {{version}}",
-    "updateAllBannerDesc": "点击后将自动拉取并校验最新安装包，直接推送至待更新节点。",
     "updateAllButton": "一键更新 ({{count}})",
     "updateNow": "更新",
     "retryUpdate": "重试更新",
@@ -89,7 +84,6 @@
   },
   "authCodes": {
     "title": "生成节点授权码",
-    "description": "子节点必须提供来自当前主节点的有效授权码才能注册并获取独立凭据。",
     "labelField": "标签",
     "groupField": "分组",
     "maxUsesField": "最大使用次数",
@@ -116,7 +110,6 @@
     },
     "revoke": "吊销",
     "modalTitle": "授权码已创建",
-    "modalDescription": "请立即复制保存——出于安全考虑，关闭后将不再显示完整授权码。",
     "copyCodeLabel": "授权码",
     "copyGuidedLabel": "引导式一键安装命令（交互式）",
     "copyHeadlessLabel": "无交互一键安装命令（自动化）",
@@ -217,7 +210,6 @@
   },
   "releases": {
     "uploadTitle": "上传 Linux Agent 二进制包",
-    "uploadSubtitle": "适用于内网/离线环境或自定义构建版本，上传后可直接在上方列表一键推送。",
     "updateAll": "一键更新在线节点",
     "versionField": "版本号",
     "archField": "架构",
@@ -236,7 +228,6 @@
     "batchFailed": "下发批量更新失败。",
     "pushVersion": "推送此版本",
     "emptyTitle": "暂未缓存任何 Agent 安装包",
-    "emptyDescription": "点击上方「一键更新在线节点」会自动拉取最新版本包，也可在下方手动上传离线包。",
     "columns": {
       "version": "版本",
       "platform": "平台",
@@ -248,7 +239,6 @@
     "setLatest": "设为最新",
     "center": {
       "title": "子节点一键更新",
-      "subtitle": "点击更新时会自动检查并拉取最新校验过的 Agent 安装包，再推送到待更新的在线子节点，无需手动先下包。",
       "localReady": "本地就绪安装包",
       "notSynced": "未缓存（更新时将自动拉取）",
       "fleetStatus": "当前工作区节点",

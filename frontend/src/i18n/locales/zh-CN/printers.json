@@ -1,15 +1,13 @@
 {
   "hub": {
     "title": "3D 打印机",
-    "subtitle": "通过子节点发现、绑定、监控并完整控制局域网内的闪铸与拓竹 3D 打印机。",
     "discoverBtn": "局域网扫描",
     "addPrinterBtn": "添加打印机",
     "tabs": {
       "fleet": "设备列表",
       "cloud": "云端账号"
     },
-    "guestTitle": "无法访问 3D 打印机管理",
-    "guestDescription": "访客成员无权访问工作区 3D 打印机。"
+    "guestTitle": "无法访问 3D 打印机管理"
   },
   "kpi": {
     "total": "设备总数",
@@ -36,7 +34,6 @@
   },
   "fleet": {
     "emptyTitle": "尚未添加 3D 打印机",
-    "emptyDescription": "请通过在线子节点扫描局域网，或使用授权码手动添加闪铸 / 拓竹打印机。",
     "nodeOnline": "子节点在线",
     "nodeOffline": "子节点离线",
     "nozzle": "喷头",
@@ -49,7 +46,6 @@
   },
   "discover": {
     "title": "局域网 3D 打印机发现",
-    "description": "由指定在线子节点广播 UDP 19000（闪铸）与 SSDP 2021（拓竹）发现设备。",
     "selectNode": "执行扫描的子节点",
     "brandFilter": "品牌过滤",
     "allBrands": "全部品牌",
@@ -63,7 +59,6 @@
   },
   "pair": {
     "title": "添加 / 绑定 3D 打印机",
-    "description": "通过子节点验证设备凭据，并在主节点加密存储访问码。",
     "nodeField": "所属子节点",
     "brandField": "品牌",
     "modelField": "机型",
@@ -75,9 +70,7 @@
     "portField": "端口（可选）",
     "tcpPortField": "传统 TCP 端口（可选）",
     "serialField": "序列号 (SN)",
-    "serialHint": "闪铸 TCP 8899 或拓竹 SSDP 可自动读取。",
     "accessCodeField": "访问码 / checkCode",
-    "accessCodeHint": "拓竹局域网与闪铸 HTTP 8898 机型必填。",
     "verifyToggle": "保存前通过子节点校验凭据",
     "noteField": "备注",
     "submit": "绑定并保存",

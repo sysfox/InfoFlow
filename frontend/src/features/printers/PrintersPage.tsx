@@ -160,7 +160,6 @@ export function PrintersPage() {
         <EmptyState
           icon={<Printer className="h-5 w-5" />}
           title={t("printers:hub.guestTitle")}
-          description={t("printers:hub.guestDescription")}
         />
       </div>
     );
@@ -174,10 +173,7 @@ export function PrintersPage() {
     <div className="p-5 lg:p-6 max-w-7xl mx-auto space-y-5">
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-20 font-semibold text-primary">{t("printers:hub.title")}</h1>
-          <p className="mt-1 text-13 text-secondary">{t("printers:hub.subtitle")}</p>
-        </div>
+        <h1 className="text-20 font-semibold text-primary">{t("printers:hub.title")}</h1>
         {canManage && (
           <div className="flex items-center gap-2">
             <Button
@@ -314,7 +310,6 @@ export function PrintersPage() {
             <EmptyState
               icon={<Printer className="h-5 w-5" />}
               title={t("printers:fleet.emptyTitle")}
-              description={t("printers:fleet.emptyDescription")}
             />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -415,7 +410,6 @@ export function PrintersPage() {
         open={discoverOpen}
         onClose={() => setDiscoverOpen(false)}
         title={t("printers:discover.title")}
-        description={t("printers:discover.description")}
       >
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -521,7 +515,6 @@ export function PrintersPage() {
         open={pairOpen}
         onClose={() => setPairOpen(false)}
         title={t("printers:pair.title")}
-        description={t("printers:pair.description")}
         footer={
           <>
             <Button variant="ghost" onClick={() => setPairOpen(false)}>
@@ -620,13 +613,11 @@ export function PrintersPage() {
 
           <Input
             label={t("printers:pair.serialField")}
-            hint={t("printers:pair.serialHint")}
             value={pairSerial}
             onChange={(e) => setPairSerial(e.target.value)}
           />
           <Input
             label={t("printers:pair.accessCodeField")}
-            hint={t("printers:pair.accessCodeHint")}
             type="password"
             value={pairCode}
             onChange={(e) => setPairCode(e.target.value)}

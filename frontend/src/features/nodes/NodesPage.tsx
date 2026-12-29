@@ -89,7 +89,6 @@ export function NodesPage() {
         <EmptyState
           icon={<Server className="h-5 w-5" />}
           title={t("hub.guestTitle")}
-          description={t("hub.guestDescription")}
         />
       </div>
     );
@@ -98,12 +97,7 @@ export function NodesPage() {
   return (
     <div className="p-5 lg:p-6 max-w-7xl mx-auto space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-20 font-semibold text-primary">{t("hub.title")}</h1>
-          <p className="text-12 text-secondary mt-0.5">
-            {t("hub.subtitle")}
-          </p>
-        </div>
+        <h1 className="text-20 font-semibold text-primary">{t("hub.title")}</h1>
         {canManage && (
           <Button size="sm" variant="primary" onClick={() => setTab("auth-codes")}>
             <KeyRound className="h-3.5 w-3.5" />
@@ -271,7 +265,6 @@ function FleetTab({
                   version: formatVersion(latestTargetVersion),
                 })}
               </div>
-              <p className="text-12 text-secondary">{t("fleet.updateAllBannerDesc")}</p>
             </div>
           </div>
           <Button
@@ -374,11 +367,6 @@ function FleetTab({
         <EmptyState
           icon={<Server className="h-5 w-5" />}
           title={t("fleet.emptyTitle")}
-          description={
-            canManage
-              ? t("fleet.emptyDescriptionAdmin")
-              : t("fleet.emptyDescriptionMember")
-          }
           action={
             canManage ? (
               <Button variant="primary" size="sm" onClick={onAddNode}>
@@ -614,9 +602,6 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
       {canManage ? (
         <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
           <div className="text-13 font-semibold text-primary">{t("authCodes.title")}</div>
-          <p className="text-12 text-secondary">
-            {t("authCodes.description")}
-          </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
             <div className="lg:col-span-2">
               <Input id="ac-label" label={t("authCodes.labelField")} placeholder="prod-sg-01" value={label} onChange={(e) => setLabel(e.target.value)} />
@@ -692,7 +677,7 @@ function AuthCodesTab({ wsId, canManage }: { wsId: string; canManage: boolean })
         </table>
       </div>
 
-      <Modal open={Boolean(created)} onClose={() => setCreated(null)} title={t("authCodes.modalTitle")} description={t("authCodes.modalDescription")}>
+      <Modal open={Boolean(created)} onClose={() => setCreated(null)} title={t("authCodes.modalTitle")}>
         {created && (
           <div className="space-y-4">
             <CopyBlock label={t("authCodes.copyCodeLabel")} value={created.code} copied={copiedKey === "code"} onCopy={() => void doCopy("code", created.code)} />
@@ -1322,10 +1307,7 @@ function ReleasesTab({
       {/* 1. Unified One-Click Update Center */}
       <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <div className="text-14 font-semibold text-primary">{t("releases.center.title")}</div>
-            <p className="text-12 text-tertiary mt-0.5">{t("releases.center.subtitle")}</p>
-          </div>
+          <div className="text-14 font-semibold text-primary">{t("releases.center.title")}</div>
           <div className="flex flex-wrap items-center gap-2">
             {isSystemAdmin && (
               <>
@@ -1497,9 +1479,8 @@ function ReleasesTab({
           {t("releases.center.tableTitle")}
         </div>
         {releases.length === 0 ? (
-          <div className="p-6 text-center space-y-1">
-            <div className="text-13 font-medium text-primary">{t("releases.emptyTitle")}</div>
-            <p className="text-12 text-tertiary">{t("releases.emptyDescription")}</p>
+          <div className="p-6 text-center text-13 font-medium text-primary">
+            {t("releases.emptyTitle")}
           </div>
         ) : (
           <table className="w-full text-12">
@@ -1556,10 +1537,7 @@ function ReleasesTab({
       {/* 3. Manual Offline Binary Upload (System Admin Only) */}
       {isSystemAdmin ? (
         <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
-          <div>
-            <div className="text-13 font-semibold text-primary">{t("releases.uploadTitle")}</div>
-            <p className="text-12 text-tertiary mt-0.5">{t("releases.uploadSubtitle")}</p>
-          </div>
+          <div className="text-13 font-semibold text-primary">{t("releases.uploadTitle")}</div>
           <div className="grid grid-cols-1 md:grid-cols-4 gap-2 items-end">
             <Input id="rel-ver" label={t("releases.versionField")} value={version} onChange={(e) => setVersion(e.target.value)} placeholder="0.2.0" />
             <div>

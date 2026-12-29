@@ -456,9 +456,6 @@ describe("NodesPage & NodeDetailPage RBAC UI gating", () => {
     renderNodesRoute("/w/ws-1/nodes");
 
     expect(await screen.findByText("Sub-node management unavailable")).toBeInTheDocument();
-    expect(
-      screen.getByText("Guest members do not have access to workspace sub-nodes.")
-    ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add Node" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Releases" })).not.toBeInTheDocument();
   });
