@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -65,10 +66,15 @@ type fakeSessionRow struct {
 type fakeSessionDB struct {
 	sessions map[string]fakeSessionRow
 	lastSQL  string
+	queryErr error
 }
 
 func (f *fakeSessionDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	f.lastSQL = sql
+	if f.queryErr != nil {
+		err := f.queryErr
+		return stubRow{scan: func(...any) error { return err }}
+	}
 	hash, _ := args[0].(string)
 	row, ok := f.sessions[hash]
 	if !ok || !row.found || !row.active || !row.expiresAt.After(time.Now()) {
@@ -372,5 +378,101 @@ func TestOptionalAuthEnforcesCookieCSRFAndSchemeCheck(t *testing.T) {
 	h.ServeHTTP(rec5, req5)
 	if rec5.Code != http.StatusNoContent || !called {
 		t.Fatalf("expected 204 for anonymous OptionalAuth POST, got status=%d called=%v", rec5.Code, called)
+	}
+}
+
+func TestSessionSurvivesRedisRestartAndFlush(t *testing.T) {
+	ctx := context.Background()
+	uid := uuid.New()
+	fdb := &fakeSessionDB{sessions: make(map[string]fakeSessionRow)}
+	rc := &fakeRedisCache{available: true, store: make(map[string][]byte)}
+	store := &SessionStore{db: fdb, cache: rc, ttl: 7 * 24 * time.Hour}
+
+	raw, hash, err := store.Create(ctx, uid, "alice@example.com", "Alice")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	// Simulate Redis restart with flushed memory.
+	rc.available = false
+	rc.store = make(map[string][]byte)
+	rc.BumpRecoveryEpoch()
+
+	// During outage, session resolves seamlessly from PostgreSQL.
+	got, err := store.Get(ctx, hash)
+	if err != nil || got.UserID != uid {
+		t.Fatalf("expected session to survive Redis outage, got=%+v err=%v", got, err)
+	}
+
+	// Redis comes back empty -> request succeeds via PG and backfills Redis.
+	rc.available = true
+	authenticator := NewAuthenticator(store, nil, nil)
+	protected := authenticator.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	req.AddCookie(&http.Cookie{Name: CookieName, Value: raw})
+	rec := httptest.NewRecorder()
+	protected.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 after Redis restart/flush, got %d", rec.Code)
+	}
+	if _, ok := rc.store[store.sessionKey(hash)]; !ok {
+		t.Fatalf("expected Redis cache to be backfilled for key %q", store.sessionKey(hash))
+	}
+}
+
+func TestAuthenticatorReturns503OnTransientDBError(t *testing.T) {
+	ctx := context.Background()
+	uid := uuid.New()
+	fdb := &fakeSessionDB{sessions: make(map[string]fakeSessionRow)}
+	rc := &fakeRedisCache{available: false, store: make(map[string][]byte)}
+	store := &SessionStore{db: fdb, cache: rc, ttl: 7 * 24 * time.Hour}
+
+	raw, hash, err := store.Create(ctx, uid, "alice@example.com", "Alice")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	authenticator := NewAuthenticator(store, nil, nil)
+	protected := authenticator.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// 1. Transient DB error must yield 503 (never 401) for both Cookie and Bearer session auth.
+	fdb.queryErr = errors.New("connection refused")
+	if _, err := store.Get(ctx, hash); errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("expected transient DB error not to wrap ErrSessionNotFound, got: %v", err)
+	}
+
+	cookieReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	cookieReq.AddCookie(&http.Cookie{Name: CookieName, Value: raw})
+	cookieRec := httptest.NewRecorder()
+	protected.ServeHTTP(cookieRec, cookieReq)
+	if cookieRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for cookie auth on transient DB error, got %d", cookieRec.Code)
+	}
+
+	bearerReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	bearerReq.Header.Set("Authorization", "Bearer "+raw)
+	bearerRec := httptest.NewRecorder()
+	protected.ServeHTTP(bearerRec, bearerReq)
+	if bearerRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for bearer auth on transient DB error, got %d", bearerRec.Code)
+	}
+
+	// 2. Missing/expired session (pgx.ErrNoRows) must still return 401.
+	fdb.queryErr = nil
+	delete(fdb.sessions, hash)
+	if _, err := store.Get(ctx, hash); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("expected ErrSessionNotFound for missing session, got: %v", err)
+	}
+	missingReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	missingReq.AddCookie(&http.Cookie{Name: CookieName, Value: raw})
+	missingRec := httptest.NewRecorder()
+	protected.ServeHTTP(missingRec, missingReq)
+	if missingRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for missing session, got %d", missingRec.Code)
 	}
 }

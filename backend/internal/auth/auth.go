@@ -40,6 +40,10 @@ const (
 	sessionCacheMaxTTL = 30 * time.Second
 )
 
+// ErrSessionNotFound is returned when a session token does not exist, is expired,
+// or belongs to a disabled user account. Transient backend/DB errors are returned directly.
+var ErrSessionNotFound = errors.New("session not found")
+
 type ctxKey string
 
 const principalKey ctxKey = "principal"
@@ -228,7 +232,7 @@ func (s *SessionStore) Get(ctx context.Context, hash string) (*SessionData, erro
 
 	// 2. Source of truth: PostgreSQL user_sessions joined with active users.
 	if s.db == nil {
-		return nil, errors.New("session not found")
+		return nil, ErrSessionNotFound
 	}
 	var data SessionData
 	var expiresAt time.Time
@@ -239,6 +243,9 @@ func (s *SessionStore) Get(ctx context.Context, hash string) (*SessionData, erro
 		WHERE s.token_hash = $1 AND s.expires_at > NOW() AND u.is_active = TRUE
 	`, hash).Scan(&data.UserID, &data.Email, &data.Name, &data.CreatedAt, &expiresAt)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrSessionNotFound
+		}
 		return nil, err
 	}
 
@@ -408,7 +415,11 @@ func (a *Authenticator) resolve(r *http.Request) (Principal, bool, error) {
 		hash := HashToken(raw)
 		data, err := a.sessions.Get(r.Context(), hash)
 		if err != nil {
-			return Principal{}, false, httpx.Unauthorized("invalid or expired session")
+			if errors.Is(err, ErrSessionNotFound) || errors.Is(err, pgx.ErrNoRows) {
+				return Principal{}, false, httpx.Unauthorized("invalid or expired session")
+			}
+			slog.Warn("session lookup failed due to transient backend error", "err", err)
+			return Principal{}, false, httpx.ServiceUnavailable("authentication service temporarily unavailable")
 		}
 		return Principal{
 			UserID:      data.UserID,
@@ -427,7 +438,11 @@ func (a *Authenticator) resolve(r *http.Request) (Principal, bool, error) {
 	hash := HashToken(cookie.Value)
 	data, err := a.sessions.Get(r.Context(), hash)
 	if err != nil {
-		return Principal{}, true, httpx.Unauthorized("invalid or expired session")
+		if errors.Is(err, ErrSessionNotFound) || errors.Is(err, pgx.ErrNoRows) {
+			return Principal{}, true, httpx.Unauthorized("invalid or expired session")
+		}
+		slog.Warn("session lookup failed due to transient backend error", "err", err)
+		return Principal{}, true, httpx.ServiceUnavailable("authentication service temporarily unavailable")
 	}
 	return Principal{
 		UserID:      data.UserID,
@@ -453,7 +468,8 @@ func (a *Authenticator) resolvePAT(ctx context.Context, raw string) (Principal, 
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Principal{}, httpx.Unauthorized("invalid API token")
 		}
-		return Principal{}, err
+		slog.Warn("api token lookup failed due to transient backend error", "err", err)
+		return Principal{}, httpx.ServiceUnavailable("authentication service temporarily unavailable")
 	}
 	if !isActive {
 		return Principal{}, httpx.Unauthorized("account is disabled")
