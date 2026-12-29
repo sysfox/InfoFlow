@@ -133,7 +133,7 @@ export const nodesApi = {
     buildApiUrl(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/files/download?path=${enc(path)}`),
   downloadFile: async (wsId: string, nodeId: string, path: string, fallbackName: string) => {
     const url = buildApiUrl(
-      `/api/v1/workspaces/${wsId}/nodes/${nodeId}/files/download?path=${encodeURIComponent(path)}`
+      `/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/files/download?path=${enc(path)}`
     );
     const res = await fetch(url, {
       method: "GET",
@@ -141,17 +141,36 @@ export const nodesApi = {
       credentials: "include",
     });
     if (!res.ok) {
-      throw new Error(res.statusText || `HTTP ${res.status}`);
+      let message = res.statusText || `HTTP ${res.status}`;
+      const text = await res.text().catch(() => "");
+      if (text) {
+        try {
+          const parsed = JSON.parse(text) as { error?: { message?: string }; message?: string };
+          if (parsed.error?.message) {
+            message = parsed.error.message;
+          } else if (parsed.message) {
+            message = parsed.message;
+          }
+        } catch {
+          // ignore non-JSON error bodies
+        }
+      }
+      throw new Error(message);
     }
     const blob = await res.blob();
     const objectUrl = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.href = objectUrl;
-    link.download = fallbackName || "download";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(objectUrl);
+    try {
+      link.href = objectUrl;
+      link.download = fallbackName || "download";
+      document.body.appendChild(link);
+      link.click();
+    } finally {
+      link.remove();
+      window.setTimeout(() => {
+        URL.revokeObjectURL(objectUrl);
+      }, 10_000);
+    }
   },
   mkdirFile: (wsId: string, nodeId: string, path: string) =>
     api.postData(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/files/mkdir`, { path }),
