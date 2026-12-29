@@ -505,12 +505,20 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
               label={t("nav.overview")}
             />
             {canAccessWorkspaceTools && (
-              <SidebarLink
-                to={`/w/${wsId}/pages`}
-                collapsed={collapsed}
-                icon={<FileText className="h-4 w-4" />}
-                label={t("nav.pages")}
-              />
+              <>
+                <SidebarLink
+                  to={`/w/${wsId}/pages`}
+                  collapsed={collapsed}
+                  icon={<FileText className="h-4 w-4" />}
+                  label={t("nav.pages")}
+                />
+                <SidebarLink
+                  to={`/w/${wsId}/slicer`}
+                  collapsed={collapsed}
+                  icon={<Scissors className="h-4 w-4" />}
+                  label={t("nav.slicer")}
+                />
+              </>
             )}
           </div>
         )}
@@ -681,12 +689,6 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
               collapsed={collapsed}
               icon={<Printer className="h-4 w-4" />}
               label={t("nav.printers")}
-            />
-            <SidebarLink
-              to={`/w/${wsId}/slicer`}
-              collapsed={collapsed}
-              icon={<Scissors className="h-4 w-4" />}
-              label={t("nav.slicer")}
             />
           </div>
         )}
