@@ -1,3 +1,4 @@
+pub mod conda_ops;
 pub mod config;
 pub mod enroll;
 pub mod env_probe;

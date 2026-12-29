@@ -109,6 +109,10 @@ pub struct ComputeAgentConfig {
     pub allow_slicer: bool,
     #[serde(default)]
     pub orca_slicer_bin: String,
+    #[serde(default = "default_true")]
+    pub allow_remote_env_manage: bool,
+    #[serde(default)]
+    pub env_read_only_overrides: HashMap<String, bool>,
     #[serde(default)]
     pub shared_data_dirs: HashMap<String, Vec<SharedDataDir>>,
 }
@@ -164,6 +168,8 @@ impl Default for ComputeAgentConfig {
             paused: false,
             allow_slicer: true,
             orca_slicer_bin: String::new(),
+            allow_remote_env_manage: true,
+            env_read_only_overrides: HashMap::new(),
             shared_data_dirs: HashMap::new(),
         }
     }
@@ -316,6 +322,10 @@ impl ComputeAgentConfig {
         self.data_root_path().join("workspaces").join(workspace_id)
     }
 
+    pub fn managed_conda_envs_dir(&self) -> PathBuf {
+        self.data_root_path().join("envs").join("conda")
+    }
+
     pub fn to_report(&self) -> ComputeConfigReport {
         ComputeConfigReport {
             global_max_concurrency: self.global_max_concurrency,
@@ -327,6 +337,8 @@ impl ComputeAgentConfig {
             max_bundle_mb: self.max_bundle_mb,
             allow_slicer: self.allow_slicer,
             orca_slicer_bin: self.orca_slicer_bin.clone(),
+            allow_remote_env_manage: self.allow_remote_env_manage,
+            env_read_only_overrides: self.env_read_only_overrides.clone(),
         }
     }
 

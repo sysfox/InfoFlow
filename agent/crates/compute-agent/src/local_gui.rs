@@ -458,6 +458,49 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                 Err(e) => LocalHttpResponse::json(500, json!({ "error": e })),
             }
         }
+        ("POST", "/api/envs/read-only") => {
+            #[derive(Deserialize)]
+            struct Body {
+                #[serde(default)]
+                overrides: HashMap<String, bool>,
+                #[serde(default)]
+                set_all_readonly: Option<bool>,
+            }
+            let Ok(b) = serde_json::from_slice::<Body>(&req.body) else {
+                return LocalHttpResponse::json(400, json!({ "error": "invalid JSON" }));
+            };
+            let current_envs = rt.envs.read().await.clone();
+            let save_res = {
+                let mut g = rt.cfg.write().await;
+                if let Some(all_ro) = b.set_all_readonly {
+                    for env in &current_envs {
+                        let k = env.kind.to_ascii_lowercase();
+                        if matches!(k.as_str(), "conda" | "mamba" | "micromamba" | "python" | "venv") {
+                            g.env_read_only_overrides.insert(env.id.clone(), all_ro);
+                        }
+                    }
+                }
+                for (k, v) in b.overrides {
+                    let trimmed = k.trim();
+                    if !trimmed.is_empty() && trimmed.len() <= 160 {
+                        g.env_read_only_overrides.insert(trimmed.to_string(), v);
+                    }
+                }
+                g.save_atomic(&rt.config_path)
+            };
+            match save_res {
+                Ok(()) => {
+                    let envs = rt.rescan_envs().await;
+                    rt.push_config_report().await;
+                    let overrides = rt.cfg.read().await.env_read_only_overrides.clone();
+                    LocalHttpResponse::json(
+                        200,
+                        json!({ "envs": envs, "env_read_only_overrides": overrides }),
+                    )
+                }
+                Err(e) => LocalHttpResponse::json(500, json!({ "error": e })),
+            }
+        }
         ("GET", "/api/config") => {
             let cfg = rt.cfg.read().await.clone();
             LocalHttpResponse::json(
@@ -473,6 +516,8 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                     "auto_update": cfg.auto_update,
                     "allow_slicer": cfg.allow_slicer,
                     "orca_slicer_bin": cfg.orca_slicer_bin,
+                    "allow_remote_env_manage": cfg.allow_remote_env_manage,
+                    "env_read_only_overrides": cfg.env_read_only_overrides,
                     "paused": cfg.paused,
                     "shared_data_dirs": cfg.shared_data_dirs,
                 }),
@@ -490,6 +535,7 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                 auto_update: Option<bool>,
                 allow_slicer: Option<bool>,
                 orca_slicer_bin: Option<String>,
+                allow_remote_env_manage: Option<bool>,
                 shared_data_dirs: Option<HashMap<String, Vec<SharedDataDir>>>,
             }
             let Ok(b) = serde_json::from_slice::<Body>(&req.body) else {
@@ -530,6 +576,9 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                         g.orca_slicer_bin = next;
                         orca_changed = true;
                     }
+                }
+                if let Some(arm) = b.allow_remote_env_manage {
+                    g.allow_remote_env_manage = arm;
                 }
                 if let Some(sd) = b.shared_data_dirs {
                     g.shared_data_dirs = sd;

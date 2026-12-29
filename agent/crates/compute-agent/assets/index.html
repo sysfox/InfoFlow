@@ -408,6 +408,17 @@
 
               <label class="toggle-card mt-8">
                 <div>
+                  <div class="toggle-title" data-i18n="policy.allowRemoteEnvTitle">允许远程管理环境</div>
+                  <div class="toggle-desc" data-i18n="policy.allowRemoteEnvDesc">关闭后主控无法切换环境只读状态或创建/删除 Conda 环境。</div>
+                </div>
+                <span class="switch">
+                  <input id="cfg-allow-remote-env" type="checkbox" checked>
+                  <span class="switch-track"></span>
+                </span>
+              </label>
+
+              <label class="toggle-card mt-8">
+                <div>
                   <div class="toggle-title" data-i18n="policy.allowSlicerTitle">允许作为 OrcaSlicer 切片引擎</div>
                   <div class="toggle-desc" data-i18n="policy.allowSlicerDesc">关闭后主控无法将 3D 切片任务分派到本机。</div>
                 </div>

@@ -62,6 +62,8 @@
       'policy.title': '存储与调度策略', 'policy.diskUsage': '磁盘使用情况',
       'policy.maxConc': '最大并发', 'policy.defaultTimeout': '默认超时 (s)', 'policy.gcDays': 'GC 保留天数',
       'policy.gcWm': '磁盘水位 (%)', 'policy.maxBundle': '最大压缩包 (MB)',
+      'policy.allowRemoteEnvTitle': '允许远程管理环境',
+      'policy.allowRemoteEnvDesc': '关闭后主控无法切换环境只读状态或创建/删除 Conda 环境。',
       'policy.allowSlicerTitle': '允许作为 OrcaSlicer 切片引擎',
       'policy.allowSlicerDesc': '关闭后主控无法将 3D 切片任务分派到本机。',
       'policy.orcaBin': 'OrcaSlicer 路径（留空自动检测）',
@@ -140,6 +142,8 @@
       'policy.title': 'Storage & Scheduler Policy', 'policy.diskUsage': 'Disk Usage',
       'policy.maxConc': 'Max Concurrency', 'policy.defaultTimeout': 'Default Timeout (s)', 'policy.gcDays': 'GC Retention (days)',
       'policy.gcWm': 'Disk Watermark (%)', 'policy.maxBundle': 'Max Bundle (MB)',
+      'policy.allowRemoteEnvTitle': 'Allow Remote Environment Management',
+      'policy.allowRemoteEnvDesc': 'When off, Master cannot toggle env read-only or create/delete Conda envs.',
       'policy.allowSlicerTitle': 'Allow as OrcaSlicer Engine',
       'policy.allowSlicerDesc': 'When off, Master cannot dispatch 3D slicing jobs to this host.',
       'policy.orcaBin': 'OrcaSlicer Path (auto-detect if blank)',
@@ -1136,6 +1140,8 @@
       qs('#cfg-max-bundle').value = c.max_bundle_mb || 1024;
       qs('#cfg-auto-update').checked = !!c.auto_update;
       qs('#cfg-allow-slicer').checked = c.allow_slicer !== false;
+      const allowRemoteEnvEl = qs('#cfg-allow-remote-env');
+      if (allowRemoteEnvEl) allowRemoteEnvEl.checked = c.allow_remote_env_manage !== false;
       qs('#cfg-orca-bin').value = c.orca_slicer_bin || '';
       qs('#upd-auto-toggle').checked = !!c.auto_update;
       qs('#enroll-master').value = c.master_url || '';
@@ -1208,6 +1214,7 @@
           max_bundle_mb: Number(qs('#cfg-max-bundle').value),
           auto_update: au,
           allow_slicer: qs('#cfg-allow-slicer').checked,
+          allow_remote_env_manage: qs('#cfg-allow-remote-env') ? qs('#cfg-allow-remote-env').checked : true,
           orca_slicer_bin: qs('#cfg-orca-bin').value.trim(),
           shared_data_dirs: collectSharedDirsMap(),
         }),

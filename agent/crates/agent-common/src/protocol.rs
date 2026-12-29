@@ -100,6 +100,8 @@ pub struct ComputeEnvPreset {
     pub read_only: bool,
     #[serde(default)]
     pub is_default: bool,
+    #[serde(default)]
+    pub managed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -130,6 +132,10 @@ pub struct ComputeCapabilities {
     pub agent_platform: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slicer: Option<ComputeSlicerInfo>,
+    #[serde(default)]
+    pub conda_available: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub conda_bin: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,6 +151,10 @@ pub struct ComputeConfigReport {
     pub allow_slicer: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub orca_slicer_bin: String,
+    #[serde(default = "default_true")]
+    pub allow_remote_env_manage: bool,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub env_read_only_overrides: std::collections::HashMap<String, bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

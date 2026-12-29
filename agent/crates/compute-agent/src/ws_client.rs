@@ -1,3 +1,4 @@
+use crate::conda_ops;
 use crate::config::ComputeAgentConfig;
 use crate::executor::{self, JobDispatchPayload, JobExecutor};
 use crate::files;
@@ -48,6 +49,8 @@ struct ArtifactStreamPayload {
     #[serde(default)]
     ticket: String,
     transfer_url: String,
+    #[serde(default)]
+    task_dir: String,
 }
 
 fn default_output_subdir() -> String {
@@ -64,11 +67,15 @@ pub struct ComputeRuntime {
     pub config_changed: Arc<Notify>,
     pub update_state: Arc<RwLock<updater::LocalUpdateState>>,
     pub slicer_install: Arc<RwLock<crate::slicer::SlicerInstallState>>,
+    pub conda_ops: conda_ops::CondaOpManager,
 }
 
 impl ComputeRuntime {
     pub fn new(cfg: ComputeAgentConfig, config_path: PathBuf) -> Self {
-        let envs = Arc::new(RwLock::new(crate::env_probe::detect_environments()));
+        let envs = Arc::new(RwLock::new(crate::env_probe::detect_environments_with_config(
+            Some(&cfg.data_root_path()),
+            &cfg.env_read_only_overrides,
+        )));
         let cfg_lock = Arc::new(RwLock::new(cfg));
         let executor = JobExecutor::new(cfg_lock.clone(), envs.clone());
         Self {
@@ -81,6 +88,7 @@ impl ComputeRuntime {
             config_changed: Arc::new(Notify::new()),
             update_state: Arc::new(RwLock::new(updater::LocalUpdateState::default())),
             slicer_install: Arc::new(RwLock::new(crate::slicer::SlicerInstallState::default())),
+            conda_ops: conda_ops::CondaOpManager::new(),
         }
     }
 
@@ -89,9 +97,15 @@ impl ComputeRuntime {
     }
 
     pub async fn rescan_envs(&self) -> Vec<agent_common::protocol::ComputeEnvPreset> {
-        let scanned = tokio::task::spawn_blocking(crate::env_probe::detect_environments)
-            .await
-            .unwrap_or_default();
+        let (data_root, overrides) = {
+            let g = self.cfg.read().await;
+            (g.data_root_path(), g.env_read_only_overrides.clone())
+        };
+        let scanned = tokio::task::spawn_blocking(move || {
+            crate::env_probe::detect_environments_with_config(Some(&data_root), &overrides)
+        })
+        .await
+        .unwrap_or_default();
         *self.envs.write().await = scanned.clone();
         self.push_capabilities().await;
         scanned
@@ -100,14 +114,20 @@ impl ComputeRuntime {
     pub async fn push_capabilities(&self) {
         let tx = self.out_tx.read().await.clone();
         let Some(tx) = tx else { return };
-        let (data_root, orca_bin) = {
+        let (data_root, orca_bin, overrides) = {
             let g = self.cfg.read().await;
-            (g.data_root_path(), g.orca_slicer_bin.clone())
+            (
+                g.data_root_path(),
+                g.orca_slicer_bin.clone(),
+                g.env_read_only_overrides.clone(),
+            )
         };
-        let caps =
-            tokio::task::spawn_blocking(move || telemetry::collect_capabilities(&data_root, &orca_bin))
-                .await
-                .unwrap_or_default();
+        let caps = tokio::task::spawn_blocking(move || {
+            telemetry::collect_capabilities(&data_root, &orca_bin, &overrides)
+        })
+        .await
+        .unwrap_or_default();
+        *self.envs.write().await = caps.envs.clone();
         let _ = tx
             .send(Envelope {
                 msg_type: "compute.capabilities".to_string(),
@@ -276,11 +296,15 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
         let tx = out_tx.clone();
         let root = data_root.clone();
         let orca_bin = cfg.orca_slicer_bin.clone();
+        let overrides = cfg.env_read_only_overrides.clone();
+        let rt_c = rt.clone();
         tokio::spawn(async move {
-            let caps =
-                tokio::task::spawn_blocking(move || telemetry::collect_capabilities(&root, &orca_bin))
-                    .await
-                    .unwrap_or_default();
+            let caps = tokio::task::spawn_blocking(move || {
+                telemetry::collect_capabilities(&root, &orca_bin, &overrides)
+            })
+            .await
+            .unwrap_or_default();
+            *rt_c.envs.write().await = caps.envs.clone();
             let _ = tx
                 .send(Envelope {
                     msg_type: "compute.capabilities".to_string(),
@@ -727,8 +751,19 @@ async fn handle_artifact_stream(
         .ok()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| PathBuf::from("outputs"));
-    let outputs_dir = JobExecutor::job_dir(&cfg.data_root_path(), &req.workspace_id, &req.job_id)
-        .join(out_sub);
+    let job_root = match JobExecutor::resolve_job_dir(
+        &cfg.data_root_path(),
+        &req.workspace_id,
+        &req.job_id,
+        &req.task_dir,
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            send_artifact_error(&out_tx, &req.ticket, &req.transfer_url, &req.job_id, &e).await;
+            return;
+        }
+    };
+    let outputs_dir = job_root.join(out_sub);
     let as_zip = req.mode.eq_ignore_ascii_case("archive");
 
     if let Err(e) = files::stream_artifact_upload(
@@ -769,8 +804,13 @@ async fn handle_rpc(rt: Arc<ComputeRuntime>, req: RpcRequest) -> RpcResponse {
             } else {
                 sub_path
             };
+            let task_dir = payload.get("task_dir").and_then(|v| v.as_str()).unwrap_or("");
             let data_root = rt.cfg.read().await.data_root_path();
-            let outputs_dir = JobExecutor::job_dir(&data_root, ws_id, job_id).join(sub_path);
+            let job_root = match JobExecutor::resolve_job_dir(&data_root, ws_id, job_id, task_dir) {
+                Ok(p) => p,
+                Err(e) => return RpcResponse::err(e),
+            };
+            let outputs_dir = job_root.join(sub_path);
             let rel_owned = rel.to_string();
             match tokio::task::spawn_blocking(move || files::list_job_outputs(&outputs_dir, &rel_owned))
                 .await
@@ -796,10 +836,13 @@ async fn handle_rpc(rt: Arc<ComputeRuntime>, req: RpcRequest) -> RpcResponse {
             if !executor::is_safe_id(ws_id) || !executor::is_safe_id(job_id) {
                 return RpcResponse::err("invalid workspace_id or job_id");
             }
+            let task_dir = payload.get("task_dir").and_then(|v| v.as_str()).unwrap_or("");
             let data_root = rt.cfg.read().await.data_root_path();
-            let log_path = JobExecutor::job_dir(&data_root, ws_id, job_id)
-                .join("logs")
-                .join("output.log");
+            let job_root = match JobExecutor::resolve_job_dir(&data_root, ws_id, job_id, task_dir) {
+                Ok(p) => p,
+                Err(e) => return RpcResponse::err(e),
+            };
+            let log_path = job_root.join("logs").join("output.log");
             let (logs, truncated) = files::read_log_tail(&log_path, tail_lines, max_bytes);
             RpcResponse::success(json!({ "logs": logs, "truncated": truncated }))
         }
@@ -855,6 +898,94 @@ async fn handle_rpc(rt: Arc<ComputeRuntime>, req: RpcRequest) -> RpcResponse {
             }
         }
         "compute.slicer_slice" => crate::slicer::execute_slice_rpc(rt, payload).await,
+        "compute.env_rescan" => {
+            let envs = rt.rescan_envs().await;
+            let conda = crate::env_probe::find_conda_executable();
+            RpcResponse::success(json!({
+                "envs": envs,
+                "conda_available": conda.is_some(),
+                "conda_bin": conda.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+            }))
+        }
+        "compute.env_set_readonly" => {
+            let allow = rt.cfg.read().await.allow_remote_env_manage;
+            if !allow {
+                return RpcResponse::err("remote environment management is disabled on this compute node");
+            }
+            let overrides_map = payload
+                .get("overrides")
+                .and_then(|v| serde_json::from_value::<std::collections::HashMap<String, bool>>(v.clone()).ok());
+            let set_all = payload.get("set_all_readonly").and_then(|v| v.as_bool());
+            let current_envs = rt.envs.read().await.clone();
+
+            let save_res = {
+                let mut g = rt.cfg.write().await;
+                if let Some(all_ro) = set_all {
+                    for env in &current_envs {
+                        let k = env.kind.to_ascii_lowercase();
+                        if matches!(k.as_str(), "conda" | "mamba" | "micromamba" | "python" | "venv") {
+                            g.env_read_only_overrides.insert(env.id.clone(), all_ro);
+                        }
+                    }
+                }
+                if let Some(map) = overrides_map {
+                    if map.len() > 256 {
+                        return RpcResponse::err("too many environment overrides");
+                    }
+                    for (k, v) in map {
+                        let trimmed = k.trim();
+                        if trimmed.is_empty() || trimmed.len() > 160 || trimmed.chars().any(char::is_control) {
+                            return RpcResponse::err("invalid environment id in overrides");
+                        }
+                        g.env_read_only_overrides.insert(trimmed.to_string(), v);
+                    }
+                }
+                if g.env_read_only_overrides.len() > 256 {
+                    return RpcResponse::err("environment override map exceeded limit (256)");
+                }
+                g.save_atomic(&rt.config_path)
+            };
+            if let Err(e) = save_res {
+                return RpcResponse::err(e);
+            }
+            let envs = rt.rescan_envs().await;
+            rt.push_config_report().await;
+            let saved_overrides = rt.cfg.read().await.env_read_only_overrides.clone();
+            RpcResponse::success(json!({
+                "envs": envs,
+                "env_read_only_overrides": saved_overrides,
+            }))
+        }
+        "compute.env_conda_create" => {
+            let Ok(req) = serde_json::from_value::<conda_ops::CondaCreateRequest>(payload) else {
+                return RpcResponse::err("invalid conda create payload");
+            };
+            let Some(tx) = rt.out_tx.read().await.clone() else {
+                return RpcResponse::err("agent is not connected");
+            };
+            match rt.conda_ops.start_create_op(rt.clone(), req, tx).await {
+                Ok(state) => RpcResponse::success(state),
+                Err(e) => RpcResponse::err(e),
+            }
+        }
+        "compute.env_op_cancel" => {
+            let op_id = payload
+                .get("operation_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !executor::is_safe_id(op_id) {
+                return RpcResponse::err("invalid operation_id");
+            }
+            let cancelled = rt.conda_ops.cancel_op(op_id).await;
+            RpcResponse::success(json!({ "ok": true, "cancelled": cancelled }))
+        }
+        "compute.env_conda_delete" => {
+            let env_id = payload.get("env_id").and_then(|v| v.as_str()).unwrap_or("");
+            match rt.conda_ops.delete_shared_env(rt.clone(), env_id).await {
+                Ok(()) => RpcResponse::success(json!({ "ok": true, "deleted": env_id })),
+                Err(e) => RpcResponse::err(e),
+            }
+        }
         other => RpcResponse::err(format!("unsupported compute RPC: {}", other)),
     }
 }
@@ -945,6 +1076,7 @@ mod tests {
                 max_bytes: 1024,
                 ticket: String::new(),
                 transfer_url: "https://evil.example/api/v1/agent/compute/transfers/tok-url-123".to_string(),
+                task_dir: String::new(),
             },
             tx.clone(),
         )
@@ -969,6 +1101,7 @@ mod tests {
                 max_bytes: 1024,
                 ticket: "tok-explicit-456".to_string(),
                 transfer_url: "/api/v1/agent/compute/transfers/tok-explicit-456".to_string(),
+                task_dir: String::new(),
             },
             tx,
         )

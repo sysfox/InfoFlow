@@ -1,3 +1,4 @@
+use crate::conda_ops;
 use crate::config::{normalize_alias_env_key, ComputeAgentConfig};
 use crate::env_probe;
 use crate::files;
@@ -65,6 +66,16 @@ pub struct JobDispatchPayload {
     pub isolate_python: bool,
     #[serde(default)]
     pub shell: Option<String>,
+    #[serde(default)]
+    pub task_dir: String,
+    #[serde(default)]
+    pub conda_env_mode: String,
+    #[serde(default)]
+    pub conda_python_version: String,
+    #[serde(default)]
+    pub conda_packages: Vec<String>,
+    #[serde(default = "default_true")]
+    pub allow_task_conda_env: bool,
 }
 
 fn default_output_subdir() -> String {
@@ -159,6 +170,19 @@ impl JobExecutor {
             .join(job_id)
     }
 
+    pub fn resolve_job_dir(
+        data_root: &Path,
+        ws_id: &str,
+        job_id: &str,
+        task_dir: &str,
+    ) -> Result<PathBuf, String> {
+        let trimmed = task_dir.trim();
+        if !trimmed.is_empty() {
+            return validate_and_resolve_task_dir(data_root, trimmed, job_id);
+        }
+        Ok(Self::job_dir(data_root, ws_id, job_id))
+    }
+
     pub async fn cancel_job(&self, job_id: &str) -> bool {
         let tree = {
             let mut map = self.active.write().await;
@@ -243,7 +267,15 @@ impl JobExecutor {
         let cfg = self.cfg.read().await.clone();
         let data_root = cfg.data_root_path();
         let ws_root = data_root.join("workspaces").join(&job.workspace_id);
-        let job_root = Self::job_dir(&data_root, &job.workspace_id, &job.job_id);
+        let job_root = match Self::resolve_job_dir(
+            &data_root,
+            &job.workspace_id,
+            &job.job_id,
+            &job.task_dir,
+        ) {
+            Ok(p) => p,
+            Err(e) => return self.emit_failed_ack(out_tx, &job.job_id, &e).await,
+        };
         let work_dir = job_root.join("work");
         let output_subdir_rel = match files::validate_safe_rel_path(&job.output_subdir, true) {
             Ok(p) if !p.as_os_str().is_empty() => p,
@@ -290,8 +322,27 @@ impl JobExecutor {
             }
         };
 
+        append_system_log_stage(
+            out_tx,
+            &job.job_id,
+            &mut log_file,
+            &format!("[task] working directory: {}\n", job_root_canon.display()),
+            Some("creating_dir"),
+            Some(10),
+        )
+        .await;
+
         // 1. Safe bundle extraction if bundle attached.
         if !job.bundle_sha256.trim().is_empty() {
+            append_system_log_stage(
+                out_tx,
+                &job.job_id,
+                &mut log_file,
+                "[task] extracting input bundle...\n",
+                Some("extracting_bundle"),
+                Some(20),
+            )
+            .await;
             let ext = archive_ext(&job.bundle_filename);
             let bundle_path = ws_root
                 .join("cache")
@@ -360,13 +411,167 @@ impl JobExecutor {
                 .await;
         }
 
-        // 2. Resolve environment preset and optional isolated venv.
+        // 2. Resolve environment preset, optional per-task Conda env, or isolated venv.
         let detected = self.envs.read().await.clone();
         let selected_preset = resolve_preset(&detected, &job.env_preset);
         let mut venv_dir: Option<PathBuf> = None;
+        let mut task_conda_dir: Option<PathBuf> = None;
         let mut effective_cmd = job.command.clone();
+        let per_task_conda = job.conda_env_mode.trim().eq_ignore_ascii_case("per_task");
 
-        if let Some(ref preset) = selected_preset {
+        if per_task_conda {
+            if !cfg.allow_remote_env_manage || !job.allow_task_conda_env {
+                return self
+                    .emit_failed_ack(
+                        out_tx,
+                        &job.job_id,
+                        "per-task Conda environment creation is disabled on this compute node or workspace binding",
+                    )
+                    .await;
+            }
+            let Some(conda_bin) = env_probe::find_conda_executable() else {
+                return self
+                    .emit_failed_ack(
+                        out_tx,
+                        &job.job_id,
+                        "conda/mamba executable not found on this compute node",
+                    )
+                    .await;
+            };
+            let py_ver = match conda_ops::validate_python_version(&job.conda_python_version) {
+                Ok(v) => v,
+                Err(e) => return self.emit_failed_ack(out_tx, &job.job_id, &e).await,
+            };
+            let conda_pkgs = match conda_ops::validate_package_specs(&job.conda_packages) {
+                Ok(v) => v,
+                Err(e) => return self.emit_failed_ack(out_tx, &job.job_id, &e).await,
+            };
+
+            let prefix = job_root_canon.join("conda-env");
+            let req_path = run_cwd.join("requirements.txt");
+            let req_opt = if job.auto_install_requirements && req_path.is_file() {
+                Some(req_path.as_path())
+            } else {
+                None
+            };
+
+            let (prog_tx, mut prog_rx) =
+                mpsc::channel::<(String, u8, String, String)>(128);
+            let tx_log = out_tx.clone();
+            let job_id_log = job.job_id.clone();
+            let log_path_clone = log_path.clone();
+            let fwd_task = tokio::spawn(async move {
+                let mut f = OpenOptions::new().create(true).append(true).open(&log_path_clone).ok();
+                while let Some((stage, pct, _msg, chunk)) = prog_rx.recv().await {
+                    if !chunk.is_empty() {
+                        if let Some(ref mut lf) = f {
+                            let _ = lf.write_all(chunk.as_bytes());
+                        }
+                    }
+                    let _ = tx_log
+                        .send(Envelope {
+                            msg_type: "compute.job_log".to_string(),
+                            id: None,
+                            payload: Some(json!({
+                                "job_id": job_id_log,
+                                "stream": "system",
+                                "data": chunk,
+                                "stage": stage,
+                                "progress_pct": pct,
+                                "ts": Utc::now().to_rfc3339(),
+                            })),
+                        })
+                        .await;
+                }
+            });
+
+            let exec_spawn = self.clone();
+            let jid_spawn = job.job_id.clone();
+            let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let cancel_flag_chk = cancel_flag.clone();
+            let (cw_tx, cw_rx) = tokio::sync::oneshot::channel::<()>();
+            let cancel_poll = {
+                let exec_c = self.clone();
+                let jid_c = job.job_id.clone();
+                let fl = cancel_flag.clone();
+                tokio::spawn(async move {
+                    let mut rx = cw_rx;
+                    loop {
+                        tokio::select! {
+                            _ = &mut rx => break,
+                            _ = tokio::time::sleep(Duration::from_millis(150)) => {
+                                if exec_c.is_cancelled(&jid_c).await {
+                                    fl.store(true, std::sync::atomic::Ordering::SeqCst);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                })
+            };
+
+            let create_res = conda_ops::run_conda_create(
+                &conda_bin,
+                &prefix,
+                &py_ver,
+                &conda_pkgs,
+                &[],
+                req_opt,
+                |stage, pct, msg, chunk| {
+                    let _ = prog_tx.try_send((
+                        stage.to_string(),
+                        pct,
+                        msg.to_string(),
+                        chunk.to_string(),
+                    ));
+                },
+                |handle| {
+                    let ec = exec_spawn.clone();
+                    let jid = jid_spawn.clone();
+                    if let Ok(rt_h) = tokio::runtime::Handle::try_current() {
+                        rt_h.spawn(async move {
+                            let mut map = ec.active.write().await;
+                            if let Some(entry) = map.get_mut(&jid) {
+                                let already = entry.cancelled;
+                                entry.tree = Some(handle.clone());
+                                if already {
+                                    drop(map);
+                                    process_tree::kill_tree_async(handle).await;
+                                }
+                            }
+                        });
+                    }
+                },
+                || cancel_flag_chk.load(std::sync::atomic::Ordering::SeqCst),
+            )
+            .await;
+
+            let _ = cw_tx.send(());
+            let _ = cancel_poll.await;
+            drop(prog_tx);
+            let _ = fwd_task.await;
+
+            // Clear Conda handle before spawning the actual job command.
+            if let Some(entry) = self.active.write().await.get_mut(&job.job_id) {
+                entry.tree = None;
+            }
+
+            if self.is_cancelled(&job.job_id).await {
+                self.emit_finished(out_tx, &job.job_id, "cancelled", None, "", &log_path, &outputs_dir)
+                    .await;
+                return Ok(());
+            }
+            if let Err(e) = create_res {
+                return self
+                    .emit_failed_ack(
+                        out_tx,
+                        &job.job_id,
+                        &format!("per-task conda env creation failed: {}", e),
+                    )
+                    .await;
+            }
+            task_conda_dir = Some(prefix);
+        } else if let Some(ref preset) = selected_preset {
             if preset.kind.eq_ignore_ascii_case("matlab") {
                 effective_cmd = wrap_matlab_command(&effective_cmd, &preset.path);
             } else if preset.kind.eq_ignore_ascii_case("venv") && job.isolate_python {
@@ -399,15 +604,27 @@ impl JobExecutor {
                 )
                 .await;
             } else if should_install && run_cwd.join("requirements.txt").is_file() {
-                if let Some(ref vd) = venv_dir {
-                    append_system_log(
+                let install_py: Option<PathBuf> = if let Some(ref vd) = venv_dir {
+                    Some(env_probe::venv_python_path(vd))
+                } else if !preset.path.trim().is_empty() {
+                    let p = PathBuf::from(preset.path.trim());
+                    p.is_file().then_some(p)
+                } else {
+                    None
+                };
+                if let Some(py) = install_py {
+                    append_system_log_stage(
                         out_tx,
                         &job.job_id,
                         &mut log_file,
-                        "[env] installing requirements.txt into workspace isolated venv...\n",
+                        &format!(
+                            "[env] installing requirements.txt into {}...\n",
+                            preset.name
+                        ),
+                        Some("pip_install"),
+                        Some(85),
                     )
                     .await;
-                    let py = env_probe::venv_python_path(vd);
                     let req_path = run_cwd.join("requirements.txt");
                     let install_res = tokio::task::spawn_blocking(move || {
                         let uv_bin = if cfg!(windows) { "uv.exe" } else { "uv" };
@@ -470,6 +687,16 @@ impl JobExecutor {
             return Ok(());
         }
 
+        append_system_log_stage(
+            out_tx,
+            &job.job_id,
+            &mut log_file,
+            "[task] starting command...\n",
+            Some("starting"),
+            Some(100),
+        )
+        .await;
+
         // 3. Build shell command and inject INFOFLOW_* + local-only shared data dirs.
         let mut cmd = build_shell_command(&effective_cmd, job.shell.as_deref());
         cmd.current_dir(&run_cwd);
@@ -485,16 +712,26 @@ impl JobExecutor {
         ) {
             cmd.env(k, v);
         }
+        cmd.env("INFOFLOW_TASK_DIR", &job_root_canon);
 
-        if let Some(ref vd) = venv_dir {
+        if let Some(ref tc) = task_conda_dir {
+            cmd.env("CONDA_PREFIX", tc);
+            cmd.env("CONDA_DEFAULT_ENV", "task-conda-env");
+            cmd.env("INFOFLOW_CONDA_ENV", tc);
+            prepend_path_dirs(&mut cmd, &env_probe::conda_env_path_dirs(tc));
+        } else if let Some(ref vd) = venv_dir {
             cmd.env("VIRTUAL_ENV", vd);
             prepend_path_dir(&mut cmd, &venv_bin_dir(vd));
         } else if let Some(ref preset) = selected_preset {
-            if matches!(
-                preset.kind.to_ascii_lowercase().as_str(),
-                "conda" | "mamba" | "micromamba" | "python"
-            ) && !preset.path.is_empty()
-            {
+            let kind = preset.kind.to_ascii_lowercase();
+            if matches!(kind.as_str(), "conda" | "mamba" | "micromamba") && !preset.path.is_empty() {
+                if let Some(prefix) = env_probe::conda_prefix_from_python(Path::new(&preset.path)) {
+                    cmd.env("CONDA_PREFIX", &prefix);
+                    cmd.env("CONDA_DEFAULT_ENV", &preset.name);
+                    cmd.env("INFOFLOW_CONDA_ENV", &prefix);
+                    prepend_path_dirs(&mut cmd, &env_probe::conda_env_path_dirs(&prefix));
+                }
+            } else if kind == "python" && !preset.path.is_empty() {
                 if let Some(parent) = Path::new(&preset.path).parent() {
                     prepend_path_dir(&mut cmd, parent);
                 }
@@ -788,19 +1025,96 @@ async fn append_system_log(
     log_file: &mut fs::File,
     msg: &str,
 ) {
+    append_system_log_stage(out_tx, job_id, log_file, msg, None, None).await;
+}
+
+async fn append_system_log_stage(
+    out_tx: &mpsc::Sender<Envelope>,
+    job_id: &str,
+    log_file: &mut fs::File,
+    msg: &str,
+    stage: Option<&str>,
+    progress_pct: Option<u8>,
+) {
     let _ = log_file.write_all(msg.as_bytes());
+    let mut payload = json!({
+        "job_id": job_id,
+        "stream": "system",
+        "data": msg,
+        "ts": Utc::now().to_rfc3339(),
+    });
+    if let Some(obj) = payload.as_object_mut() {
+        if let Some(st) = stage {
+            obj.insert("stage".to_string(), json!(st));
+        }
+        if let Some(pct) = progress_pct {
+            obj.insert("progress_pct".to_string(), json!(pct));
+        }
+    }
     let _ = out_tx
         .send(Envelope {
             msg_type: "compute.job_log".to_string(),
             id: None,
-            payload: Some(json!({
-                "job_id": job_id,
-                "stream": "system",
-                "data": msg,
-                "ts": Utc::now().to_rfc3339(),
-            })),
+            payload: Some(payload),
         })
         .await;
+}
+
+pub fn is_valid_date_segment(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit)
+}
+
+pub fn validate_and_resolve_task_dir(
+    data_root: &Path,
+    task_dir: &str,
+    expected_job_id: &str,
+) -> Result<PathBuf, String> {
+    let raw = task_dir.trim();
+    if raw.is_empty() {
+        return Err("task_dir is empty".to_string());
+    }
+    if raw.contains('\0') || raw.contains('\\') || raw.chars().any(char::is_control) {
+        return Err("invalid characters in task_dir".to_string());
+    }
+    let parts: Vec<&str> = raw.split('/').collect();
+    if parts.len() != 3 || parts[0] != "task" {
+        return Err("task_dir must match task/YYYY-MM-DD/<name>-<uuid>".to_string());
+    }
+    let date_seg = parts[1];
+    let folder_seg = parts[2];
+    if !is_valid_date_segment(date_seg) {
+        return Err("task_dir date segment must be YYYY-MM-DD".to_string());
+    }
+    if folder_seg.is_empty()
+        || folder_seg == "."
+        || folder_seg == ".."
+        || folder_seg.contains("..")
+        || folder_seg.contains(':')
+        || folder_seg.len() > 160
+    {
+        return Err("invalid task_dir folder segment".to_string());
+    }
+    if !expected_job_id.trim().is_empty()
+        && !folder_seg
+            .to_ascii_lowercase()
+            .ends_with(&expected_job_id.trim().to_ascii_lowercase())
+    {
+        return Err("task_dir folder does not match job_id".to_string());
+    }
+
+    fs::create_dir_all(data_root)
+        .map_err(|e| format!("failed to ensure data_root {}: {}", data_root.display(), e))?;
+    let root_canon = fs::canonicalize(data_root)
+        .map_err(|e| format!("data_root inaccessible: {}", e))?;
+    let rel = PathBuf::from("task").join(date_seg).join(folder_seg);
+    files::check_no_symlink_components(&root_canon, &rel)?;
+    Ok(root_canon.join(rel))
 }
 
 pub fn is_safe_id(raw: &str) -> bool {
@@ -1016,8 +1330,15 @@ fn venv_bin_dir(venv_dir: &Path) -> PathBuf {
 }
 
 fn prepend_path_dir(cmd: &mut tokio::process::Command, dir: &Path) {
+    prepend_path_dirs(cmd, &[dir.to_path_buf()]);
+}
+
+fn prepend_path_dirs(cmd: &mut tokio::process::Command, dirs: &[PathBuf]) {
+    if dirs.is_empty() {
+        return;
+    }
     let cur = std::env::var_os("PATH").unwrap_or_default();
-    let mut paths = vec![dir.to_path_buf()];
+    let mut paths: Vec<PathBuf> = dirs.to_vec();
     paths.extend(std::env::split_paths(&cur));
     if let Ok(joined) = std::env::join_paths(paths) {
         cmd.env("PATH", joined);
@@ -1149,13 +1470,25 @@ mod tests {
                     isolate_storage: true,
                     isolate_python: true,
                     shell: None,
+                    task_dir: String::new(),
+                    conda_env_mode: String::new(),
+                    conda_python_version: String::new(),
+                    conda_packages: Vec::new(),
+                    allow_task_conda_env: true,
                 },
                 &tx,
             )
             .await;
 
         assert!(res.is_err());
-        let ack = rx.recv().await.expect("expected failed compute.job_ack");
+        let mut ack = None;
+        while let Ok(env) = rx.try_recv() {
+            if env.msg_type == "compute.job_ack" {
+                ack = Some(env);
+                break;
+            }
+        }
+        let ack = ack.expect("expected failed compute.job_ack");
         assert_eq!(ack.msg_type, "compute.job_ack");
         let payload = ack.payload.expect("expected ack payload");
         assert_eq!(payload.get("status").and_then(|v| v.as_str()), Some("failed"));
@@ -1175,6 +1508,23 @@ mod tests {
         );
         assert!(!job_root.join("escape.txt").exists());
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validates_task_dir_layout_and_blocks_traversal() {
+        let root = std::env::temp_dir().join(format!("infoflow-taskdir-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let jid = "12345678-1234-1234-1234-1234567890ab";
+        let valid = format!("task/2026-12-30/rl-train-{}", jid);
+        let resolved = validate_and_resolve_task_dir(&root, &valid, jid).unwrap();
+        assert!(resolved.ends_with(Path::new("task").join("2026-12-30").join(format!("rl-train-{}", jid))));
+
+        assert!(validate_and_resolve_task_dir(&root, "jobs/2026-12-30/x", "").is_err());
+        assert!(validate_and_resolve_task_dir(&root, "task/2026-12/x", "").is_err());
+        assert!(validate_and_resolve_task_dir(&root, "task/2026-12-30/../evil", "").is_err());
+        assert!(validate_and_resolve_task_dir(&root, "task\\2026-12-30\\x", "").is_err());
+        assert!(validate_and_resolve_task_dir(&root, "task/2026-12-30/a-other-id", jid).is_err());
         let _ = fs::remove_dir_all(&root);
     }
 }
