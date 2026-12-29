@@ -22,6 +22,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/modules/compute"
+	"github.com/infoflow/infoflow/backend/internal/modules/mcp"
 	"github.com/infoflow/infoflow/backend/internal/modules/node"
 	"github.com/infoflow/infoflow/backend/internal/ota"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
@@ -268,6 +269,8 @@ func runServe() {
 	startWorker(otaSvc.StartScheduler)
 	startWorker(computeH.StartScheduler)
 
+	mcpH := mcp.NewHandler(dbMgr, computeH, cfg.SigningSecret, cfg.PublicURL)
+
 	handler := router.NewWithRuntime(cfg, dbMgr, rdb, store, router.RuntimeDeps{
 		Sessions:      sessions,
 		Broker:        broker,
@@ -276,6 +279,7 @@ func runServe() {
 		Reporter:      reporter,
 		Nodes:         nodeH,
 		Compute:       computeH,
+		MCP:           mcpH,
 		OTA:           otaSvc,
 	})
 	srv := &http.Server{

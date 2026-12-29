@@ -170,7 +170,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 
 			pr.Get("/auth/me", authH.Me)
 
-			// Optional Streamable HTTP MCP endpoint (wired in Task 6)
+			// Streamable HTTP MCP endpoint for compute jobs
 			if deps.MCP != nil {
 				pr.Handle("/mcp", deps.MCP)
 			}

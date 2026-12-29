@@ -200,7 +200,7 @@ func TestSubmitJobValidatesEnvAndTimeout(t *testing.T) {
 	minT := 60
 	maxT := 604800
 	for _, to := range []*int{nil, &minT, &maxT} {
-		v, err := validateJobSubmission(submitJobRequest{
+		v, err := validateJobSubmission(SubmitJobRequest{
 			Name:       "valid-rl-run",
 			Command:    "python train.py",
 			TimeoutSec: to,

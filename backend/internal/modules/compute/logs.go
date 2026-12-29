@@ -427,42 +427,50 @@ func extractLogRPCPayload(raw json.RawMessage) (logs string, truncated bool) {
 	return payload.Data, payload.Truncated
 }
 
-// GetJobLogs returns up to 64 KiB of tail logs for a compute job from the live agent RPC
-// (when active and online) or from the persisted compute_jobs.log_tail column.
-func (h *Handler) GetJobLogs(w http.ResponseWriter, r *http.Request) {
-	wsID, err := httpx.ParseUUIDParam(r, "wsId")
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	jobID, err := httpx.ParseUUIDParam(r, "jobId")
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	p := auth.MustPrincipal(r.Context())
+// JobLogsDTO represents bounded tail log text returned for a compute job.
+type JobLogsDTO struct {
+	JobID     uuid.UUID `json:"job_id"`
+	Status    string    `json:"status"`
+	Stream    string    `json:"stream"`
+	Logs      string    `json:"logs"`
+	Truncated bool      `json:"truncated"`
+	Source    string    `json:"source"`
+}
 
-	job, err := h.authorizeJobLogAccess(r.Context(), wsID, jobID, p.UserID)
+// TruncateLogTail returns the last maxBytes bytes of s starting on a valid UTF-8 rune boundary.
+func TruncateLogTail(s string, maxBytes int) string {
+	return strings.ToValidUTF8(truncateLogTail(s, maxBytes), "\uFFFD")
+}
+
+// GetJobLogsData authorizes access and returns up to 64 KiB of tail logs for a compute job.
+func (h *Handler) GetJobLogsData(ctx context.Context, wsID, jobID, userID uuid.UUID, tailLines, maxBytes int) (JobLogsDTO, error) {
+	job, err := h.authorizeJobLogAccess(ctx, wsID, jobID, userID)
 	if err != nil {
-		httpx.WriteError(w, err)
-		return
+		return JobLogsDTO{}, err
 	}
 
-	tailLines, maxBytes := parseTailParams(r)
+	if tailLines <= 0 {
+		tailLines = defaultLogTailLines
+	} else if tailLines > maxLogTailQueryLines {
+		tailLines = maxLogTailQueryLines
+	}
+	if maxBytes <= 0 || maxBytes > maxLogTailBytes {
+		maxBytes = maxLogTailBytes
+	}
+
 	if job.Status == "queued" {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{
-			"job_id":    job.ID,
-			"status":    job.Status,
-			"stream":    "combined",
-			"logs":      "",
-			"truncated": false,
-			"source":    "queued",
-		})
-		return
+		return JobLogsDTO{
+			JobID:     job.ID,
+			Status:    job.Status,
+			Stream:    "combined",
+			Logs:      "",
+			Truncated: false,
+			Source:    "queued",
+		}, nil
 	}
 
 	if !isTerminalJobStatus(job.Status) && nodeIsOnlineFn(h, job.NodeID) {
-		resp, rpcErr := callNodeRPCFn(h, r.Context(), job.NodeID, "compute.job_log_tail", map[string]any{
+		resp, rpcErr := callNodeRPCFn(h, ctx, job.NodeID, "compute.job_log_tail", map[string]any{
 			"job_id":       job.ID.String(),
 			"workspace_id": wsID.String(),
 			"tail_lines":   tailLines,
@@ -471,19 +479,17 @@ func (h *Handler) GetJobLogs(w http.ResponseWriter, r *http.Request) {
 		if rpcErr == nil && resp.OK {
 			rawLogs, rpcTrunc := extractLogRPCPayload(resp.Payload)
 			sliced, localTrunc := sliceLogTail(rawLogs, tailLines, maxBytes)
-			httpx.WriteJSON(w, http.StatusOK, map[string]any{
-				"job_id":    job.ID,
-				"status":    job.Status,
-				"stream":    "combined",
-				"logs":      sliced,
-				"truncated": rpcTrunc || localTrunc,
-				"source":    "agent_rpc",
-			})
-			return
+			return JobLogsDTO{
+				JobID:     job.ID,
+				Status:    job.Status,
+				Stream:    "combined",
+				Logs:      sliced,
+				Truncated: rpcTrunc || localTrunc,
+				Source:    "agent_rpc",
+			}, nil
 		}
 		if errors.Is(rpcErr, context.Canceled) || errors.Is(rpcErr, context.DeadlineExceeded) {
-			httpx.WriteError(w, httpx.NewError(http.StatusGatewayTimeout, "NODE_TIMEOUT", "timed out fetching job logs"))
-			return
+			return JobLogsDTO{}, httpx.NewError(http.StatusGatewayTimeout, "NODE_TIMEOUT", "timed out fetching job logs")
 		}
 	}
 
@@ -503,14 +509,38 @@ func (h *Handler) GetJobLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sliced, truncated := sliceLogTail(rawTail, tailLines, maxBytes)
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"job_id":    job.ID,
-		"status":    job.Status,
-		"stream":    "combined",
-		"logs":      sliced,
-		"truncated": truncated,
-		"source":    source,
-	})
+	return JobLogsDTO{
+		JobID:     job.ID,
+		Status:    job.Status,
+		Stream:    "combined",
+		Logs:      sliced,
+		Truncated: truncated,
+		Source:    source,
+	}, nil
+}
+
+// GetJobLogs returns up to 64 KiB of tail logs for a compute job from the live agent RPC
+// (when active and online) or from the persisted compute_jobs.log_tail column.
+func (h *Handler) GetJobLogs(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	jobID, err := httpx.ParseUUIDParam(r, "jobId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+
+	tailLines, maxBytes := parseTailParams(r)
+	res, err := h.GetJobLogsData(r.Context(), wsID, jobID, p.UserID, tailLines, maxBytes)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
 func (h *Handler) snapshotJobRing(jobID uuid.UUID) ([]LogChunk, bool) {

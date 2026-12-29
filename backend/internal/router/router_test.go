@@ -465,3 +465,25 @@ func TestEmbeddedUIHandlerGuardsSetupAfterInitialization(t *testing.T) {
 		}
 	})
 }
+
+func TestRouterMCPMountRequiresAuth(t *testing.T) {
+	cfg := newTestConfig(t)
+	called := false
+	mcpStub := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	})
+	h, _ := newTestRouter(t, cfg, RuntimeDeps{MCP: mcpStub})
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	req.Header.Set("Content-Type", "application/json")
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous POST /api/v1/mcp status = %d, want 401", rec.Code)
+	}
+	if called {
+		t.Fatal("MCP handler must not be invoked without authentication")
+	}
+}

@@ -66,7 +66,8 @@ var (
 	}
 )
 
-type submitJobRequest struct {
+// SubmitJobRequest describes a compute job submission payload shared by HTTP and MCP handlers.
+type SubmitJobRequest struct {
 	NodeID                  *uuid.UUID        `json:"node_id"`
 	Name                    string            `json:"name"`
 	Command                 string            `json:"command"`
@@ -135,7 +136,13 @@ func isForbiddenEnvKey(key string) bool {
 	return blocked
 }
 
-func validateJobSubmission(req submitJobRequest) (validatedJobSubmission, error) {
+// ValidateJobSubmission validates a compute job submission request without touching the database.
+func (h *Handler) ValidateJobSubmission(req SubmitJobRequest) error {
+	_, err := validateJobSubmission(req)
+	return err
+}
+
+func validateJobSubmission(req SubmitJobRequest) (validatedJobSubmission, error) {
 	name := strings.TrimSpace(req.Name)
 	if name == "" || utf8.RuneCountInString(name) > maxJobNameLen {
 		return validatedJobSubmission{}, httpx.BadRequest("INVALID_NAME", "name must be between 1 and 200 characters")
@@ -395,6 +402,66 @@ func (h *Handler) validateBundleForJob(ctx context.Context, wsID, nodeID, bundle
 	return nil
 }
 
+// LoadJob loads a compute job scoped to a workspace without applying viewer redaction.
+func (h *Handler) LoadJob(ctx context.Context, wsID, jobID uuid.UUID) (JobDTO, error) {
+	return h.queryJobInWorkspace(ctx, wsID, jobID)
+}
+
+// RedactJobForViewer sets IsMine and clears private job fields for non-admin viewers of other members' jobs.
+func RedactJobForViewer(dto JobDTO, viewerUserID uuid.UUID, isAdmin bool) JobDTO {
+	return redactJobForViewer(dto, viewerUserID, isAdmin)
+}
+
+func normalizeJobSource(source string) string {
+	switch strings.ToLower(strings.TrimSpace(source)) {
+	case "mcp":
+		return "mcp"
+	case "api":
+		return "api"
+	default:
+		return "web"
+	}
+}
+
+// CreateJob validates and enqueues a compute job using the provided source ("web", "api", or "mcp").
+// Callers must authorize access to the target compute node first and record their own audit log.
+func (h *Handler) CreateJob(ctx context.Context, wsID, nodeID, userID uuid.UUID, source string, req SubmitJobRequest) (JobDTO, error) {
+	valid, err := validateJobSubmission(req)
+	if err != nil {
+		return JobDTO{}, err
+	}
+	if valid.BundleID != nil {
+		if err := h.validateBundleForJob(ctx, wsID, nodeID, *valid.BundleID); err != nil {
+			return JobDTO{}, err
+		}
+	}
+
+	envJSON, err := json.Marshal(valid.ExtraEnv)
+	if err != nil {
+		return JobDTO{}, err
+	}
+
+	jobID := id.New()
+	dto, err := scanJobDTO(h.db.QueryRow(ctx, insertJobSQL,
+		jobID, wsID, nodeID, userID, normalizeJobSource(source), valid.Name, valid.Command,
+		valid.EnvPreset, valid.AutoInstallRequirements, envJSON, valid.BundleID,
+		valid.WorkingSubdir, valid.OutputSubdir, valid.Priority, valid.TimeoutSec,
+	))
+	if err != nil {
+		return JobDTO{}, err
+	}
+	dto.IsMine = true
+
+	if h.hub != nil && h.hub.IsOnline(nodeID) {
+		go func() {
+			dispatchCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = h.TryDispatchNode(dispatchCtx, nodeID)
+		}()
+	}
+	return dto, nil
+}
+
 // SubmitJob validates and enqueues a compute job for a bound compute node.
 // Queued jobs may be submitted while the target node is offline (e.g. referencing a cached bundle).
 func (h *Handler) SubmitJob(w http.ResponseWriter, r *http.Request) {
@@ -415,7 +482,7 @@ func (h *Handler) SubmitJob(w http.ResponseWriter, r *http.Request) {
 		urlNodeID = parsed
 	}
 
-	var req submitJobRequest
+	var req SubmitJobRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -439,41 +506,16 @@ func (h *Handler) SubmitJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	valid, err := validateJobSubmission(req)
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-
-	if valid.BundleID != nil {
-		if err := h.validateBundleForJob(r.Context(), wsID, nodeID, *valid.BundleID); err != nil {
-			httpx.WriteError(w, err)
-			return
-		}
-	}
-
 	source := "web"
 	if p.AuthKind == auth.AuthPAT {
 		source = "api"
 	}
 
-	envJSON, err := json.Marshal(valid.ExtraEnv)
+	dto, err := h.CreateJob(r.Context(), wsID, nodeID, p.UserID, source, req)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-
-	jobID := id.New()
-	dto, err := scanJobDTO(h.db.QueryRow(r.Context(), insertJobSQL,
-		jobID, wsID, nodeID, p.UserID, source, valid.Name, valid.Command,
-		valid.EnvPreset, valid.AutoInstallRequirements, envJSON, valid.BundleID,
-		valid.WorkingSubdir, valid.OutputSubdir, valid.Priority, valid.TimeoutSec,
-	))
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	dto.IsMine = true
 
 	// Never log extra_env values in audit details.
 	auditDetails := map[string]any{
@@ -488,14 +530,6 @@ func (h *Handler) SubmitJob(w http.ResponseWriter, r *http.Request) {
 		auditDetails["bundle_id"] = dto.BundleID.String()
 	}
 	h.recordAudit(r.Context(), wsID, &nodeID, &p.UserID, "compute.job.submit", dto.Name, auditDetails, httpx.ClientIP(r))
-
-	if h.hub != nil && h.hub.IsOnline(nodeID) {
-		go func() {
-			dispatchCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			_ = h.TryDispatchNode(dispatchCtx, nodeID)
-		}()
-	}
 
 	httpx.WriteJSON(w, http.StatusCreated, dto)
 }
@@ -638,6 +672,73 @@ func isTerminalJobStatus(status string) bool {
 	}
 }
 
+// CancelJobForActor atomically transitions a compute job to cancelled (from queued) or
+// cancelling (from preparing/running), enforcing RBAC, optional allow_mcp, and own-job rules.
+// Returns prevStatus="" when the job was already in cancelling state.
+func (h *Handler) CancelJobForActor(ctx context.Context, wsID, jobID, userID uuid.UUID, requireAllowMCP bool) (JobDTO, string, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		job, err := h.queryJobInWorkspaceForWrite(ctx, wsID, jobID)
+		if err != nil {
+			return JobDTO{}, "", err
+		}
+		var access ComputeAccess
+		if requireAllowMCP {
+			access, err = h.AuthorizeComputeAccess(ctx, wsID, job.NodeID, userID, false)
+			if err != nil {
+				return JobDTO{}, "", err
+			}
+			if !access.AllowMCP {
+				return JobDTO{}, "", httpx.Forbidden("MCP_DISABLED", "MCP access is disabled for this compute node")
+			}
+		} else {
+			access, err = h.authorizeJobNode(ctx, wsID, job.NodeID, userID, false)
+			if err != nil {
+				return JobDTO{}, "", err
+			}
+		}
+		isOwner := job.SubmittedBy != nil && *job.SubmittedBy == userID
+		if !access.IsAdmin && !isOwner {
+			return JobDTO{}, "", httpx.Forbidden("FORBIDDEN", "only the submitter or workspace admin can cancel this job")
+		}
+
+		if isTerminalJobStatus(job.Status) {
+			return JobDTO{}, "", httpx.Conflict("JOB_ALREADY_FINISHED", "compute job has already finished")
+		}
+		if job.Status == "cancelling" {
+			job.IsMine = isOwner
+			return job, "", nil
+		}
+
+		if job.Status == "queued" {
+			updated, uErr := scanJobDTO(h.db.QueryRow(ctx, cancelQueuedJobSQL, jobID, wsID))
+			if errors.Is(uErr, pgx.ErrNoRows) {
+				continue
+			}
+			if uErr != nil {
+				return JobDTO{}, "", uErr
+			}
+			updated.IsMine = isOwner
+			h.untrackActiveJob(jobID)
+			h.emitLog(jobID, LogChunk{JobID: jobID, Stream: "system", Data: "job cancelled\n", Timestamp: time.Now().UTC(), EOF: true})
+			h.publishEvent(ctx, wsID, "compute.job.finished", updated.ID, updated.SubmittedBy)
+			return updated, "queued", nil
+		}
+
+		updated, uErr := scanJobDTO(h.db.QueryRow(ctx, cancelActiveJobSQL, jobID, wsID))
+		if errors.Is(uErr, pgx.ErrNoRows) {
+			continue
+		}
+		if uErr != nil {
+			return JobDTO{}, "", uErr
+		}
+		updated.IsMine = isOwner
+		h.sendJobCancel(updated.NodeID, updated.WorkspaceID, updated.ID)
+		return updated, job.Status, nil
+	}
+
+	return JobDTO{}, "", httpx.Conflict("JOB_STATE_CHANGED", "job state changed concurrently, please retry")
+}
+
 // CancelJob cancels a queued job directly or transitions preparing/running jobs to cancelling
 // and sends compute.job_cancel to the compute agent.
 func (h *Handler) CancelJob(w http.ResponseWriter, r *http.Request) {
@@ -653,75 +754,19 @@ func (h *Handler) CancelJob(w http.ResponseWriter, r *http.Request) {
 	}
 	p := auth.MustPrincipal(r.Context())
 
-	for attempt := 0; attempt < 2; attempt++ {
-		job, err := h.queryJobInWorkspaceForWrite(r.Context(), wsID, jobID)
-		if err != nil {
-			httpx.WriteError(w, err)
-			return
-		}
-		access, err := h.authorizeJobNode(r.Context(), wsID, job.NodeID, p.UserID, false)
-		if err != nil {
-			httpx.WriteError(w, err)
-			return
-		}
-		isOwner := job.SubmittedBy != nil && *job.SubmittedBy == p.UserID
-		if !access.IsAdmin && !isOwner {
-			httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "only the submitter or workspace admin can cancel this job"))
-			return
-		}
-
-		if isTerminalJobStatus(job.Status) {
-			httpx.WriteError(w, httpx.Conflict("JOB_ALREADY_FINISHED", "compute job has already finished"))
-			return
-		}
-		if job.Status == "cancelling" {
-			job.IsMine = isOwner
-			httpx.WriteJSON(w, http.StatusOK, job)
-			return
-		}
-
-		if job.Status == "queued" {
-			updated, uErr := scanJobDTO(h.db.QueryRow(r.Context(), cancelQueuedJobSQL, jobID, wsID))
-			if errors.Is(uErr, pgx.ErrNoRows) {
-				continue
-			}
-			if uErr != nil {
-				httpx.WriteError(w, uErr)
-				return
-			}
-			updated.IsMine = isOwner
-			h.untrackActiveJob(jobID)
-			h.emitLog(jobID, LogChunk{JobID: jobID, Stream: "system", Data: "job cancelled\n", Timestamp: time.Now().UTC(), EOF: true})
-			h.recordAudit(r.Context(), wsID, &updated.NodeID, &p.UserID, "compute.job.cancel", updated.Name, map[string]any{
-				"job_id": updated.ID.String(),
-				"prev":   "queued",
-				"status": updated.Status,
-			}, httpx.ClientIP(r))
-			h.publishEvent(r.Context(), wsID, "compute.job.finished", updated.ID, updated.SubmittedBy)
-			httpx.WriteJSON(w, http.StatusOK, updated)
-			return
-		}
-
-		updated, uErr := scanJobDTO(h.db.QueryRow(r.Context(), cancelActiveJobSQL, jobID, wsID))
-		if errors.Is(uErr, pgx.ErrNoRows) {
-			continue
-		}
-		if uErr != nil {
-			httpx.WriteError(w, uErr)
-			return
-		}
-		updated.IsMine = isOwner
-		h.sendJobCancel(updated.NodeID, updated.WorkspaceID, updated.ID)
-		h.recordAudit(r.Context(), wsID, &updated.NodeID, &p.UserID, "compute.job.cancel", updated.Name, map[string]any{
-			"job_id": updated.ID.String(),
-			"prev":   job.Status,
-			"status": updated.Status,
-		}, httpx.ClientIP(r))
-		httpx.WriteJSON(w, http.StatusOK, updated)
+	updated, prevStatus, err := h.CancelJobForActor(r.Context(), wsID, jobID, p.UserID, false)
+	if err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
-
-	httpx.WriteError(w, httpx.Conflict("JOB_STATE_CHANGED", "job state changed concurrently, please retry"))
+	if prevStatus != "" {
+		h.recordAudit(r.Context(), wsID, &updated.NodeID, &p.UserID, "compute.job.cancel", updated.Name, map[string]any{
+			"job_id": updated.ID.String(),
+			"prev":   prevStatus,
+			"status": updated.Status,
+		}, httpx.ClientIP(r))
+	}
+	httpx.WriteJSON(w, http.StatusOK, updated)
 }
 
 func (h *Handler) sendJobCancel(nodeID, wsID, jobID uuid.UUID) {

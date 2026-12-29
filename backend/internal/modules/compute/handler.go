@@ -396,6 +396,84 @@ func (h *Handler) queryComputeNode(ctx context.Context, wsID, nodeID uuid.UUID) 
 	return dto, nil
 }
 
+// CheckUserActive reports whether the user exists and is not disabled.
+func (h *Handler) CheckUserActive(ctx context.Context, userID uuid.UUID) (bool, error) {
+	return checkUserActiveFn(h, ctx, userID)
+}
+
+// RecordAudit writes an audit entry into node_audit_logs.
+func (h *Handler) RecordAudit(ctx context.Context, wsID uuid.UUID, nodeID, actorUserID *uuid.UUID, action, target string, details map[string]any, sourceIP string) {
+	h.recordAudit(ctx, wsID, nodeID, actorUserID, action, target, details, sourceIP)
+}
+
+func (h *Handler) queryComputeNodes(ctx context.Context, wsID, userID uuid.UUID, isAdmin, requireMCP bool) ([]ComputeNodeDTO, error) {
+	mcpClause := ""
+	if requireMCP {
+		mcpClause = "\n\t\t\t  AND b.enabled = TRUE AND b.allow_mcp = TRUE"
+	}
+
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if isAdmin {
+		rows, err = h.db.Query(ctx, `
+			SELECT `+computeNodeSelectCols+`
+			FROM node_workspace_bindings b
+			JOIN nodes n ON n.id = b.node_id
+			WHERE b.workspace_id = $1 AND n.node_kind = 'compute'`+mcpClause+`
+			ORDER BY b.enabled DESC, n.status = 'online' DESC, COALESCE(NULLIF(b.display_name, ''), n.name) ASC, n.created_at DESC
+		`, wsID)
+	} else {
+		rows, err = h.db.Query(ctx, `
+			SELECT `+computeNodeSelectCols+`
+			FROM node_workspace_bindings b
+			JOIN nodes n ON n.id = b.node_id
+			WHERE b.workspace_id = $1
+			  AND n.node_kind = 'compute'
+			  AND b.enabled = TRUE`+mcpClause+`
+			  AND EXISTS (
+				SELECT 1 FROM compute_node_members m
+				WHERE m.workspace_id = $1 AND m.node_id = n.id AND m.user_id = $2
+			  )
+			ORDER BY n.status = 'online' DESC, COALESCE(NULLIF(b.display_name, ''), n.name) ASC, n.created_at DESC
+		`, wsID, userID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := make([]ComputeNodeDTO, 0)
+	for rows.Next() {
+		dto, scanErr := h.scanComputeNode(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		dto.IsAdmin = isAdmin
+		dto.CanSubmit = dto.Binding.Enabled
+		dto.Binding = redactBindingForViewer(dto.Binding, isAdmin)
+		items = append(items, dto)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+// ListComputeNodesForMCP lists compute nodes visible to the caller in the workspace
+// with both enabled=true and allow_mcp=true (and explicit member ACL for non-admins).
+func (h *Handler) ListComputeNodesForMCP(ctx context.Context, wsID, userID uuid.UUID) ([]ComputeNodeDTO, error) {
+	wsRole, err := getWorkspaceRoleFn(ctx, h.db, wsID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if wsRole != auth.RoleOwner && wsRole != auth.RoleAdmin && wsRole != auth.RoleMember {
+		return nil, httpx.Forbidden("FORBIDDEN", "guests cannot access compute nodes")
+	}
+	return h.queryComputeNodes(ctx, wsID, userID, auth.IsWorkspaceManager(wsRole), true)
+}
+
 // ListComputeNodes lists compute nodes visible to the caller in the workspace.
 // Disabled bindings are hidden from non-admin members and returned with enabled=false for admins.
 func (h *Handler) ListComputeNodes(w http.ResponseWriter, r *http.Request) {
@@ -414,51 +492,8 @@ func (h *Handler) ListComputeNodes(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "guests cannot access compute nodes"))
 		return
 	}
-	isAdmin := auth.IsWorkspaceManager(wsRole)
-
-	var rows pgx.Rows
-	if isAdmin {
-		rows, err = h.db.Query(r.Context(), `
-			SELECT `+computeNodeSelectCols+`
-			FROM node_workspace_bindings b
-			JOIN nodes n ON n.id = b.node_id
-			WHERE b.workspace_id = $1 AND n.node_kind = 'compute'
-			ORDER BY b.enabled DESC, n.status = 'online' DESC, COALESCE(NULLIF(b.display_name, ''), n.name) ASC, n.created_at DESC
-		`, wsID)
-	} else {
-		rows, err = h.db.Query(r.Context(), `
-			SELECT `+computeNodeSelectCols+`
-			FROM node_workspace_bindings b
-			JOIN nodes n ON n.id = b.node_id
-			WHERE b.workspace_id = $1
-			  AND n.node_kind = 'compute'
-			  AND b.enabled = TRUE
-			  AND EXISTS (
-				SELECT 1 FROM compute_node_members m
-				WHERE m.workspace_id = $1 AND m.node_id = n.id AND m.user_id = $2
-			  )
-			ORDER BY n.status = 'online' DESC, COALESCE(NULLIF(b.display_name, ''), n.name) ASC, n.created_at DESC
-		`, wsID, p.UserID)
-	}
+	items, err := h.queryComputeNodes(r.Context(), wsID, p.UserID, auth.IsWorkspaceManager(wsRole), false)
 	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	defer rows.Close()
-
-	items := make([]ComputeNodeDTO, 0)
-	for rows.Next() {
-		dto, scanErr := h.scanComputeNode(rows)
-		if scanErr != nil {
-			httpx.WriteError(w, scanErr)
-			return
-		}
-		dto.IsAdmin = isAdmin
-		dto.CanSubmit = dto.Binding.Enabled
-		dto.Binding = redactBindingForViewer(dto.Binding, isAdmin)
-		items = append(items, dto)
-	}
-	if err := rows.Err(); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -570,6 +605,26 @@ func (h *Handler) queryNodeQueueRows(ctx context.Context, nodeID uuid.UUID) ([]Q
 	return list, nil
 }
 
+// GetNodeQueueEntries returns the masked queue projection for a compute node.
+// Foreign workspace jobs are strictly redacted to occupancy fields only.
+func (h *Handler) GetNodeQueueEntries(ctx context.Context, wsID, nodeID, userID uuid.UUID, isAdmin bool) ([]any, error) {
+	rows, err := listQueueRowsFn(h, ctx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]any, 0, len(rows))
+	queuedPos := 0
+	for _, row := range rows {
+		pos := 0
+		if row.Status == "queued" {
+			queuedPos++
+			pos = queuedPos
+		}
+		items = append(items, BuildQueueEntry(row, wsID, userID, isAdmin, pos))
+	}
+	return items, nil
+}
+
 // GetNodeQueue returns the active and queued jobs for a compute node.
 // Foreign workspace jobs are strictly masked to is_external, status, queue_position, and started_at.
 // Same-workspace member views redact command, extra_env, and internal paths of other members' jobs.
@@ -602,21 +657,10 @@ func (h *Handler) GetNodeQueue(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	rows, err := listQueueRowsFn(h, r.Context(), nodeID)
+	items, err := h.GetNodeQueueEntries(r.Context(), wsID, nodeID, p.UserID, access.IsAdmin)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
-	}
-
-	items := make([]any, 0, len(rows))
-	queuedPos := 0
-	for _, row := range rows {
-		pos := 0
-		if row.Status == "queued" {
-			queuedPos++
-			pos = queuedPos
-		}
-		items = append(items, BuildQueueEntry(row, wsID, p.UserID, access.IsAdmin, pos))
 	}
 	httpx.WriteList(w, http.StatusOK, items, int64(len(items)), len(items), 0)
 }

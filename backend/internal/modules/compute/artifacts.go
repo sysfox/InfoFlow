@@ -253,6 +253,54 @@ func parseArtifactListPayload(raw json.RawMessage) ([]ArtifactEntryDTO, error) {
 	return wrap.Entries, nil
 }
 
+// ListArtifactsData authorizes access and browses a job's output directory tree via compute.job_files WS RPC.
+func (h *Handler) ListArtifactsData(ctx context.Context, wsID, jobID, userID uuid.UUID, rawPath string) (ArtifactListDTO, error) {
+	relPath, err := validateArtifactPath(rawPath, true)
+	if err != nil {
+		return ArtifactListDTO{}, err
+	}
+
+	job, err := h.authorizeJobArtifactRead(ctx, wsID, jobID, userID)
+	if err != nil {
+		return ArtifactListDTO{}, err
+	}
+	if err := h.ensureArtifactsAvailable(job); err != nil {
+		return ArtifactListDTO{}, err
+	}
+
+	outputSubdir := job.OutputSubdir
+	if outputSubdir == "" {
+		outputSubdir = "outputs"
+	}
+	resp, err := callNodeRPCFn(h, ctx, job.NodeID, "compute.job_files", map[string]any{
+		"job_id":        job.ID.String(),
+		"workspace_id":  wsID.String(),
+		"path":          relPath,
+		"output_subdir": outputSubdir,
+	}, artifactListRPCTimeout)
+	if err != nil {
+		if errors.Is(err, node.ErrNodeOffline) {
+			return ArtifactListDTO{}, httpx.NewError(http.StatusServiceUnavailable, "NODE_OFFLINE", "compute node is offline")
+		}
+		if errors.Is(err, node.ErrRPCTimeout) {
+			return ArtifactListDTO{}, httpx.NewError(http.StatusGatewayTimeout, "NODE_TIMEOUT", "timed out listing job artifacts")
+		}
+		return ArtifactListDTO{}, err
+	}
+	if !resp.OK {
+		return ArtifactListDTO{}, mapArtifactRPCError(resp.Error)
+	}
+	entries, err := parseArtifactListPayload(resp.Payload)
+	if err != nil {
+		return ArtifactListDTO{}, httpx.NewError(http.StatusBadGateway, "INVALID_AGENT_RESPONSE", "failed to parse artifact listing")
+	}
+	return ArtifactListDTO{
+		JobID:   job.ID,
+		Path:    relPath,
+		Entries: entries,
+	}, nil
+}
+
 // ListArtifacts browses a job's output directory tree via compute.job_files WS RPC.
 func (h *Handler) ListArtifacts(w http.ResponseWriter, r *http.Request) {
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
@@ -265,59 +313,13 @@ func (h *Handler) ListArtifacts(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	relPath, err := validateArtifactPath(r.URL.Query().Get("path"), true)
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-
 	p := auth.MustPrincipal(r.Context())
-	job, err := h.authorizeJobArtifactRead(r.Context(), wsID, jobID, p.UserID)
+	res, err := h.ListArtifactsData(r.Context(), wsID, jobID, p.UserID, r.URL.Query().Get("path"))
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	if err := h.ensureArtifactsAvailable(job); err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-
-	outputSubdir := job.OutputSubdir
-	if outputSubdir == "" {
-		outputSubdir = "outputs"
-	}
-	resp, err := callNodeRPCFn(h, r.Context(), job.NodeID, "compute.job_files", map[string]any{
-		"job_id":        job.ID.String(),
-		"workspace_id":  wsID.String(),
-		"path":          relPath,
-		"output_subdir": outputSubdir,
-	}, artifactListRPCTimeout)
-	if err != nil {
-		if errors.Is(err, node.ErrNodeOffline) {
-			httpx.WriteError(w, httpx.NewError(http.StatusServiceUnavailable, "NODE_OFFLINE", "compute node is offline"))
-			return
-		}
-		if errors.Is(err, node.ErrRPCTimeout) {
-			httpx.WriteError(w, httpx.NewError(http.StatusGatewayTimeout, "NODE_TIMEOUT", "timed out listing job artifacts"))
-			return
-		}
-		httpx.WriteError(w, err)
-		return
-	}
-	if !resp.OK {
-		httpx.WriteError(w, mapArtifactRPCError(resp.Error))
-		return
-	}
-	entries, err := parseArtifactListPayload(resp.Payload)
-	if err != nil {
-		httpx.WriteError(w, httpx.NewError(http.StatusBadGateway, "INVALID_AGENT_RESPONSE", "failed to parse artifact listing"))
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, ArtifactListDTO{
-		JobID:   job.ID,
-		Path:    relPath,
-		Entries: entries,
-	})
+	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
 func (h *Handler) openArtifactStream(ctx context.Context, job JobDTO, relPath, mode string, maxBytes int64) (*io.PipeReader, func(), error) {
