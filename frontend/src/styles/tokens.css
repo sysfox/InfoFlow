@@ -1,0 +1,232 @@
+@custom-variant light (&:where([data-theme*="light"], [data-theme*="light"] *));
+@custom-variant dark (&:where([data-theme*="dark"], [data-theme*="dark"] *));
+
+:root,
+:host,
+[data-theme="light"] {
+  --font-body: "Inter Variable", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-heading: "Inter Variable", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-code: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+
+  --text-11: 0.6875rem;
+  --text-12: 0.75rem;
+  --text-13: 0.8125rem;
+  --text-14: 0.875rem;
+  --text-16: 1rem;
+  --text-18: 1.125rem;
+  --text-20: 1.25rem;
+
+  --bg-canvas: #f8f9fb;
+  --bg-surface-1: #ffffff;
+  --bg-surface-2: #f4f5f7;
+  --bg-layer-1: #f5f6f8;
+  --bg-layer-2: #eceef2;
+  --bg-layer-2-hover: #e4e7ec;
+  --bg-layer-2-active: #dce0e6;
+  --bg-layer-disabled: #f1f2f4;
+  --bg-layer-transparent-hover: rgba(15, 23, 42, 0.05);
+  --bg-layer-transparent-active: rgba(15, 23, 42, 0.09);
+  --bg-layer-transparent-selected: rgba(59, 110, 245, 0.1);
+  --bg-backdrop: rgba(15, 23, 42, 0.45);
+
+  --bg-accent-primary: #2563eb;
+  --bg-accent-primary-hover: #1d4ed8;
+  --bg-accent-primary-active: #1e40af;
+  --bg-accent-subtle: rgba(37, 99, 235, 0.1);
+
+  --bg-success-primary: #16a34a;
+  --bg-success-subtle: rgba(22, 163, 74, 0.1);
+
+  --bg-warning-primary: #d97706;
+  --bg-warning-subtle: rgba(217, 119, 6, 0.12);
+
+  --bg-danger-primary: #dc2626;
+  --bg-danger-primary-hover: #b91c1c;
+  --bg-danger-primary-active: #991b1b;
+  --bg-danger-subtle: rgba(220, 38, 38, 0.1);
+
+  --txt-primary: #0f172a;
+  --txt-secondary: #475569;
+  --txt-tertiary: #64748b;
+  --txt-subtle: #64748b;
+  --txt-placeholder: #94a3b8;
+  --txt-disabled: #94a3b8;
+  --txt-on-color: #ffffff;
+  --txt-accent-primary: #1d4ed8;
+  --txt-link-primary: #2563eb;
+  --txt-success-primary: #15803d;
+  --txt-warning-primary: #b45309;
+  --txt-danger-primary: #b91c1c;
+
+  --border-primary: #e2e8f0;
+  --border-subtle: #e5e7eb;
+  --border-strong: #cbd5e1;
+  --border-accent-primary: #2563eb;
+  --border-accent-strong: #3b82f6;
+  --border-accent-subtle: #bfdbfe;
+  --border-success-subtle: #bbf7d0;
+  --border-warning-subtle: #fde68a;
+  --border-danger-strong: #ef4444;
+  --border-danger-subtle: #fecaca;
+
+  --shadow-raised-100: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-overlay-100: 0 4px 12px rgba(15, 23, 42, 0.1), 0 1px 3px rgba(15, 23, 42, 0.06);
+  --shadow-overlay-200: 0 12px 32px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="dark"] {
+  --bg-canvas: #0f1115;
+  --bg-surface-1: #161920;
+  --bg-surface-2: #1c2028;
+  --bg-layer-1: #1a1e26;
+  --bg-layer-2: #232833;
+  --bg-layer-2-hover: #2b3140;
+  --bg-layer-2-active: #343b4c;
+  --bg-layer-disabled: #1b1f27;
+  --bg-layer-transparent-hover: rgba(255, 255, 255, 0.06);
+  --bg-layer-transparent-active: rgba(255, 255, 255, 0.1);
+  --bg-layer-transparent-selected: rgba(96, 165, 250, 0.16);
+  --bg-backdrop: rgba(0, 0, 0, 0.65);
+
+  --bg-accent-primary: #3b82f6;
+  --bg-accent-primary-hover: #2563eb;
+  --bg-accent-primary-active: #1d4ed8;
+  --bg-accent-subtle: rgba(59, 130, 246, 0.16);
+
+  --bg-success-primary: #22c55e;
+  --bg-success-subtle: rgba(34, 197, 94, 0.14);
+
+  --bg-warning-primary: #f59e0b;
+  --bg-warning-subtle: rgba(245, 158, 11, 0.16);
+
+  --bg-danger-primary: #ef4444;
+  --bg-danger-primary-hover: #dc2626;
+  --bg-danger-primary-active: #b91c1c;
+  --bg-danger-subtle: rgba(239, 68, 68, 0.16);
+
+  --txt-primary: #e5e7eb;
+  --txt-secondary: #9ca3af;
+  --txt-tertiary: #788292;
+  --txt-subtle: #788292;
+  --txt-placeholder: #64748b;
+  --txt-disabled: #64748b;
+  --txt-on-color: #ffffff;
+  --txt-accent-primary: #60a5fa;
+  --txt-link-primary: #60a5fa;
+  --txt-success-primary: #4ade80;
+  --txt-warning-primary: #fbbf24;
+  --txt-danger-primary: #f87171;
+
+  --border-primary: #272c36;
+  --border-subtle: #252a34;
+  --border-strong: #374151;
+  --border-accent-primary: #3b82f6;
+  --border-accent-strong: #60a5fa;
+  --border-accent-subtle: rgba(59, 130, 246, 0.35);
+  --border-success-subtle: rgba(34, 197, 94, 0.35);
+  --border-warning-subtle: rgba(245, 158, 11, 0.35);
+  --border-danger-strong: #f87171;
+  --border-danger-subtle: rgba(239, 68, 68, 0.35);
+
+  --shadow-raised-100: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-overlay-100: 0 4px 14px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.3);
+  --shadow-overlay-200: 0 14px 36px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+@theme inline {
+  --font-sans: var(--font-body);
+  --font-mono: var(--font-code);
+  --font-body: var(--font-body);
+  --font-heading: var(--font-heading);
+  --font-code: var(--font-code);
+
+  --text-11: var(--text-11);
+  --text-12: var(--text-12);
+  --text-13: var(--text-13);
+  --text-14: var(--text-14);
+  --text-16: var(--text-16);
+  --text-18: var(--text-18);
+  --text-20: var(--text-20);
+
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.4;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.5;
+  --text-base: 1rem;
+  --text-base--line-height: 1.5;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.4;
+  --text-xl: 1.25rem;
+  --text-xl--line-height: 1.3;
+  --text-2xl: 1.5rem;
+  --text-2xl--line-height: 1.25;
+
+  --color-canvas: var(--bg-canvas);
+  --color-surface-1: var(--bg-surface-1);
+  --color-surface-2: var(--bg-surface-2);
+  --color-layer-1: var(--bg-layer-1);
+  --color-layer-2: var(--bg-layer-2);
+  --color-layer-2-hover: var(--bg-layer-2-hover);
+  --color-layer-2-active: var(--bg-layer-2-active);
+  --color-layer-disabled: var(--bg-layer-disabled);
+  --color-layer-transparent-hover: var(--bg-layer-transparent-hover);
+  --color-layer-transparent-active: var(--bg-layer-transparent-active);
+  --color-layer-transparent-selected: var(--bg-layer-transparent-selected);
+  --color-backdrop: var(--bg-backdrop);
+
+  --color-accent-primary: var(--bg-accent-primary);
+  --color-accent-primary-hover: var(--bg-accent-primary-hover);
+  --color-accent-primary-active: var(--bg-accent-primary-active);
+  --color-accent-subtle: var(--bg-accent-subtle);
+
+  --color-success-primary: var(--bg-success-primary);
+  --color-success-subtle: var(--bg-success-subtle);
+
+  --color-warning-primary: var(--bg-warning-primary);
+  --color-warning-subtle: var(--bg-warning-subtle);
+
+  --color-danger-primary: var(--bg-danger-primary);
+  --color-danger-primary-hover: var(--bg-danger-primary-hover);
+  --color-danger-primary-active: var(--bg-danger-primary-active);
+  --color-danger-subtle: var(--bg-danger-subtle);
+
+  --color-primary: var(--txt-primary);
+  --color-secondary: var(--txt-secondary);
+  --color-tertiary: var(--txt-tertiary);
+  --color-subtle: var(--border-subtle);
+  --color-strong: var(--border-strong);
+  --color-placeholder: var(--txt-placeholder);
+  --color-disabled: var(--txt-disabled);
+  --color-on-color: var(--txt-on-color);
+  --color-link-primary: var(--txt-link-primary);
+
+  --text-color-accent-primary: var(--txt-accent-primary);
+  --text-color-success-primary: var(--txt-success-primary);
+  --text-color-warning-primary: var(--txt-warning-primary);
+  --text-color-danger-primary: var(--txt-danger-primary);
+
+  --border-color-primary: var(--border-primary);
+  --border-color-subtle: var(--border-subtle);
+  --border-color-strong: var(--border-strong);
+  --border-color-accent-primary: var(--border-accent-primary);
+  --border-color-accent-strong: var(--border-accent-strong);
+  --border-color-accent-subtle: var(--border-accent-subtle);
+  --border-color-success-subtle: var(--border-success-subtle);
+  --border-color-warning-subtle: var(--border-warning-subtle);
+  --border-color-danger-strong: var(--border-danger-strong);
+  --border-color-danger-subtle: var(--border-danger-subtle);
+
+  --outline-color-accent-strong: var(--border-accent-strong);
+  --ring-color-accent-strong: var(--border-accent-strong);
+  --ring-color-accent-subtle: var(--border-accent-subtle);
+  --ring-color-danger-subtle: var(--border-danger-subtle);
+
+  --shadow-raised-100: var(--shadow-raised-100);
+  --shadow-overlay-100: var(--shadow-overlay-100);
+  --shadow-overlay-200: var(--shadow-overlay-200);
+}
