@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -528,13 +529,17 @@ func (h *Handler) UpdateMember(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if currentRole == auth.RoleOwner && newRole != auth.RoleOwner {
-		ownerCount, err := countOwnersForUpdate(r, tx, wsID)
+		remainingOwners, err := lockRemainingOwners(r.Context(), tx, wsID, targetUserID)
 		if err != nil {
 			httpx.WriteError(w, err)
 			return
 		}
-		if ownerCount <= 1 {
+		if len(remainingOwners) == 0 {
 			httpx.WriteError(w, httpx.Conflict("LAST_OWNER", "cannot demote the last workspace owner"))
+			return
+		}
+		if err := reassignWorkspaceOwnerIfNeeded(r.Context(), tx, wsID, targetUserID, remainingOwners[0]); err != nil {
+			httpx.WriteError(w, err)
 			return
 		}
 	}
@@ -621,13 +626,17 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if currentRole == auth.RoleOwner {
-		ownerCount, err := countOwnersForUpdate(r, tx, wsID)
+		remainingOwners, err := lockRemainingOwners(r.Context(), tx, wsID, targetUserID)
 		if err != nil {
 			httpx.WriteError(w, err)
 			return
 		}
-		if ownerCount <= 1 {
+		if len(remainingOwners) == 0 {
 			httpx.WriteError(w, httpx.Conflict("LAST_OWNER", "cannot remove the last workspace owner"))
+			return
+		}
+		if err := reassignWorkspaceOwnerIfNeeded(r.Context(), tx, wsID, targetUserID, remainingOwners[0]); err != nil {
+			httpx.WriteError(w, err)
 			return
 		}
 	}
@@ -1149,21 +1158,47 @@ func (h *Handler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
-func countOwnersForUpdate(r *http.Request, tx pgx.Tx, wsID uuid.UUID) (int, error) {
-	rows, err := tx.Query(r.Context(), `
+type ownerReassignTx interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// lockRemainingOwners locks all owner rows for wsID in deterministic order (earliest owner first)
+// and returns the user IDs of remaining owners excluding departingOwnerID.
+func lockRemainingOwners(ctx context.Context, tx ownerReassignTx, wsID, departingOwnerID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := tx.Query(ctx, `
 		SELECT user_id FROM workspace_members
 		WHERE workspace_id = $1 AND role = $2
+		ORDER BY joined_at ASC, user_id ASC
 		FOR UPDATE
 	`, wsID, auth.RoleOwner)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer rows.Close()
-	count := 0
+
+	var remaining []uuid.UUID
 	for rows.Next() {
-		count++
+		var uid uuid.UUID
+		if err := rows.Scan(&uid); err != nil {
+			return nil, err
+		}
+		if uid != departingOwnerID {
+			remaining = append(remaining, uid)
+		}
 	}
-	return count, rows.Err()
+	return remaining, rows.Err()
+}
+
+// reassignWorkspaceOwnerIfNeeded updates workspaces.owner_id to replacementOwnerID when
+// workspaces.owner_id currently points to departingOwnerID.
+func reassignWorkspaceOwnerIfNeeded(ctx context.Context, tx ownerReassignTx, wsID, departingOwnerID, replacementOwnerID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE workspaces
+		SET owner_id = $3, updated_at = NOW()
+		WHERE id = $1 AND owner_id = $2
+	`, wsID, departingOwnerID, replacementOwnerID)
+	return err
 }
 
 func isValidWorkspaceRole(role string) bool {

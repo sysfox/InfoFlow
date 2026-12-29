@@ -1104,8 +1104,15 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusCreated, c)
 }
 
+func canMutateComment(access auth.ProjectAccess, authorID, principalID uuid.UUID) bool {
+	if !access.CanWrite {
+		return false
+	}
+	return authorID == principalID || access.CanAdmin
+}
+
 func (h *Handler) UpdateComment(w http.ResponseWriter, r *http.Request) {
-	wsID, projID, principal, access, err := h.requireProjectAccess(r, false)
+	wsID, projID, principal, access, err := h.requireProjectAccess(r, true)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -1148,7 +1155,7 @@ func (h *Handler) UpdateComment(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if authorID != principal.UserID && !access.CanAdmin {
+	if !canMutateComment(access, authorID, principal.UserID) {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "only the author or a project admin can edit this comment"))
 		return
 	}
@@ -1181,7 +1188,7 @@ func (h *Handler) UpdateComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) DeleteComment(w http.ResponseWriter, r *http.Request) {
-	wsID, projID, principal, access, err := h.requireProjectAccess(r, false)
+	wsID, projID, principal, access, err := h.requireProjectAccess(r, true)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -1213,7 +1220,7 @@ func (h *Handler) DeleteComment(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if authorID != principal.UserID && !access.CanAdmin {
+	if !canMutateComment(access, authorID, principal.UserID) {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "only the author or a project admin can delete this comment"))
 		return
 	}
