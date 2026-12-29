@@ -1,8 +1,18 @@
 package auth
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestPasswordHashAndVerify(t *testing.T) {
@@ -41,5 +51,252 @@ func TestGenerateOpaqueToken(t *testing.T) {
 	}
 	if HashToken(raw1) != hash1 {
 		t.Fatal("HashToken mismatch")
+	}
+}
+
+type fakeSessionRow struct {
+	data      SessionData
+	expiresAt time.Time
+	active    bool
+	found     bool
+}
+
+type fakeSessionDB struct {
+	sessions map[string]fakeSessionRow
+	lastSQL  string
+}
+
+func (f *fakeSessionDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	f.lastSQL = sql
+	hash, _ := args[0].(string)
+	row, ok := f.sessions[hash]
+	if !ok || !row.found || !row.active || !row.expiresAt.After(time.Now()) {
+		return stubRow{scan: func(...any) error { return pgx.ErrNoRows }}
+	}
+	return stubRow{scan: func(dest ...any) error {
+		*(dest[0].(*uuid.UUID)) = row.data.UserID
+		*(dest[1].(*string)) = row.data.Email
+		*(dest[2].(*string)) = row.data.Name
+		*(dest[3].(*time.Time)) = row.data.CreatedAt
+		*(dest[4].(*time.Time)) = row.expiresAt
+		return nil
+	}}
+}
+
+func (f *fakeSessionDB) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
+	f.lastSQL = sql
+	uid, _ := args[0].(uuid.UUID)
+	var deleted []string
+	for h, row := range f.sessions {
+		if row.data.UserID == uid {
+			deleted = append(deleted, h)
+			delete(f.sessions, h)
+		}
+	}
+	return &stringSliceRows{items: deleted, idx: -1}, nil
+}
+
+func (f *fakeSessionDB) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	f.lastSQL = sql
+	if strings.Contains(strings.ToUpper(sql), "INSERT INTO USER_SESSIONS") {
+		hash := args[0].(string)
+		f.sessions[hash] = fakeSessionRow{
+			data: SessionData{
+				UserID:    args[1].(uuid.UUID),
+				Email:     args[2].(string),
+				Name:      args[3].(string),
+				CreatedAt: args[5].(time.Time),
+			},
+			expiresAt: args[4].(time.Time),
+			active:    true,
+			found:     true,
+		}
+	} else if strings.Contains(strings.ToUpper(sql), "DELETE FROM USER_SESSIONS") {
+		hash := args[0].(string)
+		delete(f.sessions, hash)
+	}
+	return pgconn.CommandTag{}, nil
+}
+
+type stringSliceRows struct {
+	items []string
+	idx   int
+}
+
+func (r *stringSliceRows) Close()                                       {}
+func (r *stringSliceRows) Err() error                                   { return nil }
+func (r *stringSliceRows) CommandTag() pgconn.CommandTag                { return pgconn.CommandTag{} }
+func (r *stringSliceRows) FieldDescriptions() []pgconn.FieldDescription { return nil }
+func (r *stringSliceRows) Next() bool {
+	r.idx++
+	return r.idx < len(r.items)
+}
+func (r *stringSliceRows) Scan(dest ...any) error {
+	*(dest[0].(*string)) = r.items[r.idx]
+	return nil
+}
+func (r *stringSliceRows) Values() ([]any, error) { return nil, nil }
+func (r *stringSliceRows) RawValues() [][]byte    { return nil }
+func (r *stringSliceRows) Conn() *pgx.Conn        { return nil }
+
+type fakeRedisCache struct {
+	available bool
+	epoch     atomic.Uint64
+	store     map[string][]byte
+	lastTTL   time.Duration
+}
+
+func (c *fakeRedisCache) IsAvailable() bool         { return c.available }
+func (c *fakeRedisCache) RecoveryEpoch() uint64     { return c.epoch.Load() }
+func (c *fakeRedisCache) BumpRecoveryEpoch() uint64 { return c.epoch.Add(1) }
+
+func (c *fakeRedisCache) GetJSONRedisOnly(_ context.Context, key string, dst any) bool {
+	if !c.available {
+		return false
+	}
+	raw, ok := c.store[key]
+	if !ok {
+		return false
+	}
+	return json.Unmarshal(raw, dst) == nil
+}
+
+func (c *fakeRedisCache) SetJSONRedisOnly(_ context.Context, key string, val any, ttl time.Duration) {
+	if !c.available || ttl <= 0 {
+		return
+	}
+	raw, err := json.Marshal(val)
+	if err != nil {
+		return
+	}
+	c.lastTTL = ttl
+	c.store[key] = raw
+}
+
+func (c *fakeRedisCache) DelRedisOnly(_ context.Context, keys ...string) bool {
+	if !c.available {
+		return false
+	}
+	for _, k := range keys {
+		delete(c.store, k)
+	}
+	return true
+}
+
+func TestSessionStoreRejectsDisabledUserAndReturns401(t *testing.T) {
+	ctx := context.Background()
+	uid := uuid.New()
+	fdb := &fakeSessionDB{sessions: make(map[string]fakeSessionRow)}
+	store := &SessionStore{db: fdb, ttl: 7 * 24 * time.Hour}
+
+	raw, hash, err := store.Create(ctx, uid, "user@example.com", "User")
+	if err != nil {
+		t.Fatalf("Create session: %v", err)
+	}
+	// Active user resolves cleanly.
+	got, err := store.Get(ctx, hash)
+	if err != nil || got.UserID != uid {
+		t.Fatalf("expected active session to resolve, got=%+v err=%v", got, err)
+	}
+	lowerSQL := strings.ToLower(fdb.lastSQL)
+	if !strings.Contains(lowerSQL, "join users") || !strings.Contains(lowerSQL, "is_active = true") {
+		t.Fatalf("expected SessionStore.Get query to join users and enforce is_active = TRUE, got: %s", fdb.lastSQL)
+	}
+
+	// Disable the user account -> active session must immediately fail with 401.
+	row := fdb.sessions[hash]
+	row.active = false
+	fdb.sessions[hash] = row
+
+	authenticator := NewAuthenticator(store, nil, nil)
+	protected := authenticator.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Cookie auth rejected with 401.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	req.AddCookie(&http.Cookie{Name: CookieName, Value: raw})
+	rec := httptest.NewRecorder()
+	protected.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for disabled user cookie session, got %d", rec.Code)
+	}
+
+	// Bearer session auth rejected with 401.
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	req2.Header.Set("Authorization", "Bearer "+raw)
+	rec2 := httptest.NewRecorder()
+	protected.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for disabled user bearer session, got %d", rec2.Code)
+	}
+}
+
+func TestSessionRevokedDuringRedisOutageNotResurrectedAfterRecovery(t *testing.T) {
+	ctx := context.Background()
+	uid := uuid.New()
+	fdb := &fakeSessionDB{sessions: make(map[string]fakeSessionRow)}
+	rc := &fakeRedisCache{available: true, store: make(map[string][]byte)}
+	store := &SessionStore{db: fdb, cache: rc, ttl: 7 * 24 * time.Hour}
+
+	_, hash, err := store.Create(ctx, uid, "alice@example.com", "Alice")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if rc.lastTTL != sessionCacheMaxTTL {
+		t.Fatalf("expected Redis session cache TTL capped at %v, got %v", sessionCacheMaxTTL, rc.lastTTL)
+	}
+
+	// Confirm initial hit from Redis.
+	if _, err := store.Get(ctx, hash); err != nil {
+		t.Fatalf("expected cached session hit: %v", err)
+	}
+
+	// Simulate Redis outage while the stale key remains inside Redis memory.
+	rc.available = false
+	if err := store.Revoke(ctx, uid, hash); err != nil {
+		t.Fatalf("Revoke during outage: %v", err)
+	}
+
+	// Simulate Redis recovering with the old pre-outage entry STILL present in Redis.
+	rc.available = true
+	if len(rc.store) == 0 {
+		t.Fatal("test precondition failed: stale Redis key should still be present in simulated Redis")
+	}
+
+	if _, err := store.Get(ctx, hash); err == nil {
+		t.Fatal("revoked session was resurrected after Redis recovery!")
+	}
+}
+
+func TestSessionRevokeAllDuringRedisOutageNotResurrected(t *testing.T) {
+	ctx := context.Background()
+	uid := uuid.New()
+	fdb := &fakeSessionDB{sessions: make(map[string]fakeSessionRow)}
+	rc := &fakeRedisCache{available: true, store: make(map[string][]byte)}
+	store := &SessionStore{db: fdb, cache: rc, ttl: 24 * time.Hour}
+
+	_, h1, err := store.Create(ctx, uid, "bob@example.com", "Bob")
+	if err != nil {
+		t.Fatalf("Create 1: %v", err)
+	}
+	_, h2, err := store.Create(ctx, uid, "bob@example.com", "Bob")
+	if err != nil {
+		t.Fatalf("Create 2: %v", err)
+	}
+
+	// Outage during RevokeAll (e.g. ChangePassword).
+	rc.available = false
+	if err := store.RevokeAll(ctx, uid); err != nil {
+		t.Fatalf("RevokeAll: %v", err)
+	}
+
+	// Redis comes back with stale keys still intact.
+	rc.available = true
+	if _, err := store.Get(ctx, h1); err == nil {
+		t.Fatal("session 1 was resurrected after RevokeAll during outage")
+	}
+	if _, err := store.Get(ctx, h2); err == nil {
+		t.Fatal("session 2 was resurrected after RevokeAll during outage")
 	}
 }

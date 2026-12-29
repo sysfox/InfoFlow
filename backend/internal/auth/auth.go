@@ -16,10 +16,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/jackc/pgx/v5"
-	"github.com/infoflow/infoflow/backend/internal/db"
+	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/crypto/argon2"
 )
 
@@ -33,6 +34,10 @@ const (
 	argonMemory  uint32 = 32 * 1024 // 32 MiB per hash, gentle on low-RAM containers
 	argonThreads uint8  = 2
 	argonKeyLen  uint32 = 32
+
+	// sessionCacheMaxTTL bounds Redis session cache lifetime so disabled accounts and
+	// cross-instance revocations take effect promptly without caching sessions for days.
+	sessionCacheMaxTTL = 30 * time.Second
 )
 
 type ctxKey string
@@ -126,14 +131,59 @@ func HashToken(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+type sessionDB interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+type sessionCache interface {
+	IsAvailable() bool
+	RecoveryEpoch() uint64
+	BumpRecoveryEpoch() uint64
+	GetJSONRedisOnly(ctx context.Context, key string, dst any) bool
+	SetJSONRedisOnly(ctx context.Context, key string, val any, ttl time.Duration)
+	DelRedisOnly(ctx context.Context, keys ...string) bool
+}
+
 type SessionStore struct {
-	db    *db.Manager
-	redis *redisx.Client
+	db    sessionDB
+	cache sessionCache
 	ttl   time.Duration
 }
 
-func NewSessionStore(db *db.Manager, redis *redisx.Client, ttl time.Duration) *SessionStore {
-	return &SessionStore{db: db, redis: redis, ttl: ttl}
+func NewSessionStore(mgr *db.Manager, rdb *redisx.Client, ttl time.Duration) *SessionStore {
+	var d sessionDB
+	if mgr != nil {
+		d = mgr
+	}
+	var c sessionCache
+	if rdb != nil {
+		c = rdb
+	}
+	return &SessionStore{db: d, cache: c, ttl: ttl}
+}
+
+func sessionCacheTTL(remaining time.Duration) time.Duration {
+	if remaining <= 0 {
+		return 0
+	}
+	if remaining > sessionCacheMaxTTL {
+		return sessionCacheMaxTTL
+	}
+	return remaining
+}
+
+func (s *SessionStore) sessionKey(hash string) string {
+	var epoch uint64
+	if s.cache != nil {
+		epoch = s.cache.RecoveryEpoch()
+	}
+	return sessionKeyForEpoch(epoch, hash)
+}
+
+func sessionKeyForEpoch(epoch uint64, hash string) string {
+	return fmt.Sprintf("if:sess:v%d:%s", epoch, hash)
 }
 
 func (s *SessionStore) Create(ctx context.Context, userID uuid.UUID, email, name string) (rawToken string, hash string, err error) {
@@ -159,41 +209,43 @@ func (s *SessionStore) Create(ctx context.Context, userID uuid.UUID, email, name
 		}
 	}
 
-	if s.redis != nil && s.redis.IsAvailable() {
-		s.redis.SetJSON(ctx, "if:sess:"+hash, data, s.ttl)
+	if s.cache != nil && s.cache.IsAvailable() {
+		if cacheTTL := sessionCacheTTL(s.ttl); cacheTTL > 0 {
+			s.cache.SetJSONRedisOnly(ctx, s.sessionKey(hash), data, cacheTTL)
+		}
 	}
 	return rawToken, hash, nil
 }
 
 func (s *SessionStore) Get(ctx context.Context, hash string) (*SessionData, error) {
-	// 1. Fast path: Redis cache when available.
-	if s.redis != nil && s.redis.IsAvailable() {
+	// 1. Fast path: Redis-only short-TTL cache (never local fallbackCache).
+	if s.cache != nil && s.cache.IsAvailable() {
 		var cached SessionData
-		if s.redis.GetJSON(ctx, "if:sess:"+hash, &cached) && cached.UserID != uuid.Nil {
+		if s.cache.GetJSONRedisOnly(ctx, s.sessionKey(hash), &cached) && cached.UserID != uuid.Nil {
 			return &cached, nil
 		}
 	}
 
-	// 2. Source of truth: PostgreSQL user_sessions table.
+	// 2. Source of truth: PostgreSQL user_sessions joined with active users.
 	if s.db == nil {
 		return nil, errors.New("session not found")
 	}
 	var data SessionData
 	var expiresAt time.Time
 	err := s.db.QueryRow(ctx, `
-		SELECT user_id, email, name, created_at, expires_at
-		FROM user_sessions
-		WHERE token_hash = $1 AND expires_at > NOW()
+		SELECT s.user_id, u.email, u.name, s.created_at, s.expires_at
+		FROM user_sessions s
+		JOIN users u ON u.id = s.user_id
+		WHERE s.token_hash = $1 AND s.expires_at > NOW() AND u.is_active = TRUE
 	`, hash).Scan(&data.UserID, &data.Email, &data.Name, &data.CreatedAt, &expiresAt)
 	if err != nil {
 		return nil, err
 	}
 
-	// Best-effort cache backfill with remaining TTL.
-	if s.redis != nil && s.redis.IsAvailable() {
-		remaining := time.Until(expiresAt)
-		if remaining > 0 {
-			s.redis.SetJSON(ctx, "if:sess:"+hash, data, remaining)
+	// Best-effort Redis-only cache backfill capped to sessionCacheMaxTTL.
+	if s.cache != nil && s.cache.IsAvailable() {
+		if cacheTTL := sessionCacheTTL(time.Until(expiresAt)); cacheTTL > 0 {
+			s.cache.SetJSONRedisOnly(ctx, s.sessionKey(hash), data, cacheTTL)
 		}
 	}
 	return &data, nil
@@ -204,14 +256,19 @@ func (s *SessionStore) Revoke(ctx context.Context, userID uuid.UUID, hash string
 	if s.db != nil {
 		_, dbErr = s.db.Exec(ctx, "DELETE FROM user_sessions WHERE token_hash = $1", hash)
 	}
-	if s.redis != nil {
-		s.redis.Del(ctx, "if:sess:"+hash)
+	if s.cache != nil {
+		if !s.cache.DelRedisOnly(ctx, s.sessionKey(hash)) {
+			s.cache.BumpRecoveryEpoch()
+		}
 	}
 	return dbErr
 }
 
 func (s *SessionStore) RevokeAll(ctx context.Context, userID uuid.UUID) error {
 	if s.db == nil {
+		if s.cache != nil {
+			s.cache.BumpRecoveryEpoch()
+		}
 		return nil
 	}
 	rows, err := s.db.Query(ctx, "DELETE FROM user_sessions WHERE user_id = $1 RETURNING token_hash", userID)
@@ -220,18 +277,25 @@ func (s *SessionStore) RevokeAll(ctx context.Context, userID uuid.UUID) error {
 	}
 	defer rows.Close()
 
+	var epoch uint64
+	if s.cache != nil {
+		epoch = s.cache.RecoveryEpoch()
+	}
+
 	var keys []string
 	for rows.Next() {
 		var h string
 		if scanErr := rows.Scan(&h); scanErr == nil {
-			keys = append(keys, "if:sess:"+h)
+			keys = append(keys, sessionKeyForEpoch(epoch, h))
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if s.redis != nil && len(keys) > 0 {
-		s.redis.Del(ctx, keys...)
+	if s.cache != nil && len(keys) > 0 {
+		if !s.cache.DelRedisOnly(ctx, keys...) {
+			s.cache.BumpRecoveryEpoch()
+		}
 	}
 	return nil
 }

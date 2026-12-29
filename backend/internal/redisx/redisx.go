@@ -206,6 +206,7 @@ type Client struct {
 
 	totalFailures atomic.Int64
 	fallbackHits  atomic.Int64
+	recoveryEpoch atomic.Uint64
 
 	cache   *fallbackCache
 	limiter *memLimiter
@@ -353,8 +354,9 @@ func (c *Client) recordSuccess() {
 	c.circuitState = CircuitClosed
 	c.lastError = ""
 	if wasDegraded {
+		c.recoveryEpoch.Add(1)
 		c.lastTransitionAt = c.nowFn().UTC()
-		slog.Info("redis circuit closed; recovered healthy mode")
+		slog.Info("redis circuit closed; recovered healthy mode", "recovery_epoch", c.recoveryEpoch.Load())
 	}
 }
 
@@ -369,6 +371,7 @@ func (c *Client) recordFailure(err error) {
 	c.lastError = err.Error()
 	if c.circuitState == CircuitHalfOpen || c.consecutiveFailures >= c.opts.FailureThreshold {
 		if c.circuitState != CircuitOpen {
+			c.recoveryEpoch.Add(1)
 			c.lastTransitionAt = c.nowFn().UTC()
 			slog.Warn("redis circuit opened; falling back to in-memory mode",
 				"consecutive_failures", c.consecutiveFailures, "err", err)
@@ -383,6 +386,9 @@ func (c *Client) openCircuit(err error) {
 	c.totalFailures.Add(1)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.circuitState != CircuitOpen {
+		c.recoveryEpoch.Add(1)
+	}
 	c.consecutiveFailures = c.opts.FailureThreshold
 	c.circuitState = CircuitOpen
 	c.mode = ModeDegraded
@@ -391,6 +397,23 @@ func (c *Client) openCircuit(err error) {
 	if err != nil {
 		c.lastError = err.Error()
 	}
+}
+
+// RecoveryEpoch returns a monotonically increasing epoch bumped whenever the Redis
+// circuit opens, recovers, or is explicitly invalidated via BumpRecoveryEpoch.
+func (c *Client) RecoveryEpoch() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.recoveryEpoch.Load()
+}
+
+// BumpRecoveryEpoch advances the recovery epoch to immediately invalidate epoch-scoped Redis cache keys.
+func (c *Client) BumpRecoveryEpoch() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.recoveryEpoch.Add(1)
 }
 
 // StartHealthMonitor periodically probes Redis and garbage-collects expired fallback entries.
@@ -521,6 +544,75 @@ func (c *Client) Del(ctx context.Context, keys ...string) {
 		return
 	}
 	c.recordSuccess()
+}
+
+// GetJSONRedisOnly reads a JSON object directly from Redis without consulting the local fallback cache.
+// Security-sensitive entries (such as auth sessions) use this so revoked entries are never resurrected
+// from stale per-instance memory; callers fall back to PostgreSQL on a miss.
+func (c *Client) GetJSONRedisOnly(ctx context.Context, key string, dst any) bool {
+	if c == nil || !c.IsAvailable() {
+		return false
+	}
+	opCtx, cancel := context.WithTimeout(ctx, c.opts.OpTimeout)
+	val, err := c.RDB.Get(opCtx, key).Result()
+	cancel()
+	if err == nil {
+		c.recordSuccess()
+		if err := json.Unmarshal([]byte(val), dst); err != nil {
+			slog.Warn("redis cache unmarshal failed", "key", key, "err", err)
+			return false
+		}
+		return true
+	}
+	if errors.Is(err, redis.Nil) {
+		c.recordSuccess()
+		return false
+	}
+	c.recordFailure(err)
+	slog.Warn("redis cache read failed", "key", key, "err", err)
+	return false
+}
+
+// SetJSONRedisOnly writes a JSON object directly to Redis without storing it in the local fallback cache.
+func (c *Client) SetJSONRedisOnly(ctx context.Context, key string, val any, ttl time.Duration) {
+	if c == nil || ttl <= 0 || !c.IsAvailable() {
+		return
+	}
+	b, err := json.Marshal(val)
+	if err != nil {
+		slog.Warn("redis cache marshal failed", "key", key, "err", err)
+		return
+	}
+	opCtx, cancel := context.WithTimeout(ctx, c.opts.OpTimeout)
+	err = c.RDB.Set(opCtx, key, b, ttl).Err()
+	cancel()
+	if err != nil {
+		c.recordFailure(err)
+		slog.Warn("redis cache write failed", "key", key, "err", err)
+		return
+	}
+	c.recordSuccess()
+}
+
+// DelRedisOnly deletes keys directly from Redis without touching the local fallback cache.
+// Returns true if Redis acknowledged the delete (or no keys were given), false if unavailable or errored.
+func (c *Client) DelRedisOnly(ctx context.Context, keys ...string) bool {
+	if c == nil || len(keys) == 0 {
+		return true
+	}
+	if !c.IsAvailable() {
+		return false
+	}
+	opCtx, cancel := context.WithTimeout(ctx, c.opts.OpTimeout)
+	err := c.RDB.Del(opCtx, keys...).Err()
+	cancel()
+	if err != nil {
+		c.recordFailure(err)
+		slog.Warn("redis del failed", "keys", keys, "err", err)
+		return false
+	}
+	c.recordSuccess()
+	return true
 }
 
 // AllowFixedWindow checks a fixed-window counter in Redis, transparently falling back

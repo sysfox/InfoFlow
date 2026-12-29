@@ -131,3 +131,59 @@ func TestFallbackCacheAndLimiterExpiry(t *testing.T) {
 		t.Fatal("hit after window expiry should be allowed")
 	}
 }
+
+func TestRedisOnlySkipsFallbackCacheAndBumpsEpochOnRecovery(t *testing.T) {
+	ctx := context.Background()
+	c, err := ConnectOptional(ctx, "", Options{})
+	if err != nil {
+		t.Fatalf("ConnectOptional disabled: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+
+	type sess struct {
+		User string `json:"user"`
+	}
+	// Populate local fallbackCache directly via SetJSON.
+	c.SetJSON(ctx, "sess:1", sess{User: "alice"}, time.Minute)
+	// GetJSONRedisOnly must NOT read from local fallbackCache.
+	var got sess
+	if c.GetJSONRedisOnly(ctx, "sess:1", &got) {
+		t.Fatal("GetJSONRedisOnly must never hit local fallbackCache")
+	}
+	// SetJSONRedisOnly must NOT write to local fallbackCache.
+	c.SetJSONRedisOnly(ctx, "sess:2", sess{User: "bob"}, time.Minute)
+	if c.GetJSON(ctx, "sess:2", &got) {
+		t.Fatal("SetJSONRedisOnly must never populate local fallbackCache")
+	}
+	if c.DelRedisOnly(ctx, "sess:1") {
+		t.Fatal("DelRedisOnly should return false when Redis is unavailable")
+	}
+
+	// Verify recoveryEpoch advances on circuit open and on recovery.
+	now := time.Now()
+	rc := &Client{
+		configured:       true,
+		opts:             Options{FailureThreshold: 1, CircuitCooldown: time.Second, OpTimeout: time.Second, HealthInterval: time.Second},
+		mode:             ModeHealthy,
+		circuitState:     CircuitClosed,
+		lastTransitionAt: now,
+		cache:            newFallbackCache(8),
+		limiter:          newMemLimiter(),
+		nowFn:            func() time.Time { return now },
+	}
+	e0 := rc.RecoveryEpoch()
+	rc.recordFailure(errors.New("redis down"))
+	e1 := rc.RecoveryEpoch()
+	if e1 <= e0 {
+		t.Fatalf("expected recovery epoch to increment on circuit open: before=%d after=%d", e0, e1)
+	}
+	rc.recordSuccess()
+	e2 := rc.RecoveryEpoch()
+	if e2 <= e1 {
+		t.Fatalf("expected recovery epoch to increment on circuit recovery: before=%d after=%d", e1, e2)
+	}
+	e3 := rc.BumpRecoveryEpoch()
+	if e3 <= e2 {
+		t.Fatalf("expected BumpRecoveryEpoch to increment: before=%d after=%d", e2, e3)
+	}
+}
