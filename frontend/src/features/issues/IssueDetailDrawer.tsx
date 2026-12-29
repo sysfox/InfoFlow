@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -107,6 +108,7 @@ function AttachmentImagePreview({
   wsId: string;
   attachment: AttachmentSummary;
 }) {
+  const { t } = useTranslation("issues");
   const signQuery = useQuery({
     queryKey: ["attachment-sign", wsId, attachment.id],
     queryFn: () => signAttachmentUrl(wsId, attachment.id),
@@ -132,7 +134,7 @@ function AttachmentImagePreview({
       target="_blank"
       rel="noreferrer"
       className="group/img relative block overflow-hidden rounded-md border border-subtle bg-layer-1"
-      title={`Open ${attachment.filename}`}
+      title={t("drawer.openAttachment", { filename: attachment.filename })}
     >
       <img
         src={signQuery.data.url}
@@ -156,7 +158,8 @@ function ActivityRow({
   stateMap: Map<string, State>;
   memberMap: Map<string, NormalizedMember>;
 }) {
-  const actorName = activity.actor?.name || "System";
+  const { t } = useTranslation(["issues", "common"]);
+  const actorName = activity.actor?.name || t("issues:drawer.activity.system");
 
   const describe = () => {
     const oldStr = parseJsonString(activity.old_value);
@@ -164,71 +167,76 @@ function ActivityRow({
 
     switch (activity.action) {
       case "issue.created":
-        return <span>created this issue</span>;
+        return <span>{t("issues:drawer.activity.created")}</span>;
       case "state.changed": {
         const oldState = oldStr ? stateMap.get(oldStr) : undefined;
         const newState = newStr ? stateMap.get(newStr) : undefined;
         return (
           <span>
-            changed state from{" "}
-            <span className="font-medium text-primary">{oldState?.name || "unknown"}</span> to{" "}
-            <span className="font-medium text-primary">{newState?.name || "unknown"}</span>
+            {t("issues:drawer.activity.stateChanged", {
+              from: oldState?.name || t("issues:drawer.activity.unknown"),
+              to: newState?.name || t("issues:drawer.activity.unknown"),
+            })}
           </span>
         );
       }
       case "priority.changed": {
-        const oldP = getPriorityMeta(oldStr).label;
-        const newP = getPriorityMeta(newStr).label;
+        const oldP = t(getPriorityMeta(oldStr).labelKey);
+        const newP = t(getPriorityMeta(newStr).labelKey);
         return (
           <span>
-            changed priority from <span className="font-medium text-primary">{oldP}</span> to{" "}
-            <span className="font-medium text-primary">{newP}</span>
+            {t("issues:drawer.activity.priorityChanged", { from: oldP, to: newP })}
           </span>
         );
       }
       case "assignee.changed": {
-        const oldM = oldStr ? memberMap.get(oldStr)?.name || "someone" : "Unassigned";
-        const newM = newStr ? memberMap.get(newStr)?.name || "someone" : "Unassigned";
+        const oldM = oldStr
+          ? memberMap.get(oldStr)?.name || t("issues:drawer.activity.someone")
+          : t("issues:drawer.unassigned");
+        const newM = newStr
+          ? memberMap.get(newStr)?.name || t("issues:drawer.activity.someone")
+          : t("issues:drawer.unassigned");
         return (
           <span>
-            changed assignee from <span className="font-medium text-primary">{oldM}</span> to{" "}
-            <span className="font-medium text-primary">{newM}</span>
+            {t("issues:drawer.activity.assigneeChanged", { from: oldM, to: newM })}
           </span>
         );
       }
       case "due_date.changed":
         return (
           <span>
-            changed due date from{" "}
-            <span className="font-medium text-primary">
-              {oldStr ? formatDateShort(oldStr) : "none"}
-            </span>{" "}
-            to{" "}
-            <span className="font-medium text-primary">
-              {newStr ? formatDateShort(newStr) : "none"}
-            </span>
+            {t("issues:drawer.activity.dueDateChanged", {
+              from: oldStr ? formatDateShort(oldStr) : t("issues:drawer.activity.none"),
+              to: newStr ? formatDateShort(newStr) : t("issues:drawer.activity.none"),
+            })}
           </span>
         );
       case "estimate.changed":
         return (
           <span>
-            changed estimate from{" "}
-            <span className="font-medium text-primary">{oldStr ?? "none"}</span> to{" "}
-            <span className="font-medium text-primary">{newStr ?? "none"}</span>
+            {t("issues:drawer.activity.estimateChanged", {
+              from: oldStr ?? t("issues:drawer.activity.none"),
+              to: newStr ?? t("issues:drawer.activity.none"),
+            })}
           </span>
         );
       case "issue.updated":
         if (activity.field === "title") {
           return (
             <span>
-              renamed this issue to{" "}
-              <span className="font-medium text-primary">&ldquo;{newStr || ""}&rdquo;</span>
+              {t("issues:drawer.activity.renamed", { title: newStr || "" })}
             </span>
           );
         }
-        return <span>updated {activity.field || "this issue"}</span>;
+        return (
+          <span>
+            {t("issues:drawer.activity.updatedField", {
+              field: activity.field || t("issues:drawer.activity.thisIssue"),
+            })}
+          </span>
+        );
       case "comment.created":
-        return <span>added a comment</span>;
+        return <span>{t("issues:drawer.activity.commentCreated")}</span>;
       default:
         return (
           <span>
@@ -278,6 +286,7 @@ export function IssueDetailDrawer({
   canAdmin: canAdminProp,
   onRequestCreateSubIssue,
 }: IssueDetailDrawerProps) {
+  const { t } = useTranslation(["issues", "common"]);
   const queryClient = useQueryClient();
   const { user } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -425,7 +434,7 @@ export function IssueDetailDrawer({
       invalidateIssueCaches();
     },
     onError: (err) => {
-      setActionError(err instanceof ApiError ? err.message : "Failed to update issue.");
+      setActionError(err instanceof ApiError ? err.message : t("issues:drawer.errors.updateFailed"));
     },
   });
 
@@ -440,7 +449,7 @@ export function IssueDetailDrawer({
       onClose();
     },
     onError: (err) => {
-      setActionError(err instanceof ApiError ? err.message : "Failed to delete issue.");
+      setActionError(err instanceof ApiError ? err.message : t("issues:drawer.errors.deleteFailed"));
     },
   });
 
@@ -457,7 +466,7 @@ export function IssueDetailDrawer({
       void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issuesRoot(wsId, projId) });
     },
     onError: (err) => {
-      setActionError(err instanceof ApiError ? err.message : "Failed to post comment.");
+      setActionError(err instanceof ApiError ? err.message : t("issues:drawer.errors.commentCreateFailed"));
     },
   });
 
@@ -471,7 +480,7 @@ export function IssueDetailDrawer({
       void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issueComments(wsId, issueId!) });
     },
     onError: (err) => {
-      setActionError(err instanceof ApiError ? err.message : "Failed to update comment.");
+      setActionError(err instanceof ApiError ? err.message : t("issues:drawer.errors.commentUpdateFailed"));
     },
   });
 
@@ -483,7 +492,7 @@ export function IssueDetailDrawer({
       void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issuesRoot(wsId, projId) });
     },
     onError: (err) => {
-      setActionError(err instanceof ApiError ? err.message : "Failed to delete comment.");
+      setActionError(err instanceof ApiError ? err.message : t("issues:drawer.errors.commentDeleteFailed"));
     },
   });
 
@@ -494,7 +503,7 @@ export function IssueDetailDrawer({
       void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issueDetail(wsId, issueId!) });
     },
     onError: (err) => {
-      setActionError(err instanceof ApiError ? err.message : "Failed to upload attachment.");
+      setActionError(err instanceof ApiError ? err.message : t("issues:drawer.errors.uploadFailed"));
     },
   });
 
@@ -505,7 +514,7 @@ export function IssueDetailDrawer({
       void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issueDetail(wsId, issueId!) });
     },
     onError: (err) => {
-      setActionError(err instanceof ApiError ? err.message : "Failed to delete attachment.");
+      setActionError(err instanceof ApiError ? err.message : t("issues:drawer.errors.attachmentDeleteFailed"));
     },
   });
 
@@ -520,7 +529,7 @@ export function IssueDetailDrawer({
       void queryClient.invalidateQueries({ queryKey: issueQueryKeys.cycles(wsId, projId) });
     },
     onError: (err) => {
-      setActionError(err instanceof ApiError ? err.message : "Failed to update cycle link.");
+      setActionError(err instanceof ApiError ? err.message : t("issues:drawer.errors.cycleLinkFailed"));
     },
   });
 
@@ -535,7 +544,7 @@ export function IssueDetailDrawer({
       void queryClient.invalidateQueries({ queryKey: issueQueryKeys.modules(wsId, projId) });
     },
     onError: (err) => {
-      setActionError(err instanceof ApiError ? err.message : "Failed to update module link.");
+      setActionError(err instanceof ApiError ? err.message : t("issues:drawer.errors.moduleLinkFailed"));
     },
   });
 
@@ -573,7 +582,7 @@ export function IssueDetailDrawer({
     }
     const num = Number(trimmed);
     if (!Number.isInteger(num) || num < 0) {
-      setActionError("Estimate must be a non-negative integer.");
+      setActionError(t("issues:drawer.errors.estimateInvalid"));
       setEstimateDraft(
         issue.estimate !== null && issue.estimate !== undefined ? String(issue.estimate) : ""
       );
@@ -620,7 +629,7 @@ export function IssueDetailDrawer({
       a.click();
       a.remove();
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : "Failed to generate download link.");
+      setActionError(err instanceof ApiError ? err.message : t("issues:drawer.errors.downloadLinkFailed"));
     }
   };
 
@@ -654,7 +663,7 @@ export function IssueDetailDrawer({
   const completedSubIssues = subIssues.filter((s) => s.state?.state_group === "completed").length;
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={issue ? `${issue.identifier} ${issue.title}` : "Issue details"}>
+    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={issue ? `${issue.identifier} ${issue.title}` : t("issues:drawer.dialogAriaFallback")}>
       {/* Backdrop */}
       <div
         className="absolute inset-0 bg-black/40 backdrop-blur-[1px] transition-opacity"
@@ -672,10 +681,10 @@ export function IssueDetailDrawer({
                 type="button"
                 onClick={() => onSelectIssue(issue.parent_id!)}
                 className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-11 font-medium text-tertiary hover:text-primary hover:bg-layer-2 transition-colors shrink-0"
-                title="Open parent issue"
+                title={t("issues:drawer.openParent")}
               >
                 <GitBranch className="h-3 w-3" />
-                Parent
+                {t("issues:drawer.parentButton")}
               </button>
             )}
             {issue ? (
@@ -683,7 +692,7 @@ export function IssueDetailDrawer({
                 type="button"
                 onClick={() => void handleCopy("id")}
                 className="inline-flex items-center gap-1.5 rounded-md bg-layer-2 border border-subtle px-2 h-6 font-mono text-12 font-semibold text-primary hover:bg-layer-2-hover transition-colors"
-                title="Copy identifier"
+                title={t("issues:drawer.copyIdentifier")}
               >
                 <StateGroupIcon group={stateGroup} color={stateColor} className="h-3.5 w-3.5" />
                 <span>{issue.identifier}</span>
@@ -694,16 +703,16 @@ export function IssueDetailDrawer({
                 )}
               </button>
             ) : (
-              <span className="text-12 text-tertiary">Loading issue...</span>
+              <span className="text-12 text-tertiary">{t("issues:drawer.loadingIssue")}</span>
             )}
             {!canWrite && issue && (
               <Badge variant="neutral" size="sm">
-                Read-only
+                {t("issues:drawer.readOnly")}
               </Badge>
             )}
             {updateMutation.isPending && (
               <span className="inline-flex items-center gap-1 text-11 text-tertiary">
-                <Spinner size="xs" /> Saving...
+                <Spinner size="xs" /> {t("issues:drawer.saving")}
               </span>
             )}
           </div>
@@ -714,8 +723,8 @@ export function IssueDetailDrawer({
                 variant="ghost"
                 size="icon"
                 onClick={() => void handleCopy("link")}
-                title={copiedState === "link" ? "Copied link!" : "Copy deep link"}
-                aria-label="Copy deep link"
+                title={copiedState === "link" ? t("issues:drawer.copiedLink") : t("issues:drawer.copyDeepLink")}
+                aria-label={t("issues:drawer.copyDeepLink")}
               >
                 {copiedState === "link" ? (
                   <Check className="h-4 w-4 text-success-primary" />
@@ -729,8 +738,8 @@ export function IssueDetailDrawer({
                 variant="ghost"
                 size="icon"
                 onClick={() => setConfirmDeleteOpen(true)}
-                title="Delete issue"
-                aria-label="Delete issue"
+                title={t("issues:drawer.deleteIssue")}
+                aria-label={t("issues:drawer.deleteIssue")}
                 className="hover:text-danger-primary hover:bg-danger-subtle"
               >
                 <Trash2 className="h-4 w-4" />
@@ -740,8 +749,8 @@ export function IssueDetailDrawer({
               variant="ghost"
               size="icon"
               onClick={onClose}
-              title="Close (Esc)"
-              aria-label="Close issue drawer"
+              title={t("issues:drawer.closeEsc")}
+              aria-label={t("issues:drawer.closeDrawer")}
             >
               <X className="h-4 w-4" />
             </Button>
@@ -756,7 +765,7 @@ export function IssueDetailDrawer({
               type="button"
               onClick={() => setActionError("")}
               className="p-0.5 hover:opacity-75"
-              aria-label="Dismiss error"
+              aria-label={t("issues:drawer.dismissError")}
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -770,14 +779,14 @@ export function IssueDetailDrawer({
           </div>
         ) : issueQuery.isError || !issue ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-            <p className="text-14 font-medium text-primary">Unable to load issue</p>
+            <p className="text-14 font-medium text-primary">{t("issues:drawer.loadErrorTitle")}</p>
             <p className="text-12 text-secondary">
               {issueQuery.error instanceof ApiError
                 ? issueQuery.error.message
-                : "This issue may have been deleted or you don't have access."}
+                : t("issues:drawer.loadErrorFallback")}
             </p>
             <Button variant="secondary" size="sm" onClick={onClose}>
-              Close
+              {t("issues:drawer.close")}
             </Button>
           </div>
         ) : (
@@ -813,7 +822,7 @@ export function IssueDetailDrawer({
                       "text-20 font-semibold text-primary leading-snug break-words rounded-md px-1 -mx-1 py-0.5 transition-colors",
                       canWrite && "hover:bg-layer-1 cursor-text"
                     )}
-                    title={canWrite ? "Click to edit title" : undefined}
+                    title={canWrite ? t("issues:drawer.clickToEditTitle") : undefined}
                   >
                     {issue.title}
                   </h2>
@@ -824,7 +833,7 @@ export function IssueDetailDrawer({
               <section className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-12 font-semibold uppercase tracking-wide text-tertiary">
-                    Description
+                    {t("issues:drawer.descriptionHeading")}
                   </h3>
                   {canWrite && !editingDesc && (
                     <Button
@@ -836,7 +845,7 @@ export function IssueDetailDrawer({
                         setEditingDesc(true);
                       }}
                     >
-                      <Pencil className="h-3 w-3" /> Edit
+                      <Pencil className="h-3 w-3" /> {t("issues:drawer.edit")}
                     </Button>
                   )}
                   {canWrite && editingDesc && (
@@ -851,7 +860,7 @@ export function IssueDetailDrawer({
                             : "text-tertiary hover:text-primary"
                         )}
                       >
-                        <Pencil className="h-3 w-3" /> Edit
+                        <Pencil className="h-3 w-3" /> {t("issues:drawer.edit")}
                       </button>
                       <button
                         type="button"
@@ -863,7 +872,7 @@ export function IssueDetailDrawer({
                             : "text-tertiary hover:text-primary"
                         )}
                       >
-                        <Eye className="h-3 w-3" /> Preview
+                        <Eye className="h-3 w-3" /> {t("issues:drawer.preview")}
                       </button>
                     </div>
                   )}
@@ -882,7 +891,7 @@ export function IssueDetailDrawer({
                             commitDescription();
                           }
                         }}
-                        placeholder="Add a detailed description using Markdown..."
+                        placeholder={t("issues:drawer.descriptionPlaceholder")}
                         autoFocus
                         className="w-full rounded-lg bg-canvas border border-subtle px-3 py-2.5 text-13 text-primary placeholder:text-placeholder outline-none resize-y focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
                       />
@@ -893,13 +902,13 @@ export function IssueDetailDrawer({
                             <ReactMarkdown remarkPlugins={[remarkGfm]}>{descDraft}</ReactMarkdown>
                           </div>
                         ) : (
-                          <p className="text-12 text-tertiary italic">Nothing to preview.</p>
+                          <p className="text-12 text-tertiary italic">{t("issues:drawer.nothingToPreview")}</p>
                         )}
                       </div>
                     )}
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-11 text-tertiary">
-                        Markdown supported · Ctrl/⌘+Enter to save
+                        {t("issues:drawer.markdownHint")}
                       </span>
                       <div className="flex items-center gap-1.5">
                         <Button
@@ -910,7 +919,7 @@ export function IssueDetailDrawer({
                             setEditingDesc(false);
                           }}
                         >
-                          Cancel
+                          {t("issues:drawer.cancel")}
                         </Button>
                         <Button
                           variant="primary"
@@ -918,7 +927,7 @@ export function IssueDetailDrawer({
                           loading={updateMutation.isPending}
                           onClick={commitDescription}
                         >
-                          Save
+                          {t("issues:drawer.save")}
                         </Button>
                       </div>
                     </div>
@@ -945,7 +954,7 @@ export function IssueDetailDrawer({
                       </div>
                     ) : (
                       <p className="text-13 text-placeholder italic">
-                        {canWrite ? "Click to add a description..." : "No description provided."}
+                        {canWrite ? t("issues:drawer.clickToAddDescription") : t("issues:drawer.noDescription")}
                       </p>
                     )}
                   </div>
@@ -958,7 +967,7 @@ export function IssueDetailDrawer({
                   <div className="flex items-center gap-2">
                     <GitBranch className="h-3.5 w-3.5 text-icon-tertiary" />
                     <h3 className="text-12 font-semibold uppercase tracking-wide text-tertiary">
-                      Sub-issues
+                      {t("issues:drawer.subIssuesHeading")}
                     </h3>
                     <span className="rounded-full bg-layer-2 border border-subtle px-1.5 h-5 inline-flex items-center text-11 font-medium text-secondary tabular-nums">
                       {subIssues.length > 0
@@ -972,7 +981,7 @@ export function IssueDetailDrawer({
                       size="xs"
                       onClick={() => onRequestCreateSubIssue(issue.id, issue.identifier)}
                     >
-                      <Plus className="h-3 w-3" /> Add sub-issue
+                      <Plus className="h-3 w-3" /> {t("issues:drawer.addSubIssue")}
                     </Button>
                   )}
                 </div>
@@ -1006,7 +1015,7 @@ export function IssueDetailDrawer({
                     ))}
                   </div>
                 ) : (
-                  <p className="text-12 text-tertiary">No sub-issues linked.</p>
+                  <p className="text-12 text-tertiary">{t("issues:drawer.noSubIssues")}</p>
                 )}
               </section>
 
@@ -1025,7 +1034,7 @@ export function IssueDetailDrawer({
                   <div className="flex items-center gap-2">
                     <Paperclip className="h-3.5 w-3.5 text-icon-tertiary" />
                     <h3 className="text-12 font-semibold uppercase tracking-wide text-tertiary">
-                      Attachments
+                      {t("issues:drawer.attachmentsHeading")}
                     </h3>
                     <span className="rounded-full bg-layer-2 border border-subtle px-1.5 h-5 inline-flex items-center text-11 font-medium text-secondary tabular-nums">
                       {attachments.length}
@@ -1049,7 +1058,7 @@ export function IssueDetailDrawer({
                         loading={uploadMutation.isPending}
                         onClick={() => fileInputRef.current?.click()}
                       >
-                        <Upload className="h-3 w-3" /> Upload
+                        <Upload className="h-3 w-3" /> {t("issues:drawer.upload")}
                       </Button>
                     </>
                   )}
@@ -1057,7 +1066,7 @@ export function IssueDetailDrawer({
 
                 {isDraggingFile && canWrite && (
                   <div className="rounded-lg border-2 border-dashed border-accent-strong bg-accent-subtle/40 px-4 py-6 text-center text-12 font-medium text-accent-primary">
-                    Drop files here to attach
+                    {t("issues:drawer.dropFilesHere")}
                   </div>
                 )}
 
@@ -1092,8 +1101,8 @@ export function IssueDetailDrawer({
                                 type="button"
                                 onClick={() => void handleDownloadAttachment(att)}
                                 className="rounded p-1 text-icon-tertiary hover:text-icon-primary hover:bg-layer-2 transition-colors"
-                                title="Download"
-                                aria-label={`Download ${att.filename}`}
+                                title={t("issues:drawer.download")}
+                                aria-label={t("issues:drawer.downloadAria", { filename: att.filename })}
                               >
                                 <Download className="h-3.5 w-3.5" />
                               </button>
@@ -1103,8 +1112,8 @@ export function IssueDetailDrawer({
                                   onClick={() => deleteAttachmentMutation.mutate(att.id)}
                                   disabled={deleteAttachmentMutation.isPending}
                                   className="rounded p-1 text-icon-tertiary hover:text-danger-primary hover:bg-danger-subtle transition-colors"
-                                  title="Delete attachment"
-                                  aria-label={`Delete ${att.filename}`}
+                                  title={t("issues:drawer.deleteAttachment")}
+                                  aria-label={t("issues:drawer.deleteAria", { filename: att.filename })}
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
@@ -1118,8 +1127,8 @@ export function IssueDetailDrawer({
                 ) : (
                   <p className="text-12 text-tertiary">
                     {canWrite
-                      ? "No attachments yet. Click Upload or drag files here."
-                      : "No attachments."}
+                      ? t("issues:drawer.noAttachmentsEditable")
+                      : t("issues:drawer.noAttachmentsReadonly")}
                   </p>
                 )}
               </section>
@@ -1138,7 +1147,7 @@ export function IssueDetailDrawer({
                     )}
                   >
                     <MessageSquare className="h-3.5 w-3.5" />
-                    Comments
+                    {t("issues:drawer.commentsTab")}
                     <span className="rounded-full bg-layer-2 px-1.5 text-10 text-secondary tabular-nums">
                       {comments.length}
                     </span>
@@ -1154,7 +1163,7 @@ export function IssueDetailDrawer({
                     )}
                   >
                     <Activity className="h-3.5 w-3.5" />
-                    Activity
+                    {t("issues:drawer.activityTab")}
                     <span className="rounded-full bg-layer-2 px-1.5 text-10 text-secondary tabular-nums">
                       {activities.length}
                     </span>
@@ -1168,7 +1177,7 @@ export function IssueDetailDrawer({
                         <Spinner size="sm" />
                       </div>
                     ) : comments.length === 0 ? (
-                      <p className="text-12 text-tertiary">No comments yet.</p>
+                      <p className="text-12 text-tertiary">{t("issues:drawer.noComments")}</p>
                     ) : (
                       <div className="space-y-3">
                         {comments.map((comment) => {
@@ -1184,12 +1193,12 @@ export function IssueDetailDrawer({
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex items-center gap-2 min-w-0">
                                   <Avatar
-                                    name={comment.author?.name || "User"}
+                                    name={comment.author?.name || t("issues:drawer.userFallback")}
                                     color={comment.author?.avatar_color}
                                     size="sm"
                                   />
                                   <span className="text-12 font-semibold text-primary truncate">
-                                    {comment.author?.name || "Unknown"}
+                                    {comment.author?.name || t("common:labels.unknown")}
                                   </span>
                                   <span className="text-11 text-tertiary whitespace-nowrap">
                                     {formatRelativeTime(comment.created_at)}
@@ -1204,8 +1213,8 @@ export function IssueDetailDrawer({
                                         setEditingCommentBody(comment.body);
                                       }}
                                       className="rounded p-1 text-icon-tertiary hover:text-icon-primary hover:bg-layer-2"
-                                      title="Edit comment"
-                                      aria-label="Edit comment"
+                                      title={t("issues:drawer.editComment")}
+                                      aria-label={t("issues:drawer.editComment")}
                                     >
                                       <Pencil className="h-3 w-3" />
                                     </button>
@@ -1213,8 +1222,8 @@ export function IssueDetailDrawer({
                                       type="button"
                                       onClick={() => deleteCommentMutation.mutate(comment.id)}
                                       className="rounded p-1 text-icon-tertiary hover:text-danger-primary hover:bg-danger-subtle"
-                                      title="Delete comment"
-                                      aria-label="Delete comment"
+                                      title={t("issues:drawer.deleteComment")}
+                                      aria-label={t("issues:drawer.deleteComment")}
                                     >
                                       <Trash2 className="h-3 w-3" />
                                     </button>
@@ -1240,7 +1249,7 @@ export function IssueDetailDrawer({
                                         setEditingCommentBody("");
                                       }}
                                     >
-                                      Cancel
+                                      {t("issues:drawer.cancel")}
                                     </Button>
                                     <Button
                                       variant="primary"
@@ -1254,7 +1263,7 @@ export function IssueDetailDrawer({
                                         })
                                       }
                                     >
-                                      Save
+                                      {t("issues:drawer.save")}
                                     </Button>
                                   </div>
                                 </div>
@@ -1276,7 +1285,7 @@ export function IssueDetailDrawer({
                       <div className="rounded-lg border border-subtle bg-canvas p-2.5 space-y-2">
                         <div className="flex items-center justify-between">
                           <span className="text-11 font-medium text-tertiary">
-                            Add a comment (Markdown)
+                            {t("issues:drawer.addCommentLabel")}
                           </span>
                           <div className="inline-flex items-center rounded border border-subtle bg-layer-1 p-0.5">
                             <button
@@ -1289,7 +1298,7 @@ export function IssueDetailDrawer({
                                   : "text-tertiary hover:text-primary"
                               )}
                             >
-                              Write
+                              {t("issues:drawer.write")}
                             </button>
                             <button
                               type="button"
@@ -1301,7 +1310,7 @@ export function IssueDetailDrawer({
                                   : "text-tertiary hover:text-primary"
                               )}
                             >
-                              Preview
+                              {t("issues:drawer.preview")}
                             </button>
                           </div>
                         </div>
@@ -1319,7 +1328,7 @@ export function IssueDetailDrawer({
                                 }
                               }
                             }}
-                            placeholder="Write a comment... (Ctrl/⌘+Enter to post)"
+                            placeholder={t("issues:drawer.commentPlaceholder")}
                             className="w-full rounded-md bg-surface-1 border border-subtle px-2.5 py-2 text-13 text-primary placeholder:text-placeholder outline-none resize-y focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
                           />
                         ) : (
@@ -1331,7 +1340,7 @@ export function IssueDetailDrawer({
                                 </ReactMarkdown>
                               </div>
                             ) : (
-                              <p className="text-12 text-tertiary italic">Nothing to preview.</p>
+                              <p className="text-12 text-tertiary italic">{t("issues:drawer.nothingToPreview")}</p>
                             )}
                           </div>
                         )}
@@ -1344,7 +1353,7 @@ export function IssueDetailDrawer({
                             disabled={!commentDraft.trim()}
                             onClick={() => addCommentMutation.mutate(commentDraft.trim())}
                           >
-                            <Send className="h-3.5 w-3.5" /> Comment
+                            <Send className="h-3.5 w-3.5" /> {t("issues:drawer.commentSubmit")}
                           </Button>
                         </div>
                       </div>
@@ -1357,7 +1366,7 @@ export function IssueDetailDrawer({
                         <Spinner size="sm" />
                       </div>
                     ) : activities.length === 0 ? (
-                      <p className="text-12 text-tertiary">No activity recorded yet.</p>
+                      <p className="text-12 text-tertiary">{t("issues:drawer.noActivity")}</p>
                     ) : (
                       <div className="divide-y divide-subtle/60">
                         {activities.map((act) => (
@@ -1378,17 +1387,17 @@ export function IssueDetailDrawer({
             {/* Right Properties Sidebar */}
             <aside className="w-full lg:w-[276px] lg:min-w-[276px] border-t lg:border-t-0 lg:border-l border-subtle bg-layer-1/60 overflow-y-auto scrollbar-sm p-4 space-y-4 shrink-0">
               <h3 className="text-11 font-semibold uppercase tracking-wide text-tertiary">
-                Properties
+                {t("issues:drawer.propertiesHeading")}
               </h3>
 
               {/* State */}
               <div className="grid grid-cols-[88px_1fr] items-center gap-2">
-                <span className="text-12 text-secondary">State</span>
+                <span className="text-12 text-secondary">{t("issues:drawer.stateLabel")}</span>
                 {canWrite ? (
                   <div className="flex items-center gap-1.5 rounded-md border border-subtle bg-surface-1 px-2 h-8">
                     <StateGroupIcon group={stateGroup} color={stateColor} />
                     <select
-                      aria-label="Issue state"
+                      aria-label={t("issues:drawer.stateAria")}
                       value={issue.state_id}
                       onChange={(e) => updateMutation.mutate({ state_id: e.target.value })}
                       className="w-full bg-transparent text-12 font-medium text-primary outline-none cursor-pointer"
@@ -1410,12 +1419,12 @@ export function IssueDetailDrawer({
 
               {/* Priority */}
               <div className="grid grid-cols-[88px_1fr] items-center gap-2">
-                <span className="text-12 text-secondary">Priority</span>
+                <span className="text-12 text-secondary">{t("issues:drawer.priorityLabel")}</span>
                 {canWrite ? (
                   <div className="flex items-center gap-1.5 rounded-md border border-subtle bg-surface-1 px-2 h-8">
                     <PriorityIcon priority={issue.priority} />
                     <select
-                      aria-label="Issue priority"
+                      aria-label={t("issues:drawer.priorityAria")}
                       value={issue.priority}
                       onChange={(e) =>
                         updateMutation.mutate({ priority: e.target.value as IssuePriority })
@@ -1424,7 +1433,7 @@ export function IssueDetailDrawer({
                     >
                       {PRIORITY_OPTIONS.map((p) => (
                         <option key={p.value} value={p.value}>
-                          {p.label}
+                          {t(p.labelKey)}
                         </option>
                       ))}
                     </select>
@@ -1432,14 +1441,14 @@ export function IssueDetailDrawer({
                 ) : (
                   <div className="flex items-center gap-1.5 text-12 font-medium text-primary">
                     <PriorityIcon priority={issue.priority} />
-                    <span>{getPriorityMeta(issue.priority).label}</span>
+                    <span>{t(getPriorityMeta(issue.priority).labelKey)}</span>
                   </div>
                 )}
               </div>
 
               {/* Assignee */}
               <div className="grid grid-cols-[88px_1fr] items-center gap-2">
-                <span className="text-12 text-secondary">Assignee</span>
+                <span className="text-12 text-secondary">{t("issues:drawer.assigneeLabel")}</span>
                 {canWrite ? (
                   <div className="flex items-center gap-1.5 rounded-md border border-subtle bg-surface-1 px-2 h-8">
                     {issue.assignee ? (
@@ -1450,14 +1459,14 @@ export function IssueDetailDrawer({
                       />
                     ) : null}
                     <select
-                      aria-label="Issue assignee"
+                      aria-label={t("issues:drawer.assigneeAria")}
                       value={issue.assignee_id ?? ""}
                       onChange={(e) =>
                         updateMutation.mutate({ assignee_id: e.target.value || null })
                       }
                       className="w-full bg-transparent text-12 font-medium text-primary outline-none cursor-pointer truncate"
                     >
-                      <option value="">Unassigned</option>
+                      <option value="">{t("issues:drawer.unassigned")}</option>
                       {members.map((m) => (
                         <option key={m.user_id} value={m.user_id}>
                           {m.name}
@@ -1475,17 +1484,17 @@ export function IssueDetailDrawer({
                     <span className="truncate">{issue.assignee.name}</span>
                   </div>
                 ) : (
-                  <span className="text-12 text-tertiary">Unassigned</span>
+                  <span className="text-12 text-tertiary">{t("issues:drawer.unassigned")}</span>
                 )}
               </div>
 
               {/* Start Date */}
               <div className="grid grid-cols-[88px_1fr] items-center gap-2">
-                <span className="text-12 text-secondary">Start date</span>
+                <span className="text-12 text-secondary">{t("issues:drawer.startDateLabel")}</span>
                 {canWrite ? (
                   <input
                     type="date"
-                    aria-label="Start date"
+                    aria-label={t("issues:drawer.startDateLabel")}
                     value={issue.start_date ?? ""}
                     onChange={(e) =>
                       updateMutation.mutate({ start_date: e.target.value || null })
@@ -1501,11 +1510,11 @@ export function IssueDetailDrawer({
 
               {/* Due Date */}
               <div className="grid grid-cols-[88px_1fr] items-center gap-2">
-                <span className="text-12 text-secondary">Due date</span>
+                <span className="text-12 text-secondary">{t("issues:drawer.dueDateLabel")}</span>
                 {canWrite ? (
                   <input
                     type="date"
-                    aria-label="Due date"
+                    aria-label={t("issues:drawer.dueDateLabel")}
                     value={issue.due_date ?? ""}
                     onChange={(e) =>
                       updateMutation.mutate({ due_date: e.target.value || null })
@@ -1538,14 +1547,14 @@ export function IssueDetailDrawer({
 
               {/* Estimate */}
               <div className="grid grid-cols-[88px_1fr] items-center gap-2">
-                <span className="text-12 text-secondary">Estimate</span>
+                <span className="text-12 text-secondary">{t("issues:drawer.estimateLabel")}</span>
                 {canWrite ? (
                   <input
                     type="number"
                     min={0}
                     step={1}
-                    aria-label="Estimate"
-                    placeholder="None"
+                    aria-label={t("issues:drawer.estimateLabel")}
+                    placeholder={t("issues:drawer.estimatePlaceholder")}
                     value={estimateDraft}
                     onChange={(e) => setEstimateDraft(e.target.value)}
                     onBlur={commitEstimate}
@@ -1565,9 +1574,9 @@ export function IssueDetailDrawer({
 
               {/* Labels */}
               <div className="space-y-2 border-t border-subtle pt-3">
-                <span className="text-12 font-medium text-secondary block">Labels</span>
+                <span className="text-12 font-medium text-secondary block">{t("issues:drawer.labelsLabel")}</span>
                 {labels.length === 0 ? (
-                  <span className="text-11 text-tertiary">No labels in project</span>
+                  <span className="text-11 text-tertiary">{t("issues:drawer.noLabels")}</span>
                 ) : (
                   <div className="flex flex-wrap gap-1.5">
                     {labels.map((label) => {
@@ -1584,7 +1593,7 @@ export function IssueDetailDrawer({
                       );
                     })}
                     {!canWrite && linkedLabelIds.size === 0 && (
-                      <span className="text-11 text-tertiary">None</span>
+                      <span className="text-11 text-tertiary">{t("issues:drawer.none")}</span>
                     )}
                   </div>
                 )}
@@ -1593,10 +1602,10 @@ export function IssueDetailDrawer({
               {/* Cycles */}
               <div className="space-y-2 border-t border-subtle pt-3">
                 <span className="inline-flex items-center gap-1.5 text-12 font-medium text-secondary">
-                  <RefreshCw className="h-3 w-3 text-icon-tertiary" /> Cycles
+                  <RefreshCw className="h-3 w-3 text-icon-tertiary" /> {t("issues:drawer.cyclesLabel")}
                 </span>
                 {cycles.length === 0 ? (
-                  <span className="text-11 text-tertiary block">No cycles yet</span>
+                  <span className="text-11 text-tertiary block">{t("issues:drawer.noCycles")}</span>
                 ) : (
                   <div className="flex flex-wrap gap-1.5">
                     {cycles.map((cycle) => {
@@ -1628,7 +1637,7 @@ export function IssueDetailDrawer({
                       );
                     })}
                     {!canWrite && linkedCycleIds.size === 0 && (
-                      <span className="text-11 text-tertiary">None</span>
+                      <span className="text-11 text-tertiary">{t("issues:drawer.none")}</span>
                     )}
                   </div>
                 )}
@@ -1637,10 +1646,10 @@ export function IssueDetailDrawer({
               {/* Modules */}
               <div className="space-y-2 border-t border-subtle pt-3">
                 <span className="inline-flex items-center gap-1.5 text-12 font-medium text-secondary">
-                  <Layers className="h-3 w-3 text-icon-tertiary" /> Modules
+                  <Layers className="h-3 w-3 text-icon-tertiary" /> {t("issues:drawer.modulesLabel")}
                 </span>
                 {modules.length === 0 ? (
-                  <span className="text-11 text-tertiary block">No modules yet</span>
+                  <span className="text-11 text-tertiary block">{t("issues:drawer.noModules")}</span>
                 ) : (
                   <div className="flex flex-wrap gap-1.5">
                     {modules.map((mod) => {
@@ -1672,7 +1681,7 @@ export function IssueDetailDrawer({
                       );
                     })}
                     {!canWrite && linkedModuleIds.size === 0 && (
-                      <span className="text-11 text-tertiary">None</span>
+                      <span className="text-11 text-tertiary">{t("issues:drawer.none")}</span>
                     )}
                   </div>
                 )}
@@ -1681,17 +1690,17 @@ export function IssueDetailDrawer({
               {/* Footer timestamps */}
               <div className="border-t border-subtle pt-3 space-y-1 text-11 text-tertiary">
                 <div className="flex items-center justify-between gap-2">
-                  <span>Reporter</span>
+                  <span>{t("issues:drawer.reporter")}</span>
                   <span className="text-secondary truncate">
-                    {memberMap.get(issue.reporter_id)?.name ?? "Unknown"}
+                    {memberMap.get(issue.reporter_id)?.name ?? t("common:labels.unknown")}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span>Created</span>
+                  <span>{t("issues:drawer.created")}</span>
                   <span>{formatRelativeTime(issue.created_at)}</span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span>Updated</span>
+                  <span>{t("issues:drawer.updated")}</span>
                   <span>{formatRelativeTime(issue.updated_at)}</span>
                 </div>
               </div>
@@ -1704,11 +1713,14 @@ export function IssueDetailDrawer({
       <Modal
         open={confirmDeleteOpen}
         onClose={() => setConfirmDeleteOpen(false)}
-        title="Delete issue"
+        title={t("issues:drawer.deleteModalTitle")}
         description={
           issue
-            ? `Are you sure you want to permanently delete ${issue.identifier} "${issue.title}"? This action cannot be undone.`
-            : "This action cannot be undone."
+            ? t("issues:drawer.deleteModalDescription", {
+                identifier: issue.identifier,
+                title: issue.title,
+              })
+            : t("issues:drawer.deleteModalDescriptionFallback")
         }
         size="sm"
         footer={
@@ -1718,20 +1730,20 @@ export function IssueDetailDrawer({
               onClick={() => setConfirmDeleteOpen(false)}
               disabled={deleteMutation.isPending}
             >
-              Cancel
+              {t("issues:drawer.cancel")}
             </Button>
             <Button
               variant="danger"
               loading={deleteMutation.isPending}
               onClick={() => deleteMutation.mutate()}
             >
-              Delete issue
+              {t("issues:drawer.deleteIssue")}
             </Button>
           </>
         }
       >
         <p className="text-13 text-secondary">
-          All comments, activity history, and linked metadata for this issue will be removed.
+          {t("issues:drawer.deleteModalBody")}
         </p>
       </Modal>
     </div>

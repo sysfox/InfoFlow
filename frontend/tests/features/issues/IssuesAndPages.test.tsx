@@ -612,7 +612,7 @@ describe("PagesPage canonical Wiki image URLs & realtime draft conflict protecti
       </QueryClientProvider>
     );
 
-    const editor = (await screen.findByLabelText("Markdown 正文编辑器")) as HTMLTextAreaElement;
+    const editor = (await screen.findByLabelText("Markdown body editor")) as HTMLTextAreaElement;
     await waitFor(() =>
       expect(editor.value).toBe("External ![ext](https://external.example.com/logo.png)")
     );
@@ -672,8 +672,8 @@ describe("PagesPage canonical Wiki image URLs & realtime draft conflict protecti
       </QueryClientProvider>
     );
 
-    const titleInput = (await screen.findByPlaceholderText("无标题文档")) as HTMLInputElement;
-    const editor = (await screen.findByLabelText("Markdown 正文编辑器")) as HTMLTextAreaElement;
+    const titleInput = (await screen.findByPlaceholderText("Untitled page")) as HTMLInputElement;
+    const editor = (await screen.findByLabelText("Markdown body editor")) as HTMLTextAreaElement;
     await waitFor(() => {
       expect(titleInput.value).toBe("Architecture Spec");
       expect(editor.value).toBe("Server v1");
@@ -693,12 +693,12 @@ describe("PagesPage canonical Wiki image URLs & realtime draft conflict protecti
       expect(titleInput.value).toBe("Architecture Spec v2");
       expect(editor.value).toBe("Server v2 clean sync");
     });
-    expect(screen.getByText("已保存")).toBeInTheDocument();
+    expect(screen.getByText("Saved")).toBeInTheDocument();
 
     // 2. User starts editing locally (dirty draft)
     await user.type(editor, " + my unsaved edits");
     expect(editor.value).toBe("Server v2 clean sync + my unsaved edits");
-    expect(screen.getByText("未保存")).toBeInTheDocument();
+    expect(screen.getByText("Unsaved")).toBeInTheDocument();
 
     // 3. Concurrent realtime SSE refetch arrives with remote changes
     serverPage = makePage({
@@ -718,6 +718,6 @@ describe("PagesPage canonical Wiki image URLs & realtime draft conflict protecti
     // Local dirty draft MUST remain completely intact and NOT overwritten!
     expect(titleInput.value).toBe("Architecture Spec v2");
     expect(editor.value).toBe("Server v2 clean sync + my unsaved edits");
-    expect(screen.getByText("未保存")).toBeInTheDocument();
+    expect(screen.getByText("Unsaved")).toBeInTheDocument();
   });
 });

@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   DndContext,
   DragOverlay,
@@ -68,6 +69,7 @@ function IssueCardContent({
   dragging?: boolean;
   overlay?: boolean;
 }) {
+  const { t } = useTranslation(["issues", "common"]);
   const stateGroup = state?.state_group ?? issue.state?.state_group;
   const overdue = isDateOverdue(issue.due_date, stateGroup);
   const labels = issue.labels ?? [];
@@ -98,14 +100,14 @@ function IssueCardContent({
           {issue.parent_id && (
             <span
               className="inline-flex items-center text-icon-tertiary"
-              title="Sub-issue"
+              title={t("issues:kanban.subIssue")}
             >
               <GitBranch className="h-3 w-3" />
             </span>
           )}
         </div>
         <span
-          title={`Priority: ${priorityMeta.label}`}
+          title={t("issues:kanban.priorityTitle", { priority: t(priorityMeta.labelKey) })}
           className="inline-flex items-center shrink-0"
         >
           <PriorityIcon priority={issue.priority} />
@@ -147,7 +149,7 @@ function IssueCardContent({
                   ? "bg-danger-subtle text-danger-primary"
                   : "text-secondary"
               )}
-              title={`Due date: ${issue.due_date}`}
+              title={t("issues:kanban.dueDateTitle", { date: issue.due_date })}
             >
               <Calendar className="h-3 w-3 shrink-0" />
               {formatDateShort(issue.due_date)}
@@ -157,7 +159,7 @@ function IssueCardContent({
           {issue.estimate !== null && issue.estimate !== undefined && (
             <span
               className="inline-flex items-center justify-center rounded bg-layer-2 border border-subtle px-1.5 h-4 text-10 font-medium text-secondary tabular-nums"
-              title={`Estimate: ${issue.estimate}`}
+              title={t("issues:kanban.estimateTitle", { estimate: issue.estimate })}
             >
               {issue.estimate}
             </span>
@@ -166,7 +168,7 @@ function IssueCardContent({
           {subIssueCount > 0 && (
             <span
               className="inline-flex items-center gap-0.5 text-tertiary tabular-nums"
-              title={`${subIssueCount} sub-issue${subIssueCount === 1 ? "" : "s"}`}
+              title={t("issues:kanban.subIssuesCount", { count: subIssueCount })}
             >
               <GitBranch className="h-3 w-3" />
               {subIssueCount}
@@ -176,7 +178,7 @@ function IssueCardContent({
           {commentCount > 0 && (
             <span
               className="inline-flex items-center gap-0.5 text-tertiary tabular-nums"
-              title={`${commentCount} comment${commentCount === 1 ? "" : "s"}`}
+              title={t("issues:kanban.commentsCount", { count: commentCount })}
             >
               <MessageSquare className="h-3 w-3" />
               {commentCount}
@@ -194,7 +196,7 @@ function IssueCardContent({
           ) : (
             <span
               className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-dashed border-strong text-10 text-tertiary"
-              title="Unassigned"
+              title={t("issues:kanban.unassigned")}
             >
               —
             </span>
@@ -283,6 +285,7 @@ function KanbanColumn({
   onSelectIssue: (issueId: string) => void;
   onCreateIssueInState: (stateId: string) => void;
 }) {
+  const { t } = useTranslation("issues");
   const { setNodeRef, isOver } = useDroppable({
     id: colDroppableId(state.id),
     data: { type: "column", stateId: state.id },
@@ -318,8 +321,8 @@ function KanbanColumn({
           <button
             type="button"
             onClick={() => onCreateIssueInState(state.id)}
-            title={`Add issue to ${state.name}`}
-            aria-label={`Add issue to ${state.name}`}
+            title={t("kanban.addToState", { state: state.name })}
+            aria-label={t("kanban.addToState", { state: state.name })}
             className="inline-flex h-6 w-6 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors shrink-0"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -358,7 +361,7 @@ function KanbanColumn({
             )}
           >
             <span className="text-12">
-              {highlighted ? "Drop issue here" : "No issues"}
+              {highlighted ? t("kanban.dropHere") : t("kanban.noIssues")}
             </span>
           </div>
         )}
@@ -373,7 +376,7 @@ function KanbanColumn({
             className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-12 font-medium text-tertiary hover:text-primary hover:bg-layer-transparent-hover transition-colors"
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>Add issue</span>
+            <span>{t("kanban.addIssue")}</span>
           </button>
         </div>
       )}

@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   Calendar,
   ChevronDown,
@@ -37,6 +38,7 @@ export function ListView({
   onSelectIssue,
   onCreateIssueInState,
 }: ListViewProps) {
+  const { t } = useTranslation("issues");
   const sortedStates = useMemo(() => sortStatesByPosition(states), [states]);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
@@ -108,12 +110,12 @@ export function ListView({
                 <button
                   type="button"
                   onClick={() => onCreateIssueInState(state.id)}
-                  title={`Add issue to ${state.name}`}
-                  aria-label={`Add issue to ${state.name}`}
+                  title={t("list.addToState", { state: state.name })}
+                  aria-label={t("list.addToState", { state: state.name })}
                   className="inline-flex items-center gap-1 rounded-md px-2 h-6 text-11 font-medium text-tertiary hover:text-primary hover:bg-layer-transparent-hover transition-colors shrink-0"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Add</span>
+                  <span className="hidden sm:inline">{t("list.add")}</span>
                 </button>
               )}
             </div>
@@ -123,14 +125,14 @@ export function ListView({
               <div className="divide-y divide-subtle/70">
                 {items.length === 0 ? (
                   <div className="px-4 py-4 text-12 text-tertiary flex items-center justify-between">
-                    <span>No issues in {state.name}</span>
+                    <span>{t("list.noIssuesInState", { state: state.name })}</span>
                     {canWrite && (
                       <button
                         type="button"
                         onClick={() => onCreateIssueInState(state.id)}
                         className="text-12 font-medium text-accent-primary hover:underline"
                       >
-                        + Add issue
+                        {t("list.addIssueInline")}
                       </button>
                     )}
                   </div>
@@ -169,7 +171,7 @@ export function ListView({
                           {issue.parent_id && (
                             <GitBranch
                               className="h-3 w-3 text-icon-tertiary shrink-0"
-                              aria-label="Sub-issue"
+                              aria-label={t("list.subIssue")}
                             />
                           )}
                           <span className="text-13 font-medium text-primary truncate">
@@ -224,7 +226,7 @@ export function ListView({
                           {subIssueCount > 0 && (
                             <span
                               className="hidden sm:inline-flex items-center gap-0.5 text-11 text-tertiary tabular-nums w-8 justify-end"
-                              title={`${subIssueCount} sub-issues`}
+                              title={t("list.subIssuesCount", { count: subIssueCount })}
                             >
                               <GitBranch className="h-3 w-3" />
                               {subIssueCount}
@@ -234,7 +236,7 @@ export function ListView({
                           {commentCount > 0 && (
                             <span
                               className="hidden sm:inline-flex items-center gap-0.5 text-11 text-tertiary tabular-nums w-8 justify-end"
-                              title={`${commentCount} comments`}
+                              title={t("list.commentsCount", { count: commentCount })}
                             >
                               <MessageSquare className="h-3 w-3" />
                               {commentCount}
@@ -251,7 +253,7 @@ export function ListView({
                             ) : (
                               <span
                                 className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-dashed border-strong text-10 text-tertiary"
-                                title="Unassigned"
+                                title={t("list.unassigned")}
                               >
                                 —
                               </span>

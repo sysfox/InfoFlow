@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import {
   AlertCircle,
   Calendar,
@@ -14,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { api, ApiError } from "../../api/client";
+import { formatDateRange } from "../../i18n/format";
 import type { Issue, Module, ModuleStatus, Project, WorkspaceMember } from "../../types/api";
 import { Avatar, Badge, Button, EmptyState, Input, Modal, Spinner, cn } from "../../components/ui";
 
@@ -35,40 +37,33 @@ interface ProjectDetailResponse extends Project {
 
 type ModuleFilter = "all" | ModuleStatus;
 
-const FILTER_TABS: { key: ModuleFilter; label: string }[] = [
-  { key: "all", label: "全部" },
-  { key: "planned", label: "计划中" },
-  { key: "in_progress", label: "进行中" },
-  { key: "paused", label: "已暂停" },
-  { key: "completed", label: "已完成" },
-  { key: "cancelled", label: "已取消" },
+const FILTER_TABS: { key: ModuleFilter; labelKey: `modules:filters.${ModuleFilter}` }[] = [
+  { key: "all", labelKey: "modules:filters.all" },
+  { key: "planned", labelKey: "modules:filters.planned" },
+  { key: "in_progress", labelKey: "modules:filters.in_progress" },
+  { key: "paused", labelKey: "modules:filters.paused" },
+  { key: "completed", labelKey: "modules:filters.completed" },
+  { key: "cancelled", labelKey: "modules:filters.cancelled" },
 ];
 
 const STATUS_META: Record<
   ModuleStatus,
-  { label: string; badge: "neutral" | "info" | "warning" | "success" | "danger"; dot: string }
+  { labelKey: `modules:status.${ModuleStatus}`; badge: "neutral" | "info" | "warning" | "success" | "danger"; dot: string }
 > = {
-  planned: { label: "计划中", badge: "neutral", dot: "#94a3b8" },
-  in_progress: { label: "进行中", badge: "info", dot: "#3b82f6" },
-  paused: { label: "已暂停", badge: "warning", dot: "#f59e0b" },
-  completed: { label: "已完成", badge: "success", dot: "#10b981" },
-  cancelled: { label: "已取消", badge: "danger", dot: "#ef4444" },
+  planned: { labelKey: "modules:status.planned", badge: "neutral", dot: "#94a3b8" },
+  in_progress: { labelKey: "modules:status.in_progress", badge: "info", dot: "#3b82f6" },
+  paused: { labelKey: "modules:status.paused", badge: "warning", dot: "#f59e0b" },
+  completed: { labelKey: "modules:status.completed", badge: "success", dot: "#10b981" },
+  cancelled: { labelKey: "modules:status.cancelled", badge: "danger", dot: "#ef4444" },
 };
 
-const PRIORITY_META: Record<string, { label: string; className: string }> = {
-  urgent: { label: "紧急", className: "text-danger-primary bg-danger-subtle" },
-  high: { label: "高", className: "text-warning-primary bg-warning-subtle" },
-  medium: { label: "中", className: "text-info-primary bg-info-subtle" },
-  low: { label: "低", className: "text-tertiary bg-layer-2" },
-  none: { label: "无", className: "text-tertiary bg-layer-2" },
+const PRIORITY_META: Record<string, { labelKey: "common:priorities.urgent" | "common:priorities.high" | "common:priorities.medium" | "common:priorities.low" | "common:priorities.none"; className: string }> = {
+  urgent: { labelKey: "common:priorities.urgent", className: "text-danger-primary bg-danger-subtle" },
+  high: { labelKey: "common:priorities.high", className: "text-warning-primary bg-warning-subtle" },
+  medium: { labelKey: "common:priorities.medium", className: "text-info-primary bg-info-subtle" },
+  low: { labelKey: "common:priorities.low", className: "text-tertiary bg-layer-2" },
+  none: { labelKey: "common:priorities.none", className: "text-tertiary bg-layer-2" },
 };
-
-function formatDateRange(start?: string | null, target?: string | null): string {
-  if (!start && !target) return "未设置日期";
-  if (start && target) return `${start} ~ ${target}`;
-  if (start) return `${start} 起`;
-  return `目标 ${target}`;
-}
 
 function getProgress(mod: ModuleWithStats) {
   const total = mod.total_issues ?? 0;
@@ -79,8 +74,8 @@ function getProgress(mod: ModuleWithStats) {
   return { total, completed, started, pending, completedPct };
 }
 
-function getMemberName(member: WorkspaceMember): string {
-  return member.name || member.user?.name || member.email || member.user?.email || "未知成员";
+function getMemberName(member: WorkspaceMember, fallback: string): string {
+  return member.name || member.user?.name || member.email || member.user?.email || fallback;
 }
 
 interface ModuleFormState {
@@ -102,6 +97,7 @@ const EMPTY_FORM: ModuleFormState = {
 };
 
 export function ModulesPage() {
+  const { t } = useTranslation(["modules", "common"]);
   const { wsId, projId } = useParams<{ wsId: string; projId: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -235,7 +231,7 @@ export function ModulesPage() {
       setSelectedModuleId(created.id);
     },
     onError: (err) => {
-      setFormError(err instanceof ApiError ? err.message : "创建模块失败，请重试。");
+      setFormError(err instanceof ApiError ? err.message : t("modules:errors.createFailed"));
     },
   });
 
@@ -266,7 +262,7 @@ export function ModulesPage() {
       setFormError("");
     },
     onError: (err) => {
-      setFormError(err instanceof ApiError ? err.message : "更新模块失败，请重试。");
+      setFormError(err instanceof ApiError ? err.message : t("modules:errors.updateFailed"));
     },
   });
 
@@ -282,7 +278,7 @@ export function ModulesPage() {
       setDeleteTarget(null);
     },
     onError: (err) => {
-      setActionError(err instanceof ApiError ? err.message : "删除模块失败。");
+      setActionError(err instanceof ApiError ? err.message : t("modules:errors.deleteFailed"));
       setDeleteTarget(null);
     },
   });
@@ -297,7 +293,7 @@ export function ModulesPage() {
       invalidateModulesAndIssues();
     },
     onError: (err) => {
-      setActionError(err instanceof ApiError ? err.message : "添加任务到模块失败。");
+      setActionError(err instanceof ApiError ? err.message : t("modules:errors.addIssueFailed"));
     },
   });
 
@@ -311,7 +307,7 @@ export function ModulesPage() {
       invalidateModulesAndIssues();
     },
     onError: (err) => {
-      setActionError(err instanceof ApiError ? err.message : "移除任务失败。");
+      setActionError(err instanceof ApiError ? err.message : t("modules:errors.removeIssueFailed"));
     },
   });
 
@@ -341,15 +337,15 @@ export function ModulesPage() {
     setFormError("");
     const name = form.name.trim();
     if (!name) {
-      setFormError("请输入模块名称。");
+      setFormError(t("modules:errors.nameRequired"));
       return;
     }
     if (name.length > 200) {
-      setFormError("模块名称不能超过 200 个字符。");
+      setFormError(t("modules:errors.nameTooLong"));
       return;
     }
     if (form.start_date && form.target_date && form.target_date < form.start_date) {
-      setFormError("目标日期不能早于开始日期。");
+      setFormError(t("modules:errors.dateOrder"));
       return;
     }
     const payload = {
@@ -393,8 +389,8 @@ export function ModulesPage() {
       <div className="p-8">
         <EmptyState
           icon={<Layers className="h-5 w-5" />}
-          title="未选择项目"
-          description="请从左侧导航栏选择一个项目以管理模块。"
+          title={t("modules:noProjectTitle")}
+          description={t("modules:noProjectDescription")}
         />
       </div>
     );
@@ -410,12 +406,12 @@ export function ModulesPage() {
           </span>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="text-16 font-semibold text-primary truncate">模块</h1>
+              <h1 className="text-16 font-semibold text-primary truncate">{t("modules:title")}</h1>
               <Badge variant="neutral" size="sm">
                 {modules.length}
               </Badge>
             </div>
-            <p className="text-12 text-tertiary truncate">按功能域拆分工作并指派模块负责人</p>
+            <p className="text-12 text-tertiary truncate">{t("modules:subtitle")}</p>
           </div>
         </div>
 
@@ -423,7 +419,7 @@ export function ModulesPage() {
           {canWrite && (
             <Button variant="primary" size="md" onClick={openCreateModal}>
               <Plus className="h-4 w-4" />
-              <span>新建模块</span>
+              <span>{t("modules:newModule")}</span>
             </Button>
           )}
         </div>
@@ -433,7 +429,7 @@ export function ModulesPage() {
       <div className="px-6 py-2.5 border-b border-subtle bg-surface-1/60 overflow-x-auto scrollbar-sm shrink-0">
         <div
           role="tablist"
-          aria-label="模块状态筛选"
+          aria-label={t("modules:filterAria")}
           className="inline-flex items-center gap-1"
         >
           {FILTER_TABS.map((tab) => {
@@ -459,7 +455,7 @@ export function ModulesPage() {
                     style={{ backgroundColor: dot }}
                   />
                 )}
-                <span>{tab.label}</span>
+                <span>{t(tab.labelKey)}</span>
                 <span
                   className={cn(
                     "rounded-full px-1.5 text-10 leading-4",
@@ -487,7 +483,7 @@ export function ModulesPage() {
             <button
               type="button"
               onClick={() => setActionError("")}
-              aria-label="关闭提示"
+              aria-label={t("modules:closeNotice")}
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -496,37 +492,41 @@ export function ModulesPage() {
 
         {modulesQuery.isLoading ? (
           <div className="flex items-center justify-center py-20">
-            <Spinner size="lg" label="正在加载模块..." />
+            <Spinner size="lg" label={t("modules:loading")} />
           </div>
         ) : modulesQuery.isError ? (
           <EmptyState
             icon={<AlertCircle className="h-5 w-5 text-danger-primary" />}
-            title="加载模块失败"
+            title={t("modules:loadFailedTitle")}
             description={
               modulesQuery.error instanceof ApiError
                 ? modulesQuery.error.message
-                : "无法获取项目模块列表，请稍后重试。"
+                : t("modules:loadFailedFallback")
             }
             action={
               <Button variant="secondary" onClick={() => void modulesQuery.refetch()}>
-                重新加载
+                {t("modules:retry")}
               </Button>
             }
           />
         ) : filteredModules.length === 0 ? (
           <EmptyState
             icon={<Layers className="h-5 w-5" />}
-            title={filter === "all" ? "暂无模块" : `暂无“${STATUS_META[filter].label}”状态的模块`}
+            title={
+              filter === "all"
+                ? t("modules:emptyAllTitle")
+                : t("modules:emptyFilteredTitle", { status: t(STATUS_META[filter].labelKey) })
+            }
             description={
               filter === "all"
-                ? "创建功能模块来聚合相关任务、设置负责人和目标交付日期。"
-                : "切换其他状态或新建一个模块。"
+                ? t("modules:emptyAllDescription")
+                : t("modules:emptyFilteredDescription")
             }
             action={
               canWrite ? (
                 <Button variant="primary" onClick={openCreateModal}>
                   <Plus className="h-4 w-4" />
-                  <span>新建模块</span>
+                  <span>{t("modules:newModule")}</span>
                 </Button>
               ) : undefined
             }
@@ -567,7 +567,7 @@ export function ModulesPage() {
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <Badge variant={meta.badge} dotColor={meta.dot} size="sm">
-                        {meta.label}
+                        {t(meta.labelKey)}
                       </Badge>
                       <h3 className="mt-2 text-15 font-semibold text-primary truncate group-hover:text-accent-primary transition-colors">
                         {mod.name}
@@ -582,8 +582,8 @@ export function ModulesPage() {
                         <button
                           type="button"
                           onClick={() => openEditModal(mod)}
-                          title="编辑模块"
-                          aria-label={`编辑 ${mod.name}`}
+                          title={t("modules:editModule")}
+                          aria-label={t("modules:editAria", { name: mod.name })}
                           className="rounded-md p-1.5 text-icon-tertiary hover:text-primary hover:bg-layer-transparent-hover transition-colors"
                         >
                           <Pencil className="h-3.5 w-3.5" />
@@ -591,8 +591,8 @@ export function ModulesPage() {
                         <button
                           type="button"
                           onClick={() => setDeleteTarget(mod)}
-                          title="删除模块"
-                          aria-label={`删除 ${mod.name}`}
+                          title={t("modules:deleteModule")}
+                          aria-label={t("modules:deleteAria", { name: mod.name })}
                           className="rounded-md p-1.5 text-icon-tertiary hover:text-danger-primary hover:bg-danger-subtle transition-colors"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -607,7 +607,7 @@ export function ModulesPage() {
                     </p>
                   ) : (
                     <p className="mt-1.5 text-12 text-tertiary italic min-h-[2.25rem]">
-                      暂无描述
+                      {t("modules:noDescription")}
                     </p>
                   )}
 
@@ -628,7 +628,7 @@ export function ModulesPage() {
                           <span className="flex h-5 w-5 items-center justify-center rounded-full bg-layer-2 text-icon-tertiary shrink-0">
                             <UserIcon className="h-3 w-3" />
                           </span>
-                          <span className="text-tertiary">未指派</span>
+                          <span className="text-tertiary">{t("modules:unassigned")}</span>
                         </>
                       )}
                     </div>
@@ -642,10 +642,13 @@ export function ModulesPage() {
                   <div className="mt-4 pt-3 border-t border-subtle">
                     <div className="flex items-center justify-between text-11 mb-1.5">
                       <span className="text-secondary font-medium">
-                        {progress.completed} / {progress.total} 已完成
+                        {t("modules:progressSummary", {
+                          completed: progress.completed,
+                          total: progress.total,
+                        })}
                         {progress.started > 0 && (
                           <span className="ml-1.5 text-warning-primary">
-                            · {progress.started} 进行中
+                            {t("modules:inProgressSuffix", { count: progress.started })}
                           </span>
                         )}
                       </span>
@@ -693,7 +696,7 @@ export function ModulesPage() {
           <aside
             role="dialog"
             aria-modal="true"
-            aria-label={`${selectedModule.name} 详情`}
+            aria-label={t("modules:drawer.ariaLabel", { name: selectedModule.name })}
             className="relative z-10 flex h-full w-full max-w-xl flex-col bg-surface-1 border-l border-subtle shadow-overlay-200"
           >
             <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-subtle shrink-0">
@@ -704,7 +707,7 @@ export function ModulesPage() {
                     dotColor={STATUS_META[selectedModule.status].dot}
                     size="sm"
                   >
-                    {STATUS_META[selectedModule.status].label}
+                    {t(STATUS_META[selectedModule.status].labelKey)}
                   </Badge>
                   <span className="inline-flex items-center gap-1 text-11 font-code text-tertiary">
                     <Calendar className="h-3 w-3" />
@@ -721,7 +724,7 @@ export function ModulesPage() {
                       color={selectedModule.lead.avatar_color}
                       size="sm"
                     />
-                    <span>负责人：{selectedModule.lead.name}</span>
+                    <span>{t("modules:leadLabel", { name: selectedModule.lead.name })}</span>
                   </div>
                 )}
                 {selectedModule.description && (
@@ -737,8 +740,8 @@ export function ModulesPage() {
                       variant="ghost"
                       size="icon"
                       onClick={() => openEditModal(selectedModule)}
-                      title="编辑模块"
-                      aria-label="编辑模块"
+                      title={t("modules:editModule")}
+                      aria-label={t("modules:editModule")}
                     >
                       <Pencil className="h-4 w-4" />
                     </Button>
@@ -746,8 +749,8 @@ export function ModulesPage() {
                       variant="ghost"
                       size="icon"
                       onClick={() => setDeleteTarget(selectedModule)}
-                      title="删除模块"
-                      aria-label="删除模块"
+                      title={t("modules:deleteModule")}
+                      aria-label={t("modules:deleteModule")}
                       className="hover:text-danger-primary hover:bg-danger-subtle"
                     >
                       <Trash2 className="h-4 w-4" />
@@ -761,7 +764,7 @@ export function ModulesPage() {
                     setSelectedModuleId(null);
                     setAddPickerOpen(false);
                   }}
-                  aria-label="关闭详情"
+                  aria-label={t("modules:drawer.close")}
                 >
                   <X className="h-4 w-4" />
                 </Button>
@@ -778,7 +781,7 @@ export function ModulesPage() {
                   <button
                     type="button"
                     onClick={() => setActionError("")}
-                    aria-label="关闭提示"
+                    aria-label={t("modules:closeNotice")}
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -791,7 +794,7 @@ export function ModulesPage() {
                 return (
                   <div className="rounded-xl bg-layer-1 border border-subtle p-4 space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className="text-12 font-semibold text-primary">模块进度</span>
+                      <span className="text-12 font-semibold text-primary">{t("modules:drawer.progressTitle")}</span>
                       <span className="text-13 font-code font-semibold text-primary">
                         {progress.completedPct}%
                       </span>
@@ -815,10 +818,10 @@ export function ModulesPage() {
                       )}
                     </div>
                     <div className="grid grid-cols-4 gap-2 pt-1">
-                      <StatCell label="总任务" value={progress.total} dotClass="bg-icon-tertiary" />
-                      <StatCell label="已完成" value={progress.completed} dotClass="bg-success-primary" />
-                      <StatCell label="进行中" value={progress.started} dotClass="bg-warning-primary" />
-                      <StatCell label="待开始" value={progress.pending} dotClass="bg-layer-2 border border-strong" />
+                      <StatCell label={t("modules:drawer.stats.total")} value={progress.total} dotClass="bg-icon-tertiary" />
+                      <StatCell label={t("modules:drawer.stats.completed")} value={progress.completed} dotClass="bg-success-primary" />
+                      <StatCell label={t("modules:drawer.stats.started")} value={progress.started} dotClass="bg-warning-primary" />
+                      <StatCell label={t("modules:drawer.stats.pending")} value={progress.pending} dotClass="bg-layer-2 border border-strong" />
                     </div>
                   </div>
                 );
@@ -828,7 +831,7 @@ export function ModulesPage() {
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <h3 className="text-13 font-semibold text-primary">模块任务</h3>
+                    <h3 className="text-13 font-semibold text-primary">{t("modules:drawer.issuesHeading")}</h3>
                     <Badge variant="neutral" size="sm">
                       {moduleIssuesTotal > moduleIssues.length
                         ? `${moduleIssues.length} / ${moduleIssuesTotal}`
@@ -847,12 +850,12 @@ export function ModulesPage() {
                       {addPickerOpen ? (
                         <>
                           <X className="h-3.5 w-3.5" />
-                          <span>收起</span>
+                          <span>{t("modules:drawer.collapse")}</span>
                         </>
                       ) : (
                         <>
                           <Plus className="h-3.5 w-3.5" />
-                          <span>添加任务</span>
+                          <span>{t("modules:drawer.addIssue")}</span>
                         </>
                       )}
                     </Button>
@@ -862,7 +865,7 @@ export function ModulesPage() {
                 {addPickerOpen && canWrite && (
                   <div className="rounded-lg border border-subtle bg-layer-1 p-3 space-y-2.5">
                     <Input
-                      placeholder="搜索任务编号或标题..."
+                      placeholder={t("modules:drawer.searchPlaceholder")}
                       value={issueSearch}
                       onChange={(e) => setIssueSearch(e.target.value)}
                       leftIcon={<Search className="h-3.5 w-3.5" />}
@@ -870,7 +873,10 @@ export function ModulesPage() {
                     />
                     {allPickerIssuesTotal > allPickerIssues.length && (
                       <p className="text-11 text-warning-primary">
-                        仅展示最近更新的前 {allPickerIssues.length} 条（共 {allPickerIssuesTotal} 条）任务。
+                        {t("modules:drawer.pickerTruncated", {
+                          shown: allPickerIssues.length,
+                          total: allPickerIssuesTotal,
+                        })}
                       </p>
                     )}
                     <div className="max-h-56 overflow-y-auto scrollbar-sm rounded-md border border-subtle bg-surface-1">
@@ -880,7 +886,7 @@ export function ModulesPage() {
                         </div>
                       ) : availableIssues.length === 0 ? (
                         <p className="py-5 text-center text-12 text-tertiary">
-                          没有可添加的任务
+                          {t("modules:drawer.noAvailableIssues")}
                         </p>
                       ) : (
                         availableIssues.map((issue) => (
@@ -917,7 +923,7 @@ export function ModulesPage() {
                               }
                             >
                               <Plus className="h-3 w-3" />
-                              <span>加入</span>
+                              <span>{t("modules:drawer.joinButton")}</span>
                             </Button>
                           </div>
                         ))
@@ -928,21 +934,24 @@ export function ModulesPage() {
 
                 {moduleIssuesTotal > moduleIssues.length && (
                   <p className="text-11 text-warning-primary">
-                    当前仅展示前 {moduleIssues.length} 条任务（共 {moduleIssuesTotal} 条），其余任务请在任务列表中使用模块筛选查看。
+                    {t("modules:drawer.issuesTruncated", {
+                      shown: moduleIssues.length,
+                      total: moduleIssuesTotal,
+                    })}
                   </p>
                 )}
 
                 {moduleIssuesQuery.isLoading ? (
                   <div className="flex items-center justify-center py-10">
-                    <Spinner size="md" label="加载模块任务..." />
+                    <Spinner size="md" label={t("modules:drawer.loadingIssues")} />
                   </div>
                 ) : moduleIssues.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-subtle bg-layer-1/50 px-4 py-10 text-center">
-                    <p className="text-13 font-medium text-secondary">此模块暂无任务</p>
+                    <p className="text-13 font-medium text-secondary">{t("modules:drawer.emptyIssuesTitle")}</p>
                     <p className="mt-1 text-12 text-tertiary">
                       {canWrite
-                        ? "点击上方“添加任务”将项目任务归入此模块。"
-                        : "待项目成员将任务添加到此模块。"}
+                        ? t("modules:drawer.emptyIssuesEditable")
+                        : t("modules:drawer.emptyIssuesReadonly")}
                     </p>
                   </div>
                 ) : (
@@ -991,7 +1000,7 @@ export function ModulesPage() {
                                 prio.className
                               )}
                             >
-                              {prio.label}
+                              {t(prio.labelKey)}
                             </span>
                             {canWrite && (
                               <button
@@ -1006,8 +1015,8 @@ export function ModulesPage() {
                                     issueId: issue.id,
                                   })
                                 }
-                                title="从模块中移除"
-                                aria-label={`移除 ${issue.identifier}`}
+                                title={t("modules:drawer.removeFromModule")}
+                                aria-label={t("modules:drawer.removeAria", { identifier: issue.identifier })}
                                 className="rounded p-1 text-icon-tertiary hover:text-danger-primary hover:bg-danger-subtle transition-colors disabled:opacity-50"
                               >
                                 <X className="h-3.5 w-3.5" />
@@ -1033,11 +1042,11 @@ export function ModulesPage() {
           setEditingModule(null);
           setFormError("");
         }}
-        title={editingModule ? "编辑模块" : "新建模块"}
+        title={editingModule ? t("modules:modal.editTitle") : t("modules:modal.createTitle")}
         description={
           editingModule
-            ? "更新模块属性、负责人与目标交付日期。"
-            : "创建功能模块以清晰组织相关任务与里程碑。"
+            ? t("modules:modal.editDescription")
+            : t("modules:modal.createDescription")
         }
         footer={
           <>
@@ -1049,7 +1058,7 @@ export function ModulesPage() {
                 setFormError("");
               }}
             >
-              取消
+              {t("modules:modal.cancel")}
             </Button>
             <Button
               variant="primary"
@@ -1057,7 +1066,7 @@ export function ModulesPage() {
               form="module-form"
               loading={createMutation.isPending || updateMutation.isPending}
             >
-              {editingModule ? "保存更改" : "创建模块"}
+              {editingModule ? t("modules:modal.saveChanges") : t("modules:modal.createSubmit")}
             </Button>
           </>
         }
@@ -1065,8 +1074,8 @@ export function ModulesPage() {
         <form id="module-form" onSubmit={handleSubmit} className="space-y-4">
           <Input
             id="module-name"
-            label="模块名称"
-            placeholder="例如：身份认证与权限系统"
+            label={t("modules:modal.nameLabel")}
+            placeholder={t("modules:modal.namePlaceholder")}
             value={form.name}
             maxLength={200}
             autoFocus
@@ -1075,12 +1084,12 @@ export function ModulesPage() {
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor="module-description" className="text-12 font-medium text-secondary">
-              描述
+              {t("modules:modal.descriptionLabel")}
             </label>
             <textarea
               id="module-description"
               rows={3}
-              placeholder="模块范围、关键目标或验收标准..."
+              placeholder={t("modules:modal.descriptionPlaceholder")}
               value={form.description}
               onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
               className="w-full rounded-md bg-surface-1 border border-subtle px-3 py-2 text-13 text-primary placeholder:text-placeholder outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle resize-y scrollbar-sm"
@@ -1090,7 +1099,7 @@ export function ModulesPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="flex flex-col gap-1.5">
               <label htmlFor="module-status" className="text-12 font-medium text-secondary">
-                状态
+                {t("modules:modal.statusLabel")}
               </label>
               <select
                 id="module-status"
@@ -1100,17 +1109,17 @@ export function ModulesPage() {
                 }
                 className="w-full h-8 rounded-md bg-surface-1 border border-subtle px-2.5 text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
               >
-                <option value="planned">计划中</option>
-                <option value="in_progress">进行中</option>
-                <option value="paused">已暂停</option>
-                <option value="completed">已完成</option>
-                <option value="cancelled">已取消</option>
+                <option value="planned">{t("modules:status.planned")}</option>
+                <option value="in_progress">{t("modules:status.in_progress")}</option>
+                <option value="paused">{t("modules:status.paused")}</option>
+                <option value="completed">{t("modules:status.completed")}</option>
+                <option value="cancelled">{t("modules:status.cancelled")}</option>
               </select>
             </div>
 
             <div className="flex flex-col gap-1.5">
               <label htmlFor="module-lead" className="text-12 font-medium text-secondary">
-                负责人
+                {t("modules:modal.leadLabel")}
               </label>
               <select
                 id="module-lead"
@@ -1118,10 +1127,10 @@ export function ModulesPage() {
                 onChange={(e) => setForm((f) => ({ ...f, lead_id: e.target.value }))}
                 className="w-full h-8 rounded-md bg-surface-1 border border-subtle px-2.5 text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
               >
-                <option value="">未指派</option>
+                <option value="">{t("modules:modal.unassigned")}</option>
                 {members.map((m) => (
                   <option key={m.user_id} value={m.user_id}>
-                    {getMemberName(m)} ({m.email || m.user?.email || m.role})
+                    {getMemberName(m, t("modules:unknownMember"))} ({m.email || m.user?.email || m.role})
                   </option>
                 ))}
               </select>
@@ -1131,14 +1140,14 @@ export function ModulesPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input
               id="module-start-date"
-              label="开始日期"
+              label={t("modules:modal.startDateLabel")}
               type="date"
               value={form.start_date}
               onChange={(e) => setForm((f) => ({ ...f, start_date: e.target.value }))}
             />
             <Input
               id="module-target-date"
-              label="目标日期"
+              label={t("modules:modal.targetDateLabel")}
               type="date"
               value={form.target_date}
               onChange={(e) => setForm((f) => ({ ...f, target_date: e.target.value }))}
@@ -1153,12 +1162,12 @@ export function ModulesPage() {
       <Modal
         open={Boolean(deleteTarget)}
         onClose={() => setDeleteTarget(null)}
-        title="确认删除模块"
+        title={t("modules:deleteModal.title")}
         size="sm"
         footer={
           <>
             <Button variant="ghost" onClick={() => setDeleteTarget(null)}>
-              取消
+              {t("modules:deleteModal.cancel")}
             </Button>
             <Button
               variant="danger"
@@ -1167,15 +1176,15 @@ export function ModulesPage() {
                 if (deleteTarget) deleteMutation.mutate(deleteTarget.id);
               }}
             >
-              确认删除
+              {t("modules:deleteModal.confirm")}
             </Button>
           </>
         }
       >
         <p className="text-13 text-secondary">
-          确定要删除模块{" "}
-          <span className="font-semibold text-primary">{deleteTarget?.name}</span>{" "}
-          吗？此操作仅移除模块及任务关联，不会删除任务本身。
+          {t("modules:deleteModal.bodyBefore")}
+          <span className="font-semibold text-primary">{deleteTarget?.name}</span>
+          {t("modules:deleteModal.bodyAfter")}
         </p>
       </Modal>
     </div>

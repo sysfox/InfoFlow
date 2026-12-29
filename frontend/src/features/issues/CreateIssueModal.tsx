@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useTranslation } from "react-i18next";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { GitBranch, Eye, Pencil } from "lucide-react";
@@ -42,6 +43,7 @@ export function CreateIssueModal({
   parentIdentifier,
   onSubmit,
 }: CreateIssueModalProps) {
+  const { t } = useTranslation(["issues", "common"]);
   const sortedStates = useMemo(() => sortStatesByPosition(states), [states]);
   const fallbackStateId = useMemo(
     () => sortedStates.find((s) => s.is_default)?.id ?? sortedStates[0]?.id ?? "",
@@ -90,7 +92,7 @@ export function CreateIssueModal({
     e.preventDefault();
     const trimmed = title.trim();
     if (!trimmed) {
-      setError("Please enter an issue title.");
+      setError(t("issues:createModal.titleRequired"));
       return;
     }
 
@@ -98,14 +100,14 @@ export function CreateIssueModal({
     if (estimate.trim() !== "") {
       const n = Number(estimate);
       if (!Number.isInteger(n) || n < 0) {
-        setError("Estimate must be a non-negative integer.");
+        setError(t("issues:createModal.estimateInvalid"));
         return;
       }
       parsedEstimate = n;
     }
 
     if (startDate && dueDate && dueDate < startDate) {
-      setError("Due date must be on or after start date.");
+      setError(t("issues:createModal.dateOrderInvalid"));
       return;
     }
 
@@ -128,7 +130,7 @@ export function CreateIssueModal({
       });
       onClose();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to create issue.");
+      setError(err instanceof ApiError ? err.message : t("issues:createModal.createFailed"));
     } finally {
       setSubmitting(false);
     }
@@ -138,17 +140,19 @@ export function CreateIssueModal({
     <Modal
       open={open}
       onClose={onClose}
-      title={parentId ? "Create sub-issue" : "新建任务"}
+      title={parentId ? t("issues:createModal.subIssueTitle") : t("issues:createModal.title")}
       description={
         parentId
-          ? `Creating a sub-issue under ${parentIdentifier || "parent issue"}`
-          : "Add a new issue to this project with state, priority, and metadata."
+          ? t("issues:createModal.subIssueDescription", {
+              parent: parentIdentifier || t("issues:createModal.parentFallback"),
+            })
+          : t("issues:createModal.description")
       }
       size="lg"
       footer={
         <>
           <Button variant="ghost" onClick={onClose} disabled={submitting}>
-            Cancel
+            {t("issues:createModal.cancel")}
           </Button>
           <Button
             type="submit"
@@ -156,7 +160,7 @@ export function CreateIssueModal({
             variant="primary"
             loading={submitting}
           >
-            {parentId ? "Create sub-issue" : "Create issue"}
+            {parentId ? t("issues:createModal.submitSubIssue") : t("issues:createModal.submit")}
           </Button>
         </>
       }
@@ -166,7 +170,7 @@ export function CreateIssueModal({
           <div className="flex items-center gap-2 rounded-md bg-layer-1 border border-subtle px-3 py-2 text-12 text-secondary">
             <GitBranch className="h-3.5 w-3.5 text-icon-tertiary shrink-0" />
             <span>
-              Parent:{" "}
+              {t("issues:createModal.parentLabel")}{" "}
               <span className="font-mono font-medium text-primary">
                 {parentIdentifier || parentId}
               </span>
@@ -176,8 +180,8 @@ export function CreateIssueModal({
 
         <Input
           id="create-issue-title"
-          label="Title"
-          placeholder="Short, action-oriented summary"
+          label={t("issues:createModal.titleLabel")}
+          placeholder={t("issues:createModal.titlePlaceholder")}
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           required
@@ -188,7 +192,8 @@ export function CreateIssueModal({
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
             <label htmlFor="create-issue-desc" className="text-12 font-medium text-secondary">
-              Description <span className="text-tertiary font-normal">(Markdown)</span>
+              {t("issues:createModal.descriptionLabel")}{" "}
+              <span className="text-tertiary font-normal">{t("issues:createModal.markdownHint")}</span>
             </label>
             <div className="inline-flex items-center rounded-md border border-subtle bg-layer-1 p-0.5">
               <button
@@ -201,7 +206,7 @@ export function CreateIssueModal({
                     : "text-tertiary hover:text-primary"
                 )}
               >
-                <Pencil className="h-3 w-3" /> Edit
+                <Pencil className="h-3 w-3" /> {t("issues:createModal.editTab")}
               </button>
               <button
                 type="button"
@@ -213,7 +218,7 @@ export function CreateIssueModal({
                     : "text-tertiary hover:text-primary"
                 )}
               >
-                <Eye className="h-3 w-3" /> Preview
+                <Eye className="h-3 w-3" /> {t("issues:createModal.previewTab")}
               </button>
             </div>
           </div>
@@ -224,7 +229,7 @@ export function CreateIssueModal({
               rows={5}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Write details, acceptance criteria, or links in Markdown..."
+              placeholder={t("issues:createModal.descriptionPlaceholder")}
               className="w-full rounded-md bg-surface-1 border border-subtle px-3 py-2 text-13 text-primary placeholder:text-placeholder outline-none resize-y focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
             />
           ) : (
@@ -234,7 +239,7 @@ export function CreateIssueModal({
                   <ReactMarkdown remarkPlugins={[remarkGfm]}>{description}</ReactMarkdown>
                 </div>
               ) : (
-                <p className="text-12 text-tertiary italic">Nothing to preview yet.</p>
+                <p className="text-12 text-tertiary italic">{t("issues:createModal.nothingToPreview")}</p>
               )}
             </div>
           )}
@@ -244,7 +249,7 @@ export function CreateIssueModal({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="flex flex-col gap-1.5">
             <label htmlFor="create-issue-state" className="text-12 font-medium text-secondary">
-              State
+              {t("issues:createModal.stateLabel")}
             </label>
             <select
               id="create-issue-state"
@@ -262,7 +267,7 @@ export function CreateIssueModal({
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor="create-issue-priority" className="text-12 font-medium text-secondary">
-              Priority
+              {t("issues:createModal.priorityLabel")}
             </label>
             <select
               id="create-issue-priority"
@@ -272,7 +277,7 @@ export function CreateIssueModal({
             >
               {PRIORITY_OPTIONS.map((p) => (
                 <option key={p.value} value={p.value}>
-                  {p.label}
+                  {t(p.labelKey)}
                 </option>
               ))}
             </select>
@@ -280,7 +285,7 @@ export function CreateIssueModal({
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor="create-issue-assignee" className="text-12 font-medium text-secondary">
-              Assignee
+              {t("issues:createModal.assigneeLabel")}
             </label>
             <select
               id="create-issue-assignee"
@@ -288,7 +293,7 @@ export function CreateIssueModal({
               onChange={(e) => setAssigneeId(e.target.value)}
               className="h-8 rounded-md bg-surface-1 border border-subtle px-2.5 text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
             >
-              <option value="">Unassigned</option>
+              <option value="">{t("issues:createModal.unassigned")}</option>
               {members.map((m) => (
                 <option key={m.user_id} value={m.user_id}>
                   {m.name}
@@ -303,14 +308,14 @@ export function CreateIssueModal({
           <Input
             id="create-issue-start"
             type="date"
-            label="Start date"
+            label={t("issues:createModal.startDateLabel")}
             value={startDate}
             onChange={(e) => setStartDate(e.target.value)}
           />
           <Input
             id="create-issue-due"
             type="date"
-            label="Due date"
+            label={t("issues:createModal.dueDateLabel")}
             value={dueDate}
             onChange={(e) => setDueDate(e.target.value)}
           />
@@ -319,8 +324,8 @@ export function CreateIssueModal({
             type="number"
             min={0}
             step={1}
-            label="Estimate"
-            placeholder="Points"
+            label={t("issues:createModal.estimateLabel")}
+            placeholder={t("issues:createModal.estimatePlaceholder")}
             value={estimate}
             onChange={(e) => setEstimate(e.target.value)}
           />
@@ -332,7 +337,8 @@ export function CreateIssueModal({
             {cycles.length > 0 && (
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="create-issue-cycle" className="text-12 font-medium text-secondary">
-                  Cycle <span className="text-tertiary font-normal">(optional)</span>
+                  {t("issues:createModal.cycleLabel")}{" "}
+                  <span className="text-tertiary font-normal">{t("issues:createModal.optional")}</span>
                 </label>
                 <select
                   id="create-issue-cycle"
@@ -340,7 +346,7 @@ export function CreateIssueModal({
                   onChange={(e) => setCycleId(e.target.value)}
                   className="h-8 rounded-md bg-surface-1 border border-subtle px-2.5 text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
                 >
-                  <option value="">No cycle</option>
+                  <option value="">{t("issues:createModal.noCycle")}</option>
                   {cycles.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
@@ -353,7 +359,8 @@ export function CreateIssueModal({
             {modules.length > 0 && (
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="create-issue-module" className="text-12 font-medium text-secondary">
-                  Module <span className="text-tertiary font-normal">(optional)</span>
+                  {t("issues:createModal.moduleLabel")}{" "}
+                  <span className="text-tertiary font-normal">{t("issues:createModal.optional")}</span>
                 </label>
                 <select
                   id="create-issue-module"
@@ -361,7 +368,7 @@ export function CreateIssueModal({
                   onChange={(e) => setModuleId(e.target.value)}
                   className="h-8 rounded-md bg-surface-1 border border-subtle px-2.5 text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
                 >
-                  <option value="">No module</option>
+                  <option value="">{t("issues:createModal.noModule")}</option>
                   {modules.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.name}
@@ -376,7 +383,7 @@ export function CreateIssueModal({
         {/* Labels Multi-select */}
         {labels.length > 0 && (
           <div className="flex flex-col gap-1.5">
-            <span className="text-12 font-medium text-secondary">Labels</span>
+            <span className="text-12 font-medium text-secondary">{t("issues:createModal.labelsLabel")}</span>
             <div className="flex flex-wrap gap-1.5">
               {labels.map((label) => (
                 <LabelChip

@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import {
   AlertCircle,
   Ban,
@@ -9,12 +10,16 @@ import {
   SignalLow,
   SignalMedium,
 } from "lucide-react";
+import i18n from "../../i18n";
+import { formatDateShort, formatRelativeTime } from "../../i18n/format";
 import { cn } from "../../components/ui";
 import type { IssuePriority, NormalizedMember, State, StateGroup, WorkspaceMember } from "./types";
 
+export { formatDateShort, formatRelativeTime };
+
 export interface PriorityMeta {
   value: IssuePriority;
-  label: string;
+  labelKey: `common:priorities.${IssuePriority}`;
   rank: number;
   iconColorClass: string;
   badgeClass: string;
@@ -23,35 +28,35 @@ export interface PriorityMeta {
 export const PRIORITY_OPTIONS: PriorityMeta[] = [
   {
     value: "urgent",
-    label: "Urgent",
+    labelKey: "common:priorities.urgent",
     rank: 1,
     iconColorClass: "text-danger-primary",
     badgeClass: "bg-danger-subtle text-danger-primary border-danger-subtle",
   },
   {
     value: "high",
-    label: "High",
+    labelKey: "common:priorities.high",
     rank: 2,
     iconColorClass: "text-warning-primary",
     badgeClass: "bg-warning-subtle text-warning-primary border-warning-subtle",
   },
   {
     value: "medium",
-    label: "Medium",
+    labelKey: "common:priorities.medium",
     rank: 3,
     iconColorClass: "text-info-primary",
     badgeClass: "bg-info-subtle text-info-primary border-info-subtle",
   },
   {
     value: "low",
-    label: "Low",
+    labelKey: "common:priorities.low",
     rank: 4,
     iconColorClass: "text-success-primary",
     badgeClass: "bg-success-subtle text-success-primary border-success-subtle",
   },
   {
     value: "none",
-    label: "None",
+    labelKey: "common:priorities.none",
     rank: 5,
     iconColorClass: "text-icon-tertiary",
     badgeClass: "bg-layer-2 text-tertiary border-subtle",
@@ -106,10 +111,12 @@ export function PriorityBadge({
   showLabel?: boolean;
   className?: string;
 }) {
+  const { t } = useTranslation(["issues", "common"]);
   const meta = getPriorityMeta(priority);
+  const label = t(meta.labelKey);
   return (
     <span
-      title={`Priority: ${meta.label}`}
+      title={t("issues:kanban.priorityTitle", { priority: label })}
       className={cn(
         "inline-flex items-center gap-1 rounded-md border px-1.5 h-5 text-11 font-medium whitespace-nowrap shrink-0",
         meta.badgeClass,
@@ -117,18 +124,10 @@ export function PriorityBadge({
       )}
     >
       <PriorityIcon priority={meta.value} className="h-3 w-3" />
-      {showLabel && <span>{meta.label}</span>}
+      {showLabel && <span>{label}</span>}
     </span>
   );
 }
-
-export const STATE_GROUP_LABELS: Record<StateGroup, string> = {
-  backlog: "Backlog",
-  unstarted: "Unstarted",
-  started: "Started",
-  completed: "Completed",
-  cancelled: "Cancelled",
-};
 
 export const STATE_GROUP_DEFAULT_COLORS: Record<StateGroup, string> = {
   backlog: "#94a3b8",
@@ -217,25 +216,11 @@ export function sortStatesByPosition(states: State[]): State[] {
 export function normalizeMembers(raw: WorkspaceMember[]): NormalizedMember[] {
   return raw.map((m) => ({
     user_id: m.user_id ?? m.user?.id ?? "",
-    name: m.name ?? m.user?.name ?? m.email ?? m.user?.email ?? "Unknown",
+    name: m.name ?? m.user?.name ?? m.email ?? m.user?.email ?? i18n.t("common:labels.unknown"),
     email: m.email ?? m.user?.email ?? "",
     avatar_color: m.avatar_color ?? m.user?.avatar_color ?? "#3f76ff",
     role: m.role,
   }));
-}
-
-export function formatDateShort(dateStr?: string | null): string {
-  if (!dateStr) return "";
-  const parts = dateStr.split("-");
-  if (parts.length === 3) {
-    const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
-    if (!Number.isNaN(d.getTime())) {
-      return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-    }
-  }
-  const parsed = new Date(dateStr);
-  if (Number.isNaN(parsed.getTime())) return dateStr;
-  return parsed.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 export function isDateOverdue(dateStr?: string | null, stateGroup?: StateGroup | string | null): boolean {
@@ -246,21 +231,6 @@ export function isDateOverdue(dateStr?: string | null, stateGroup?: StateGroup |
   const due = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
   due.setHours(23, 59, 59, 999);
   return due.getTime() < Date.now();
-}
-
-export function formatRelativeTime(iso?: string | null): string {
-  if (!iso) return "";
-  const ts = new Date(iso).getTime();
-  if (Number.isNaN(ts)) return "";
-  const diffSec = Math.round((Date.now() - ts) / 1000);
-  if (diffSec < 60) return "just now";
-  const diffMin = Math.round(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.round(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.round(diffHr / 24);
-  if (diffDay < 30) return `${diffDay}d ago`;
-  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 
 export function formatFileSize(bytes?: number | null): string {

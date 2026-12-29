@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -33,6 +34,7 @@ import {
   X,
 } from "lucide-react";
 import { api, ApiError, buildApiUrl, getApiBaseUrl } from "../../api/client";
+import { compareLocaleStrings, getActiveLocale } from "../../i18n/format";
 import type { Attachment, Page, Project, SignedAttachmentURL, Workspace } from "../../types/api";
 import { Badge, Button, EmptyState, Input, Modal, Spinner, cn } from "../../components/ui";
 
@@ -78,6 +80,7 @@ function parseAttachmentImageSrc(src?: string): { wsId: string; attachmentId: st
 }
 
 function PageMarkdownImage({ src, alt, ...props }: ImgHTMLAttributes<HTMLImageElement>) {
+  const { t } = useTranslation("pages");
   const attRef = useMemo(() => parseAttachmentImageSrc(src), [src]);
   const retriedRef = useRef(false);
 
@@ -104,7 +107,7 @@ function PageMarkdownImage({ src, alt, ...props }: ImgHTMLAttributes<HTMLImageEl
       return (
         <span className="inline-flex items-center gap-2 rounded-lg border border-subtle bg-layer-1 px-3 py-2 my-2 text-12 text-tertiary">
           <Spinner size="xs" />
-          <span>加载图片中...</span>
+          <span>{t("image.loading")}</span>
         </span>
       );
     }
@@ -112,7 +115,7 @@ function PageMarkdownImage({ src, alt, ...props }: ImgHTMLAttributes<HTMLImageEl
       return (
         <span className="inline-flex items-center gap-1.5 rounded-lg border border-subtle bg-layer-1 px-3 py-2 my-2 text-12 text-tertiary">
           <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-          <span>{alt || "图片无法加载"}</span>
+          <span>{alt || t("image.loadFailed")}</span>
         </span>
       );
     }
@@ -204,7 +207,7 @@ function buildPageTree(pages: PageWithAuthor[]): PageNode[] {
   }
 
   const sortNodes = (nodes: PageNode[]) => {
-    nodes.sort((a, b) => a.page.title.localeCompare(b.page.title, "zh-CN"));
+    nodes.sort((a, b) => compareLocaleStrings(a.page.title, b.page.title));
     for (const n of nodes) sortNodes(n.children);
   };
   sortNodes(roots);
@@ -229,7 +232,7 @@ function formatUpdatedAt(iso: string): string {
   try {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return "";
-    return d.toLocaleString("zh-CN", {
+    return d.toLocaleString(getActiveLocale(), {
       month: "2-digit",
       day: "2-digit",
       hour: "2-digit",
@@ -241,6 +244,7 @@ function formatUpdatedAt(iso: string): string {
 }
 
 export function PagesPage() {
+  const { t, i18n } = useTranslation("pages");
   const { wsId, projId } = useParams<{ wsId: string; projId?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
@@ -354,7 +358,7 @@ export function PagesPage() {
     return pages.filter((p) => matchedIds.has(p.id));
   }, [pages, treeSearch]);
 
-  const pageTree = useMemo(() => buildPageTree(filteredPages), [filteredPages]);
+  const pageTree = useMemo(() => buildPageTree(filteredPages), [filteredPages, i18n.language]);
 
   const selectedPage = selectedPageId ? pageMap.get(selectedPageId) ?? null : null;
 
@@ -459,7 +463,7 @@ export function PagesPage() {
     (nextId: string) => {
       if (nextId === selectedPageId) return;
       if (isDirty && canEditCurrent) {
-        const proceed = window.confirm("当前文档有未保存的更改，确定切换并放弃这些更改吗？");
+        const proceed = window.confirm(t("confirmLeaveUnsaved"));
         if (!proceed) return;
       }
       setSelectedPageId(nextId);
@@ -472,7 +476,7 @@ export function PagesPage() {
         { replace: true }
       );
     },
-    [selectedPageId, isDirty, canEditCurrent, setSearchParams]
+    [selectedPageId, isDirty, canEditCurrent, setSearchParams, t]
   );
 
   // Mutations
@@ -506,7 +510,7 @@ export function PagesPage() {
       setMode("split");
     },
     onError: (err) => {
-      setCreateError(err instanceof ApiError ? err.message : "创建文档失败，请重试。");
+      setCreateError(err instanceof ApiError ? err.message : t("errors.createFailed"));
     },
   });
 
@@ -561,7 +565,7 @@ export function PagesPage() {
     },
     onError: (err) => {
       setSaveStatus("error");
-      setSaveError(err instanceof ApiError ? err.message : "保存失败，请重试。");
+      setSaveError(err instanceof ApiError ? err.message : t("errors.saveFailed"));
     },
   });
 
@@ -577,7 +581,7 @@ export function PagesPage() {
       void queryClient.invalidateQueries({ queryKey: ["pages", wsId] });
     },
     onError: (err) => {
-      setSaveError(err instanceof ApiError ? err.message : "更新锁定状态失败。");
+      setSaveError(err instanceof ApiError ? err.message : t("errors.lockFailed"));
     },
   });
 
@@ -602,7 +606,7 @@ export function PagesPage() {
       setDeleteTarget(null);
     },
     onError: (err) => {
-      setSaveError(err instanceof ApiError ? err.message : "删除文档失败。");
+      setSaveError(err instanceof ApiError ? err.message : t("errors.deleteFailed"));
       setDeleteTarget(null);
     },
   });
@@ -612,12 +616,12 @@ export function PagesPage() {
     const trimmedTitle = draftTitle.trim();
     if (!trimmedTitle) {
       setSaveStatus("error");
-      setSaveError("文档标题不能为空。");
+      setSaveError(t("errors.titleRequired"));
       return;
     }
     if (trimmedTitle.length > 300) {
       setSaveStatus("error");
-      setSaveError("文档标题不能超过 300 个字符。");
+      setSaveError(t("errors.titleTooLong"));
       return;
     }
     savePageMutation.mutate({
@@ -626,7 +630,7 @@ export function PagesPage() {
       rawTitle: draftTitle,
       content: draftContent,
     });
-  }, [selectedPage, canEditCurrent, savePageMutation, draftTitle, draftContent]);
+  }, [selectedPage, canEditCurrent, savePageMutation, draftTitle, draftContent, t]);
 
   // Ctrl/Cmd + S shortcut
   useEffect(() => {
@@ -687,7 +691,7 @@ export function PagesPage() {
         setMode("split");
       }
     } catch (err) {
-      setSaveError(err instanceof ApiError ? err.message : "图片上传失败，请重试。");
+      setSaveError(err instanceof ApiError ? err.message : t("errors.imageUploadFailed"));
       setSaveStatus("error");
     } finally {
       setUploading(false);
@@ -705,11 +709,11 @@ export function PagesPage() {
     e.preventDefault();
     const title = newPageTitle.trim();
     if (!title) {
-      setCreateError("请输入文档标题。");
+      setCreateError(t("errors.titleInputRequired"));
       return;
     }
     if (title.length > 300) {
-      setCreateError("文档标题不能超过 300 个字符。");
+      setCreateError(t("errors.titleTooLong"));
       return;
     }
     createPageMutation.mutate({
@@ -749,7 +753,7 @@ export function PagesPage() {
                 e.stopPropagation();
                 if (hasChildren) toggleExpand(page.id);
               }}
-              aria-label={isExpanded ? "折叠子文档" : "展开子文档"}
+              aria-label={isExpanded ? t("sidebar.collapseChild") : t("sidebar.expandChild")}
               className={cn(
                 "flex h-5 w-5 items-center justify-center rounded shrink-0 text-icon-tertiary hover:text-icon-primary",
                 !hasChildren && "invisible pointer-events-none"
@@ -776,7 +780,7 @@ export function PagesPage() {
               <span className="truncate flex-1">{page.title}</span>
               {page.is_locked && (
                 <span
-                  title="已锁定"
+                  title={t("sidebar.locked")}
                   className="inline-flex items-center text-warning-primary shrink-0"
                 >
                   <Lock className="h-3 w-3" />
@@ -792,8 +796,8 @@ export function PagesPage() {
                     e.stopPropagation();
                     openCreateModal(page.id);
                   }}
-                  title="新建子文档"
-                  aria-label={`在 ${page.title} 下新建子文档`}
+                  title={t("sidebar.newSubpage")}
+                  aria-label={t("sidebar.newSubpageAria", { title: page.title })}
                   className="rounded p-1 text-icon-tertiary hover:text-primary hover:bg-layer-2 transition-colors"
                 >
                   <Plus className="h-3 w-3" />
@@ -805,8 +809,8 @@ export function PagesPage() {
                       e.stopPropagation();
                       setDeleteTarget(page);
                     }}
-                    title="删除文档"
-                    aria-label={`删除 ${page.title}`}
+                    title={t("sidebar.deletePage")}
+                    aria-label={t("sidebar.deletePageAria", { title: page.title })}
                     className="rounded p-1 text-icon-tertiary hover:text-danger-primary hover:bg-danger-subtle transition-colors"
                   >
                     <Trash2 className="h-3 w-3" />
@@ -829,8 +833,8 @@ export function PagesPage() {
       <div className="p-8">
         <EmptyState
           icon={<FileText className="h-5 w-5" />}
-          title="未选择工作区"
-          description="请先选择一个工作区以浏览和编辑文档。"
+          title={t("editor.noWorkspaceTitle")}
+          description={t("editor.noWorkspaceDescription")}
         />
       </div>
     );
@@ -844,26 +848,26 @@ export function PagesPage() {
           <div className="flex items-center justify-between gap-2 px-3 py-3 border-b border-subtle shrink-0">
             <div className="min-w-0">
               <h2 className="text-13 font-semibold text-primary truncate">
-                {isProjectMode ? "项目文档" : "工作区文档"}
+                {isProjectMode ? t("sidebar.projectDocs") : t("sidebar.workspaceDocs")}
               </h2>
-              <p className="text-11 text-tertiary">{pages.length} 篇文档</p>
+              <p className="text-11 text-tertiary">{t("sidebar.count", { count: pages.length })}</p>
             </div>
             {canWrite && (
               <Button
                 variant="secondary"
                 size="xs"
                 onClick={() => openCreateModal(null)}
-                title="新建根文档"
+                title={t("sidebar.newRootTitle")}
               >
                 <FilePlus2 className="h-3.5 w-3.5" />
-                <span>新建文档</span>
+                <span>{t("sidebar.newPage")}</span>
               </Button>
             )}
           </div>
 
           <div className="px-2.5 py-2 border-b border-subtle shrink-0">
             <Input
-              placeholder="筛选文档..."
+              placeholder={t("sidebar.filterPlaceholder")}
               value={treeSearch}
               onChange={(e) => setTreeSearch(e.target.value)}
               leftIcon={<Search className="h-3.5 w-3.5" />}
@@ -874,12 +878,12 @@ export function PagesPage() {
           <div className="flex-1 overflow-y-auto scrollbar-sm px-1.5 py-2 space-y-0.5">
             {pagesQuery.isLoading ? (
               <div className="flex items-center justify-center py-10">
-                <Spinner size="sm" label="加载文档树..." />
+                <Spinner size="sm" label={t("sidebar.loadingTree")} />
               </div>
             ) : pageTree.length === 0 ? (
               <div className="px-3 py-8 text-center">
                 <p className="text-12 text-tertiary">
-                  {treeSearch.trim() ? "没有匹配的文档" : "暂无文档"}
+                  {treeSearch.trim() ? t("sidebar.noMatches") : t("sidebar.empty")}
                 </p>
                 {canWrite && !treeSearch.trim() && (
                   <Button
@@ -889,7 +893,7 @@ export function PagesPage() {
                     onClick={() => openCreateModal(null)}
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    <span>创建第一篇文档</span>
+                    <span>{t("sidebar.createFirst")}</span>
                   </Button>
                 )}
               </div>
@@ -909,8 +913,8 @@ export function PagesPage() {
               variant="ghost"
               size="icon"
               onClick={() => setSidebarOpen((o) => !o)}
-              title={sidebarOpen ? "隐藏目录" : "显示目录"}
-              aria-label={sidebarOpen ? "隐藏目录" : "显示目录"}
+              title={sidebarOpen ? t("toolbar.hideSidebar") : t("toolbar.showSidebar")}
+              aria-label={sidebarOpen ? t("toolbar.hideSidebar") : t("toolbar.showSidebar")}
             >
               <PanelLeft className="h-4 w-4" />
             </Button>
@@ -920,13 +924,13 @@ export function PagesPage() {
                 {selectedPage.is_locked && (
                   <Badge variant="warning" size="sm">
                     <Lock className="h-3 w-3" />
-                    <span>已锁定</span>
+                    <span>{t("toolbar.locked")}</span>
                   </Badge>
                 )}
                 <SaveStatusIndicator status={saveStatus} />
                 {selectedPage.updated_at && (
                   <span className="hidden md:inline text-11 text-tertiary">
-                    更新于 {formatUpdatedAt(selectedPage.updated_at)}
+                    {t("toolbar.updatedAt", { time: formatUpdatedAt(selectedPage.updated_at) })}
                   </span>
                 )}
               </div>
@@ -938,14 +942,14 @@ export function PagesPage() {
               {/* Mode switcher */}
               <div
                 role="tablist"
-                aria-label="编辑模式"
+                aria-label={t("toolbar.editModeAria")}
                 className="inline-flex items-center rounded-md bg-layer-1 border border-subtle p-0.5"
               >
                 {(
                   [
-                    { key: "edit", label: "编辑", icon: Pencil },
-                    { key: "split", label: "分屏", icon: Columns2 },
-                    { key: "preview", label: "预览", icon: Eye },
+                    { key: "edit", label: t("toolbar.modes.edit"), icon: Pencil },
+                    { key: "split", label: t("toolbar.modes.split"), icon: Columns2 },
+                    { key: "preview", label: t("toolbar.modes.preview"), icon: Eye },
                   ] as const
                 ).map((item) => {
                   const Icon = item.icon;
@@ -986,10 +990,10 @@ export function PagesPage() {
                   size="sm"
                   loading={uploading}
                   onClick={() => fileInputRef.current?.click()}
-                  title="上传图片并插入 Markdown"
+                  title={t("toolbar.uploadImageTitle")}
                 >
                   <ImagePlus className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">上传图片</span>
+                  <span className="hidden sm:inline">{t("toolbar.uploadImage")}</span>
                 </Button>
               )}
 
@@ -1004,17 +1008,17 @@ export function PagesPage() {
                       is_locked: !selectedPage.is_locked,
                     })
                   }
-                  title={selectedPage.is_locked ? "解锁文档" : "锁定文档"}
+                  title={selectedPage.is_locked ? t("toolbar.unlockTitle") : t("toolbar.lockTitle")}
                 >
                   {selectedPage.is_locked ? (
                     <>
                       <Unlock className="h-3.5 w-3.5" />
-                      <span className="hidden sm:inline">解锁</span>
+                      <span className="hidden sm:inline">{t("toolbar.unlock")}</span>
                     </>
                   ) : (
                     <>
                       <Lock className="h-3.5 w-3.5" />
-                      <span className="hidden sm:inline">锁定</span>
+                      <span className="hidden sm:inline">{t("toolbar.lock")}</span>
                     </>
                   )}
                 </Button>
@@ -1027,10 +1031,10 @@ export function PagesPage() {
                   disabled={!isDirty && saveStatus === "saved"}
                   loading={savePageMutation.isPending}
                   onClick={handleSave}
-                  title="保存文档 (Ctrl+S)"
+                  title={t("toolbar.saveTitle")}
                 >
                   <Save className="h-3.5 w-3.5" />
-                  <span>保存</span>
+                  <span>{t("toolbar.save")}</span>
                 </Button>
               )}
             </div>
@@ -1044,7 +1048,7 @@ export function PagesPage() {
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
               {saveError}
             </span>
-            <button type="button" onClick={() => setSaveError("")} aria-label="关闭错误提示">
+            <button type="button" onClick={() => setSaveError("")} aria-label={t("toolbar.dismissError")}>
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
@@ -1053,7 +1057,7 @@ export function PagesPage() {
         {selectedPage?.is_locked && !canAdmin && (
           <div className="flex items-center gap-2 px-4 py-2 bg-warning-subtle border-b border-subtle text-12 text-warning-primary shrink-0">
             <Lock className="h-3.5 w-3.5 shrink-0" />
-            <span>此文档已由管理员锁定，当前为只读视图。</span>
+            <span>{t("editor.lockedReadOnlyNotice")}</span>
           </div>
         )}
 
@@ -1062,17 +1066,17 @@ export function PagesPage() {
           <div className="flex-1 flex items-center justify-center p-8">
             <EmptyState
               icon={<FileText className="h-5 w-5" />}
-              title={pages.length === 0 ? "开始编写你的第一篇文档" : "选择一篇文档开始阅读或编辑"}
+              title={pages.length === 0 ? t("editor.emptyStartTitle") : t("editor.emptySelectTitle")}
               description={
                 pages.length === 0
-                  ? "支持嵌套文档树、Markdown 实时预览、Ctrl+S 保存及图片附件上传。"
-                  : "从左侧目录选择文档，或点击下方按钮新建文档。"
+                  ? t("editor.emptyStartDescription")
+                  : t("editor.emptySelectDescription")
               }
               action={
                 canWrite ? (
                   <Button variant="primary" onClick={() => openCreateModal(null)}>
                     <FilePlus2 className="h-4 w-4" />
-                    <span>新建文档</span>
+                    <span>{t("editor.newPage")}</span>
                   </Button>
                 ) : undefined
               }
@@ -1087,8 +1091,8 @@ export function PagesPage() {
                 value={draftTitle}
                 readOnly={!canEditCurrent}
                 onChange={(e) => setDraftTitle(e.target.value)}
-                placeholder="无标题文档"
-                aria-label="文档标题"
+                placeholder={t("editor.titlePlaceholder")}
+                aria-label={t("editor.titleAria")}
                 maxLength={300}
                 className={cn(
                   "w-full bg-transparent text-20 font-semibold text-primary placeholder:text-placeholder outline-none",
@@ -1097,8 +1101,8 @@ export function PagesPage() {
               />
               {selectedPage.author && (
                 <p className="mt-1 text-11 text-tertiary">
-                  作者：{selectedPage.author.name}
-                  {canEditCurrent && " · 支持 Markdown 与 GFM 语法，按 Ctrl+S 保存"}
+                  {t("editor.authorLine", { name: selectedPage.author.name })}
+                  {canEditCurrent && t("editor.authorShortcutHint")}
                 </p>
               )}
             </div>
@@ -1124,10 +1128,10 @@ export function PagesPage() {
                     onChange={(e) => setDraftContent(e.target.value)}
                     placeholder={
                       canEditCurrent
-                        ? "使用 Markdown 编写内容... 支持标题、列表、表格、代码块和图片插入。"
-                        : "暂无正文内容"
+                        ? t("editor.bodyPlaceholderEditable")
+                        : t("editor.bodyPlaceholderReadonly")
                     }
-                    aria-label="Markdown 正文编辑器"
+                    aria-label={t("editor.bodyAria")}
                     className={cn(
                       "flex-1 w-full h-full resize-none bg-canvas px-6 py-4 font-code text-13 leading-6 text-primary placeholder:text-placeholder outline-none scrollbar-sm",
                       !canEditCurrent && "cursor-default opacity-90"
@@ -1148,7 +1152,7 @@ export function PagesPage() {
                       </ReactMarkdown>
                     </article>
                   ) : (
-                    <p className="text-13 text-tertiary italic">预览区域：输入 Markdown 后将在此实时渲染。</p>
+                    <p className="text-13 text-tertiary italic">{t("editor.previewEmpty")}</p>
                   )}
                 </div>
               )}
@@ -1165,13 +1169,15 @@ export function PagesPage() {
           setCreateParentId(null);
           setCreateError("");
         }}
-        title={createParentId ? "新建子文档" : "新建文档"}
+        title={createParentId ? t("createModal.titleSub") : t("createModal.titleRoot")}
         description={
           createParentId
-            ? `将在「${pageMap.get(createParentId)?.title ?? "父文档"}」下创建子文档。`
+            ? t("createModal.descSub", {
+                parent: pageMap.get(createParentId)?.title ?? t("createModal.parentFallback"),
+              })
             : isProjectMode
-              ? "在当前项目中创建新的 Markdown 文档。"
-              : "在当前工作区中创建新的共享文档。"
+              ? t("createModal.descProject")
+              : t("createModal.descWorkspace")
         }
         size="sm"
         footer={
@@ -1184,7 +1190,7 @@ export function PagesPage() {
                 setCreateError("");
               }}
             >
-              取消
+              {t("createModal.cancel")}
             </Button>
             <Button
               variant="primary"
@@ -1192,7 +1198,7 @@ export function PagesPage() {
               form="create-page-form"
               loading={createPageMutation.isPending}
             >
-              创建文档
+              {t("createModal.submit")}
             </Button>
           </>
         }
@@ -1200,8 +1206,8 @@ export function PagesPage() {
         <form id="create-page-form" onSubmit={handleCreateSubmit} className="space-y-3">
           <Input
             id="new-page-title"
-            label="文档标题"
-            placeholder="例如：架构设计说明"
+            label={t("createModal.titleLabel")}
+            placeholder={t("createModal.titlePlaceholder")}
             value={newPageTitle}
             maxLength={300}
             autoFocus
@@ -1215,12 +1221,12 @@ export function PagesPage() {
       <Modal
         open={Boolean(deleteTarget)}
         onClose={() => setDeleteTarget(null)}
-        title="确认删除文档"
+        title={t("deleteModal.title")}
         size="sm"
         footer={
           <>
             <Button variant="ghost" onClick={() => setDeleteTarget(null)}>
-              取消
+              {t("deleteModal.cancel")}
             </Button>
             <Button
               variant="danger"
@@ -1229,15 +1235,15 @@ export function PagesPage() {
                 if (deleteTarget) deletePageMutation.mutate(deleteTarget.id);
               }}
             >
-              确认删除
+              {t("deleteModal.confirm")}
             </Button>
           </>
         }
       >
         <p className="text-13 text-secondary">
-          确定要删除文档{" "}
-          <span className="font-semibold text-primary">{deleteTarget?.title}</span>{" "}
-          吗？此操作无法撤销。
+          {t("deleteModal.bodyBefore")}
+          <span className="font-semibold text-primary">{deleteTarget?.title}</span>
+          {t("deleteModal.bodyAfter")}
         </p>
       </Modal>
     </div>
@@ -1245,11 +1251,12 @@ export function PagesPage() {
 }
 
 function SaveStatusIndicator({ status }: { status: SaveStatus }) {
+  const { t } = useTranslation("pages");
   if (status === "saving") {
     return (
       <span className="inline-flex items-center gap-1.5 text-11 text-secondary">
         <Spinner size="xs" />
-        <span>保存中...</span>
+        <span>{t("status.saving")}</span>
       </span>
     );
   }
@@ -1257,7 +1264,7 @@ function SaveStatusIndicator({ status }: { status: SaveStatus }) {
     return (
       <span className="inline-flex items-center gap-1.5 text-11 text-warning-primary">
         <span className="h-1.5 w-1.5 rounded-full bg-warning-primary" />
-        <span>未保存</span>
+        <span>{t("status.dirty")}</span>
       </span>
     );
   }
@@ -1265,14 +1272,14 @@ function SaveStatusIndicator({ status }: { status: SaveStatus }) {
     return (
       <span className="inline-flex items-center gap-1.5 text-11 text-danger-primary">
         <AlertCircle className="h-3 w-3" />
-        <span>保存失败</span>
+        <span>{t("status.error")}</span>
       </span>
     );
   }
   return (
     <span className="inline-flex items-center gap-1 text-11 text-success-primary">
       <Check className="h-3 w-3" />
-      <span>已保存</span>
+      <span>{t("status.saved")}</span>
     </span>
   );
 }

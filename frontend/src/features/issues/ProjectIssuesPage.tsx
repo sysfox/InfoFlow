@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import {
   Columns3,
   Filter,
@@ -118,6 +119,7 @@ function computeOptimisticPosition(afterPos: string, beforePos: string): string 
 }
 
 export function ProjectIssuesPage() {
+  const { t } = useTranslation(["issues", "common"]);
   const { wsId = "", projId = "" } = useParams<{ wsId: string; projId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
@@ -333,7 +335,7 @@ export function ProjectIssuesPage() {
     if (payload.module_id) {
       void queryClient.invalidateQueries({ queryKey: issueQueryKeys.modules(wsId, projId) });
     }
-    showToast("success", `Created ${created.identifier}`);
+    showToast("success", t("issues:page.createdToast", { identifier: created.identifier }));
   };
 
   // Optimistic move mutation for Kanban drag-and-drop
@@ -387,7 +389,7 @@ export function ProjectIssuesPage() {
       if (ctx?.previous) {
         queryClient.setQueryData(ctx.listKey, ctx.previous);
       }
-      showToast("error", err instanceof ApiError ? err.message : "Failed to move issue.");
+      showToast("error", err instanceof ApiError ? err.message : t("issues:page.moveFailed"));
     },
     onSuccess: (result, { issueId }) => {
       const listKey = issueQueryKeys.issuesList(wsId, projId, filters);
@@ -434,7 +436,7 @@ export function ProjectIssuesPage() {
       });
     },
     onError: (err) => {
-      showToast("error", err instanceof ApiError ? err.message : "Failed to update issue.");
+      showToast("error", err instanceof ApiError ? err.message : t("issues:page.updateFailed"));
     },
   });
 
@@ -463,11 +465,11 @@ export function ProjectIssuesPage() {
     return (
       <div className="flex h-full w-full items-center justify-center bg-canvas p-6">
         <EmptyState
-          title="Project not found"
+          title={t("issues:page.projectNotFound")}
           description={
             projectQuery.error instanceof ApiError
               ? projectQuery.error.message
-              : "You may not have access to this project."
+              : t("issues:page.projectLoadFailed")
           }
         />
       </div>
@@ -478,46 +480,57 @@ export function ProjectIssuesPage() {
   if (stateFilter) {
     activeChips.push({
       key: "state",
-      label: `State: ${stateMap.get(stateFilter)?.name ?? "Selected"}`,
+      label: t("issues:page.chipState", {
+        value: stateMap.get(stateFilter)?.name ?? t("issues:page.selectedFallback"),
+      }),
       onRemove: () => setStateFilter(""),
     });
   }
   if (priorityFilter) {
     activeChips.push({
       key: "priority",
-      label: `Priority: ${getPriorityMeta(priorityFilter).label}`,
+      label: t("issues:page.chipPriority", {
+        value: t(getPriorityMeta(priorityFilter).labelKey),
+      }),
       onRemove: () => setPriorityFilter(""),
     });
   }
   if (assigneeFilter) {
     activeChips.push({
       key: "assignee",
-      label: `Assignee: ${
-        assigneeFilter === "unassigned"
-          ? "Unassigned"
-          : memberMap.get(assigneeFilter)?.name ?? "Selected"
-      }`,
+      label: t("issues:page.chipAssignee", {
+        value:
+          assigneeFilter === "unassigned"
+            ? t("issues:page.unassigned")
+            : memberMap.get(assigneeFilter)?.name ?? t("issues:page.selectedFallback"),
+      }),
       onRemove: () => setAssigneeFilter(""),
     });
   }
   if (labelFilter) {
     activeChips.push({
       key: "label",
-      label: `Label: ${labelMap.get(labelFilter)?.name ?? "Selected"}`,
+      label: t("issues:page.chipLabel", {
+        value: labelMap.get(labelFilter)?.name ?? t("issues:page.selectedFallback"),
+      }),
       onRemove: () => setLabelFilter(""),
     });
   }
   if (cycleFilter) {
     activeChips.push({
       key: "cycle",
-      label: `Cycle: ${cycleMap.get(cycleFilter)?.name ?? "Selected"}`,
+      label: t("issues:page.chipCycle", {
+        value: cycleMap.get(cycleFilter)?.name ?? t("issues:page.selectedFallback"),
+      }),
       onRemove: () => setCycleFilter(""),
     });
   }
   if (moduleFilter) {
     activeChips.push({
       key: "module",
-      label: `Module: ${moduleMap.get(moduleFilter)?.name ?? "Selected"}`,
+      label: t("issues:page.chipModule", {
+        value: moduleMap.get(moduleFilter)?.name ?? t("issues:page.selectedFallback"),
+      }),
       onRemove: () => setModuleFilter(""),
     });
   }
@@ -538,12 +551,12 @@ export function ProjectIssuesPage() {
             </span>
             {totalIssues > issues.length && (
               <span className="hidden sm:inline text-11 text-warning-primary shrink-0">
-                Showing first {issues.length} of {totalIssues} — narrow filters to view more
+                {t("issues:page.showingPartial", { shown: issues.length, total: totalIssues })}
               </span>
             )}
             {!canWrite && (
               <Badge variant="neutral" size="sm">
-                Read-only
+                {t("issues:page.readOnly")}
               </Badge>
             )}
           </div>
@@ -557,8 +570,8 @@ export function ProjectIssuesPage() {
                 type="search"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Search issues..."
-                aria-label="Search issues"
+                placeholder={t("issues:page.searchPlaceholder")}
+                aria-label={t("issues:page.searchAria")}
                 className="h-7 w-[170px] sm:w-[210px] rounded-md border border-subtle bg-layer-1 pl-8 pr-7 text-12 text-primary placeholder:text-placeholder outline-none transition-colors focus:bg-surface-1 focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
               />
               {searchInput && (
@@ -568,7 +581,7 @@ export function ProjectIssuesPage() {
                     setSearchInput("");
                     setDebouncedSearch("");
                   }}
-                  aria-label="Clear search"
+                  aria-label={t("issues:page.clearSearch")}
                   className="absolute right-1.5 rounded p-0.5 text-icon-tertiary hover:text-icon-primary"
                 >
                   <X className="h-3 w-3" />
@@ -586,7 +599,7 @@ export function ProjectIssuesPage() {
               )}
             >
               <Filter className="h-3.5 w-3.5" />
-              <span>Filters</span>
+              <span>{t("issues:page.filters")}</span>
               {activeFilterCount > 0 && (
                 <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent-primary px-1 text-[10px] font-semibold text-on-color tabular-nums">
                   {activeFilterCount}
@@ -597,14 +610,14 @@ export function ProjectIssuesPage() {
             {/* View Switcher */}
             <div
               role="group"
-              aria-label="View mode"
+              aria-label={t("issues:page.viewModeAria")}
               className="inline-flex items-center rounded-md border border-subtle bg-layer-1 p-0.5"
             >
               {(
                 [
-                  { id: "board", label: "Board", icon: Columns3 },
-                  { id: "list", label: "List", icon: List },
-                  { id: "table", label: "Table", icon: Table2 },
+                  { id: "board", label: t("issues:page.views.board"), icon: Columns3 },
+                  { id: "list", label: t("issues:page.views.list"), icon: List },
+                  { id: "table", label: t("issues:page.views.table"), icon: Table2 },
                 ] as const
               ).map(({ id, label, icon: Icon }) => {
                 const active = viewMode === id;
@@ -632,7 +645,7 @@ export function ProjectIssuesPage() {
             {canWrite && (
               <Button variant="primary" size="sm" onClick={() => openCreateModal(null)}>
                 <Plus className="h-3.5 w-3.5" />
-                <span>新建任务</span>
+                <span>{t("issues:page.newIssue")}</span>
               </Button>
             )}
           </div>
@@ -642,12 +655,12 @@ export function ProjectIssuesPage() {
         {filtersOpen && (
           <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-subtle/70">
             <select
-              aria-label="Filter by state"
+              aria-label={t("issues:page.filterByState")}
               value={stateFilter}
               onChange={(e) => setStateFilter(e.target.value)}
               className="h-7 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
             >
-              <option value="">All states</option>
+              <option value="">{t("issues:page.allStates")}</option>
               {states.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
@@ -656,27 +669,27 @@ export function ProjectIssuesPage() {
             </select>
 
             <select
-              aria-label="Filter by priority"
+              aria-label={t("issues:page.filterByPriority")}
               value={priorityFilter}
               onChange={(e) => setPriorityFilter(e.target.value as IssuePriority | "")}
               className="h-7 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
             >
-              <option value="">All priorities</option>
+              <option value="">{t("issues:page.allPriorities")}</option>
               {PRIORITY_OPTIONS.map((p) => (
                 <option key={p.value} value={p.value}>
-                  {p.label}
+                  {t(p.labelKey)}
                 </option>
               ))}
             </select>
 
             <select
-              aria-label="Filter by assignee"
+              aria-label={t("issues:page.filterByAssignee")}
               value={assigneeFilter}
               onChange={(e) => setAssigneeFilter(e.target.value)}
               className="h-7 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
             >
-              <option value="">All assignees</option>
-              <option value="unassigned">Unassigned</option>
+              <option value="">{t("issues:page.allAssignees")}</option>
+              <option value="unassigned">{t("issues:page.unassigned")}</option>
               {members.map((m) => (
                 <option key={m.user_id} value={m.user_id}>
                   {m.name}
@@ -685,12 +698,12 @@ export function ProjectIssuesPage() {
             </select>
 
             <select
-              aria-label="Filter by label"
+              aria-label={t("issues:page.filterByLabel")}
               value={labelFilter}
               onChange={(e) => setLabelFilter(e.target.value)}
               className="h-7 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
             >
-              <option value="">All labels</option>
+              <option value="">{t("issues:page.allLabels")}</option>
               {labels.map((l) => (
                 <option key={l.id} value={l.id}>
                   {l.name}
@@ -700,12 +713,12 @@ export function ProjectIssuesPage() {
 
             {cycles.length > 0 && (
               <select
-                aria-label="Filter by cycle"
+                aria-label={t("issues:page.filterByCycle")}
                 value={cycleFilter}
                 onChange={(e) => setCycleFilter(e.target.value)}
                 className="h-7 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
               >
-                <option value="">All cycles</option>
+                <option value="">{t("issues:page.allCycles")}</option>
                 {cycles.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
@@ -716,12 +729,12 @@ export function ProjectIssuesPage() {
 
             {modules.length > 0 && (
               <select
-                aria-label="Filter by module"
+                aria-label={t("issues:page.filterByModule")}
                 value={moduleFilter}
                 onChange={(e) => setModuleFilter(e.target.value)}
                 className="h-7 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
               >
-                <option value="">All modules</option>
+                <option value="">{t("issues:page.allModules")}</option>
                 {modules.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name}
@@ -732,7 +745,7 @@ export function ProjectIssuesPage() {
 
             {activeFilterCount > 0 && (
               <Button variant="ghost" size="xs" onClick={clearAllFilters}>
-                Clear filters
+                {t("issues:page.clearFilters")}
               </Button>
             )}
           </div>
@@ -750,7 +763,7 @@ export function ProjectIssuesPage() {
                 <button
                   type="button"
                   onClick={chip.onRemove}
-                  aria-label={`Remove ${chip.label}`}
+                  aria-label={t("issues:page.removeFilterAria", { label: chip.label })}
                   className="hover:opacity-75"
                 >
                   <X className="h-3 w-3" />
@@ -762,7 +775,7 @@ export function ProjectIssuesPage() {
               onClick={clearAllFilters}
               className="text-11 font-medium text-tertiary hover:text-primary px-1"
             >
-              Clear all
+              {t("issues:page.clearAll")}
             </button>
           </div>
         )}
@@ -777,15 +790,15 @@ export function ProjectIssuesPage() {
         ) : issuesQuery.isError ? (
           <div className="flex h-full items-center justify-center p-6">
             <EmptyState
-              title="Failed to load issues"
+              title={t("issues:page.loadFailedTitle")}
               description={
                 issuesQuery.error instanceof ApiError
                   ? issuesQuery.error.message
-                  : "Something went wrong while fetching issues."
+                  : t("issues:page.loadFailedDescription")
               }
               action={
                 <Button variant="secondary" size="sm" onClick={() => void issuesQuery.refetch()}>
-                  Retry
+                  {t("issues:page.retry")}
                 </Button>
               }
             />
@@ -793,11 +806,11 @@ export function ProjectIssuesPage() {
         ) : issues.length === 0 && activeFilterCount > 0 ? (
           <div className="flex h-full items-center justify-center p-6">
             <EmptyState
-              title="No matching issues"
-              description="No issues match your current search or filter settings."
+              title={t("issues:page.emptyFilteredTitle")}
+              description={t("issues:page.emptyFilteredDescription")}
               action={
                 <Button variant="secondary" size="sm" onClick={clearAllFilters}>
-                  Clear filters
+                  {t("issues:page.clearFilters")}
                 </Button>
               }
             />

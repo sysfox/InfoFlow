@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import {
   AlertCircle,
   Calendar,
@@ -15,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { api, ApiError } from "../../api/client";
+import { formatDateRange } from "../../i18n/format";
 import type { Cycle, CycleStatus, Issue, Project } from "../../types/api";
 import { Badge, Button, EmptyState, Input, Modal, Spinner, cn } from "../../components/ui";
 
@@ -36,36 +38,29 @@ interface ProjectDetailResponse extends Project {
 
 type CycleFilter = "all" | CycleStatus;
 
-const FILTER_TABS: { key: CycleFilter; label: string }[] = [
-  { key: "all", label: "全部" },
-  { key: "active", label: "进行中" },
-  { key: "upcoming", label: "即将开始" },
-  { key: "completed", label: "已完成" },
+const FILTER_TABS: { key: CycleFilter; labelKey: `cycles:filters.${CycleFilter}` }[] = [
+  { key: "all", labelKey: "cycles:filters.all" },
+  { key: "active", labelKey: "cycles:filters.active" },
+  { key: "upcoming", labelKey: "cycles:filters.upcoming" },
+  { key: "completed", labelKey: "cycles:filters.completed" },
 ];
 
 const STATUS_META: Record<
   CycleStatus,
-  { label: string; badge: "info" | "warning" | "success"; icon: typeof Clock }
+  { labelKey: `cycles:status.${CycleStatus}`; badge: "info" | "warning" | "success"; icon: typeof Clock }
 > = {
-  active: { label: "进行中", badge: "info", icon: Contrast },
-  upcoming: { label: "即将开始", badge: "warning", icon: Clock },
-  completed: { label: "已完成", badge: "success", icon: CheckCircle2 },
+  active: { labelKey: "cycles:status.active", badge: "info", icon: Contrast },
+  upcoming: { labelKey: "cycles:status.upcoming", badge: "warning", icon: Clock },
+  completed: { labelKey: "cycles:status.completed", badge: "success", icon: CheckCircle2 },
 };
 
-const PRIORITY_META: Record<string, { label: string; className: string }> = {
-  urgent: { label: "紧急", className: "text-danger-primary bg-danger-subtle" },
-  high: { label: "高", className: "text-warning-primary bg-warning-subtle" },
-  medium: { label: "中", className: "text-info-primary bg-info-subtle" },
-  low: { label: "低", className: "text-tertiary bg-layer-2" },
-  none: { label: "无", className: "text-tertiary bg-layer-2" },
+const PRIORITY_META: Record<string, { labelKey: "common:priorities.urgent" | "common:priorities.high" | "common:priorities.medium" | "common:priorities.low" | "common:priorities.none"; className: string }> = {
+  urgent: { labelKey: "common:priorities.urgent", className: "text-danger-primary bg-danger-subtle" },
+  high: { labelKey: "common:priorities.high", className: "text-warning-primary bg-warning-subtle" },
+  medium: { labelKey: "common:priorities.medium", className: "text-info-primary bg-info-subtle" },
+  low: { labelKey: "common:priorities.low", className: "text-tertiary bg-layer-2" },
+  none: { labelKey: "common:priorities.none", className: "text-tertiary bg-layer-2" },
 };
-
-function formatDateRange(start?: string | null, end?: string | null): string {
-  if (!start && !end) return "未设置日期";
-  if (start && end) return `${start} ~ ${end}`;
-  if (start) return `${start} 起`;
-  return `至 ${end}`;
-}
 
 function getProgress(cycle: CycleWithStats) {
   const total = cycle.total_issues ?? 0;
@@ -94,6 +89,7 @@ const EMPTY_FORM: CycleFormState = {
 };
 
 export function CyclesPage() {
+  const { t } = useTranslation(["cycles", "common"]);
   const { wsId, projId } = useParams<{ wsId: string; projId: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -214,7 +210,7 @@ export function CyclesPage() {
       setSelectedCycleId(created.id);
     },
     onError: (err) => {
-      setFormError(err instanceof ApiError ? err.message : "创建迭代失败，请重试。");
+      setFormError(err instanceof ApiError ? err.message : t("cycles:errors.createFailed"));
     },
   });
 
@@ -244,7 +240,7 @@ export function CyclesPage() {
       setFormError("");
     },
     onError: (err) => {
-      setFormError(err instanceof ApiError ? err.message : "更新迭代失败，请重试。");
+      setFormError(err instanceof ApiError ? err.message : t("cycles:errors.updateFailed"));
     },
   });
 
@@ -261,7 +257,7 @@ export function CyclesPage() {
       setDeleteTarget(null);
     },
     onError: (err) => {
-      setActionError(err instanceof ApiError ? err.message : "删除迭代失败。");
+      setActionError(err instanceof ApiError ? err.message : t("cycles:errors.deleteFailed"));
       setDeleteTarget(null);
     },
   });
@@ -276,7 +272,7 @@ export function CyclesPage() {
       invalidateCyclesAndIssues();
     },
     onError: (err) => {
-      setActionError(err instanceof ApiError ? err.message : "添加任务到迭代失败。");
+      setActionError(err instanceof ApiError ? err.message : t("cycles:errors.addIssueFailed"));
     },
   });
 
@@ -290,7 +286,7 @@ export function CyclesPage() {
       invalidateCyclesAndIssues();
     },
     onError: (err) => {
-      setActionError(err instanceof ApiError ? err.message : "移除任务失败。");
+      setActionError(err instanceof ApiError ? err.message : t("cycles:errors.removeIssueFailed"));
     },
   });
 
@@ -319,15 +315,15 @@ export function CyclesPage() {
     setFormError("");
     const name = form.name.trim();
     if (!name) {
-      setFormError("请输入迭代名称。");
+      setFormError(t("cycles:errors.nameRequired"));
       return;
     }
     if (name.length > 200) {
-      setFormError("迭代名称不能超过 200 个字符。");
+      setFormError(t("cycles:errors.nameTooLong"));
       return;
     }
     if (form.start_date && form.end_date && form.end_date < form.start_date) {
-      setFormError("结束日期不能早于开始日期。");
+      setFormError(t("cycles:errors.dateOrder"));
       return;
     }
     const payload = {
@@ -370,8 +366,8 @@ export function CyclesPage() {
       <div className="p-8">
         <EmptyState
           icon={<Contrast className="h-5 w-5" />}
-          title="未选择项目"
-          description="请从左侧导航栏选择一个项目以管理迭代。"
+          title={t("cycles:noProjectTitle")}
+          description={t("cycles:noProjectDescription")}
         />
       </div>
     );
@@ -387,12 +383,12 @@ export function CyclesPage() {
           </span>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="text-16 font-semibold text-primary truncate">迭代</h1>
+              <h1 className="text-16 font-semibold text-primary truncate">{t("cycles:title")}</h1>
               <Badge variant="neutral" size="sm">
                 {cycles.length}
               </Badge>
             </div>
-            <p className="text-12 text-tertiary truncate">规划冲刺周期并追踪任务完成进度</p>
+            <p className="text-12 text-tertiary truncate">{t("cycles:subtitle")}</p>
           </div>
         </div>
 
@@ -400,7 +396,7 @@ export function CyclesPage() {
           {/* Status filter tabs */}
           <div
             role="tablist"
-            aria-label="迭代状态筛选"
+            aria-label={t("cycles:filterAria")}
             className="inline-flex items-center rounded-lg bg-layer-1 border border-subtle p-0.5"
           >
             {FILTER_TABS.map((tab) => {
@@ -419,7 +415,7 @@ export function CyclesPage() {
                       : "text-secondary hover:text-primary"
                   )}
                 >
-                  <span>{tab.label}</span>
+                  <span>{t(tab.labelKey)}</span>
                   <span
                     className={cn(
                       "rounded-full px-1.5 text-10 leading-4",
@@ -436,7 +432,7 @@ export function CyclesPage() {
           {canWrite && (
             <Button variant="primary" size="md" onClick={openCreateModal}>
               <Plus className="h-4 w-4" />
-              <span>新建迭代</span>
+              <span>{t("cycles:newCycle")}</span>
             </Button>
           )}
         </div>
@@ -454,7 +450,7 @@ export function CyclesPage() {
               type="button"
               onClick={() => setActionError("")}
               className="text-danger-primary hover:opacity-80"
-              aria-label="关闭提示"
+              aria-label={t("cycles:closeNotice")}
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -463,37 +459,41 @@ export function CyclesPage() {
 
         {cyclesQuery.isLoading ? (
           <div className="flex items-center justify-center py-20">
-            <Spinner size="lg" label="正在加载迭代..." />
+            <Spinner size="lg" label={t("cycles:loading")} />
           </div>
         ) : cyclesQuery.isError ? (
           <EmptyState
             icon={<AlertCircle className="h-5 w-5 text-danger-primary" />}
-            title="加载迭代失败"
+            title={t("cycles:loadFailedTitle")}
             description={
               cyclesQuery.error instanceof ApiError
                 ? cyclesQuery.error.message
-                : "无法获取项目迭代列表，请稍后重试。"
+                : t("cycles:loadFailedFallback")
             }
             action={
               <Button variant="secondary" onClick={() => void cyclesQuery.refetch()}>
-                重新加载
+                {t("cycles:retry")}
               </Button>
             }
           />
         ) : filteredCycles.length === 0 ? (
           <EmptyState
             icon={<Contrast className="h-5 w-5" />}
-            title={filter === "all" ? "暂无迭代" : `暂无${STATUS_META[filter].label}的迭代`}
+            title={
+              filter === "all"
+                ? t("cycles:emptyAllTitle")
+                : t("cycles:emptyFilteredTitle", { status: t(STATUS_META[filter].labelKey) })
+            }
             description={
               filter === "all"
-                ? "创建第一个迭代，将任务按时间盒组织并追踪燃尽进度。"
-                : "可以切换其他状态标签或创建一个新迭代。"
+                ? t("cycles:emptyAllDescription")
+                : t("cycles:emptyFilteredDescription")
             }
             action={
               canWrite ? (
                 <Button variant="primary" onClick={openCreateModal}>
                   <Plus className="h-4 w-4" />
-                  <span>新建迭代</span>
+                  <span>{t("cycles:newCycle")}</span>
                 </Button>
               ) : undefined
             }
@@ -538,7 +538,7 @@ export function CyclesPage() {
                       <div className="flex items-center gap-2 flex-wrap">
                         <Badge variant={meta.badge} size="sm">
                           <StatusIcon className="h-3 w-3" />
-                          <span>{meta.label}</span>
+                          <span>{t(meta.labelKey)}</span>
                         </Badge>
                       </div>
                       <h3 className="mt-2 text-15 font-semibold text-primary truncate group-hover:text-accent-primary transition-colors">
@@ -554,8 +554,8 @@ export function CyclesPage() {
                         <button
                           type="button"
                           onClick={() => openEditModal(cycle)}
-                          title="编辑迭代"
-                          aria-label={`编辑 ${cycle.name}`}
+                          title={t("cycles:editCycle")}
+                          aria-label={t("cycles:editAria", { name: cycle.name })}
                           className="rounded-md p-1.5 text-icon-tertiary hover:text-primary hover:bg-layer-transparent-hover transition-colors"
                         >
                           <Pencil className="h-3.5 w-3.5" />
@@ -563,8 +563,8 @@ export function CyclesPage() {
                         <button
                           type="button"
                           onClick={() => setDeleteTarget(cycle)}
-                          title="删除迭代"
-                          aria-label={`删除 ${cycle.name}`}
+                          title={t("cycles:deleteCycle")}
+                          aria-label={t("cycles:deleteAria", { name: cycle.name })}
                           className="rounded-md p-1.5 text-icon-tertiary hover:text-danger-primary hover:bg-danger-subtle transition-colors"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -580,7 +580,7 @@ export function CyclesPage() {
                     </p>
                   ) : (
                     <p className="mt-1.5 text-12 text-tertiary italic min-h-[2.25rem]">
-                      暂无描述
+                      {t("cycles:noDescription")}
                     </p>
                   )}
 
@@ -596,10 +596,13 @@ export function CyclesPage() {
                   <div className="mt-4 pt-3 border-t border-subtle">
                     <div className="flex items-center justify-between text-11 mb-1.5">
                       <span className="text-secondary font-medium">
-                        {progress.completed} / {progress.total} 已完成
+                        {t("cycles:progressSummary", {
+                          completed: progress.completed,
+                          total: progress.total,
+                        })}
                         {progress.started > 0 && (
                           <span className="ml-1.5 text-warning-primary">
-                            · {progress.started} 进行中
+                            {t("cycles:inProgressSuffix", { count: progress.started })}
                           </span>
                         )}
                       </span>
@@ -609,7 +612,10 @@ export function CyclesPage() {
                     </div>
                     <div
                       className="flex h-2 w-full overflow-hidden rounded-full bg-layer-2"
-                      aria-label={`已完成 ${progress.completedPct}%，进行中 ${progress.startedPct}%`}
+                      aria-label={t("cycles:progressAria", {
+                        completed: progress.completedPct,
+                        started: progress.startedPct,
+                      })}
                     >
                       {progress.completed > 0 && (
                         <div
@@ -650,7 +656,7 @@ export function CyclesPage() {
           <aside
             role="dialog"
             aria-modal="true"
-            aria-label={`${selectedCycle.name} 详情`}
+            aria-label={t("cycles:drawer.ariaLabel", { name: selectedCycle.name })}
             className="relative z-10 flex h-full w-full max-w-xl flex-col bg-surface-1 border-l border-subtle shadow-overlay-200"
           >
             {/* Drawer header */}
@@ -658,7 +664,7 @@ export function CyclesPage() {
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2 flex-wrap">
                   <Badge variant={STATUS_META[selectedCycle.status].badge} size="sm">
-                    {STATUS_META[selectedCycle.status].label}
+                    {t(STATUS_META[selectedCycle.status].labelKey)}
                   </Badge>
                   <span className="inline-flex items-center gap-1 text-11 font-code text-tertiary">
                     <Calendar className="h-3 w-3" />
@@ -681,8 +687,8 @@ export function CyclesPage() {
                       variant="ghost"
                       size="icon"
                       onClick={() => openEditModal(selectedCycle)}
-                      title="编辑迭代"
-                      aria-label="编辑迭代"
+                      title={t("cycles:editCycle")}
+                      aria-label={t("cycles:editCycle")}
                     >
                       <Pencil className="h-4 w-4" />
                     </Button>
@@ -690,8 +696,8 @@ export function CyclesPage() {
                       variant="ghost"
                       size="icon"
                       onClick={() => setDeleteTarget(selectedCycle)}
-                      title="删除迭代"
-                      aria-label="删除迭代"
+                      title={t("cycles:deleteCycle")}
+                      aria-label={t("cycles:deleteCycle")}
                       className="hover:text-danger-primary hover:bg-danger-subtle"
                     >
                       <Trash2 className="h-4 w-4" />
@@ -705,7 +711,7 @@ export function CyclesPage() {
                     setSelectedCycleId(null);
                     setAddPickerOpen(false);
                   }}
-                  aria-label="关闭详情"
+                  aria-label={t("cycles:drawer.close")}
                 >
                   <X className="h-4 w-4" />
                 </Button>
@@ -723,7 +729,7 @@ export function CyclesPage() {
                   <button
                     type="button"
                     onClick={() => setActionError("")}
-                    aria-label="关闭提示"
+                    aria-label={t("cycles:closeNotice")}
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -736,7 +742,7 @@ export function CyclesPage() {
                 return (
                   <div className="rounded-xl bg-layer-1 border border-subtle p-4 space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className="text-12 font-semibold text-primary">进度概览</span>
+                      <span className="text-12 font-semibold text-primary">{t("cycles:drawer.progressOverview")}</span>
                       <span className="text-13 font-code font-semibold text-primary">
                         {progress.completedPct}%
                       </span>
@@ -760,10 +766,10 @@ export function CyclesPage() {
                       )}
                     </div>
                     <div className="grid grid-cols-4 gap-2 pt-1">
-                      <StatCell label="总任务" value={progress.total} dotClass="bg-icon-tertiary" />
-                      <StatCell label="已完成" value={progress.completed} dotClass="bg-success-primary" />
-                      <StatCell label="进行中" value={progress.started} dotClass="bg-warning-primary" />
-                      <StatCell label="待开始" value={progress.pending} dotClass="bg-layer-2 border border-strong" />
+                      <StatCell label={t("cycles:drawer.stats.total")} value={progress.total} dotClass="bg-icon-tertiary" />
+                      <StatCell label={t("cycles:drawer.stats.completed")} value={progress.completed} dotClass="bg-success-primary" />
+                      <StatCell label={t("cycles:drawer.stats.started")} value={progress.started} dotClass="bg-warning-primary" />
+                      <StatCell label={t("cycles:drawer.stats.pending")} value={progress.pending} dotClass="bg-layer-2 border border-strong" />
                     </div>
                   </div>
                 );
@@ -773,7 +779,7 @@ export function CyclesPage() {
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <h3 className="text-13 font-semibold text-primary">迭代任务</h3>
+                    <h3 className="text-13 font-semibold text-primary">{t("cycles:drawer.issuesHeading")}</h3>
                     <Badge variant="neutral" size="sm">
                       {cycleIssuesTotal > cycleIssues.length
                         ? `${cycleIssues.length} / ${cycleIssuesTotal}`
@@ -792,12 +798,12 @@ export function CyclesPage() {
                       {addPickerOpen ? (
                         <>
                           <X className="h-3.5 w-3.5" />
-                          <span>收起</span>
+                          <span>{t("cycles:drawer.collapse")}</span>
                         </>
                       ) : (
                         <>
                           <Plus className="h-3.5 w-3.5" />
-                          <span>添加任务</span>
+                          <span>{t("cycles:drawer.addIssue")}</span>
                         </>
                       )}
                     </Button>
@@ -808,7 +814,7 @@ export function CyclesPage() {
                 {addPickerOpen && canWrite && (
                   <div className="rounded-lg border border-subtle bg-layer-1 p-3 space-y-2.5">
                     <Input
-                      placeholder="搜索任务编号或标题..."
+                      placeholder={t("cycles:drawer.searchPlaceholder")}
                       value={issueSearch}
                       onChange={(e) => setIssueSearch(e.target.value)}
                       leftIcon={<Search className="h-3.5 w-3.5" />}
@@ -816,7 +822,10 @@ export function CyclesPage() {
                     />
                     {allPickerIssuesTotal > allPickerIssues.length && (
                       <p className="text-11 text-warning-primary">
-                        仅展示最近更新的前 {allPickerIssues.length} 条（共 {allPickerIssuesTotal} 条）任务。
+                        {t("cycles:drawer.pickerTruncated", {
+                          shown: allPickerIssues.length,
+                          total: allPickerIssuesTotal,
+                        })}
                       </p>
                     )}
                     <div className="max-h-56 overflow-y-auto scrollbar-sm rounded-md border border-subtle bg-surface-1">
@@ -826,7 +835,7 @@ export function CyclesPage() {
                         </div>
                       ) : availableIssues.length === 0 ? (
                         <p className="py-5 text-center text-12 text-tertiary">
-                          没有可添加的任务
+                          {t("cycles:drawer.noAvailableIssues")}
                         </p>
                       ) : (
                         availableIssues.map((issue) => (
@@ -863,7 +872,7 @@ export function CyclesPage() {
                               }
                             >
                               <Plus className="h-3 w-3" />
-                              <span>加入</span>
+                              <span>{t("cycles:drawer.joinButton")}</span>
                             </Button>
                           </div>
                         ))
@@ -875,20 +884,23 @@ export function CyclesPage() {
                 {/* Assigned issues */}
                 {cycleIssuesTotal > cycleIssues.length && (
                   <p className="text-11 text-warning-primary">
-                    当前仅展示前 {cycleIssues.length} 条任务（共 {cycleIssuesTotal} 条），其余任务请在任务列表中使用迭代筛选查看。
+                    {t("cycles:drawer.issuesTruncated", {
+                      shown: cycleIssues.length,
+                      total: cycleIssuesTotal,
+                    })}
                   </p>
                 )}
                 {cycleIssuesQuery.isLoading ? (
                   <div className="flex items-center justify-center py-10">
-                    <Spinner size="md" label="加载迭代任务..." />
+                    <Spinner size="md" label={t("cycles:drawer.loadingIssues")} />
                   </div>
                 ) : cycleIssues.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-subtle bg-layer-1/50 px-4 py-10 text-center">
-                    <p className="text-13 font-medium text-secondary">此迭代暂无任务</p>
+                    <p className="text-13 font-medium text-secondary">{t("cycles:drawer.emptyIssuesTitle")}</p>
                     <p className="mt-1 text-12 text-tertiary">
                       {canWrite
-                        ? "点击上方“添加任务”将项目任务加入本迭代。"
-                        : "待项目成员将任务添加到本迭代。"}
+                        ? t("cycles:drawer.emptyIssuesEditable")
+                        : t("cycles:drawer.emptyIssuesReadonly")}
                     </p>
                   </div>
                 ) : (
@@ -937,7 +949,7 @@ export function CyclesPage() {
                                 prio.className
                               )}
                             >
-                              {prio.label}
+                              {t(prio.labelKey)}
                             </span>
                             {canWrite && (
                               <button
@@ -952,8 +964,8 @@ export function CyclesPage() {
                                     issueId: issue.id,
                                   })
                                 }
-                                title="从迭代中移除"
-                                aria-label={`移除 ${issue.identifier}`}
+                                title={t("cycles:drawer.removeFromCycle")}
+                                aria-label={t("cycles:drawer.removeAria", { identifier: issue.identifier })}
                                 className="rounded p-1 text-icon-tertiary hover:text-danger-primary hover:bg-danger-subtle transition-colors disabled:opacity-50"
                               >
                                 <X className="h-3.5 w-3.5" />
@@ -979,11 +991,11 @@ export function CyclesPage() {
           setEditingCycle(null);
           setFormError("");
         }}
-        title={editingCycle ? "编辑迭代" : "新建迭代"}
+        title={editingCycle ? t("cycles:modal.editTitle") : t("cycles:modal.createTitle")}
         description={
           editingCycle
-            ? "修改迭代信息、时间范围与当前状态。"
-            : "创建一个新的时间盒迭代用于组织冲刺任务。"
+            ? t("cycles:modal.editDescription")
+            : t("cycles:modal.createDescription")
         }
         footer={
           <>
@@ -995,7 +1007,7 @@ export function CyclesPage() {
                 setFormError("");
               }}
             >
-              取消
+              {t("cycles:modal.cancel")}
             </Button>
             <Button
               variant="primary"
@@ -1003,7 +1015,7 @@ export function CyclesPage() {
               form="cycle-form"
               loading={createMutation.isPending || updateMutation.isPending}
             >
-              {editingCycle ? "保存更改" : "创建迭代"}
+              {editingCycle ? t("cycles:modal.saveChanges") : t("cycles:modal.createSubmit")}
             </Button>
           </>
         }
@@ -1011,8 +1023,8 @@ export function CyclesPage() {
         <form id="cycle-form" onSubmit={handleSubmit} className="space-y-4">
           <Input
             id="cycle-name"
-            label="迭代名称"
-            placeholder="例如：Sprint 12 - 核心体验优化"
+            label={t("cycles:modal.nameLabel")}
+            placeholder={t("cycles:modal.namePlaceholder")}
             value={form.name}
             maxLength={200}
             autoFocus
@@ -1021,12 +1033,12 @@ export function CyclesPage() {
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor="cycle-description" className="text-12 font-medium text-secondary">
-              描述
+              {t("cycles:modal.descriptionLabel")}
             </label>
             <textarea
               id="cycle-description"
               rows={3}
-              placeholder="本迭代的目标、里程碑或备注..."
+              placeholder={t("cycles:modal.descriptionPlaceholder")}
               value={form.description}
               onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
               className="w-full rounded-md bg-surface-1 border border-subtle px-3 py-2 text-13 text-primary placeholder:text-placeholder outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle resize-y scrollbar-sm"
@@ -1036,14 +1048,14 @@ export function CyclesPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input
               id="cycle-start-date"
-              label="开始日期"
+              label={t("cycles:modal.startDateLabel")}
               type="date"
               value={form.start_date}
               onChange={(e) => setForm((f) => ({ ...f, start_date: e.target.value }))}
             />
             <Input
               id="cycle-end-date"
-              label="结束日期"
+              label={t("cycles:modal.endDateLabel")}
               type="date"
               value={form.end_date}
               onChange={(e) => setForm((f) => ({ ...f, end_date: e.target.value }))}
@@ -1052,7 +1064,7 @@ export function CyclesPage() {
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor="cycle-status" className="text-12 font-medium text-secondary">
-              状态
+              {t("cycles:modal.statusLabel")}
             </label>
             <select
               id="cycle-status"
@@ -1062,9 +1074,9 @@ export function CyclesPage() {
               }
               className="w-full h-8 rounded-md bg-surface-1 border border-subtle px-2.5 text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
             >
-              <option value="upcoming">即将开始</option>
-              <option value="active">进行中</option>
-              <option value="completed">已完成</option>
+              <option value="upcoming">{t("cycles:status.upcoming")}</option>
+              <option value="active">{t("cycles:status.active")}</option>
+              <option value="completed">{t("cycles:status.completed")}</option>
             </select>
           </div>
 
@@ -1076,12 +1088,12 @@ export function CyclesPage() {
       <Modal
         open={Boolean(deleteTarget)}
         onClose={() => setDeleteTarget(null)}
-        title="确认删除迭代"
+        title={t("cycles:deleteModal.title")}
         size="sm"
         footer={
           <>
             <Button variant="ghost" onClick={() => setDeleteTarget(null)}>
-              取消
+              {t("cycles:deleteModal.cancel")}
             </Button>
             <Button
               variant="danger"
@@ -1090,15 +1102,15 @@ export function CyclesPage() {
                 if (deleteTarget) deleteMutation.mutate(deleteTarget.id);
               }}
             >
-              确认删除
+              {t("cycles:deleteModal.confirm")}
             </Button>
           </>
         }
       >
         <p className="text-13 text-secondary">
-          确定要删除迭代{" "}
-          <span className="font-semibold text-primary">{deleteTarget?.name}</span>{" "}
-          吗？此操作仅移除迭代及任务关联，不会删除任务本身。
+          {t("cycles:deleteModal.bodyBefore")}
+          <span className="font-semibold text-primary">{deleteTarget?.name}</span>
+          {t("cycles:deleteModal.bodyAfter")}
         </p>
       </Modal>
     </div>

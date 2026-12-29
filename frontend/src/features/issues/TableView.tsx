@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, ChevronsUpDown, GitBranch } from "lucide-react";
 import { Avatar, EmptyState, cn } from "../../components/ui";
 import {
@@ -42,6 +43,7 @@ export function TableView({
   onSelectIssue,
   onQuickUpdateIssue,
 }: TableViewProps) {
+  const { t } = useTranslation(["issues", "common"]);
   const [sortKey, setSortKey] = useState<SortKey>("identifier");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
 
@@ -115,8 +117,8 @@ export function TableView({
     return (
       <div className="p-6">
         <EmptyState
-          title="No issues match your view"
-          description="Try adjusting your search or filter criteria, or create a new issue."
+          title={t("issues:table.emptyTitle")}
+          description={t("issues:table.emptyDescription")}
         />
       </div>
     );
@@ -133,7 +135,7 @@ export function TableView({
                 onClick={() => handleSort("identifier")}
                 className="inline-flex items-center gap-1 hover:text-primary transition-colors"
               >
-                ID {renderSortIcon("identifier")}
+                {t("issues:table.columns.id")} {renderSortIcon("identifier")}
               </button>
             </th>
             <th className="min-w-[260px] px-3 py-2 border-r border-subtle/60">
@@ -142,7 +144,7 @@ export function TableView({
                 onClick={() => handleSort("title")}
                 className="inline-flex items-center gap-1 hover:text-primary transition-colors"
               >
-                Title {renderSortIcon("title")}
+                {t("issues:table.columns.title")} {renderSortIcon("title")}
               </button>
             </th>
             <th className="w-[150px] px-3 py-2 border-r border-subtle/60">
@@ -151,7 +153,7 @@ export function TableView({
                 onClick={() => handleSort("state")}
                 className="inline-flex items-center gap-1 hover:text-primary transition-colors"
               >
-                State {renderSortIcon("state")}
+                {t("issues:table.columns.state")} {renderSortIcon("state")}
               </button>
             </th>
             <th className="w-[120px] px-3 py-2 border-r border-subtle/60">
@@ -160,7 +162,7 @@ export function TableView({
                 onClick={() => handleSort("priority")}
                 className="inline-flex items-center gap-1 hover:text-primary transition-colors"
               >
-                Priority {renderSortIcon("priority")}
+                {t("issues:table.columns.priority")} {renderSortIcon("priority")}
               </button>
             </th>
             <th className="w-[160px] px-3 py-2 border-r border-subtle/60">
@@ -169,17 +171,17 @@ export function TableView({
                 onClick={() => handleSort("assignee")}
                 className="inline-flex items-center gap-1 hover:text-primary transition-colors"
               >
-                Assignee {renderSortIcon("assignee")}
+                {t("issues:table.columns.assignee")} {renderSortIcon("assignee")}
               </button>
             </th>
-            <th className="w-[190px] px-3 py-2 border-r border-subtle/60">Labels</th>
+            <th className="w-[190px] px-3 py-2 border-r border-subtle/60">{t("issues:table.columns.labels")}</th>
             <th className="w-[110px] px-3 py-2 border-r border-subtle/60">
               <button
                 type="button"
                 onClick={() => handleSort("due_date")}
                 className="inline-flex items-center gap-1 hover:text-primary transition-colors"
               >
-                Due Date {renderSortIcon("due_date")}
+                {t("issues:table.columns.dueDate")} {renderSortIcon("due_date")}
               </button>
             </th>
             <th className="w-[88px] px-3 py-2 text-right">
@@ -188,7 +190,7 @@ export function TableView({
                 onClick={() => handleSort("estimate")}
                 className="inline-flex items-center justify-end gap-1 hover:text-primary transition-colors"
               >
-                Est {renderSortIcon("estimate")}
+                {t("issues:table.columns.est")} {renderSortIcon("estimate")}
               </button>
             </th>
           </tr>
@@ -224,7 +226,7 @@ export function TableView({
                     {issue.parent_id && (
                       <GitBranch
                         className="h-3 w-3 text-icon-tertiary shrink-0"
-                        aria-label="Sub-issue"
+                        aria-label={t("issues:table.subIssue")}
                       />
                     )}
                     <span className="font-medium text-primary truncate max-w-[420px]">
@@ -243,7 +245,7 @@ export function TableView({
                     <div className="flex items-center gap-1.5 px-1">
                       <StateGroupIcon group={stateGroup} color={dotColor} />
                       <select
-                        aria-label={`State for ${issue.identifier}`}
+                        aria-label={t("issues:table.stateFor", { identifier: issue.identifier })}
                         value={issue.state_id}
                         onChange={(e) =>
                           onQuickUpdateIssue(issue.id, { state_id: e.target.value })
@@ -275,7 +277,7 @@ export function TableView({
                     <div className="flex items-center gap-1.5 px-1">
                       <PriorityIcon priority={issue.priority} />
                       <select
-                        aria-label={`Priority for ${issue.identifier}`}
+                        aria-label={t("issues:table.priorityFor", { identifier: issue.identifier })}
                         value={issue.priority}
                         onChange={(e) =>
                           onQuickUpdateIssue(issue.id, {
@@ -286,7 +288,7 @@ export function TableView({
                       >
                         {PRIORITY_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
-                            {opt.label}
+                            {t(opt.labelKey)}
                           </option>
                         ))}
                       </select>
@@ -294,7 +296,7 @@ export function TableView({
                   ) : (
                     <div className="flex items-center gap-1.5 px-1 text-12 text-secondary">
                       <PriorityIcon priority={issue.priority} />
-                      <span>{getPriorityMeta(issue.priority).label}</span>
+                      <span>{t(getPriorityMeta(issue.priority).labelKey)}</span>
                     </div>
                   )}
                 </td>
@@ -310,7 +312,7 @@ export function TableView({
                       <span className="text-12 text-primary truncate">{issue.assignee.name}</span>
                     </div>
                   ) : (
-                    <span className="text-12 text-tertiary">Unassigned</span>
+                    <span className="text-12 text-tertiary">{t("issues:table.unassigned")}</span>
                   )}
                 </td>
 
