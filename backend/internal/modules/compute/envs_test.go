@@ -273,3 +273,42 @@ func TestSetNodeEnvsReadOnlyAndCreateCondaRBAC(t *testing.T) {
 		t.Fatalf("expected 400 for invalid torch_gpu, got %d: %s", rec6.Code, rec6.Body.String())
 	}
 }
+
+func TestCapabilitiesNonVolatileFingerprint(t *testing.T) {
+	base := node.ComputeCapabilities{
+		GPUs: []node.GPUMetric{
+			{Index: 0, Name: "RTX 4090", UtilPercent: 12, MemUsedMB: 2048, MemTotalMB: 24576, TempC: 45},
+		},
+		Envs: []node.ComputeEnvPreset{
+			{ID: "venv", Kind: "venv", Name: "Workspace venv", IsDefault: true},
+		},
+		DiskFreeBytes:  1024,
+		CondaAvailable: false,
+	}
+	baseFP := capabilitiesNonVolatileFingerprint(base)
+
+	volatile := base
+	volatile.DiskFreeBytes = 999999
+	volatile.GPUs = []node.GPUMetric{
+		{Index: 0, Name: "RTX 4090", UtilPercent: 98, MemUsedMB: 20000, MemTotalMB: 24576, TempC: 79},
+	}
+	if got := capabilitiesNonVolatileFingerprint(volatile); got != baseFP {
+		t.Fatalf("expected volatile fields to produce same fingerprint:\nbase=%s\ngot =%s", baseFP, got)
+	}
+
+	envAdded := base
+	envAdded.CondaAvailable = true
+	envAdded.Envs = append([]node.ComputeEnvPreset(nil), base.Envs...)
+	envAdded.Envs = append(envAdded.Envs, node.ComputeEnvPreset{
+		ID: "conda:rl", Kind: "conda", Name: "Conda (rl)", ReadOnly: true,
+	})
+	if capabilitiesNonVolatileFingerprint(envAdded) == baseFP {
+		t.Fatal("expected env addition / conda_available change to change fingerprint")
+	}
+
+	cudaChanged := base
+	cudaChanged.CUDAVersion = "12.6"
+	if capabilitiesNonVolatileFingerprint(cudaChanged) == baseFP {
+		t.Fatal("expected cuda_version change to change fingerprint")
+	}
+}

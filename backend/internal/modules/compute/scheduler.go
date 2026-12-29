@@ -949,6 +949,41 @@ func (h *Handler) handleGCReport(ctx context.Context, nodeID uuid.UUID, payload 
 	}
 }
 
+type gpuIdentity struct {
+	Index int    `json:"index"`
+	Name  string `json:"name"`
+}
+
+func capabilitiesNonVolatileFingerprint(caps node.ComputeCapabilities) string {
+	gpuIDs := make([]gpuIdentity, len(caps.GPUs))
+	for i, g := range caps.GPUs {
+		gpuIDs[i] = gpuIdentity{Index: g.Index, Name: g.Name}
+	}
+	snap := struct {
+		Envs           []node.ComputeEnvPreset `json:"envs"`
+		CondaAvailable bool                    `json:"conda_available"`
+		CondaBin       string                  `json:"conda_bin"`
+		CUDAVersion    string                  `json:"cuda_version"`
+		OSFamily       string                  `json:"os_family"`
+		HasDesktop     bool                    `json:"has_desktop"`
+		AgentPlatform  string                  `json:"agent_platform"`
+		Slicer         *node.ComputeSlicerInfo `json:"slicer"`
+		GPUs           []gpuIdentity           `json:"gpus"`
+	}{
+		Envs:           caps.Envs,
+		CondaAvailable: caps.CondaAvailable,
+		CondaBin:       caps.CondaBin,
+		CUDAVersion:    caps.CUDAVersion,
+		OSFamily:       caps.OSFamily,
+		HasDesktop:     caps.HasDesktop,
+		AgentPlatform:  caps.AgentPlatform,
+		Slicer:         caps.Slicer,
+		GPUs:           gpuIDs,
+	}
+	b, _ := json.Marshal(snap)
+	return string(b)
+}
+
 func (h *Handler) handleCapabilities(ctx context.Context, nodeID uuid.UUID, payload json.RawMessage) {
 	if h.db == nil || h.db.ActivePool() == nil {
 		return
@@ -961,12 +996,43 @@ func (h *Handler) handleCapabilities(ctx context.Context, nodeID uuid.UUID, payl
 	if err != nil {
 		return
 	}
+
+	var prevRaw []byte
+	var prevFP string
+	if err := h.db.QueryRow(ctx, `SELECT compute_capabilities FROM nodes WHERE id = $1 AND node_kind = 'compute'`, nodeID).Scan(&prevRaw); err == nil && len(prevRaw) > 2 {
+		var prevCaps node.ComputeCapabilities
+		if json.Unmarshal(prevRaw, &prevCaps) == nil {
+			prevFP = capabilitiesNonVolatileFingerprint(prevCaps)
+		}
+	}
+	nextFP := capabilitiesNonVolatileFingerprint(caps)
+
 	if _, err := h.db.Exec(ctx, `
 		UPDATE nodes SET compute_capabilities = $2::jsonb, last_seen_at = NOW(), updated_at = NOW()
 		WHERE id = $1 AND node_kind = 'compute'
 	`, nodeID, capsBytes); err != nil {
 		slog.Warn("compute.capabilities update failed", "node_id", nodeID, "err", err)
 		return
+	}
+
+	if prevFP != nextFP && h.broker != nil {
+		rows, qErr := h.db.Query(ctx, `SELECT workspace_id FROM node_workspace_bindings WHERE node_id = $1`, nodeID)
+		if qErr == nil {
+			wsIDs := make([]uuid.UUID, 0)
+			for rows.Next() {
+				var wsID uuid.UUID
+				if sErr := rows.Scan(&wsID); sErr == nil {
+					wsIDs = append(wsIDs, wsID)
+				}
+			}
+			if rErr := rows.Err(); rErr != nil {
+				slog.Warn("compute.capabilities binding scan failed", "node_id", nodeID, "err", rErr)
+			}
+			rows.Close()
+			for _, wsID := range wsIDs {
+				h.publishEvent(ctx, wsID, "compute.node.updated", nodeID, nil)
+			}
+		}
 	}
 
 	// If the frame also mirrors compute_config, persist it and trigger dispatch.

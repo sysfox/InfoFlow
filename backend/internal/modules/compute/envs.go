@@ -466,6 +466,32 @@ func (h *Handler) RescanNodeEnvs(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("ENV_RESCAN_FAILED", resp.Error))
 		return
 	}
+
+	var parsed struct {
+		Envs           []node.ComputeEnvPreset `json:"envs"`
+		CondaAvailable bool                    `json:"conda_available"`
+		CondaBin       string                  `json:"conda_bin"`
+		CUDAVersion    string                  `json:"cuda_version"`
+	}
+	if err := json.Unmarshal(resp.Payload, &parsed); err == nil && h.db != nil && h.db.ActivePool() != nil {
+		patch := map[string]any{
+			"envs":            parsed.Envs,
+			"conda_available": parsed.CondaAvailable,
+			"conda_bin":       parsed.CondaBin,
+		}
+		if parsed.CUDAVersion != "" {
+			patch["cuda_version"] = parsed.CUDAVersion
+		}
+		if patchJSON, mErr := json.Marshal(patch); mErr == nil {
+			_, _ = h.db.Exec(r.Context(), `
+				UPDATE nodes
+				SET compute_capabilities = COALESCE(compute_capabilities, '{}'::jsonb) || $2::jsonb,
+				    updated_at = NOW()
+				WHERE id = $1
+			`, nodeID, patchJSON)
+		}
+	}
+
 	h.publishEvent(r.Context(), wsID, "compute.node.updated", nodeID, nil)
 	httpx.WriteJSON(w, http.StatusOK, json.RawMessage(resp.Payload))
 }

@@ -22,6 +22,27 @@ const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const WS_PING_INTERVAL: Duration = Duration::from_secs(20);
 const WS_IDLE_READ_TIMEOUT: Duration = Duration::from_secs(70);
 const GC_INTERVAL: Duration = Duration::from_secs(3600);
+const CAPABILITIES_RESCAN_INTERVAL: Duration = Duration::from_secs(60);
+
+pub fn capabilities_fingerprint(caps: &agent_common::protocol::ComputeCapabilities) -> String {
+    let gpu_ids: Vec<(i32, &str)> = caps
+        .gpus
+        .iter()
+        .map(|g| (g.index, g.name.as_str()))
+        .collect();
+    serde_json::to_string(&json!({
+        "conda_available": caps.conda_available,
+        "conda_bin": caps.conda_bin,
+        "cuda_version": caps.cuda_version,
+        "os_family": caps.os_family,
+        "has_desktop": caps.has_desktop,
+        "agent_platform": caps.agent_platform,
+        "slicer": caps.slicer,
+        "gpus": gpu_ids,
+        "envs": caps.envs,
+    }))
+    .unwrap_or_default()
+}
 
 #[derive(Debug, Deserialize)]
 struct BundleReceivePayload {
@@ -62,6 +83,7 @@ pub struct ComputeRuntime {
     pub config_path: PathBuf,
     pub executor: JobExecutor,
     pub envs: Arc<RwLock<Vec<agent_common::protocol::ComputeEnvPreset>>>,
+    pub last_caps_fp: Arc<RwLock<String>>,
     pub connected: Arc<RwLock<bool>>,
     pub out_tx: Arc<RwLock<Option<mpsc::Sender<Envelope>>>>,
     pub config_changed: Arc<Notify>,
@@ -83,6 +105,7 @@ impl ComputeRuntime {
             config_path,
             executor,
             envs,
+            last_caps_fp: Arc::new(RwLock::new(String::new())),
             connected: Arc::new(RwLock::new(false)),
             out_tx: Arc::new(RwLock::new(None)),
             config_changed: Arc::new(Notify::new()),
@@ -96,24 +119,7 @@ impl ComputeRuntime {
         self.config_changed.notify_waiters();
     }
 
-    pub async fn rescan_envs(&self) -> Vec<agent_common::protocol::ComputeEnvPreset> {
-        let (data_root, overrides) = {
-            let g = self.cfg.read().await;
-            (g.data_root_path(), g.env_read_only_overrides.clone())
-        };
-        let scanned = tokio::task::spawn_blocking(move || {
-            crate::env_probe::detect_environments_with_config(Some(&data_root), &overrides)
-        })
-        .await
-        .unwrap_or_default();
-        *self.envs.write().await = scanned.clone();
-        self.push_capabilities().await;
-        scanned
-    }
-
-    pub async fn push_capabilities(&self) {
-        let tx = self.out_tx.read().await.clone();
-        let Some(tx) = tx else { return };
+    pub async fn rescan_capabilities(&self) -> agent_common::protocol::ComputeCapabilities {
         let (data_root, orca_bin, overrides) = {
             let g = self.cfg.read().await;
             (
@@ -128,13 +134,25 @@ impl ComputeRuntime {
         .await
         .unwrap_or_default();
         *self.envs.write().await = caps.envs.clone();
-        let _ = tx
-            .send(Envelope {
-                msg_type: "compute.capabilities".to_string(),
-                id: None,
-                payload: serde_json::to_value(caps).ok(),
-            })
-            .await;
+        *self.last_caps_fp.write().await = capabilities_fingerprint(&caps);
+        if let Some(tx) = self.out_tx.read().await.clone() {
+            let _ = tx
+                .send(Envelope {
+                    msg_type: "compute.capabilities".to_string(),
+                    id: None,
+                    payload: serde_json::to_value(&caps).ok(),
+                })
+                .await;
+        }
+        caps
+    }
+
+    pub async fn rescan_envs(&self) -> Vec<agent_common::protocol::ComputeEnvPreset> {
+        self.rescan_capabilities().await.envs
+    }
+
+    pub async fn push_capabilities(&self) {
+        let _ = self.rescan_capabilities().await;
     }
 
     pub async fn push_config_report(&self) {
@@ -293,25 +311,50 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
         })
         .await;
     let caps_task = {
-        let tx = out_tx.clone();
-        let root = data_root.clone();
-        let orca_bin = cfg.orca_slicer_bin.clone();
-        let overrides = cfg.env_read_only_overrides.clone();
         let rt_c = rt.clone();
         tokio::spawn(async move {
-            let caps = tokio::task::spawn_blocking(move || {
-                telemetry::collect_capabilities(&root, &orca_bin, &overrides)
-            })
-            .await
-            .unwrap_or_default();
-            *rt_c.envs.write().await = caps.envs.clone();
-            let _ = tx
-                .send(Envelope {
-                    msg_type: "compute.capabilities".to_string(),
-                    id: None,
-                    payload: serde_json::to_value(caps).ok(),
+            let _ = rt_c.rescan_capabilities().await;
+        })
+    };
+    let env_watch_task = {
+        let rt_c = rt.clone();
+        let tx = out_tx.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(CAPABILITIES_RESCAN_INTERVAL);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let (data_root, orca_bin, overrides) = {
+                    let g = rt_c.cfg.read().await;
+                    (
+                        g.data_root_path(),
+                        g.orca_slicer_bin.clone(),
+                        g.env_read_only_overrides.clone(),
+                    )
+                };
+                let caps = tokio::task::spawn_blocking(move || {
+                    telemetry::collect_capabilities(&data_root, &orca_bin, &overrides)
                 })
-                .await;
+                .await
+                .unwrap_or_default();
+                *rt_c.envs.write().await = caps.envs.clone();
+                let fp = capabilities_fingerprint(&caps);
+                let changed = {
+                    let cur = rt_c.last_caps_fp.read().await;
+                    *cur != fp
+                };
+                if changed {
+                    *rt_c.last_caps_fp.write().await = fp;
+                    let _ = tx
+                        .send(Envelope {
+                            msg_type: "compute.capabilities".to_string(),
+                            id: None,
+                            payload: serde_json::to_value(caps).ok(),
+                        })
+                        .await;
+                }
+            }
         })
     };
     rt.push_config_report().await;
@@ -561,6 +604,7 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
     };
 
     caps_task.abort();
+    env_watch_task.abort();
     tel_task.abort();
     gc_task.abort();
     update_task.abort();
@@ -899,12 +943,12 @@ async fn handle_rpc(rt: Arc<ComputeRuntime>, req: RpcRequest) -> RpcResponse {
         }
         "compute.slicer_slice" => crate::slicer::execute_slice_rpc(rt, payload).await,
         "compute.env_rescan" => {
-            let envs = rt.rescan_envs().await;
-            let conda = crate::env_probe::find_conda_executable();
+            let caps = rt.rescan_capabilities().await;
             RpcResponse::success(json!({
-                "envs": envs,
-                "conda_available": conda.is_some(),
-                "conda_bin": conda.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+                "envs": caps.envs,
+                "conda_available": caps.conda_available,
+                "conda_bin": caps.conda_bin,
+                "cuda_version": caps.cuda_version,
             }))
         }
         "compute.env_set_readonly" => {
@@ -1119,5 +1163,67 @@ mod tests {
             .contains("outputs"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn capabilities_fingerprint_ignores_volatile_metrics_and_detects_env_changes() {
+        use agent_common::protocol::{ComputeCapabilities, ComputeEnvPreset, GpuMetric};
+        let base = ComputeCapabilities {
+            gpus: vec![GpuMetric {
+                index: 0,
+                name: "RTX 4090".to_string(),
+                util_percent: 10.0,
+                mem_used_mb: 1000,
+                mem_total_mb: 24576,
+                mem_percent: 4.0,
+                temp_c: 40.0,
+                power_w: 50.0,
+            }],
+            envs: vec![ComputeEnvPreset {
+                id: "venv".to_string(),
+                kind: "venv".to_string(),
+                name: "Workspace venv".to_string(),
+                version: String::new(),
+                path: String::new(),
+                read_only: false,
+                is_default: true,
+                managed: false,
+            }],
+            disk_free_bytes: 100_000,
+            conda_available: false,
+            ..Default::default()
+        };
+        let mut volatile = base.clone();
+        volatile.disk_free_bytes = 999_999;
+        volatile.gpus[0].util_percent = 99.0;
+        volatile.gpus[0].temp_c = 80.0;
+        assert_eq!(
+            capabilities_fingerprint(&base),
+            capabilities_fingerprint(&volatile)
+        );
+
+        let mut env_added = base.clone();
+        env_added.conda_available = true;
+        env_added.envs.push(ComputeEnvPreset {
+            id: "conda:rl".to_string(),
+            kind: "conda".to_string(),
+            name: "Conda (rl)".to_string(),
+            version: "Python 3.11".to_string(),
+            path: "/opt/conda/envs/rl/bin/python".to_string(),
+            read_only: true,
+            is_default: false,
+            managed: false,
+        });
+        assert_ne!(
+            capabilities_fingerprint(&base),
+            capabilities_fingerprint(&env_added)
+        );
+
+        let mut cuda_changed = base.clone();
+        cuda_changed.cuda_version = "12.6".to_string();
+        assert_ne!(
+            capabilities_fingerprint(&base),
+            capabilities_fingerprint(&cuda_changed)
+        );
     }
 }

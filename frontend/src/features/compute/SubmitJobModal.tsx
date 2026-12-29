@@ -110,6 +110,7 @@ export function SubmitJobModal({
   const [condaTorchGpuEnabled, setCondaTorchGpuEnabled] = useState(false);
   const [condaTorchCudaTag, setCondaTorchCudaTag] = useState<string>("auto");
   const [condaModalOpen, setCondaModalOpen] = useState(false);
+  const [pendingCreatedPreset, setPendingCreatedPreset] = useState<ComputeEnvPreset | null>(null);
   const [command, setCommand] = useState("");
   const [workingSubdir, setWorkingSubdir] = useState("");
   const [outputSubdir, setOutputSubdir] = useState("outputs");
@@ -171,6 +172,7 @@ export function SubmitJobModal({
       setCondaTorchCudaTag(targetHasGpu ? "auto" : "cu124");
     }
     setCondaModalOpen(false);
+    setPendingCreatedPreset(null);
     setCommand(prefill?.command || "");
     setWorkingSubdir(prefill?.workingSubdir || "");
     setOutputSubdir(prefill?.outputSubdir || "outputs");
@@ -205,10 +207,24 @@ export function SubmitJobModal({
     [submittableNodes, nodeId]
   );
 
-  const envPresets: ComputeEnvPreset[] = useMemo(
-    () => selectedNode?.compute_capabilities?.envs ?? [],
-    [selectedNode]
-  );
+  const envPresets: ComputeEnvPreset[] = useMemo(() => {
+    const base = selectedNode?.compute_capabilities?.envs ?? [];
+    if (
+      pendingCreatedPreset &&
+      !base.some((p) => p.id === pendingCreatedPreset.id)
+    ) {
+      return [...base, pendingCreatedPreset];
+    }
+    return base;
+  }, [selectedNode, pendingCreatedPreset]);
+
+  useEffect(() => {
+    if (!pendingCreatedPreset) return;
+    const base = selectedNode?.compute_capabilities?.envs ?? [];
+    if (base.some((p) => p.id === pendingCreatedPreset.id)) {
+      setPendingCreatedPreset(null);
+    }
+  }, [selectedNode, pendingCreatedPreset]);
 
   useEffect(() => {
     if (!open || !selectedNode) return;
@@ -479,6 +495,7 @@ export function SubmitJobModal({
               value={nodeId}
               onChange={(e) => {
                 setNodeId(e.target.value);
+                setPendingCreatedPreset(null);
                 clearSelectedFile();
                 setCachedBundleId("");
               }}
@@ -1042,6 +1059,7 @@ export function SubmitJobModal({
         allowTaskMode={false}
         onCreated={(st) => {
           if (st.env_preset?.id) {
+            setPendingCreatedPreset(st.env_preset);
             setEnvPreset(st.env_preset.id);
             setCondaEnvMode("existing");
           }

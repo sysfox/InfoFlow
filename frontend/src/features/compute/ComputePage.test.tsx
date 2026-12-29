@@ -1104,4 +1104,80 @@ describe("Compute Center", () => {
       );
     });
   });
+
+  it("keeps newly created shared Conda env immediately visible and selected in SubmitJobModal", async () => {
+    const newPreset = {
+      id: "conda:shared:fresh-gpu",
+      kind: "conda",
+      name: "Conda (fresh-gpu)",
+      version: "Python 3.11.10",
+      path: "/data/envs/conda/fresh-gpu/bin/python",
+      read_only: false,
+      managed: true,
+    };
+
+    vi.spyOn(computeApi, "createCondaEnv").mockResolvedValue({
+      operation_id: "op-fresh-1",
+      workspace_id: "ws-1",
+      node_id: "node-1",
+      created_by: "user-1",
+      mode: "shared",
+      name: "fresh-gpu",
+      python_version: "3.11",
+      target_dir: "envs/conda/fresh-gpu",
+      stage: "validating",
+      progress_pct: 5,
+      done: false,
+      updated_at: "2026-12-30T00:00:00Z",
+    });
+    vi.spyOn(computeApi, "subscribeEnvOp").mockImplementation(({ onDone }) => {
+      window.setTimeout(() => {
+        onDone?.({
+          operation_id: "op-fresh-1",
+          stage: "succeeded",
+          progress_pct: 100,
+          env_preset: newPreset,
+          done: true,
+          ts: "2026-12-30T00:00:05Z",
+        });
+      }, 0);
+      return () => {};
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      okJson({ data: [], meta: { total: 0, limit: 50, offset: 0 } })
+    );
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <SubmitJobModal
+          open={true}
+          onClose={vi.fn()}
+          wsId="ws-1"
+          nodes={[
+            {
+              ...SAMPLE_NODE,
+              compute_capabilities: {
+                ...SAMPLE_NODE.compute_capabilities,
+                conda_available: true,
+              },
+            },
+          ]}
+        />
+      </QueryClientProvider>
+    );
+
+    await user.click(screen.getByRole("button", { name: "New shared env" }));
+    await user.type(screen.getByLabelText("Environment name"), "fresh-gpu");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => {
+      const envSelect = screen.getByLabelText("Environment preset") as HTMLSelectElement;
+      expect(envSelect.value).toBe("conda:shared:fresh-gpu");
+      expect(
+        within(envSelect).getByRole("option", { name: /Conda \(fresh-gpu\)/ })
+      ).toBeInTheDocument();
+    });
+  });
 });
