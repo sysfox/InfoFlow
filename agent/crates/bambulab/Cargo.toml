@@ -9,7 +9,7 @@ description = "Bambu Lab 3D printer protocol client (SSDP 2021, MQTTS 8883, Impl
 
 [dependencies]
 async-trait.workspace = true
-md-5 = "0.10"
+md-5 = "0.11"
 printer-core = { path = "../printer-core" }
 reqwest.workspace = true
 rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
