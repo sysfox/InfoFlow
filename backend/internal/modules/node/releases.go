@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -27,6 +28,25 @@ import (
 
 //go:embed install_agent.sh
 var installScriptTemplate string
+
+var (
+	requireWorkspaceRoleFn = auth.RequireWorkspaceRole
+	isInstanceOwnerFn      = auth.IsInstanceOwner
+)
+
+func (h *Handler) requireReleaseAdmin(ctx context.Context, wsID, userID uuid.UUID) error {
+	if _, err := requireWorkspaceRoleFn(ctx, h.db, wsID, userID, auth.RoleOwner); err != nil {
+		return err
+	}
+	isAdmin, err := isInstanceOwnerFn(ctx, h.db, userID)
+	if err != nil {
+		return err
+	}
+	if !isAdmin {
+		return httpx.Forbidden("ADMIN_REQUIRED", "system admin privileges are required to manage global agent releases")
+	}
+	return nil
+}
 
 var validVersionRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$`)
 
@@ -114,7 +134,7 @@ func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner); err != nil {
+	if err := h.requireReleaseAdmin(r.Context(), wsID, p.UserID); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -265,7 +285,7 @@ func (h *Handler) DeleteRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner); err != nil {
+	if err := h.requireReleaseAdmin(r.Context(), wsID, p.UserID); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -297,7 +317,7 @@ func (h *Handler) SetLatestRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner); err != nil {
+	if err := h.requireReleaseAdmin(r.Context(), wsID, p.UserID); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -319,8 +339,14 @@ func (h *Handler) SetLatestRelease(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	_, _ = tx.Exec(r.Context(), `UPDATE node_releases SET is_latest = FALSE WHERE os = $1 AND arch = $2`, osName, arch)
-	_, _ = tx.Exec(r.Context(), `UPDATE node_releases SET is_latest = TRUE WHERE id = $1`, relID)
+	if _, err := tx.Exec(r.Context(), `UPDATE node_releases SET is_latest = FALSE WHERE os = $1 AND arch = $2`, osName, arch); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if _, err := tx.Exec(r.Context(), `UPDATE node_releases SET is_latest = TRUE WHERE id = $1`, relID); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		httpx.WriteError(w, err)
 		return

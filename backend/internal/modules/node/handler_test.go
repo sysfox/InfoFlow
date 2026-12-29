@@ -1,6 +1,8 @@
 package node
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -8,7 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/db"
 )
 
 func TestParseNextRun(t *testing.T) {
@@ -148,5 +153,66 @@ func TestIsValidReleaseVersion(t *testing.T) {
 		if isValidReleaseVersion(v) {
 			t.Errorf("expected version %q to be rejected", v)
 		}
+	}
+}
+
+func TestReleaseMutationsRequireSystemAdmin(t *testing.T) {
+	origRole := requireWorkspaceRoleFn
+	origOwner := isInstanceOwnerFn
+	t.Cleanup(func() {
+		requireWorkspaceRoleFn = origRole
+		isInstanceOwnerFn = origOwner
+	})
+
+	// Simulate a workspace owner who is NOT a system admin.
+	requireWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID, _ ...string) (string, error) {
+		return auth.RoleOwner, nil
+	}
+	isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) {
+		return false, nil
+	}
+
+	h := NewHandler(nil, nil, nil, Options{})
+	wsID := uuid.New()
+	relID := uuid.New()
+	principal := auth.Principal{UserID: uuid.New(), AuthKind: auth.AuthCookie}
+
+	r := chi.NewRouter()
+	r.Post("/workspaces/{wsId}/nodes/releases", h.UploadRelease)
+	r.Delete("/workspaces/{wsId}/nodes/releases/{releaseId}", h.DeleteRelease)
+	r.Post("/workspaces/{wsId}/nodes/releases/{releaseId}/set-latest", h.SetLatestRelease)
+
+	cases := []struct {
+		name   string
+		method string
+		path   string
+	}{
+		{"UploadRelease", http.MethodPost, "/workspaces/" + wsID.String() + "/nodes/releases"},
+		{"DeleteRelease", http.MethodDelete, "/workspaces/" + wsID.String() + "/nodes/releases/" + relID.String()},
+		{"SetLatestRelease", http.MethodPost, "/workspaces/" + wsID.String() + "/nodes/releases/" + relID.String() + "/set-latest"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req = req.WithContext(auth.ContextWithPrincipal(req.Context(), principal))
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("expected 403 Forbidden for non-admin workspace owner, got %d: %s", rec.Code, rec.Body.String())
+			}
+			var body struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("failed to decode error JSON: %v", err)
+			}
+			if body.Error.Code != "ADMIN_REQUIRED" {
+				t.Fatalf("expected error code ADMIN_REQUIRED, got %q", body.Error.Code)
+			}
+		})
 	}
 }
