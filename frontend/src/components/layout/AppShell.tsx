@@ -11,12 +11,14 @@ import {
   Contrast,
   FileText,
   FolderKanban,
-  Globe,
   Home,
+  Key,
   Layers,
   LogOut,
   Menu,
+  Monitor,
   Moon,
+  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -25,15 +27,18 @@ import {
   Server,
   Settings,
   Sun,
+  UserCog,
+  Users,
   X,
 } from "lucide-react";
 import { api, ApiError } from "../../api/client";
 import { useAuth } from "../../hooks/useAuth";
 import { useRealtime } from "../../hooks/useRealtime";
-import { useTheme } from "../../hooks/useTheme";
+import { useTheme, type ThemePreference } from "../../hooks/useTheme";
 import { useLanguage } from "../../i18n/useLanguage";
-import type { Project, Workspace } from "../../types/api";
-import { Avatar, Button, cn, Input, Modal } from "../ui";
+import type { ManagedNode, Project, Workspace } from "../../types/api";
+import type { ManagedPrinter } from "../../features/printers/types";
+import { Avatar, Button, cn, Input, Modal, ProjectIcon } from "../ui";
 
 const SIDEBAR_KEY = "infoflow-sidebar-collapsed";
 
@@ -42,15 +47,26 @@ export interface AppShellProps {
   children?: ReactNode;
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
 export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
   const { t } = useTranslation("common");
-  const { wsId, projId } = useParams<{ wsId: string; projId?: string }>();
+  const { wsId, projId, nodeId, printerId } = useParams<{
+    wsId: string;
+    projId?: string;
+    nodeId?: string;
+    printerId?: string;
+  }>();
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { user, logout } = useAuth();
-  const { isDark, toggleTheme } = useTheme();
-  const { resolvedLanguage, toggleLanguage } = useLanguage();
+  const { theme, setTheme } = useTheme();
+  const { resolvedLanguage, setLanguage } = useLanguage();
   const { status: realtimeStatus } = useRealtime(wsId);
 
   const [collapsed, setCollapsed] = useState<boolean>(() => {
@@ -99,11 +115,35 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
     staleTime: 30_000,
   });
 
+  // Subscribe to cached detail queries for breadcrumb display without duplicate fetches
+  const cachedNodeQuery = useQuery<ManagedNode>({
+    queryKey: ["node", wsId, nodeId],
+    queryFn: () => Promise.reject(new Error("cache only")),
+    enabled: false,
+  });
+  const cachedPrinterQuery = useQuery<ManagedPrinter>({
+    queryKey: ["printer", wsId, printerId],
+    queryFn: () => Promise.reject(new Error("cache only")),
+    enabled: false,
+  });
+
   const workspaces = workspacesQuery.data ?? [];
   const projects = projectsQuery.data ?? [];
   const activeWorkspace = wsId ? workspaces.find((w) => w.id === wsId) : workspaces[0];
   const activeProject = projects.find((p) => p.id === projId);
   const canAccessWorkspaceTools = Boolean(activeWorkspace && activeWorkspace.role !== "guest");
+
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_KEY, next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     setMobileOpen(false);
@@ -117,14 +157,27 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      const key = e.key.toLowerCase();
+      if ((e.metaKey || e.ctrlKey) && key === "k") {
         e.preventDefault();
         onOpenCommandPalette?.();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && key === "b") {
+        if (!isEditableTarget(e.target)) {
+          e.preventDefault();
+          toggleCollapsed();
+        }
+        return;
+      }
+      if (key === "escape") {
+        if (wsMenuOpen) setWsMenuOpen(false);
+        if (userMenuOpen) setUserMenuOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onOpenCommandPalette]);
+  }, [onOpenCommandPalette, wsMenuOpen, userMenuOpen]);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -138,18 +191,6 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
     document.addEventListener("mousedown", onDocClick);
     return () => document.removeEventListener("mousedown", onDocClick);
   }, []);
-
-  const toggleCollapsed = () => {
-    setCollapsed((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(SIDEBAR_KEY, next ? "1" : "0");
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
-  };
 
   const closeCreateProjectModal = () => {
     setCreateProjectOpen(false);
@@ -202,9 +243,42 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
         ? "bg-warning-primary"
         : "bg-icon-placeholder";
 
+  const pathname = location.pathname;
+  const isNodesRoute = Boolean(wsId && pathname.startsWith(`/w/${wsId}/nodes`));
+  const isPrintersRoute = Boolean(wsId && pathname.startsWith(`/w/${wsId}/printers`));
+  const isWorkspacePagesRoute = Boolean(wsId && !projId && pathname.startsWith(`/w/${wsId}/pages`));
+  const isWorkspaceSettingsRoute = Boolean(wsId && !projId && pathname.startsWith(`/w/${wsId}/settings`));
+
+  const projectNavItems =
+    wsId && projId
+      ? [
+          { to: `/w/${wsId}/projects/${projId}/issues`, label: t("nav.issues"), icon: CircleDot },
+          { to: `/w/${wsId}/projects/${projId}/cycles`, label: t("nav.cycles"), icon: Contrast },
+          { to: `/w/${wsId}/projects/${projId}/modules`, label: t("nav.modules"), icon: Layers },
+          { to: `/w/${wsId}/projects/${projId}/pages`, label: t("nav.pages"), icon: FileText },
+          { to: `/w/${wsId}/projects/${projId}/settings`, label: t("nav.settings"), icon: Settings },
+        ]
+      : [];
+
+  const themeChoices: { value: ThemePreference; label: string; icon: typeof Sun }[] = [
+    { value: "light", label: t("theme.light"), icon: Sun },
+    { value: "dark", label: t("theme.dark"), icon: Moon },
+    { value: "system", label: t("theme.system"), icon: Monitor },
+  ];
+
+  const renderProjectBadge = (project: Project) => (
+    <span className="flex h-5 w-5 items-center justify-center rounded bg-accent-subtle text-accent-primary text-[9px] font-bold shrink-0">
+      {project.icon ? (
+        <ProjectIcon name={project.icon} className="h-3.5 w-3.5" />
+      ) : (
+        project.identifier.slice(0, 2)
+      )}
+    </span>
+  );
+
   const sidebarContent = (
     <div className="flex h-full flex-col bg-surface-2 border-r border-subtle">
-      {/* Workspace switcher + collapse toggle */}
+      {/* Workspace switcher */}
       <div className="flex h-12 items-center justify-between gap-1 px-2.5 border-b border-subtle shrink-0">
         <div ref={wsMenuRef} className="relative flex-1 min-w-0">
           <button
@@ -258,6 +332,27 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                   </button>
                 ))}
               </div>
+              {wsId && (
+                <>
+                  <div className="my-1 border-t border-subtle" />
+                  <Link
+                    to={`/w/${wsId}/settings`}
+                    onClick={() => setWsMenuOpen(false)}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-13 text-secondary hover:text-primary hover:bg-layer-transparent-hover transition-colors"
+                  >
+                    <Settings className="h-3.5 w-3.5" />
+                    <span>{t("nav.workspaceSettings")}</span>
+                  </Link>
+                  <Link
+                    to={`/w/${wsId}/settings?tab=members`}
+                    onClick={() => setWsMenuOpen(false)}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-13 text-secondary hover:text-primary hover:bg-layer-transparent-hover transition-colors"
+                  >
+                    <Users className="h-3.5 w-3.5" />
+                    <span>{t("nav.workspaceMembers")}</span>
+                  </Link>
+                </>
+              )}
               <div className="my-1 border-t border-subtle" />
               <button
                 type="button"
@@ -282,18 +377,6 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
         >
           <X className="h-4 w-4" />
         </button>
-
-        {!collapsed && (
-          <button
-            type="button"
-            onClick={toggleCollapsed}
-            title={t("nav.collapseSidebar")}
-            aria-label={t("nav.collapseSidebar")}
-            className="hidden lg:inline-flex rounded-md p-1 text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors"
-          >
-            <PanelLeftClose className="h-4 w-4" />
-          </button>
-        )}
       </div>
 
       {/* Search trigger */}
@@ -321,46 +404,40 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
         </button>
       </div>
 
-      {/* Primary workspace navigation */}
+      {/* Grouped navigation */}
       <nav className="flex-1 overflow-y-auto scrollbar-sm px-2 py-1.5 space-y-4">
+        {/* Domain 1: Workspace */}
         {wsId && (
           <div className="space-y-0.5">
-            <SidebarLink to={`/w/${wsId}`} end collapsed={collapsed} icon={<Home className="h-4 w-4" />} label={t("nav.overview")} />
-            {canAccessWorkspaceTools && (
-              <>
-                <SidebarLink
-                  to={`/w/${wsId}/nodes`}
-                  collapsed={collapsed}
-                  icon={<Server className="h-4 w-4" />}
-                  label={t("nav.nodes")}
-                />
-                <SidebarLink
-                  to={`/w/${wsId}/printers`}
-                  collapsed={collapsed}
-                  icon={<Printer className="h-4 w-4" />}
-                  label={t("nav.printers")}
-                />
-                <SidebarLink
-                  to={`/w/${wsId}/pages`}
-                  collapsed={collapsed}
-                  icon={<FileText className="h-4 w-4" />}
-                  label={t("nav.pages")}
-                />
-              </>
+            {!collapsed && (
+              <div className="px-2 mb-1 text-11 font-medium text-tertiary uppercase tracking-wider">
+                {t("nav.groups.workspace")}
+              </div>
             )}
             <SidebarLink
-              to={`/w/${wsId}/settings`}
+              to={`/w/${wsId}`}
+              end
               collapsed={collapsed}
-              icon={<Settings className="h-4 w-4" />}
-              label={t("nav.settings")}
+              icon={<Home className="h-4 w-4" />}
+              label={t("nav.overview")}
             />
+            {canAccessWorkspaceTools && (
+              <SidebarLink
+                to={`/w/${wsId}/pages`}
+                collapsed={collapsed}
+                icon={<FileText className="h-4 w-4" />}
+                label={t("nav.pages")}
+              />
+            )}
           </div>
         )}
 
-        {/* Projects list */}
+        {/* Domain 2: Projects */}
         {wsId && (
           <div>
-            {!collapsed && (
+            {collapsed ? (
+              projects.length > 0 && <div className="my-2 border-t border-subtle" />
+            ) : (
               <div className="flex items-center justify-between px-2 mb-1">
                 <span className="text-11 font-medium text-tertiary uppercase tracking-wider">
                   {t("nav.projects")}
@@ -385,42 +462,50 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                 const isActiveProj = project.id === projId;
                 return (
                   <div key={project.id}>
-                    <div className="flex items-center group">
-                      <button
-                        type="button"
+                    <div
+                      className={cn(
+                        "flex items-center rounded-md transition-colors group",
+                        isActiveProj
+                          ? "bg-layer-transparent-selected text-primary font-medium"
+                          : "text-secondary hover:text-primary hover:bg-layer-transparent-hover"
+                      )}
+                    >
+                      <Link
+                        to={`/w/${wsId}/projects/${project.id}/issues`}
                         onClick={() => {
-                          if (collapsed) {
-                            navigate(`/w/${wsId}/projects/${project.id}/issues`);
-                            return;
+                          if (!collapsed) {
+                            setExpandedProjects((prev) => ({ ...prev, [project.id]: true }));
                           }
-                          setExpandedProjects((prev) => ({
-                            ...prev,
-                            [project.id]: !prev[project.id],
-                          }));
                         }}
                         title={collapsed ? project.name : undefined}
                         className={cn(
-                          "flex w-full items-center gap-2 rounded-md px-2 h-8 text-13 transition-colors",
-                          isActiveProj
-                            ? "text-primary font-medium bg-layer-transparent-selected"
-                            : "text-secondary hover:text-primary hover:bg-layer-transparent-hover",
-                          collapsed && "justify-center px-0"
+                          "flex flex-1 min-w-0 items-center gap-2 h-8 text-13",
+                          collapsed ? "justify-center px-0" : "pl-2 pr-1"
                         )}
                       >
-                        <span className="flex h-4 w-4 items-center justify-center rounded bg-accent-subtle text-accent-primary text-[9px] font-bold shrink-0">
-                          {project.identifier.slice(0, 2)}
-                        </span>
-                        {!collapsed && (
-                          <>
-                            <span className="truncate flex-1 text-left">{project.name}</span>
-                            {isExpanded ? (
-                              <ChevronDown className="h-3.5 w-3.5 text-icon-tertiary shrink-0" />
-                            ) : (
-                              <ChevronRight className="h-3.5 w-3.5 text-icon-tertiary shrink-0 opacity-0 group-hover:opacity-100" />
-                            )}
-                          </>
-                        )}
-                      </button>
+                        {renderProjectBadge(project)}
+                        {!collapsed && <span className="truncate flex-1">{project.name}</span>}
+                      </Link>
+                      {!collapsed && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedProjects((prev) => ({
+                              ...prev,
+                              [project.id]: !prev[project.id],
+                            }))
+                          }
+                          aria-expanded={isExpanded}
+                          aria-label={t("nav.toggleProjectNav", { name: project.name })}
+                          className="mr-1 inline-flex h-6 w-6 items-center justify-center rounded text-icon-tertiary/70 hover:text-icon-primary hover:bg-layer-transparent-hover shrink-0 transition-colors"
+                        >
+                          {isExpanded ? (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      )}
                     </div>
 
                     {!collapsed && isExpanded && (
@@ -483,109 +568,195 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
             </div>
           </div>
         )}
+
+        {/* Domain 3: Infrastructure */}
+        {wsId && canAccessWorkspaceTools && (
+          <div className="space-y-0.5">
+            {collapsed ? (
+              <div className="my-2 border-t border-subtle" />
+            ) : (
+              <div className="px-2 mb-1 text-11 font-medium text-tertiary uppercase tracking-wider">
+                {t("nav.groups.infrastructure")}
+              </div>
+            )}
+            <SidebarLink
+              to={`/w/${wsId}/nodes`}
+              collapsed={collapsed}
+              icon={<Server className="h-4 w-4" />}
+              label={t("nav.nodes")}
+            />
+            <SidebarLink
+              to={`/w/${wsId}/printers`}
+              collapsed={collapsed}
+              icon={<Printer className="h-4 w-4" />}
+              label={t("nav.printers")}
+            />
+          </div>
+        )}
       </nav>
 
-      {/* Bottom footer: expand toggle, theme toggle, user menu */}
+      {/* Pinned bottom Settings + Account menu */}
       <div className="border-t border-subtle p-2 space-y-1 shrink-0">
-        {collapsed && (
-          <button
-            type="button"
-            onClick={toggleCollapsed}
-            title={t("nav.expandSidebar")}
-            aria-label={t("nav.expandSidebar")}
-            className="hidden lg:flex w-full items-center justify-center rounded-md h-8 text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors"
-          >
-            <PanelLeftOpen className="h-4 w-4" />
-          </button>
+        {wsId && (
+          <SidebarLink
+            to={`/w/${wsId}/settings`}
+            collapsed={collapsed}
+            icon={<Settings className="h-4 w-4" />}
+            label={t("nav.settings")}
+          />
         )}
 
-        <div className={cn("flex items-center gap-1", collapsed ? "flex-col" : "justify-between")}>
-          <div ref={userMenuRef} className={cn("relative min-w-0", collapsed ? "" : "flex-1")}>
-            <button
-              type="button"
-              onClick={() => setUserMenuOpen((o) => !o)}
-              className={cn(
-                "flex w-full items-center gap-2 rounded-md px-1.5 h-8 text-left hover:bg-layer-transparent-hover transition-colors",
-                collapsed && "justify-center px-0"
-              )}
-              aria-expanded={userMenuOpen}
-              aria-label={t("nav.userMenu")}
-            >
-              <Avatar name={user?.name} color={user?.avatar_color} size="md" />
-              {!collapsed && (
+        <div ref={userMenuRef} className="relative">
+          <button
+            type="button"
+            onClick={() => setUserMenuOpen((o) => !o)}
+            className={cn(
+              "flex w-full items-center gap-2 rounded-md px-1.5 h-9 text-left hover:bg-layer-transparent-hover transition-colors",
+              collapsed && "justify-center px-0"
+            )}
+            aria-expanded={userMenuOpen}
+            aria-label={t("nav.userMenu")}
+          >
+            <Avatar name={user?.name} color={user?.avatar_color} size="md" />
+            {!collapsed && (
+              <>
                 <span className="truncate text-12 font-medium text-primary flex-1">
                   {user?.name ?? user?.email}
                 </span>
-              )}
-            </button>
+                <ChevronsUpDown className="h-3.5 w-3.5 text-icon-tertiary shrink-0" />
+              </>
+            )}
+          </button>
 
-            {userMenuOpen && (
-              <div
-                className={cn(
-                  "absolute bottom-full z-40 mb-1 w-56 rounded-lg bg-surface-1 border border-subtle shadow-overlay-200 p-1",
-                  collapsed ? "left-0" : "left-0"
-                )}
-              >
-                <div className="px-2.5 py-2 border-b border-subtle mb-1">
-                  <p className="text-13 font-medium text-primary truncate">{user?.name}</p>
-                  <p className="text-11 text-tertiary truncate">{user?.email}</p>
-                </div>
-                {wsId && (
+          {userMenuOpen && (
+            <div className="absolute bottom-full left-0 z-40 mb-1.5 w-64 rounded-lg bg-surface-1 border border-subtle shadow-overlay-200 p-1">
+              <div className="px-2.5 py-2 border-b border-subtle mb-1">
+                <p className="text-13 font-medium text-primary truncate">{user?.name}</p>
+                <p className="text-11 text-tertiary truncate">{user?.email}</p>
+              </div>
+              {wsId && (
+                <>
                   <Link
-                    to={`/w/${wsId}/settings`}
+                    to={`/w/${wsId}/settings?tab=profile`}
                     onClick={() => setUserMenuOpen(false)}
                     className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-13 text-secondary hover:text-primary hover:bg-layer-transparent-hover transition-colors"
                   >
-                    <Settings className="h-3.5 w-3.5" />
-                    <span>{t("nav.accountAndSettings")}</span>
+                    <UserCog className="h-3.5 w-3.5" />
+                    <span>{t("nav.profileAndSecurity")}</span>
                   </Link>
-                )}
-                <button
-                  type="button"
-                  onClick={toggleTheme}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-13 text-secondary hover:text-primary hover:bg-layer-transparent-hover transition-colors"
-                >
-                  {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-                  <span>{isDark ? t("theme.switchToLight") : t("theme.switchToDark")}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleLanguage}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-13 text-secondary hover:text-primary hover:bg-layer-transparent-hover transition-colors"
-                >
-                  <Globe className="h-3.5 w-3.5" />
-                  <span>
-                    {t("language.switchTo", {
-                      label: resolvedLanguage === "zh-CN" ? t("language.english") : t("language.zhCN"),
-                    })}
-                  </span>
-                </button>
-                <div className="my-1 border-t border-subtle" />
-                <button
-                  type="button"
-                  onClick={() => void handleLogout()}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-13 text-danger-primary hover:bg-danger-subtle transition-colors"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  <span>{t("nav.signOut")}</span>
-                </button>
-              </div>
-            )}
-          </div>
+                  <Link
+                    to={`/w/${wsId}/settings?tab=tokens`}
+                    onClick={() => setUserMenuOpen(false)}
+                    className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-13 text-secondary hover:text-primary hover:bg-layer-transparent-hover transition-colors"
+                  >
+                    <Key className="h-3.5 w-3.5" />
+                    <span>{t("nav.apiTokens")}</span>
+                  </Link>
+                  <Link
+                    to={`/w/${wsId}/settings?tab=appearance`}
+                    onClick={() => setUserMenuOpen(false)}
+                    className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-13 text-secondary hover:text-primary hover:bg-layer-transparent-hover transition-colors"
+                  >
+                    <Palette className="h-3.5 w-3.5" />
+                    <span>{t("nav.appearance")}</span>
+                  </Link>
+                </>
+              )}
 
-          <button
-            type="button"
-            onClick={toggleTheme}
-            title={isDark ? t("theme.switchToLight") : t("theme.switchToDark")}
-            aria-label={isDark ? t("theme.switchToLight") : t("theme.switchToDark")}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors shrink-0"
-          >
-            {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-          </button>
+              <div className="my-1 border-t border-subtle" />
+
+              {/* Compact Quick Preferences */}
+              <div className="px-2.5 py-1.5 space-y-2">
+                <div className="text-11 font-medium text-tertiary uppercase tracking-wider">
+                  {t("nav.preferences")}
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-12 text-secondary">{t("nav.themeLabel")}</span>
+                  <div
+                    role="group"
+                    aria-label={t("nav.themeLabel")}
+                    className="inline-flex items-center rounded-md border border-subtle bg-layer-1 p-0.5"
+                  >
+                    {themeChoices.map(({ value, label, icon: Icon }) => {
+                      const active = theme === value;
+                      return (
+                        <button
+                          key={value}
+                          type="button"
+                          aria-pressed={active}
+                          aria-label={t("theme.switchTo", { label })}
+                          title={label}
+                          onClick={() => setTheme(value)}
+                          className={cn(
+                            "inline-flex h-6 w-7 items-center justify-center rounded-[5px] transition-colors",
+                            active
+                              ? "bg-surface-1 text-primary shadow-raised-100"
+                              : "text-tertiary hover:text-primary"
+                          )}
+                        >
+                          <Icon className="h-3.5 w-3.5" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-12 text-secondary">{t("nav.languageLabel")}</span>
+                  <div
+                    role="group"
+                    aria-label={t("nav.languageLabel")}
+                    className="inline-flex items-center rounded-md border border-subtle bg-layer-1 p-0.5"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={resolvedLanguage === "zh-CN"}
+                      aria-label={t("language.switchTo", { label: t("language.zhCN") })}
+                      onClick={() => setLanguage("zh-CN")}
+                      className={cn(
+                        "inline-flex h-6 items-center rounded-[5px] px-2 text-11 font-medium transition-colors",
+                        resolvedLanguage === "zh-CN"
+                          ? "bg-surface-1 text-primary shadow-raised-100"
+                          : "text-tertiary hover:text-primary"
+                      )}
+                    >
+                      中文
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={resolvedLanguage === "en"}
+                      aria-label={t("language.switchTo", { label: t("language.english") })}
+                      onClick={() => setLanguage("en")}
+                      className={cn(
+                        "inline-flex h-6 items-center rounded-[5px] px-2 text-11 font-medium transition-colors",
+                        resolvedLanguage === "en"
+                          ? "bg-surface-1 text-primary shadow-raised-100"
+                          : "text-tertiary hover:text-primary"
+                      )}
+                    >
+                      EN
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="my-1 border-t border-subtle" />
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-13 text-danger-primary hover:bg-danger-subtle transition-colors"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span>{t("nav.signOut")}</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>
   );
+
+  const nodeLabel = cachedNodeQuery.data?.name ?? (nodeId ? nodeId.slice(0, 8) : "");
+  const printerLabel = cachedPrinterQuery.data?.name ?? (printerId ? printerId.slice(0, 8) : "");
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-canvas text-primary">
@@ -613,55 +784,175 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
 
       {/* Main area */}
       <div className="flex flex-1 flex-col min-w-0 h-full">
-        {/* Compact top header bar */}
-        <header className="flex h-12 items-center justify-between gap-3 px-4 border-b border-subtle bg-surface-1 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
+        {/* Single compact top header bar */}
+        <header className="flex h-12 items-center justify-between gap-3 px-3 border-b border-subtle bg-surface-1 shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0 shrink-0">
+            <button
+              type="button"
+              onClick={toggleCollapsed}
+              title={collapsed ? t("nav.expandSidebar") : t("nav.collapseSidebar")}
+              aria-label={collapsed ? t("nav.expandSidebar") : t("nav.collapseSidebar")}
+              className="hidden lg:inline-flex h-8 w-8 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors shrink-0"
+            >
+              {collapsed ? (
+                <PanelLeftOpen className="h-4 w-4" />
+              ) : (
+                <PanelLeftClose className="h-4 w-4" />
+              )}
+            </button>
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
               aria-label={t("nav.openNavigation")}
-              className="lg:hidden rounded-md p-1.5 text-icon-secondary hover:bg-layer-transparent-hover"
+              className="lg:hidden rounded-md p-1.5 text-icon-secondary hover:bg-layer-transparent-hover shrink-0"
             >
               <Menu className="h-4 w-4" />
             </button>
-            <div className="flex items-center gap-1.5 text-13 min-w-0">
-              <span className="font-medium text-secondary truncate">
-                {activeWorkspace?.name ?? t("appName")}
-              </span>
-              {activeProject && (
+
+            <nav aria-label={t("nav.breadcrumb")} className="flex items-center gap-1.5 text-13 min-w-0">
+              {wsId ? (
+                <Link
+                  to={`/w/${wsId}`}
+                  className={cn(
+                    "truncate max-w-[140px] sm:max-w-[200px] rounded px-1 py-0.5 transition-colors hover:bg-layer-transparent-hover hover:text-primary",
+                    activeProject || isNodesRoute || isPrintersRoute || isWorkspacePagesRoute || isWorkspaceSettingsRoute
+                      ? "font-medium text-secondary"
+                      : "font-semibold text-primary"
+                  )}
+                >
+                  {activeWorkspace?.name ?? t("appName")}
+                </Link>
+              ) : (
+                <span className="font-semibold text-primary truncate">{t("appName")}</span>
+              )}
+
+              {wsId && activeProject && (
                 <>
-                  <span className="text-tertiary">/</span>
-                  <span className="font-semibold text-primary truncate">{activeProject.name}</span>
-                  <span className="hidden sm:inline rounded bg-layer-2 px-1.5 py-0.5 text-10 font-code text-tertiary">
-                    {activeProject.identifier}
-                  </span>
+                  <span className="text-tertiary" aria-hidden="true">/</span>
+                  <Link
+                    to={`/w/${wsId}/projects/${activeProject.id}/issues`}
+                    className="flex items-center gap-1.5 min-w-0 rounded px-1 py-0.5 hover:bg-layer-transparent-hover transition-colors"
+                  >
+                    <span className="truncate max-w-[140px] sm:max-w-[180px] font-semibold text-primary">
+                      {activeProject.name}
+                    </span>
+                    <span className="hidden sm:inline rounded bg-layer-2 px-1.5 py-0.5 text-10 font-code text-tertiary shrink-0">
+                      {activeProject.identifier}
+                    </span>
+                  </Link>
                 </>
               )}
-            </div>
+
+              {wsId && isNodesRoute && (
+                <>
+                  <span className="text-tertiary" aria-hidden="true">/</span>
+                  {nodeId ? (
+                    <>
+                      <Link
+                        to={`/w/${wsId}/nodes`}
+                        className="font-medium text-secondary rounded px-1 py-0.5 hover:bg-layer-transparent-hover hover:text-primary transition-colors"
+                      >
+                        {t("nav.nodes")}
+                      </Link>
+                      <span className="text-tertiary" aria-hidden="true">/</span>
+                      <span className="font-semibold text-primary truncate max-w-[180px]">
+                        {nodeLabel}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="font-semibold text-primary">{t("nav.nodes")}</span>
+                  )}
+                </>
+              )}
+
+              {wsId && isPrintersRoute && (
+                <>
+                  <span className="text-tertiary" aria-hidden="true">/</span>
+                  {printerId ? (
+                    <>
+                      <Link
+                        to={`/w/${wsId}/printers`}
+                        className="font-medium text-secondary rounded px-1 py-0.5 hover:bg-layer-transparent-hover hover:text-primary transition-colors"
+                      >
+                        {t("nav.printers")}
+                      </Link>
+                      <span className="text-tertiary" aria-hidden="true">/</span>
+                      <span className="font-semibold text-primary truncate max-w-[180px]">
+                        {printerLabel}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="font-semibold text-primary">{t("nav.printers")}</span>
+                  )}
+                </>
+              )}
+
+              {wsId && isWorkspacePagesRoute && (
+                <>
+                  <span className="text-tertiary" aria-hidden="true">/</span>
+                  <span className="font-semibold text-primary">{t("nav.pages")}</span>
+                </>
+              )}
+
+              {wsId && isWorkspaceSettingsRoute && (
+                <>
+                  <span className="text-tertiary" aria-hidden="true">/</span>
+                  <span className="font-semibold text-primary">{t("nav.settings")}</span>
+                </>
+              )}
+            </nav>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Inline Project Context Nav */}
+          {projectNavItems.length > 0 && (
+            <nav
+              aria-label={t("nav.projectNav")}
+              className="flex flex-1 items-center gap-0.5 overflow-x-auto scrollbar-sm min-w-0 justify-start md:justify-center px-1"
+            >
+              {projectNavItems.map(({ to, label, icon: Icon }) => (
+                <NavLink
+                  key={to}
+                  to={to}
+                  className={({ isActive }) =>
+                    cn(
+                      "inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 h-7 text-12 whitespace-nowrap transition-colors",
+                      isActive
+                        ? "bg-accent-subtle text-accent-primary font-medium"
+                        : "text-secondary hover:text-primary hover:bg-layer-transparent-hover"
+                    )
+                  }
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{label}</span>
+                </NavLink>
+              ))}
+            </nav>
+          )}
+
+          {/* Right utility cluster */}
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={toggleLanguage}
-              aria-label={t("language.toggleAria")}
-              title={t("language.toggleAria")}
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-subtle bg-layer-1 px-2 text-11 font-medium text-secondary hover:text-primary hover:bg-layer-2 transition-colors"
+              onClick={() => onOpenCommandPalette?.()}
+              aria-label={t("nav.openCommandPalette")}
+              title={t("nav.searchTooltip")}
+              className="sm:hidden inline-flex h-8 w-8 items-center justify-center rounded-md text-icon-secondary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors"
             >
-              <Globe className="h-3.5 w-3.5 text-icon-tertiary" />
-              <span>{t("language.toggleLabel")}</span>
+              <Search className="h-4 w-4" />
             </button>
             {wsId && (
               <span
-                className="inline-flex items-center gap-1.5 text-11 text-tertiary"
+                className="inline-flex items-center gap-1.5 text-11 text-tertiary px-1"
                 title={t("realtime.title", {
                   status: t(`realtime.${realtimeStatus}` as const, { defaultValue: realtimeStatus }),
                 })}
               >
                 <span className={cn("h-1.5 w-1.5 rounded-full", realtimeColor)} />
-                <span className="hidden sm:inline">
-                  {t(`realtime.${realtimeStatus}` as const, { defaultValue: realtimeStatus })}
-                </span>
+                {realtimeStatus !== "connected" && (
+                  <span className="hidden sm:inline">
+                    {t(`realtime.${realtimeStatus}` as const, { defaultValue: realtimeStatus })}
+                  </span>
+                )}
               </span>
             )}
           </div>

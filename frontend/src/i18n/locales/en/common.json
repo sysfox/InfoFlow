@@ -159,7 +159,22 @@
     "noAccessibleProjects": "No accessible projects",
     "userMenu": "User menu",
     "accountAndSettings": "Account & settings",
-    "signOut": "Sign out"
+    "signOut": "Sign out",
+    "groups": {
+      "workspace": "Workspace",
+      "infrastructure": "Infrastructure"
+    },
+    "breadcrumb": "Breadcrumb",
+    "projectNav": "Project navigation",
+    "workspaceSettings": "Workspace settings",
+    "workspaceMembers": "Members",
+    "profileAndSecurity": "Profile & security",
+    "apiTokens": "API tokens",
+    "appearance": "Appearance",
+    "toggleProjectNav": "Toggle {{name}} sections",
+    "preferences": "Preferences",
+    "themeLabel": "Theme",
+    "languageLabel": "Language"
   },
   "realtime": {
     "title": "Realtime status: {{status}}",

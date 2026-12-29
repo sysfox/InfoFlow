@@ -159,7 +159,22 @@
     "noAccessibleProjects": "暂无可访问的项目",
     "userMenu": "用户菜单",
     "accountAndSettings": "账户与设置",
-    "signOut": "退出登录"
+    "signOut": "退出登录",
+    "groups": {
+      "workspace": "工作区",
+      "infrastructure": "基础设施"
+    },
+    "breadcrumb": "面包屑导航",
+    "projectNav": "项目导航",
+    "workspaceSettings": "工作区设置",
+    "workspaceMembers": "成员管理",
+    "profileAndSecurity": "个人资料与安全",
+    "apiTokens": "API 令牌",
+    "appearance": "外观",
+    "toggleProjectNav": "展开或收起 {{name}} 子菜单",
+    "preferences": "偏好设置",
+    "themeLabel": "主题",
+    "languageLabel": "语言"
   },
   "realtime": {
     "title": "实时连接状态：{{status}}",
