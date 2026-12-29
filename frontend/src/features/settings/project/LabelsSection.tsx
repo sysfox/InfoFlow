@@ -1,5 +1,6 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { Pencil, Plus, Search, Tag, Trash2 } from "lucide-react";
 import { api, ApiError } from "../../../api/client";
 import { Button, EmptyState, Input, Modal, Spinner } from "../../../components/ui";
@@ -24,6 +25,7 @@ export function LabelsSection({
   workspaceId: string;
   project: ProjectDetail;
 }) {
+  const { t } = useTranslation("settings");
   const queryClient = useQueryClient();
   const canAdmin = project.access.can_admin;
 
@@ -96,15 +98,19 @@ export function LabelsSection({
     onSuccess: (saved) => {
       setEditorOpen(false);
       setFeedbackError("");
-      setFeedbackSuccess(editingLabel ? `标签「${saved.name}」已更新。` : `标签「${saved.name}」已创建。`);
+      setFeedbackSuccess(
+        editingLabel
+          ? t("labels.updatedSuccess", { name: saved.name })
+          : t("labels.createdSuccess", { name: saved.name })
+      );
       invalidate();
     },
     onError: (err) => {
       if (err instanceof ApiError && err.code === "LABEL_EXISTS") {
-        setEditorError("项目中已存在同名标签，请使用其他名称。");
+        setEditorError(t("labels.existsError"));
         return;
       }
-      setEditorError(err instanceof ApiError ? err.message : "保存标签失败。");
+      setEditorError(err instanceof ApiError ? err.message : t("labels.saveFailed"));
     },
   });
 
@@ -112,15 +118,15 @@ export function LabelsSection({
     mutationFn: (labelId: string) =>
       api.delete(`/api/v1/workspaces/${workspaceId}/projects/${project.id}/labels/${labelId}`),
     onSuccess: () => {
-      const deletedName = deleteTarget?.name;
+      const deletedName = deleteTarget?.name ?? "";
       setDeleteTarget(null);
       setDeleteError("");
       setFeedbackError("");
-      setFeedbackSuccess(`已删除标签「${deletedName}」。`);
+      setFeedbackSuccess(t("labels.deletedSuccess", { name: deletedName }));
       invalidate();
     },
     onError: (err) => {
-      setDeleteError(err instanceof ApiError ? err.message : "删除标签失败。");
+      setDeleteError(err instanceof ApiError ? err.message : t("labels.deleteFailed"));
     },
   });
 
@@ -129,11 +135,11 @@ export function LabelsSection({
     setEditorError("");
     const trimmed = labelName.trim();
     if (!trimmed || trimmed.length > 60) {
-      setEditorError("标签名称长度需在 1 到 60 个字符之间。");
+      setEditorError(t("labels.nameValidation"));
       return;
     }
     if (!isValidHexColor(labelColor)) {
-      setEditorError("请输入有效的 6 位 Hex 颜色值（例如 #3f76ff）。");
+      setEditorError(t("labels.colorValidation"));
       return;
     }
     saveMutation.mutate();
@@ -145,31 +151,35 @@ export function LabelsSection({
       {feedbackSuccess && <SettingsNotice variant="success">{feedbackSuccess}</SettingsNotice>}
 
       <SettingsCard
-        title={`项目标签${labels.length > 0 ? `（${labels.length}）` : ""}`}
-        description="使用彩色标签对工作项进行分类筛选，如 Bug、Feature、Docs、P0。"
+        title={
+          labels.length > 0
+            ? t("labels.cardTitleWithCount", { count: labels.length })
+            : t("labels.cardTitle")
+        }
+        description={t("labels.cardDescription")}
         actions={
           canAdmin && (
             <Button variant="primary" size="sm" onClick={openCreate}>
               <Plus className="h-3.5 w-3.5" />
-              <span>新建标签</span>
+              <span>{t("labels.newButton")}</span>
             </Button>
           )
         }
       >
         {labelsQuery.isLoading ? (
           <div className="flex justify-center py-10">
-            <Spinner size="md" label="加载标签" />
+            <Spinner size="md" label={t("labels.loading")} />
           </div>
         ) : labels.length === 0 ? (
           <EmptyState
             icon={<Tag className="h-5 w-5" />}
-            title="暂无项目标签"
-            description="创建标签后即可在工作项详情与看板筛选中使用。"
+            title={t("labels.emptyTitle")}
+            description={t("labels.emptyDescription")}
             action={
               canAdmin ? (
                 <Button variant="primary" size="sm" onClick={openCreate}>
                   <Plus className="h-3.5 w-3.5" />
-                  <span>创建第一个标签</span>
+                  <span>{t("labels.createFirstButton")}</span>
                 </Button>
               ) : undefined
             }
@@ -179,7 +189,7 @@ export function LabelsSection({
             {labels.length > 5 && (
               <div className="max-w-xs">
                 <Input
-                  placeholder="搜索标签…"
+                  placeholder={t("labels.searchPlaceholder")}
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   leftIcon={<Search className="h-3.5 w-3.5" />}
@@ -188,7 +198,9 @@ export function LabelsSection({
             )}
 
             {filteredLabels.length === 0 ? (
-              <p className="py-6 text-center text-13 text-tertiary">没有匹配「{search}」的标签。</p>
+              <p className="py-6 text-center text-13 text-tertiary">
+                {t("labels.noMatches", { query: search })}
+              </p>
             ) : (
               <ul className="divide-y divide-subtle rounded-lg border border-subtle overflow-hidden">
                 {filteredLabels.map((lbl) => (
@@ -217,8 +229,8 @@ export function LabelsSection({
                           <button
                             type="button"
                             onClick={() => openEdit(lbl)}
-                            title="编辑标签"
-                            aria-label={`编辑标签 ${lbl.name}`}
+                            title={t("labels.editTooltip")}
+                            aria-label={t("labels.editAria", { name: lbl.name })}
                             className="rounded-md p-1.5 text-icon-tertiary transition-colors hover:bg-layer-transparent-hover hover:text-icon-primary"
                           >
                             <Pencil className="h-3.5 w-3.5" />
@@ -229,8 +241,8 @@ export function LabelsSection({
                               setDeleteError("");
                               setDeleteTarget(lbl);
                             }}
-                            title="删除标签"
-                            aria-label={`删除标签 ${lbl.name}`}
+                            title={t("labels.deleteTooltip")}
+                            aria-label={t("labels.deleteAria", { name: lbl.name })}
                             className="rounded-md p-1.5 text-icon-tertiary transition-colors hover:bg-danger-subtle hover:text-danger-primary"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -250,12 +262,16 @@ export function LabelsSection({
       <Modal
         open={editorOpen}
         onClose={() => setEditorOpen(false)}
-        title={editingLabel ? `编辑标签：${editingLabel.name}` : "新建标签"}
+        title={
+          editingLabel
+            ? t("labels.editModalTitle", { name: editingLabel.name })
+            : t("labels.createModalTitle")
+        }
         size="md"
         footer={
           <>
             <Button variant="ghost" onClick={() => setEditorOpen(false)}>
-              取消
+              {t("common.cancel")}
             </Button>
             <Button
               type="submit"
@@ -263,27 +279,27 @@ export function LabelsSection({
               variant="primary"
               loading={saveMutation.isPending}
             >
-              {editingLabel ? "保存修改" : "创建标签"}
+              {editingLabel ? t("labels.saveChanges") : t("labels.createLabel")}
             </Button>
           </>
         }
       >
         <form id="label-editor-form" onSubmit={handleSave} className="space-y-4">
           <div className="flex items-center gap-2 rounded-lg border border-subtle bg-layer-1/50 px-3.5 py-2.5">
-            <span className="text-12 text-tertiary">预览：</span>
+            <span className="text-12 text-tertiary">{t("labels.preview")}</span>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-subtle bg-surface-1 px-2.5 py-0.5 text-12 font-medium text-primary">
               <span
                 className="h-2 w-2 rounded-full"
                 style={{ backgroundColor: isValidHexColor(labelColor) ? labelColor : "#3f76ff" }}
               />
-              {labelName.trim() || "标签名称"}
+              {labelName.trim() || t("labels.previewFallback")}
             </span>
           </div>
 
           <Input
             id="label-name"
-            label="标签名称"
-            placeholder="例如：Bug、性能优化、前端"
+            label={t("labels.nameLabel")}
+            placeholder={t("labels.namePlaceholder")}
             maxLength={60}
             value={labelName}
             autoFocus
@@ -292,7 +308,7 @@ export function LabelsSection({
           />
 
           <ColorSwatchPicker
-            label="标签颜色"
+            label={t("labels.colorLabel")}
             colors={STATE_LABEL_COLOR_PALETTE}
             value={labelColor}
             onChange={setLabelColor}
@@ -309,14 +325,15 @@ export function LabelsSection({
         onConfirm={() => {
           if (deleteTarget) deleteMutation.mutate(deleteTarget.id);
         }}
-        title="删除标签"
+        title={t("labels.deleteModalTitle")}
         description={
           <>
-            确定要删除标签 <strong className="text-primary">{deleteTarget?.name}</strong> 吗？
-            删除后该标签会从所有关联的工作项上自动移除。
+            {t("labels.deleteModalDescBefore")}
+            <strong className="text-primary">{deleteTarget?.name}</strong>
+            {t("labels.deleteModalDescAfter")}
           </>
         }
-        confirmText="确认删除"
+        confirmText={t("common.confirmDelete")}
         loading={deleteMutation.isPending}
         error={deleteError}
       />

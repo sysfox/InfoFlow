@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { Save, Trash2 } from "lucide-react";
 import { api, ApiError } from "../../../api/client";
 import type { Workspace } from "../../../types/api";
@@ -13,6 +14,7 @@ import {
 import { formatDate } from "../constants";
 
 export function GeneralSection({ workspace }: { workspace: Workspace }) {
+  const { t } = useTranslation("settings");
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -44,7 +46,7 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
       api.patchData<Workspace>(`/api/v1/workspaces/${workspace.id}`, payload),
     onSuccess: (updated) => {
       setError("");
-      setSuccess("工作区信息已保存。");
+      setSuccess(t("wsGeneral.saved"));
       queryClient.setQueryData(["workspace", workspace.id], updated);
       void queryClient.invalidateQueries({ queryKey: ["workspaces"] });
     },
@@ -52,12 +54,12 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
       setSuccess("");
       if (err instanceof ApiError) {
         if (err.code === "SLUG_TAKEN") {
-          setError("该工作区 Slug 已被占用，请换一个。");
+          setError(t("wsGeneral.slugTaken"));
           return;
         }
         setError(err.message);
       } else {
-        setError("保存失败，请稍后重试。");
+        setError(t("wsGeneral.saveFailed"));
       }
     },
   });
@@ -72,7 +74,7 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
       navigate("/", { replace: true });
     },
     onError: (err) => {
-      setDeleteError(err instanceof ApiError ? err.message : "删除工作区失败。");
+      setDeleteError(err instanceof ApiError ? err.message : t("wsGeneral.deleteFailed"));
     },
   });
 
@@ -87,15 +89,15 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
     const trimmedDesc = description.trim();
 
     if (!trimmedName || trimmedName.length > 120) {
-      setError("工作区名称长度需在 1 到 120 个字符之间。");
+      setError(t("wsGeneral.nameValidation"));
       return;
     }
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(trimmedSlug) || trimmedSlug.length < 2 || trimmedSlug.length > 64) {
-      setError("Slug 需为 2-64 位小写字母、数字或内部连字符（不能以连字符开头或结尾）。");
+      setError(t("wsGeneral.slugValidation"));
       return;
     }
     if (trimmedDesc.length > 1000) {
-      setError("描述长度不能超过 1000 个字符。");
+      setError(t("wsGeneral.descValidation"));
       return;
     }
 
@@ -109,19 +111,19 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
   return (
     <div className="space-y-6">
       {!canEdit && (
-        <SettingsNotice variant="warning" title="只读视图">
-          只有工作区 Owner 或 Admin 可以修改工作区基本信息。
+        <SettingsNotice variant="warning" title={t("common.readOnlyTitle")}>
+          {t("wsGeneral.readOnlyDescription")}
         </SettingsNotice>
       )}
 
       <form onSubmit={handleSubmit}>
         <SettingsCard
-          title="常规信息"
-          description="配置工作区名称、访问标识（Slug）及简介。"
+          title={t("wsGeneral.cardTitle")}
+          description={t("wsGeneral.cardDescription")}
           footer={
             <>
               <span className="text-12 text-tertiary">
-                创建于 {formatDate(workspace.created_at)}
+                {t("common.createdAt", { date: formatDate(workspace.created_at) })}
               </span>
               {canEdit && (
                 <div className="flex items-center gap-2">
@@ -137,7 +139,7 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
                         setSuccess("");
                       }}
                     >
-                      重置
+                      {t("common.reset")}
                     </Button>
                   )}
                   <Button
@@ -148,7 +150,7 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
                     disabled={!isDirty}
                   >
                     <Save className="h-3.5 w-3.5" />
-                    <span>保存更改</span>
+                    <span>{t("common.saveChanges")}</span>
                   </Button>
                 </div>
               )}
@@ -175,7 +177,7 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Input
                 id="ws-settings-name"
-                label="工作区名称"
+                label={t("wsGeneral.nameLabel")}
                 value={name}
                 disabled={!canEdit}
                 maxLength={120}
@@ -183,12 +185,12 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
                   setName(e.target.value);
                   setSuccess("");
                 }}
-                placeholder="例如：核心研发团队"
+                placeholder={t("wsGeneral.namePlaceholder")}
                 required
               />
               <Input
                 id="ws-settings-slug"
-                label="URL Slug"
+                label={t("wsGeneral.slugLabel")}
                 value={slug}
                 disabled={!canEdit}
                 maxLength={64}
@@ -196,8 +198,8 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
                   setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""));
                   setSuccess("");
                 }}
-                hint="2-64 位小写字母、数字或连字符"
-                placeholder="acme-engineering"
+                hint={t("wsGeneral.slugHint")}
+                placeholder={t("wsGeneral.slugPlaceholder")}
                 className="font-code"
                 required
               />
@@ -205,7 +207,7 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
 
             <div className="flex flex-col gap-1.5">
               <label htmlFor="ws-settings-desc" className="text-12 font-medium text-secondary">
-                工作区描述
+                {t("wsGeneral.descLabel")}
               </label>
               <textarea
                 id="ws-settings-desc"
@@ -217,7 +219,7 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
                   setDescription(e.target.value);
                   setSuccess("");
                 }}
-                placeholder="简要说明此工作区的用途、团队范围或协作规范…"
+                placeholder={t("wsGeneral.descPlaceholder")}
                 className="w-full rounded-md border border-subtle bg-surface-1 px-3 py-2 text-13 text-primary placeholder:text-placeholder outline-none transition-colors focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle disabled:cursor-not-allowed disabled:bg-layer-disabled disabled:text-disabled resize-y"
               />
               <span className="text-right text-11 text-tertiary">{description.length} / 1000</span>
@@ -232,8 +234,8 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
       {isOwner && (
         <SettingsCard
           danger
-          title="危险区域"
-          description="删除工作区将永久清除其下所有项目、工作项、迭代、模块、文档及成员关系，此操作不可恢复。"
+          title={t("common.dangerZone")}
+          description={t("wsGeneral.dangerDescription")}
           actions={
             <Button
               variant="danger"
@@ -244,7 +246,7 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
               }}
             >
               <Trash2 className="h-3.5 w-3.5" />
-              <span>删除工作区</span>
+              <span>{t("wsGeneral.deleteButton")}</span>
             </Button>
           }
         />
@@ -254,16 +256,17 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
         open={deleteOpen}
         onClose={() => setDeleteOpen(false)}
         onConfirm={() => deleteMutation.mutate()}
-        title="永久删除工作区"
+        title={t("wsGeneral.deleteModalTitle")}
         description={
           <>
-            你正在删除工作区 <strong className="text-primary">{workspace.name}</strong>。
-            此操作将立即删除该工作区下的全部项目、工作项、页面与邀请链接，且无法撤销。
+            {t("wsGeneral.deleteModalDescBefore")}
+            <strong className="text-primary">{workspace.name}</strong>
+            {t("wsGeneral.deleteModalDescAfter")}
           </>
         }
         expectedValue={workspace.name}
-        expectedLabel={`请输入工作区名称 "${workspace.name}" 以确认删除`}
-        confirmText="永久删除工作区"
+        expectedLabel={t("wsGeneral.deleteExpectedLabel", { name: workspace.name })}
+        confirmText={t("wsGeneral.deleteConfirmText")}
         loading={deleteMutation.isPending}
         error={deleteError}
       />

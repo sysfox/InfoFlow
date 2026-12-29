@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import {
   Archive,
   CircleDot,
@@ -39,6 +40,7 @@ function isValidTab(value: string | null): value is ProjectSettingsTab {
 }
 
 export function ProjectSettingsPage() {
+  const { t } = useTranslation(["settings", "common"]);
   const { wsId, projId } = useParams<{ wsId: string; projId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -63,36 +65,36 @@ export function ProjectSettingsPage() {
     () => [
       {
         id: "general",
-        label: "常规",
+        label: t("settings:project.tabs.general"),
         icon: <Settings className="h-4 w-4" />,
-        group: "项目设置",
+        group: t("settings:project.group"),
       },
       {
         id: "states",
-        label: "状态流",
+        label: t("settings:project.tabs.states"),
         icon: <CircleDot className="h-4 w-4" />,
-        group: "项目设置",
+        group: t("settings:project.group"),
       },
       {
         id: "labels",
-        label: "标签",
+        label: t("settings:project.tabs.labels"),
         icon: <Tag className="h-4 w-4" />,
-        group: "项目设置",
+        group: t("settings:project.group"),
       },
       {
         id: "members",
-        label: "项目成员",
+        label: t("settings:project.tabs.members"),
         icon: <Users className="h-4 w-4" />,
-        group: "项目设置",
+        group: t("settings:project.group"),
       },
     ],
-    []
+    [t]
   );
 
   if (projectQuery.isLoading) {
     return (
       <div className="flex min-h-[50vh] items-center justify-center">
-        <Spinner size="lg" label="加载项目设置" />
+        <Spinner size="lg" label={t("settings:project.loading")} />
       </div>
     );
   }
@@ -102,11 +104,11 @@ export function ProjectSettingsPage() {
       <div className="mx-auto max-w-2xl p-8">
         <EmptyState
           icon={<Settings className="h-5 w-5" />}
-          title="无法加载项目设置"
+          title={t("settings:project.loadErrorTitle")}
           description={
             projectQuery.error instanceof ApiError
               ? projectQuery.error.message
-              : "未找到该项目，或你没有访问权限。"
+              : t("settings:project.loadErrorFallback")
           }
         />
       </div>
@@ -115,26 +117,27 @@ export function ProjectSettingsPage() {
 
   const project = projectQuery.data;
   const roleMeta = PROJECT_ROLE_META[project.access.project_role];
+  const roleLabel = t(roleMeta.labelKey);
 
   return (
     <SettingsLayout
-      title={`${project.name} 设置`}
-      subtitle={`项目标识符：${project.identifier}`}
+      title={t("settings:project.title", { name: project.name })}
+      subtitle={t("settings:project.subtitle", { identifier: project.identifier })}
       headerBadge={
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge variant={roleMeta.variant} size="md">
-            {roleMeta.label}
+            {roleLabel}
           </Badge>
           {project.is_private && (
             <Badge variant="warning" size="md">
               <Lock className="h-3 w-3" />
-              私有
+              {t("settings:common.private")}
             </Badge>
           )}
           {project.is_archived && (
             <Badge variant="neutral" size="md">
               <Archive className="h-3 w-3" />
-              已归档
+              {t("settings:common.archived")}
             </Badge>
           )}
         </div>
@@ -144,10 +147,8 @@ export function ProjectSettingsPage() {
       onSelectTab={setActiveTab}
     >
       {!project.access.can_admin && (
-        <SettingsNotice variant="warning" title="只读视图">
-          你当前对项目「{project.name}」的权限为{" "}
-          <strong>{roleMeta.label}</strong>，仅项目 Admin 或工作区 Owner/Admin
-          可以修改设置、状态流、标签与项目成员。
+        <SettingsNotice variant="warning" title={t("settings:common.readOnlyTitle")}>
+          {t("settings:project.readOnlyDescription", { name: project.name, role: roleLabel })}
         </SettingsNotice>
       )}
 

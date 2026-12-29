@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { KeyRound, Save } from "lucide-react";
 import { api, ApiError, setBearerToken } from "../../../api/client";
 import { authQueryKeys, useAuth } from "../../../hooks/useAuth";
@@ -13,6 +14,7 @@ import {
 import { AVATAR_COLOR_PALETTE } from "../constants";
 
 export function ProfileSection() {
+  const { t } = useTranslation("settings");
   const { user } = useAuth();
   const queryClient = useQueryClient();
 
@@ -44,14 +46,14 @@ export function ProfileSection() {
       api.patchData<User>("/api/v1/auth/me", payload),
     onSuccess: (updated) => {
       setProfileError("");
-      setProfileSuccess("个人资料已更新。");
+      setProfileSuccess(t("profile.updated"));
       queryClient.setQueryData(authQueryKeys.me, updated);
       void queryClient.invalidateQueries({ queryKey: ["workspace-members"] });
       void queryClient.invalidateQueries({ queryKey: ["project-members"] });
     },
     onError: (err) => {
       setProfileSuccess("");
-      setProfileError(err instanceof ApiError ? err.message : "更新个人资料失败。");
+      setProfileError(err instanceof ApiError ? err.message : t("profile.updateFailed"));
     },
   });
 
@@ -66,15 +68,15 @@ export function ProfileSection() {
       setNewPassword("");
       setConfirmPassword("");
       setPwError("");
-      setPwSuccess("密码已修改，其他设备上的会话已自动失效。");
+      setPwSuccess(t("profile.passwordChanged"));
     },
     onError: (err) => {
       setPwSuccess("");
       if (err instanceof ApiError && err.code === "INVALID_CURRENT_PASSWORD") {
-        setPwError("当前密码不正确，请重新输入。");
+        setPwError(t("profile.invalidCurrentPassword"));
         return;
       }
-      setPwError(err instanceof ApiError ? err.message : "修改密码失败。");
+      setPwError(err instanceof ApiError ? err.message : t("profile.passwordUpdateFailed"));
     },
   });
 
@@ -84,7 +86,7 @@ export function ProfileSection() {
     setProfileSuccess("");
     const trimmed = name.trim();
     if (!trimmed || trimmed.length > 120) {
-      setProfileError("显示名称长度需在 1 到 120 个字符之间。");
+      setProfileError(t("profile.nameValidation"));
       return;
     }
     updateProfileMutation.mutate({
@@ -98,19 +100,19 @@ export function ProfileSection() {
     setPwError("");
     setPwSuccess("");
     if (!currentPassword) {
-      setPwError("请输入当前密码。");
+      setPwError(t("profile.currentPasswordRequired"));
       return;
     }
     if (newPassword.length < 8) {
-      setPwError("新密码长度至少需要 8 位。");
+      setPwError(t("profile.newPasswordTooShort"));
       return;
     }
     if (newPassword.length > 128) {
-      setPwError("新密码长度不能超过 128 位。");
+      setPwError(t("profile.newPasswordTooLong"));
       return;
     }
     if (newPassword !== confirmPassword) {
-      setPwError("两次输入的新密码不一致。");
+      setPwError(t("profile.passwordMismatch"));
       return;
     }
     changePasswordMutation.mutate({
@@ -123,8 +125,8 @@ export function ProfileSection() {
     <div className="space-y-6">
       <form onSubmit={handleProfileSubmit}>
         <SettingsCard
-          title="个人资料"
-          description="设置你在工作区与项目中显示的姓名和头像配色。"
+          title={t("profile.title")}
+          description={t("profile.description")}
           footer={
             <>
               <span className="text-12 text-tertiary">{user?.email}</span>
@@ -140,7 +142,7 @@ export function ProfileSection() {
                       setProfileSuccess("");
                     }}
                   >
-                    重置
+                    {t("common.reset")}
                   </Button>
                 )}
                 <Button
@@ -151,7 +153,7 @@ export function ProfileSection() {
                   disabled={!profileDirty}
                 >
                   <Save className="h-3.5 w-3.5" />
-                  <span>保存资料</span>
+                  <span>{t("profile.saveButton")}</span>
                 </Button>
               </div>
             </>
@@ -176,27 +178,27 @@ export function ProfileSection() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Input
                 id="profile-name"
-                label="显示名称"
+                label={t("profile.nameLabel")}
                 value={name}
                 maxLength={120}
                 onChange={(e) => {
                   setName(e.target.value);
                   setProfileSuccess("");
                 }}
-                placeholder="你的姓名"
+                placeholder={t("profile.namePlaceholder")}
                 required
               />
               <Input
                 id="profile-email"
-                label="邮箱地址"
+                label={t("profile.emailLabel")}
                 value={user?.email ?? ""}
                 disabled
-                hint="邮箱用于登录账号，暂不支持自助修改。"
+                hint={t("profile.emailHint")}
               />
             </div>
 
             <ColorSwatchPicker
-              label="头像配色"
+              label={t("profile.avatarColorLabel")}
               colors={AVATAR_COLOR_PALETTE}
               value={avatarColor}
               onChange={(color) => {
@@ -213,11 +215,11 @@ export function ProfileSection() {
 
       <form onSubmit={handlePasswordSubmit}>
         <SettingsCard
-          title="修改密码"
-          description="为了账号安全，修改密码后将吊销所有其他设备上的登录会话。"
+          title={t("profile.passwordTitle")}
+          description={t("profile.passwordDescription")}
           footer={
             <>
-              <span className="text-12 text-tertiary">密码长度需在 8 到 128 位之间</span>
+              <span className="text-12 text-tertiary">{t("profile.passwordFooter")}</span>
               <Button
                 type="submit"
                 variant="primary"
@@ -225,7 +227,7 @@ export function ProfileSection() {
                 loading={changePasswordMutation.isPending}
               >
                 <KeyRound className="h-3.5 w-3.5" />
-                <span>更新密码</span>
+                <span>{t("profile.updatePasswordButton")}</span>
               </Button>
             </>
           }
@@ -234,7 +236,7 @@ export function ProfileSection() {
             <Input
               id="current-password"
               type="password"
-              label="当前密码"
+              label={t("profile.currentPasswordLabel")}
               autoComplete="current-password"
               value={currentPassword}
               onChange={(e) => {
@@ -246,9 +248,9 @@ export function ProfileSection() {
             <Input
               id="new-password"
               type="password"
-              label="新密码"
+              label={t("profile.newPasswordLabel")}
               autoComplete="new-password"
-              placeholder="至少 8 位字符"
+              placeholder={t("profile.newPasswordPlaceholder")}
               minLength={8}
               maxLength={128}
               value={newPassword}
@@ -261,9 +263,9 @@ export function ProfileSection() {
             <Input
               id="confirm-password"
               type="password"
-              label="确认新密码"
+              label={t("profile.confirmPasswordLabel")}
               autoComplete="new-password"
-              placeholder="再次输入新密码"
+              placeholder={t("profile.confirmPasswordPlaceholder")}
               value={confirmPassword}
               onChange={(e) => {
                 setConfirmPassword(e.target.value);

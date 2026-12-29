@@ -1,5 +1,6 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { Plus, Trash2, Users } from "lucide-react";
 import { api, ApiError } from "../../../api/client";
 import type { ProjectRole } from "../../../types/api";
@@ -27,6 +28,7 @@ export function ProjectMembersSection({
   workspaceId: string;
   project: ProjectDetail;
 }) {
+  const { t } = useTranslation(["settings", "common"]);
   const queryClient = useQueryClient();
   const canAdmin = project.access.can_admin;
 
@@ -94,15 +96,20 @@ export function ProjectMembersSection({
       setAddOpen(false);
       setAddError("");
       setFeedbackError("");
-      setFeedbackSuccess(`已将 ${added.name} 添加到项目（${PROJECT_ROLE_META[added.role].label}）。`);
+      setFeedbackSuccess(
+        t("settings:projMembers.addedSuccess", {
+          name: added.name,
+          role: t(PROJECT_ROLE_META[added.role].labelKey),
+        })
+      );
       invalidate();
     },
     onError: (err) => {
       if (err instanceof ApiError && err.code === "GUEST_READONLY") {
-        setAddError("工作区 Guest 访客在项目中只能被授予 Viewer 只读角色。");
+        setAddError(t("settings:projMembers.guestReadonly"));
         return;
       }
-      setAddError(err instanceof ApiError ? err.message : "添加项目成员失败。");
+      setAddError(err instanceof ApiError ? err.message : t("settings:projMembers.addFailed"));
     },
   });
 
@@ -114,16 +121,21 @@ export function ProjectMembersSection({
       ),
     onSuccess: (updated) => {
       setFeedbackError("");
-      setFeedbackSuccess(`已将 ${updated.name} 的项目角色更新为 ${PROJECT_ROLE_META[updated.role].label}。`);
+      setFeedbackSuccess(
+        t("settings:projMembers.roleUpdated", {
+          name: updated.name,
+          role: t(PROJECT_ROLE_META[updated.role].labelKey),
+        })
+      );
       invalidate();
     },
     onError: (err) => {
       setFeedbackSuccess("");
       if (err instanceof ApiError && err.code === "GUEST_READONLY") {
-        setFeedbackError("工作区 Guest 访客在项目中只能被授予 Viewer 只读角色。");
+        setFeedbackError(t("settings:projMembers.guestReadonly"));
         return;
       }
-      setFeedbackError(err instanceof ApiError ? err.message : "更新项目成员角色失败。");
+      setFeedbackError(err instanceof ApiError ? err.message : t("settings:projMembers.updateRoleFailed"));
     },
   });
 
@@ -131,15 +143,15 @@ export function ProjectMembersSection({
     mutationFn: (userId: string) =>
       api.delete(`/api/v1/workspaces/${workspaceId}/projects/${project.id}/members/${userId}`),
     onSuccess: () => {
-      const removedName = removeTarget?.name;
+      const removedName = removeTarget?.name ?? "";
       setRemoveTarget(null);
       setRemoveError("");
       setFeedbackError("");
-      setFeedbackSuccess(`已将 ${removedName} 移出该项目。`);
+      setFeedbackSuccess(t("settings:projMembers.removedSuccess", { name: removedName }));
       invalidate();
     },
     onError: (err) => {
-      setRemoveError(err instanceof ApiError ? err.message : "移除项目成员失败。");
+      setRemoveError(err instanceof ApiError ? err.message : t("settings:projMembers.removeFailed"));
     },
   });
 
@@ -147,7 +159,7 @@ export function ProjectMembersSection({
     e.preventDefault();
     setAddError("");
     if (!selectedUserId) {
-      setAddError("请选择一位要添加的工作区成员。");
+      setAddError(t("settings:projMembers.selectMemberValidation"));
       return;
     }
     const finalRole: ProjectRole = selectedIsGuest ? "viewer" : selectedRole;
@@ -160,13 +172,20 @@ export function ProjectMembersSection({
       {feedbackSuccess && <SettingsNotice variant="success">{feedbackSuccess}</SettingsNotice>}
 
       <SettingsNotice variant="info">
-        工作区 Owner/Admin 默认拥有所有项目的管理权限；公开项目对普通 Member 默认可写；
-        工作区 <strong>Guest</strong> 访客必须显式添加到此列表，且仅能授予 <strong>Viewer</strong> 只读角色。
+        {t("settings:projMembers.infoNoticeBefore")}
+        <strong>{t("common:roles.workspace.guest.label")}</strong>
+        {t("settings:projMembers.infoNoticeMid")}
+        <strong>{t("common:roles.project.viewer.label")}</strong>
+        {t("settings:projMembers.infoNoticeAfter")}
       </SettingsNotice>
 
       <SettingsCard
-        title={`项目成员${projMembers.length > 0 ? `（${projMembers.length}）` : ""}`}
-        description="管理显式分配到此项目的成员及角色。"
+        title={
+          projMembers.length > 0
+            ? t("settings:projMembers.cardTitleWithCount", { count: projMembers.length })
+            : t("settings:projMembers.cardTitle")
+        }
+        description={t("settings:projMembers.cardDescription")}
         actions={
           canAdmin && (
             <Button
@@ -174,34 +193,34 @@ export function ProjectMembersSection({
               size="sm"
               disabled={candidates.length === 0}
               onClick={openAdd}
-              title={candidates.length === 0 ? "所有工作区成员均已加入此项目" : undefined}
+              title={candidates.length === 0 ? t("settings:projMembers.allAddedTooltip") : undefined}
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>添加成员</span>
+              <span>{t("settings:projMembers.addButton")}</span>
             </Button>
           )
         }
       >
         {projMembersQuery.isLoading ? (
           <div className="flex justify-center py-10">
-            <Spinner size="md" label="加载项目成员" />
+            <Spinner size="md" label={t("settings:projMembers.loading")} />
           </div>
         ) : projMembersQuery.isError ? (
           <SettingsNotice variant="danger">
             {projMembersQuery.error instanceof ApiError
               ? projMembersQuery.error.message
-              : "加载项目成员失败。"}
+              : t("settings:projMembers.loadFailed")}
           </SettingsNotice>
         ) : projMembers.length === 0 ? (
           <EmptyState
             icon={<Users className="h-5 w-5" />}
-            title="暂无显式项目成员"
-            description="将工作区成员添加到此项目以精细控制角色权限（私有项目和 Guest 访客必须显式添加）。"
+            title={t("settings:projMembers.emptyTitle")}
+            description={t("settings:projMembers.emptyDescription")}
             action={
               canAdmin && candidates.length > 0 ? (
                 <Button variant="primary" size="sm" onClick={openAdd}>
                   <Plus className="h-3.5 w-3.5" />
-                  <span>添加成员</span>
+                  <span>{t("settings:projMembers.addButton")}</span>
                 </Button>
               ) : undefined
             }
@@ -211,11 +230,11 @@ export function ProjectMembersSection({
             <table className="w-full min-w-[620px] text-left text-13">
               <thead>
                 <tr className="border-b border-subtle bg-layer-1/50 text-11 font-medium uppercase tracking-wider text-tertiary">
-                  <th className="px-5 py-2.5">成员</th>
-                  <th className="px-4 py-2.5">工作区角色</th>
-                  <th className="px-4 py-2.5">项目角色</th>
-                  <th className="px-4 py-2.5">加入时间</th>
-                  {canAdmin && <th className="px-5 py-2.5 text-right">操作</th>}
+                  <th className="px-5 py-2.5">{t("settings:projMembers.columns.member")}</th>
+                  <th className="px-4 py-2.5">{t("settings:projMembers.columns.workspaceRole")}</th>
+                  <th className="px-4 py-2.5">{t("settings:projMembers.columns.projectRole")}</th>
+                  <th className="px-4 py-2.5">{t("settings:projMembers.columns.joinedAt")}</th>
+                  {canAdmin && <th className="px-5 py-2.5 text-right">{t("settings:projMembers.columns.actions")}</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-subtle">
@@ -243,7 +262,7 @@ export function ProjectMembersSection({
                       <td className="px-4 py-3">
                         {wMeta ? (
                           <Badge variant={wMeta.variant} size="sm">
-                            {wMeta.label}
+                            {t(wMeta.labelKey)}
                           </Badge>
                         ) : (
                           <span className="text-12 text-tertiary">—</span>
@@ -255,13 +274,13 @@ export function ProjectMembersSection({
                           isWsGuest ? (
                             <div className="flex items-center gap-2">
                               <Badge variant="warning" size="md">
-                                Viewer
+                                {t("common:roles.project.viewer.label")}
                               </Badge>
-                              <span className="text-11 text-tertiary">Guest 固定只读</span>
+                              <span className="text-11 text-tertiary">{t("settings:projMembers.guestLockedBadge")}</span>
                             </div>
                           ) : (
                             <select
-                              aria-label={`修改 ${pm.name} 的项目角色`}
+                              aria-label={t("settings:projMembers.changeRoleAria", { name: pm.name })}
                               value={pm.role}
                               disabled={updateRoleMutation.isPending}
                               onChange={(e) => {
@@ -274,14 +293,14 @@ export function ProjectMembersSection({
                             >
                               {PROJECT_ROLES.map((r) => (
                                 <option key={r} value={r}>
-                                  {PROJECT_ROLE_META[r].label}
+                                  {t(PROJECT_ROLE_META[r].labelKey)}
                                 </option>
                               ))}
                             </select>
                           )
                         ) : (
                           <Badge variant={pMeta.variant} size="md">
-                            {pMeta.label}
+                            {t(pMeta.labelKey)}
                           </Badge>
                         )}
                       </td>
@@ -302,7 +321,7 @@ export function ProjectMembersSection({
                             className="text-danger-primary hover:bg-danger-subtle hover:text-danger-primary"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
-                            <span>移除</span>
+                            <span>{t("settings:common.remove")}</span>
                           </Button>
                         </td>
                       )}
@@ -319,13 +338,13 @@ export function ProjectMembersSection({
       <Modal
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="添加项目成员"
-        description="从当前工作区成员中选择要加入此项目的成员并分配角色。"
+        title={t("settings:projMembers.addModalTitle")}
+        description={t("settings:projMembers.addModalDescription")}
         size="sm"
         footer={
           <>
             <Button variant="ghost" onClick={() => setAddOpen(false)}>
-              取消
+              {t("settings:common.cancel")}
             </Button>
             <Button
               type="submit"
@@ -334,7 +353,7 @@ export function ProjectMembersSection({
               loading={addMutation.isPending}
               disabled={!selectedUserId}
             >
-              添加成员
+              {t("settings:projMembers.addButton")}
             </Button>
           </>
         }
@@ -342,7 +361,7 @@ export function ProjectMembersSection({
         <form id="add-project-member-form" onSubmit={handleAddSubmit} className="space-y-4">
           <div className="space-y-1.5">
             <label htmlFor="add-member-select" className="block text-12 font-medium text-secondary">
-              选择成员
+              {t("settings:projMembers.selectMemberLabel")}
             </label>
             <select
               id="add-member-select"
@@ -359,7 +378,7 @@ export function ProjectMembersSection({
             >
               {candidates.map((wm) => (
                 <option key={wm.user_id} value={wm.user_id}>
-                  {wm.name}（{wm.email}）— {WORKSPACE_ROLE_META[wm.role].label}
+                  {wm.name} ({wm.email}) — {t(WORKSPACE_ROLE_META[wm.role].labelKey)}
                 </option>
               ))}
             </select>
@@ -367,7 +386,7 @@ export function ProjectMembersSection({
 
           <div className="space-y-1.5">
             <label htmlFor="add-member-role" className="block text-12 font-medium text-secondary">
-              项目角色
+              {t("settings:projMembers.projectRoleLabel")}
             </label>
             <select
               id="add-member-role"
@@ -376,14 +395,14 @@ export function ProjectMembersSection({
               onChange={(e) => setSelectedRole(e.target.value as ProjectRole)}
               className="h-8 w-full rounded-md border border-subtle bg-surface-1 px-2.5 text-13 text-primary outline-none transition-colors focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle disabled:cursor-not-allowed disabled:bg-layer-disabled disabled:text-disabled"
             >
-              <option value="admin">Admin（项目管理员）</option>
-              <option value="member">Member（可读写成员）</option>
-              <option value="viewer">Viewer（只读查看者）</option>
+              <option value="admin">{t("settings:projMembers.roleOptions.admin")}</option>
+              <option value="member">{t("settings:projMembers.roleOptions.member")}</option>
+              <option value="viewer">{t("settings:projMembers.roleOptions.viewer")}</option>
             </select>
             <p className="text-11 text-tertiary">
               {selectedIsGuest
-                ? "该成员在工作区中为 Guest 访客，项目角色自动锁定为 Viewer。"
-                : PROJECT_ROLE_META[selectedRole].description}
+                ? t("settings:projMembers.guestRoleLockedHint")
+                : t(PROJECT_ROLE_META[selectedRole].descriptionKey)}
             </p>
           </div>
 
@@ -397,17 +416,20 @@ export function ProjectMembersSection({
         onConfirm={() => {
           if (removeTarget) removeMutation.mutate(removeTarget.user_id);
         }}
-        title="移除项目成员"
+        title={t("settings:projMembers.removeModalTitle")}
         description={
           <>
-            确定要将 <strong className="text-primary">{removeTarget?.name}</strong> 从项目{" "}
-            <strong className="text-primary">{project.name}</strong> 中移除吗？
+            {t("settings:projMembers.removeModalDescBefore")}
+            <strong className="text-primary">{removeTarget?.name}</strong>
+            {t("settings:projMembers.removeModalDescMid")}
+            <strong className="text-primary">{project.name}</strong>
+            {t("settings:projMembers.removeModalDescEnd")}
             {project.is_private
-              ? "由于这是私有项目，移除后该成员将无法再访问该项目。"
-              : "若该成员是工作区 Guest，移除后将无法再访问此项目。"}
+              ? t("settings:projMembers.removePrivateHint")
+              : t("settings:projMembers.removeGuestHint")}
           </>
         }
-        confirmText="确认移除"
+        confirmText={t("settings:projMembers.confirmRemove")}
         loading={removeMutation.isPending}
         error={removeError}
       />

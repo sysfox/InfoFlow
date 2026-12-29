@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { Key, Plus, Trash2 } from "lucide-react";
 import { api, ApiError } from "../../../api/client";
 import { Badge, Button, EmptyState, Input, Modal, Spinner } from "../../../components/ui";
@@ -17,13 +18,14 @@ import {
 } from "../constants";
 
 const EXPIRY_DAY_PRESETS = [
-  { label: "30 天", value: "30" },
-  { label: "90 天", value: "90" },
-  { label: "1 年", value: "365" },
-  { label: "永不过期", value: "" },
-];
+  { labelKey: "settings:tokens.presets.d30", value: "30" },
+  { labelKey: "settings:tokens.presets.d90", value: "90" },
+  { labelKey: "settings:tokens.presets.y1", value: "365" },
+  { labelKey: "settings:tokens.presets.never", value: "" },
+] as const;
 
 export function TokensSection() {
+  const { t } = useTranslation("settings");
   const queryClient = useQueryClient();
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -54,7 +56,7 @@ export function TokensSection() {
       void queryClient.invalidateQueries({ queryKey: ["api-tokens"] });
     },
     onError: (err) => {
-      setFormError(err instanceof ApiError ? err.message : "创建 API 令牌失败。");
+      setFormError(err instanceof ApiError ? err.message : t("tokens.createFailed"));
     },
   });
 
@@ -66,7 +68,7 @@ export function TokensSection() {
       void queryClient.invalidateQueries({ queryKey: ["api-tokens"] });
     },
     onError: (err) => {
-      setRevokeError(err instanceof ApiError ? err.message : "吊销 API 令牌失败。");
+      setRevokeError(err instanceof ApiError ? err.message : t("tokens.revokeFailed"));
     },
   });
 
@@ -75,7 +77,7 @@ export function TokensSection() {
     setFormError("");
     const trimmed = name.trim();
     if (!trimmed || trimmed.length > 100) {
-      setFormError("令牌名称长度需在 1 到 100 个字符之间。");
+      setFormError(t("tokens.nameValidation"));
       return;
     }
 
@@ -83,7 +85,7 @@ export function TokensSection() {
     if (expiresInDays.trim()) {
       const days = Number(expiresInDays);
       if (!Number.isInteger(days) || days < 1 || days > 3650) {
-        setFormError("有效天数必须为 1 到 3650 之间的整数。");
+        setFormError(t("tokens.daysValidation"));
         return;
       }
       payload.expires_in_days = days;
@@ -98,8 +100,8 @@ export function TokensSection() {
     <div className="space-y-4">
       {newRawToken && (
         <CopyableSecretBanner
-          title={`令牌「${newTokenName}」已创建（仅显示一次）`}
-          description="请立即复制并妥善保存此 Personal API Token。离开或关闭提示后，系统将无法再次显示完整令牌。"
+          title={t("tokens.bannerTitle", { name: newTokenName })}
+          description={t("tokens.bannerDescription")}
           value={newRawToken}
           onDismiss={() => {
             setNewRawToken(null);
@@ -108,15 +110,21 @@ export function TokensSection() {
         />
       )}
 
-      <SettingsNotice variant="info" title="安全提示">
-        Personal API Token（以 <code className="font-code font-semibold">if_pat_</code> 开头）
-        使用 <code className="font-code">Authorization: Bearer &lt;token&gt;</code> 访问 API。
-        令牌拥有你账号的常规操作权限，但无法用于修改密码、管理令牌或删除工作区。
+      <SettingsNotice variant="info" title={t("tokens.securityTitle")}>
+        {t("tokens.securityTextBefore")}
+        <code className="font-code font-semibold">if_pat_</code>
+        {t("tokens.securityTextMid")}
+        <code className="font-code">Authorization: Bearer &lt;token&gt;</code>
+        {t("tokens.securityTextAfter")}
       </SettingsNotice>
 
       <SettingsCard
-        title={`Personal API 令牌${tokens.length > 0 ? `（${tokens.length}）` : ""}`}
-        description="用于 CLI、脚本、CI/CD 或第三方集成认证。"
+        title={
+          tokens.length > 0
+            ? t("tokens.cardTitleWithCount", { count: tokens.length })
+            : t("tokens.cardTitle")
+        }
+        description={t("tokens.cardDescription")}
         actions={
           <Button
             variant="primary"
@@ -129,25 +137,25 @@ export function TokensSection() {
             }}
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>新建令牌</span>
+            <span>{t("tokens.newTokenButton")}</span>
           </Button>
         }
       >
         {tokensQuery.isLoading ? (
           <div className="flex justify-center py-10">
-            <Spinner size="md" label="加载 API 令牌" />
+            <Spinner size="md" label={t("tokens.loading")} />
           </div>
         ) : tokensQuery.isError ? (
           <SettingsNotice variant="danger">
             {tokensQuery.error instanceof ApiError
               ? tokensQuery.error.message
-              : "加载 API 令牌列表失败。"}
+              : t("tokens.loadFailed")}
           </SettingsNotice>
         ) : tokens.length === 0 ? (
           <EmptyState
             icon={<Key className="h-5 w-5" />}
-            title="暂无 API 令牌"
-            description="创建一个 Personal API Token，以便通过脚本或自动化工具调用 InfoFlow API。"
+            title={t("tokens.emptyTitle")}
+            description={t("tokens.emptyDescription")}
             action={
               <Button
                 variant="primary"
@@ -158,7 +166,7 @@ export function TokensSection() {
                 }}
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>新建令牌</span>
+                <span>{t("tokens.newTokenButton")}</span>
               </Button>
             }
           />
@@ -167,11 +175,11 @@ export function TokensSection() {
             <table className="w-full min-w-[640px] text-left text-13">
               <thead>
                 <tr className="border-b border-subtle bg-layer-1/50 text-11 font-medium uppercase tracking-wider text-tertiary">
-                  <th className="px-5 py-2.5">名称</th>
-                  <th className="px-4 py-2.5">前缀</th>
-                  <th className="px-4 py-2.5">最近使用</th>
-                  <th className="px-4 py-2.5">过期时间</th>
-                  <th className="px-5 py-2.5 text-right">操作</th>
+                  <th className="px-5 py-2.5">{t("tokens.columns.name")}</th>
+                  <th className="px-4 py-2.5">{t("tokens.columns.prefix")}</th>
+                  <th className="px-4 py-2.5">{t("tokens.columns.lastUsed")}</th>
+                  <th className="px-4 py-2.5">{t("tokens.columns.expires")}</th>
+                  <th className="px-5 py-2.5 text-right">{t("tokens.columns.actions")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-subtle">
@@ -187,12 +195,12 @@ export function TokensSection() {
                           <span className="font-medium text-primary">{tok.name}</span>
                           {expired && (
                             <Badge variant="danger" size="sm">
-                              已过期
+                              {t("common.expired")}
                             </Badge>
                           )}
                         </div>
                         <p className="text-11 text-tertiary">
-                          创建于 {formatDateTime(tok.created_at)}
+                          {t("common.createdAt", { date: formatDateTime(tok.created_at) })}
                         </p>
                       </td>
                       <td className="px-4 py-3">
@@ -201,10 +209,10 @@ export function TokensSection() {
                         </code>
                       </td>
                       <td className="px-4 py-3 text-12 text-secondary whitespace-nowrap">
-                        {tok.last_used_at ? formatDateTime(tok.last_used_at) : "从未使用"}
+                        {tok.last_used_at ? formatDateTime(tok.last_used_at) : t("common.neverUsed")}
                       </td>
                       <td className="px-4 py-3 text-12 text-secondary whitespace-nowrap">
-                        {tok.expires_at ? formatDateTime(tok.expires_at) : "永不过期"}
+                        {tok.expires_at ? formatDateTime(tok.expires_at) : t("common.neverExpires")}
                       </td>
                       <td className="px-5 py-3 text-right">
                         <Button
@@ -217,7 +225,7 @@ export function TokensSection() {
                           className="text-danger-primary hover:bg-danger-subtle hover:text-danger-primary"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                          <span>吊销</span>
+                          <span>{t("common.revoke")}</span>
                         </Button>
                       </td>
                     </tr>
@@ -233,13 +241,13 @@ export function TokensSection() {
       <Modal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
-        title="创建 Personal API 令牌"
-        description="令牌明文仅在创建时显示一次，请妥善保管。"
+        title={t("tokens.modalTitle")}
+        description={t("tokens.modalDescription")}
         size="sm"
         footer={
           <>
             <Button variant="ghost" onClick={() => setCreateOpen(false)}>
-              取消
+              {t("common.cancel")}
             </Button>
             <Button
               type="submit"
@@ -247,7 +255,7 @@ export function TokensSection() {
               variant="primary"
               loading={createMutation.isPending}
             >
-              创建令牌
+              {t("tokens.modalSubmit")}
             </Button>
           </>
         }
@@ -255,8 +263,8 @@ export function TokensSection() {
         <form id="create-token-form" onSubmit={handleCreate} className="space-y-4">
           <Input
             id="token-name"
-            label="令牌名称"
-            placeholder="例如：GitHub Actions CI"
+            label={t("tokens.nameLabel")}
+            placeholder={t("tokens.namePlaceholder")}
             maxLength={100}
             value={name}
             autoFocus
@@ -270,15 +278,15 @@ export function TokensSection() {
               type="number"
               min={1}
               max={3650}
-              label="有效天数（可选）"
-              placeholder="留空表示永不过期"
+              label={t("tokens.expiryDaysLabel")}
+              placeholder={t("tokens.expiryDaysPlaceholder")}
               value={expiresInDays}
               onChange={(e) => setExpiresInDays(e.target.value)}
             />
             <div className="flex flex-wrap gap-1.5">
               {EXPIRY_DAY_PRESETS.map((preset) => (
                 <button
-                  key={preset.label}
+                  key={preset.value || "never"}
                   type="button"
                   onClick={() => setExpiresInDays(preset.value)}
                   className={`rounded border px-2 py-0.5 text-11 transition-colors ${
@@ -287,7 +295,7 @@ export function TokensSection() {
                       : "border-subtle bg-layer-1 text-secondary hover:text-primary"
                   }`}
                 >
-                  {preset.label}
+                  {t(preset.labelKey.replace("settings:", "") as "tokens.presets.never")}
                 </button>
               ))}
             </div>
@@ -303,15 +311,16 @@ export function TokensSection() {
         onConfirm={() => {
           if (revokeTarget) revokeMutation.mutate(revokeTarget.id);
         }}
-        title="吊销 API 令牌"
+        title={t("tokens.revokeModalTitle")}
         description={
           <>
-            确定要吊销令牌 <strong className="text-primary">{revokeTarget?.name}</strong>（
-            <code className="font-code text-12">{revokeTarget?.prefix}…</code>）吗？
-            吊销后使用该令牌的脚本或服务将立即收到 401 未授权错误。
+            {t("tokens.revokeModalDescBefore")}
+            <strong className="text-primary">{revokeTarget?.name}</strong> (
+            <code className="font-code text-12">{revokeTarget?.prefix}…</code>)
+            {t("tokens.revokeModalDescAfter")}
           </>
         }
-        confirmText="确认吊销"
+        confirmText={t("tokens.confirmRevoke")}
         loading={revokeMutation.isPending}
         error={revokeError}
       />

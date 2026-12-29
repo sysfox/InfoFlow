@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 import {
   AlertCircle,
   AlertTriangle,
@@ -53,6 +54,7 @@ export function SettingsLayout<T extends string>({
   headerBadge?: ReactNode;
   children: ReactNode;
 }) {
+  const { t } = useTranslation("settings");
   // Group items while preserving order
   const groups: { name: string | null; items: SettingsNavItem<T>[] }[] = [];
   for (const item of items) {
@@ -77,7 +79,7 @@ export function SettingsLayout<T extends string>({
 
       <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:gap-8">
         {/* Desktop left settings sidebar */}
-        <aside className="hidden w-56 shrink-0 lg:block" aria-label="设置导航">
+        <aside className="hidden w-56 shrink-0 lg:block" aria-label={t("layout.navAriaLabel")}>
           <nav className="sticky top-6 space-y-5">
             {groups.map((group, idx) => (
               <div key={group.name ?? `group-${idx}`} className="space-y-1">
@@ -116,7 +118,7 @@ export function SettingsLayout<T extends string>({
         <div
           className="-mx-4 flex gap-1 overflow-x-auto border-b border-subtle px-4 pb-2 scrollbar-sm lg:hidden"
           role="tablist"
-          aria-label="设置导航"
+          aria-label={t("layout.navAriaLabel")}
         >
           {items.map((item) => {
             const isActive = item.id === activeTab;
@@ -325,12 +327,13 @@ export function ColorSwatchPicker({
   disabled?: boolean;
   label?: string;
 }) {
+  const { t } = useTranslation("settings");
   const normalized = value.toLowerCase();
 
   return (
     <div className="space-y-2">
       {label && <span className="block text-12 font-medium text-secondary">{label}</span>}
-      <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label={label ?? "选择颜色"}>
+      <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label={label ?? t("common.chooseColor")}>
         {colors.map((color) => {
           const selected = color.toLowerCase() === normalized;
           return (
@@ -339,7 +342,7 @@ export function ColorSwatchPicker({
               type="button"
               role="radio"
               aria-checked={selected}
-              aria-label={`颜色 ${color}`}
+              aria-label={t("common.colorAria", { color })}
               title={color}
               disabled={disabled}
               onClick={() => onChange(color)}
@@ -360,14 +363,14 @@ export function ColorSwatchPicker({
           <div className="ml-1 flex items-center gap-1.5">
             <input
               type="color"
-              aria-label="自定义颜色"
+              aria-label={t("common.customColor")}
               disabled={disabled}
               value={/^#[0-9a-fA-F]{6}$/.test(value) ? value : "#3f76ff"}
               onChange={(e) => onChange(e.target.value)}
               className="h-7 w-7 cursor-pointer rounded border border-subtle bg-surface-1 p-0.5 disabled:cursor-not-allowed"
             />
             <Input
-              aria-label="Hex 颜色代码"
+              aria-label={t("common.hexColorCode")}
               value={value}
               disabled={disabled}
               onChange={(e) => onChange(e.target.value)}
@@ -449,6 +452,7 @@ export function CopyableSecretBanner({
   value: string;
   onDismiss: () => void;
 }) {
+  const { t } = useTranslation("settings");
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
@@ -477,7 +481,7 @@ export function CopyableSecretBanner({
         <button
           type="button"
           onClick={onDismiss}
-          aria-label="关闭提示"
+          aria-label={t("common.dismissNotice")}
           className="rounded-md p-1 text-icon-tertiary hover:bg-layer-transparent-hover hover:text-icon-primary transition-colors"
         >
           <X className="h-3.5 w-3.5" />
@@ -497,12 +501,12 @@ export function CopyableSecretBanner({
           {copied ? (
             <>
               <Check className="h-3.5 w-3.5 text-success-primary" />
-              <span>已复制</span>
+              <span>{t("common.copied")}</span>
             </>
           ) : (
             <>
               <Copy className="h-3.5 w-3.5" />
-              <span>复制</span>
+              <span>{t("common.copy")}</span>
             </>
           )}
         </Button>
@@ -518,7 +522,7 @@ export function ConfirmDeleteModal({
   title,
   description,
   confirmText,
-  confirmLabel = "确认删除",
+  confirmLabel,
   expectedValue,
   expectedLabel,
   loading = false,
@@ -536,6 +540,7 @@ export function ConfirmDeleteModal({
   loading?: boolean;
   error?: string;
 }) {
+  const { t } = useTranslation("settings");
   const [typed, setTyped] = useState("");
   const target = expectedValue ?? "";
   const needsTyping = Boolean(target);
@@ -559,7 +564,7 @@ export function ConfirmDeleteModal({
       footer={
         <>
           <Button variant="ghost" onClick={handleClose} disabled={loading}>
-            取消
+            {t("common.cancel")}
           </Button>
           <Button
             variant="danger"
@@ -567,7 +572,7 @@ export function ConfirmDeleteModal({
             disabled={!canConfirm}
             onClick={onConfirm}
           >
-            {confirmText ?? confirmLabel}
+            {confirmText ?? confirmLabel ?? t("common.confirmDelete")}
           </Button>
         </>
       }
@@ -577,7 +582,7 @@ export function ConfirmDeleteModal({
         {needsTyping && (
           <Input
             id="confirm-delete-input"
-            label={expectedLabel ?? `请输入 "${target}" 以确认操作`}
+            label={expectedLabel ?? t("common.expectedConfirmLabel", { value: target })}
             placeholder={target}
             value={typed}
             autoFocus

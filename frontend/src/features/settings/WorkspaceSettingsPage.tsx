@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import {
   Key,
   Link2,
@@ -43,6 +44,7 @@ function isValidTab(value: string | null): value is WorkspaceSettingsTab {
 }
 
 export function WorkspaceSettingsPage() {
+  const { t } = useTranslation(["settings", "common"]);
   const { wsId } = useParams<{ wsId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -66,48 +68,48 @@ export function WorkspaceSettingsPage() {
     () => [
       {
         id: "general",
-        label: "常规",
+        label: t("settings:workspace.tabs.general"),
         icon: <Settings className="h-4 w-4" />,
-        group: "工作区",
+        group: t("settings:workspace.groups.workspace"),
       },
       {
         id: "members",
-        label: "成员",
+        label: t("settings:workspace.tabs.members"),
         icon: <Users className="h-4 w-4" />,
-        group: "工作区",
+        group: t("settings:workspace.groups.workspace"),
       },
       {
         id: "invites",
-        label: "邀请链接",
+        label: t("settings:workspace.tabs.invites"),
         icon: <Link2 className="h-4 w-4" />,
-        group: "工作区",
+        group: t("settings:workspace.groups.workspace"),
       },
       {
         id: "profile",
-        label: "个人资料与安全",
+        label: t("settings:workspace.tabs.profile"),
         icon: <UserCog className="h-4 w-4" />,
-        group: "账户",
+        group: t("settings:workspace.groups.account"),
       },
       {
         id: "tokens",
-        label: "API 令牌",
+        label: t("settings:workspace.tabs.tokens"),
         icon: <Key className="h-4 w-4" />,
-        group: "账户",
+        group: t("settings:workspace.groups.account"),
       },
       {
         id: "appearance",
-        label: "外观",
+        label: t("settings:workspace.tabs.appearance"),
         icon: <Palette className="h-4 w-4" />,
-        group: "账户",
+        group: t("settings:workspace.groups.account"),
       },
     ],
-    []
+    [t]
   );
 
   if (workspaceQuery.isLoading) {
     return (
       <div className="flex min-h-[50vh] items-center justify-center">
-        <Spinner size="lg" label="加载工作区设置" />
+        <Spinner size="lg" label={t("settings:workspace.loading")} />
       </div>
     );
   }
@@ -117,11 +119,11 @@ export function WorkspaceSettingsPage() {
       <div className="mx-auto max-w-2xl p-8">
         <EmptyState
           icon={<Settings className="h-5 w-5" />}
-          title="无法加载工作区设置"
+          title={t("settings:workspace.loadErrorTitle")}
           description={
             workspaceQuery.error instanceof ApiError
               ? workspaceQuery.error.message
-              : "未找到该工作区，或你没有访问权限。"
+              : t("settings:workspace.loadErrorFallback")
           }
         />
       </div>
@@ -133,12 +135,12 @@ export function WorkspaceSettingsPage() {
 
   return (
     <SettingsLayout
-      title="工作区设置"
-      subtitle={`${workspace.name}（/${workspace.slug}）`}
+      title={t("settings:workspace.title")}
+      subtitle={t("settings:workspace.subtitle", { name: workspace.name, slug: workspace.slug })}
       headerBadge={
         roleMeta ? (
           <Badge variant={roleMeta.variant} size="md">
-            {roleMeta.label}
+            {t(roleMeta.labelKey)}
           </Badge>
         ) : undefined
       }

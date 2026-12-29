@@ -1,5 +1,8 @@
 import type { ProjectRole, StateGroup, WorkspaceRole } from "../../types/api";
 import type { BadgeVariant } from "../../components/ui";
+import { formatDate, formatDateTime } from "../../i18n/format";
+
+export { formatDate, formatDateTime };
 
 export const AVATAR_COLOR_PALETTE = [
   "#3f76ff",
@@ -33,18 +36,18 @@ export const STATE_LABEL_COLOR_PALETTE = [
 ] as const;
 
 export const PROJECT_ICON_OPTIONS = [
-  { key: "folder", label: "文件夹" },
-  { key: "rocket", label: "发布" },
-  { key: "code", label: "代码" },
-  { key: "layers", label: "架构" },
-  { key: "zap", label: "敏捷" },
-  { key: "shield", label: "安全" },
-  { key: "globe", label: "全球" },
-  { key: "database", label: "数据" },
-  { key: "cpu", label: "算力" },
-  { key: "target", label: "目标" },
-  { key: "book", label: "文档" },
-  { key: "compass", label: "探索" },
+  { key: "folder", labelKey: "settings:icons.folder" },
+  { key: "rocket", labelKey: "settings:icons.rocket" },
+  { key: "code", labelKey: "settings:icons.code" },
+  { key: "layers", labelKey: "settings:icons.layers" },
+  { key: "zap", labelKey: "settings:icons.zap" },
+  { key: "shield", labelKey: "settings:icons.shield" },
+  { key: "globe", labelKey: "settings:icons.globe" },
+  { key: "database", labelKey: "settings:icons.database" },
+  { key: "cpu", labelKey: "settings:icons.cpu" },
+  { key: "target", labelKey: "settings:icons.target" },
+  { key: "book", labelKey: "settings:icons.book" },
+  { key: "compass", labelKey: "settings:icons.compass" },
 ] as const;
 
 export type ProjectIconKey = (typeof PROJECT_ICON_OPTIONS)[number]["key"];
@@ -59,78 +62,78 @@ export const STATE_GROUP_ORDER: StateGroup[] = [
 
 export const STATE_GROUP_META: Record<
   StateGroup,
-  { label: string; description: string; defaultColor: string }
+  { labelKey: `common:stateGroups.${StateGroup}.label`; descriptionKey: `common:stateGroups.${StateGroup}.description`; defaultColor: string }
 > = {
   backlog: {
-    label: "待规划 (Backlog)",
-    description: "尚未排期的想法与需求池",
+    labelKey: "common:stateGroups.backlog.label",
+    descriptionKey: "common:stateGroups.backlog.description",
     defaultColor: "#94a3b8",
   },
   unstarted: {
-    label: "未开始 (Unstarted)",
-    description: "已确认待启动的任务",
+    labelKey: "common:stateGroups.unstarted.label",
+    descriptionKey: "common:stateGroups.unstarted.description",
     defaultColor: "#64748b",
   },
   started: {
-    label: "进行中 (Started)",
-    description: "正在开发或处理中的任务",
+    labelKey: "common:stateGroups.started.label",
+    descriptionKey: "common:stateGroups.started.description",
     defaultColor: "#f59e0b",
   },
   completed: {
-    label: "已完成 (Completed)",
-    description: "已交付并验收的任务",
+    labelKey: "common:stateGroups.completed.label",
+    descriptionKey: "common:stateGroups.completed.description",
     defaultColor: "#10b981",
   },
   cancelled: {
-    label: "已取消 (Cancelled)",
-    description: "不再继续或重复的任务",
+    labelKey: "common:stateGroups.cancelled.label",
+    descriptionKey: "common:stateGroups.cancelled.description",
     defaultColor: "#ef4444",
   },
 };
 
 export const WORKSPACE_ROLE_META: Record<
   WorkspaceRole,
-  { label: string; description: string; variant: BadgeVariant }
+  { labelKey: `common:roles.workspace.${WorkspaceRole}.label`; descriptionKey: `common:roles.workspace.${WorkspaceRole}.description`; variant: BadgeVariant }
 > = {
   owner: {
-    label: "Owner",
-    description: "拥有工作区完全控制权，包括删除工作区与管理所有成员",
+    labelKey: "common:roles.workspace.owner.label",
+    descriptionKey: "common:roles.workspace.owner.description",
     variant: "accent",
   },
   admin: {
-    label: "Admin",
-    description: "可编辑工作区设置、管理成员/邀请与所有项目",
+    labelKey: "common:roles.workspace.admin.label",
+    descriptionKey: "common:roles.workspace.admin.description",
     variant: "info",
   },
   member: {
-    label: "Member",
-    description: "可访问公开项目、创建新项目并参与协作",
+    labelKey: "common:roles.workspace.member.label",
+    descriptionKey: "common:roles.workspace.member.description",
     variant: "neutral",
   },
   guest: {
-    label: "Guest",
-    description: "仅可只读访问被显式邀请加入的项目",
+    labelKey: "common:roles.workspace.guest.label",
+    descriptionKey: "common:roles.workspace.guest.description",
     variant: "warning",
   },
 };
 
 export const PROJECT_ROLE_META: Record<
   ProjectRole,
-  { label: string; description: string; variant: BadgeVariant }
+  { labelKey: `common:roles.project.${ProjectRole}.label`; descriptionKey: `common:roles.project.${ProjectRole}.description`; variant: BadgeVariant }
 > = {
   admin: {
-    label: "Admin",
-    description: "可管理项目设置、状态流、标签与项目成员",
+    labelKey: "common:roles.project.admin.label",
+    descriptionKey: "common:roles.project.admin.description",
     variant: "accent",
   },
   member: {
-    label: "Member",
-    description: "可创建与编辑工作项、迭代、模块和文档",
+    labelKey: "common:roles.project.member.label",
+    descriptionKey: "common:roles.project.member.description",
     variant: "neutral",
   },
   viewer: {
-    label: "Viewer",
-    description: "仅可查看项目内容，无法修改",
+    labelKey: "common:roles.project.viewer.label",
+    descriptionKey: "common:roles.project.viewer.description",
     variant: "warning",
   },
 };
@@ -237,30 +240,6 @@ export interface ProjectMemberRow {
   avatar_color: string;
   role: ProjectRole;
   joined_at: string;
-}
-
-export function formatDateTime(value: string | null | undefined): string {
-  if (!value) return "—";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-export function formatDate(value: string | null | undefined): string {
-  if (!value) return "—";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  });
 }
 
 export function isExpired(value: string | null | undefined): boolean {

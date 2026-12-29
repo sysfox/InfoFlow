@@ -1,30 +1,59 @@
-import { Check, Monitor, Moon, Sun } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { Check, Globe, Languages, Monitor, Moon, Sun } from "lucide-react";
 import { useTheme, type ThemePreference } from "../../../hooks/useTheme";
+import { useLanguage } from "../../../i18n/useLanguage";
+import type { LanguagePreference } from "../../../i18n/types";
 import { cn } from "../../../components/ui";
 import { SettingsCard } from "../SettingsComponents";
 
-const THEME_OPTIONS: {
+const THEME_OPTION_META: {
   id: ThemePreference;
-  label: string;
-  description: string;
+  labelKey: `settings:appearance.themes.${ThemePreference}.label`;
+  descriptionKey: `settings:appearance.themes.${ThemePreference}.description`;
   icon: typeof Sun;
 }[] = [
   {
     id: "light",
-    label: "浅色模式",
-    description: "明亮清爽的界面，适合白天或高亮度环境。",
+    labelKey: "settings:appearance.themes.light.label",
+    descriptionKey: "settings:appearance.themes.light.description",
     icon: Sun,
   },
   {
     id: "dark",
-    label: "深色模式",
-    description: "柔和护眼的深色界面，适合暗光环境长时间使用。",
+    labelKey: "settings:appearance.themes.dark.label",
+    descriptionKey: "settings:appearance.themes.dark.description",
     icon: Moon,
   },
   {
     id: "system",
-    label: "跟随系统",
-    description: "自动根据操作系统的外观设置切换浅色或深色。",
+    labelKey: "settings:appearance.themes.system.label",
+    descriptionKey: "settings:appearance.themes.system.description",
+    icon: Monitor,
+  },
+];
+
+const LANGUAGE_OPTION_META: {
+  id: LanguagePreference;
+  labelKey: "settings:appearance.languages.zhCN.label" | "settings:appearance.languages.en.label" | "settings:appearance.languages.system.label";
+  descriptionKey: "settings:appearance.languages.zhCN.description" | "settings:appearance.languages.en.description" | "settings:appearance.languages.system.description";
+  icon: typeof Globe;
+}[] = [
+  {
+    id: "zh-CN",
+    labelKey: "settings:appearance.languages.zhCN.label",
+    descriptionKey: "settings:appearance.languages.zhCN.description",
+    icon: Languages,
+  },
+  {
+    id: "en",
+    labelKey: "settings:appearance.languages.en.label",
+    descriptionKey: "settings:appearance.languages.en.description",
+    icon: Globe,
+  },
+  {
+    id: "system",
+    labelKey: "settings:appearance.languages.system.label",
+    descriptionKey: "settings:appearance.languages.system.description",
     icon: Monitor,
   },
 ];
@@ -91,22 +120,31 @@ function ThemePreview({ mode }: { mode: ThemePreference }) {
 }
 
 export function AppearanceSection() {
+  const { t } = useTranslation(["settings", "common"]);
   const { theme, resolvedTheme, systemTheme, setTheme } = useTheme();
+  const { language, resolvedLanguage, systemLanguage, setLanguage } = useLanguage();
+
+  const resolvedLanguageLabel =
+    resolvedLanguage === "zh-CN" ? t("common:language.zhCN") : t("common:language.english");
+  const systemLanguageLabel =
+    systemLanguage === "zh-CN" ? t("common:language.zhCN") : t("common:language.english");
 
   return (
     <div className="space-y-6">
       <SettingsCard
-        title="界面主题"
-        description="选择你偏好的 InfoFlow 显示主题。设置会保存在当前浏览器中并即时生效。"
+        title={t("settings:appearance.themeTitle")}
+        description={t("settings:appearance.themeDescription")}
         footer={
           <span className="text-12 text-tertiary">
-            当前实际应用：
+            {t("settings:appearance.activeApplied")}
             <strong className="ml-1 font-medium text-primary">
-              {resolvedTheme === "dark" ? "深色模式" : "浅色模式"}
+              {resolvedTheme === "dark" ? t("common:theme.darkMode") : t("common:theme.lightMode")}
             </strong>
             {theme === "system" && (
               <span className="ml-1">
-                （系统检测为{systemTheme === "dark" ? "深色" : "浅色"}）
+                {t("settings:appearance.detectedSystem", {
+                  mode: systemTheme === "dark" ? t("common:theme.dark") : t("common:theme.light"),
+                })}
               </span>
             )}
           </span>
@@ -115,9 +153,9 @@ export function AppearanceSection() {
         <div
           className="grid grid-cols-1 gap-4 sm:grid-cols-3"
           role="radiogroup"
-          aria-label="选择界面主题"
+          aria-label={t("settings:appearance.themeGroupAria")}
         >
-          {THEME_OPTIONS.map((option) => {
+          {THEME_OPTION_META.map((option) => {
             const selected = theme === option.id;
             const Icon = option.icon;
             return (
@@ -145,7 +183,7 @@ export function AppearanceSection() {
                         selected ? "text-accent-primary" : "text-icon-tertiary"
                       )}
                     />
-                    <span className="text-13 font-semibold text-primary">{option.label}</span>
+                    <span className="text-13 font-semibold text-primary">{t(option.labelKey)}</span>
                   </div>
                   <span
                     className={cn(
@@ -160,7 +198,77 @@ export function AppearanceSection() {
                 </div>
 
                 <p className="mt-1.5 text-12 text-secondary leading-relaxed">
-                  {option.description}
+                  {t(option.descriptionKey)}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </SettingsCard>
+
+      <SettingsCard
+        title={t("settings:appearance.languageTitle")}
+        description={t("settings:appearance.languageDescription")}
+        footer={
+          <span className="text-12 text-tertiary">
+            {t("settings:appearance.activeLanguage")}
+            <strong className="ml-1 font-medium text-primary">{resolvedLanguageLabel}</strong>
+            {language === "system" && (
+              <span className="ml-1">
+                {t("settings:appearance.detectedBrowserLanguage", {
+                  language: systemLanguageLabel,
+                })}
+              </span>
+            )}
+          </span>
+        }
+      >
+        <div
+          className="grid grid-cols-1 gap-4 sm:grid-cols-3"
+          role="radiogroup"
+          aria-label={t("settings:appearance.languageGroupAria")}
+        >
+          {LANGUAGE_OPTION_META.map((option) => {
+            const selected = language === option.id;
+            const Icon = option.icon;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => setLanguage(option.id)}
+                className={cn(
+                  "group relative flex flex-col rounded-xl border p-3.5 text-left transition-all",
+                  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-strong",
+                  selected
+                    ? "border-accent-strong bg-accent-subtle/40 shadow-raised-100"
+                    : "border-subtle bg-surface-1 hover:border-strong hover:bg-layer-1/50"
+                )}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Icon
+                      className={cn(
+                        "h-4 w-4 shrink-0",
+                        selected ? "text-accent-primary" : "text-icon-tertiary"
+                      )}
+                    />
+                    <span className="text-13 font-semibold text-primary">{t(option.labelKey)}</span>
+                  </div>
+                  <span
+                    className={cn(
+                      "flex h-4 w-4 items-center justify-center rounded-full border transition-colors",
+                      selected
+                        ? "border-transparent bg-accent-primary text-white"
+                        : "border-strong bg-surface-1"
+                    )}
+                  >
+                    {selected && <Check className="h-2.5 w-2.5" />}
+                  </span>
+                </div>
+                <p className="mt-1.5 text-12 text-secondary leading-relaxed">
+                  {t(option.descriptionKey)}
                 </p>
               </button>
             );

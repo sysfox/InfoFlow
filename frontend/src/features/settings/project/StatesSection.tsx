@@ -1,5 +1,6 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { Pencil, Plus, Star, Trash2 } from "lucide-react";
 import { api, ApiError } from "../../../api/client";
 import type { StateGroup } from "../../../types/api";
@@ -27,6 +28,7 @@ export function StatesSection({
   workspaceId: string;
   project: ProjectDetail;
 }) {
+  const { t } = useTranslation(["settings", "common"]);
   const queryClient = useQueryClient();
   const canAdmin = project.access.can_admin;
 
@@ -130,15 +132,19 @@ export function StatesSection({
     onSuccess: (saved) => {
       setEditorOpen(false);
       setFeedbackError("");
-      setFeedbackSuccess(editingState ? `状态「${saved.name}」已更新。` : `状态「${saved.name}」已创建。`);
+      setFeedbackSuccess(
+        editingState
+          ? t("settings:states.updatedSuccess", { name: saved.name })
+          : t("settings:states.createdSuccess", { name: saved.name })
+      );
       invalidateProjectMeta();
     },
     onError: (err) => {
       if (err instanceof ApiError && err.code === "STATE_EXISTS") {
-        setEditorError("项目中已存在同名状态，请使用其他名称。");
+        setEditorError(t("settings:states.existsError"));
         return;
       }
-      setEditorError(err instanceof ApiError ? err.message : "保存状态失败。");
+      setEditorError(err instanceof ApiError ? err.message : t("settings:states.saveFailed"));
     },
   });
 
@@ -150,12 +156,12 @@ export function StatesSection({
       ),
     onSuccess: (saved) => {
       setFeedbackError("");
-      setFeedbackSuccess(`已将「${saved.name}」设为新建工作项的默认状态。`);
+      setFeedbackSuccess(t("settings:states.defaultUpdated", { name: saved.name }));
       invalidateProjectMeta();
     },
     onError: (err) => {
       setFeedbackSuccess("");
-      setFeedbackError(err instanceof ApiError ? err.message : "设置默认状态失败。");
+      setFeedbackError(err instanceof ApiError ? err.message : t("settings:states.defaultUpdateFailed"));
     },
   });
 
@@ -166,7 +172,7 @@ export function StatesSection({
         migrateTo ? { target_state_id: migrateTo } : undefined
       ),
     onSuccess: () => {
-      const deletedName = deleteTarget?.name;
+      const deletedName = deleteTarget?.name ?? "";
       setDeleteTarget(null);
       setTargetStateId("");
       setRequiresMigration(false);
@@ -174,8 +180,8 @@ export function StatesSection({
       setFeedbackError("");
       setFeedbackSuccess(
         targetStateId
-          ? `已删除状态「${deletedName}」，相关工作项已原子迁移至目标状态。`
-          : `已删除状态「${deletedName}」。`
+          ? t("settings:states.deletedMigratedSuccess", { name: deletedName })
+          : t("settings:states.deletedSuccess", { name: deletedName })
       );
       invalidateProjectMeta();
     },
@@ -186,17 +192,17 @@ export function StatesSection({
           if (!targetStateId && remainingStates[0]) {
             setTargetStateId(remainingStates[0].id);
           }
-          setDeleteError("该状态仍被现有工作项使用。请在下方选择目标状态，系统将在删除时原子迁移这些工作项。");
+          setDeleteError(t("settings:states.inUseError"));
           return;
         }
         if (err.code === "LAST_STATE") {
-          setDeleteError("项目至少需要保留一个状态，无法删除最后一个状态。");
+          setDeleteError(t("settings:states.lastStateError"));
           return;
         }
         setDeleteError(err.message);
         return;
       }
-      setDeleteError("删除状态失败，请稍后重试。");
+      setDeleteError(t("settings:states.deleteFailed"));
     },
   });
 
@@ -205,11 +211,11 @@ export function StatesSection({
     setEditorError("");
     const trimmed = stateName.trim();
     if (!trimmed || trimmed.length > 60) {
-      setEditorError("状态名称长度需在 1 到 60 个字符之间。");
+      setEditorError(t("settings:states.nameValidation"));
       return;
     }
     if (!isValidHexColor(stateColor)) {
-      setEditorError("请输入有效的 6 位 Hex 颜色值（例如 #3f76ff）。");
+      setEditorError(t("settings:states.colorValidation"));
       return;
     }
     saveMutation.mutate();
@@ -219,7 +225,7 @@ export function StatesSection({
     if (!deleteTarget) return;
     setDeleteError("");
     if (requiresMigration && !targetStateId) {
-      setDeleteError("请选择一个目标状态以迁移原有工作项。");
+      setDeleteError(t("settings:states.migrationRequired"));
       return;
     }
     deleteMutation.mutate({
@@ -234,20 +240,24 @@ export function StatesSection({
       {feedbackSuccess && <SettingsNotice variant="success">{feedbackSuccess}</SettingsNotice>}
 
       <SettingsCard
-        title={`工作项状态流${states.length > 0 ? `（${states.length}）` : ""}`}
-        description="按状态分组管理项目生命周期。点击星标可将某状态设为新建工作项的默认状态。"
+        title={
+          states.length > 0
+            ? t("settings:states.cardTitleWithCount", { count: states.length })
+            : t("settings:states.cardTitle")
+        }
+        description={t("settings:states.cardDescription")}
         actions={
           canAdmin && (
             <Button variant="primary" size="sm" onClick={() => openCreate("unstarted")}>
               <Plus className="h-3.5 w-3.5" />
-              <span>新建状态</span>
+              <span>{t("settings:states.newButton")}</span>
             </Button>
           )
         }
       >
         {statesQuery.isLoading ? (
           <div className="flex justify-center py-10">
-            <Spinner size="md" label="加载状态流" />
+            <Spinner size="md" label={t("settings:states.loading")} />
           </div>
         ) : (
           <div className="space-y-5">
@@ -263,12 +273,12 @@ export function StatesSection({
                   <div className="flex items-center justify-between gap-2 border-b border-subtle bg-layer-1/70 px-4 py-2.5">
                     <div className="flex items-center gap-2 min-w-0">
                       <StateGroupIcon group={groupKey} color={meta.defaultColor} />
-                      <span className="text-13 font-semibold text-primary">{meta.label}</span>
+                      <span className="text-13 font-semibold text-primary">{t(meta.labelKey)}</span>
                       <Badge variant="neutral" size="sm">
                         {groupStates.length}
                       </Badge>
                       <span className="hidden text-12 text-tertiary sm:inline truncate">
-                        {meta.description}
+                        {t(meta.descriptionKey)}
                       </span>
                     </div>
                     {canAdmin && (
@@ -278,13 +288,13 @@ export function StatesSection({
                         onClick={() => openCreate(groupKey)}
                       >
                         <Plus className="h-3 w-3" />
-                        <span>添加</span>
+                        <span>{t("settings:common.add")}</span>
                       </Button>
                     )}
                   </div>
 
                   {groupStates.length === 0 ? (
-                    <div className="px-4 py-3 text-12 text-tertiary">该分组暂无状态。</div>
+                    <div className="px-4 py-3 text-12 text-tertiary">{t("settings:states.emptyGroup")}</div>
                   ) : (
                     <ul className="divide-y divide-subtle bg-surface-1">
                       {groupStates.map((st) => {
@@ -308,7 +318,7 @@ export function StatesSection({
                               </code>
                               {st.is_default && (
                                 <Badge variant="accent" size="sm">
-                                  默认
+                                  {t("settings:common.default")}
                                 </Badge>
                               )}
                             </div>
@@ -319,11 +329,15 @@ export function StatesSection({
                                   type="button"
                                   disabled={st.is_default || setDefaultMutation.isPending}
                                   onClick={() => setDefaultMutation.mutate(st)}
-                                  title={st.is_default ? "当前默认状态" : "设为默认状态"}
+                                  title={
+                                    st.is_default
+                                      ? t("settings:states.defaultTooltip")
+                                      : t("settings:states.setDefaultTooltip")
+                                  }
                                   aria-label={
                                     st.is_default
-                                      ? `${st.name} 是默认状态`
-                                      : `将 ${st.name} 设为默认状态`
+                                      ? t("settings:states.isDefaultAria", { name: st.name })
+                                      : t("settings:states.setDefaultAria", { name: st.name })
                                   }
                                   className={`rounded-md p-1.5 transition-colors ${
                                     st.is_default
@@ -339,8 +353,8 @@ export function StatesSection({
                                 <button
                                   type="button"
                                   onClick={() => openEdit(st)}
-                                  title="编辑状态"
-                                  aria-label={`编辑状态 ${st.name}`}
+                                  title={t("settings:states.editTooltip")}
+                                  aria-label={t("settings:states.editAria", { name: st.name })}
                                   className="rounded-md p-1.5 text-icon-tertiary transition-colors hover:bg-layer-transparent-hover hover:text-icon-primary"
                                 >
                                   <Pencil className="h-3.5 w-3.5" />
@@ -349,8 +363,12 @@ export function StatesSection({
                                   type="button"
                                   disabled={isOnlyState}
                                   onClick={() => openDelete(st)}
-                                  title={isOnlyState ? "至少保留一个状态" : "删除状态"}
-                                  aria-label={`删除状态 ${st.name}`}
+                                  title={
+                                    isOnlyState
+                                      ? t("settings:states.deleteLastTooltip")
+                                      : t("settings:states.deleteTooltip")
+                                  }
+                                  aria-label={t("settings:states.deleteAria", { name: st.name })}
                                   className="rounded-md p-1.5 text-icon-tertiary transition-colors hover:bg-danger-subtle hover:text-danger-primary disabled:cursor-not-allowed disabled:opacity-40"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
@@ -373,13 +391,17 @@ export function StatesSection({
       <Modal
         open={editorOpen}
         onClose={() => setEditorOpen(false)}
-        title={editingState ? `编辑状态：${editingState.name}` : "新建状态"}
-        description="配置状态名称、所属生命周期分组与标识颜色。"
+        title={
+          editingState
+            ? t("settings:states.editModalTitle", { name: editingState.name })
+            : t("settings:states.createModalTitle")
+        }
+        description={t("settings:states.modalDescription")}
         size="md"
         footer={
           <>
             <Button variant="ghost" onClick={() => setEditorOpen(false)}>
-              取消
+              {t("settings:common.cancel")}
             </Button>
             <Button
               type="submit"
@@ -387,7 +409,7 @@ export function StatesSection({
               variant="primary"
               loading={saveMutation.isPending}
             >
-              {editingState ? "保存修改" : "创建状态"}
+              {editingState ? t("settings:states.saveChanges") : t("settings:states.createState")}
             </Button>
           </>
         }
@@ -395,8 +417,8 @@ export function StatesSection({
         <form id="state-editor-form" onSubmit={handleSave} className="space-y-4">
           <Input
             id="state-name"
-            label="状态名称"
-            placeholder="例如：代码评审中"
+            label={t("settings:states.nameLabel")}
+            placeholder={t("settings:states.namePlaceholder")}
             maxLength={60}
             value={stateName}
             autoFocus
@@ -406,7 +428,7 @@ export function StatesSection({
 
           <div className="space-y-1.5">
             <label htmlFor="state-group" className="block text-12 font-medium text-secondary">
-              所属分组
+              {t("settings:states.groupLabel")}
             </label>
             <select
               id="state-group"
@@ -416,14 +438,14 @@ export function StatesSection({
             >
               {STATE_GROUP_ORDER.map((g) => (
                 <option key={g} value={g}>
-                  {STATE_GROUP_META[g].label}
+                  {t(STATE_GROUP_META[g].labelKey)}
                 </option>
               ))}
             </select>
           </div>
 
           <ColorSwatchPicker
-            label="状态颜色"
+            label={t("settings:states.colorLabel")}
             colors={STATE_LABEL_COLOR_PALETTE}
             value={stateColor}
             onChange={setStateColor}
@@ -435,8 +457,8 @@ export function StatesSection({
               id="state-default-toggle"
               checked={stateIsDefault}
               onChange={setStateIsDefault}
-              label="设为默认状态"
-              description="新建工作项且未指定状态时将自动归入此状态。"
+              label={t("settings:states.defaultToggleLabel")}
+              description={t("settings:states.defaultToggleDescription")}
             />
           </div>
 
@@ -448,12 +470,12 @@ export function StatesSection({
       <Modal
         open={Boolean(deleteTarget)}
         onClose={() => setDeleteTarget(null)}
-        title={`删除状态：${deleteTarget?.name ?? ""}`}
+        title={t("settings:states.deleteModalTitle", { name: deleteTarget?.name ?? "" })}
         size="sm"
         footer={
           <>
             <Button variant="ghost" onClick={() => setDeleteTarget(null)} disabled={deleteMutation.isPending}>
-              取消
+              {t("settings:common.cancel")}
             </Button>
             <Button
               variant="danger"
@@ -461,7 +483,7 @@ export function StatesSection({
               disabled={remainingStates.length === 0 || (requiresMigration && !targetStateId)}
               onClick={handleConfirmDelete}
             >
-              {targetStateId ? "迁移并删除" : "确认删除"}
+              {targetStateId ? t("settings:states.migrateAndDelete") : t("settings:states.deleteConfirmText")}
             </Button>
           </>
         }
@@ -469,16 +491,17 @@ export function StatesSection({
         <div className="space-y-4">
           {remainingStates.length === 0 ? (
             <SettingsNotice variant="danger">
-              项目至少需要保留一个状态，无法删除最后一个状态（LAST_STATE）。
+              {t("settings:states.lastStateError")}
             </SettingsNotice>
           ) : (
             <>
               <p className="text-13 text-secondary leading-relaxed">
-                确定要删除状态{" "}
-                <strong className="text-primary">{deleteTarget?.name}</strong> 吗？
+                {t("settings:states.deleteModalBodyBefore")}
+                <strong className="text-primary">{deleteTarget?.name}</strong>
+                {t("settings:states.deleteModalBodyAfter")}
                 {deleteTarget?.is_default && (
                   <span className="mt-1 block text-12 text-warning-primary">
-                    提示：该状态当前是默认状态，删除后系统会自动将默认标记转移至目标状态或下一个可用状态。
+                    {t("settings:states.deleteDefaultWarning")}
                   </span>
                 )}
               </p>
@@ -489,8 +512,8 @@ export function StatesSection({
                   className="block text-12 font-medium text-secondary"
                 >
                   {requiresMigration
-                    ? "迁移现有工作项至（必选）"
-                    : "迁移现有工作项至（可选，若该状态正在被使用则必填）"}
+                    ? t("settings:states.migrateLabelRequired")
+                    : t("settings:states.migrateLabelOptional")}
                 </label>
                 <select
                   id="delete-state-target"
@@ -501,10 +524,10 @@ export function StatesSection({
                   }}
                   className="h-8 w-full rounded-md border border-subtle bg-surface-1 px-2.5 text-13 text-primary outline-none transition-colors focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
                 >
-                  {!requiresMigration && <option value="">不指定（仅当无工作项引用时删除）</option>}
+                  {!requiresMigration && <option value="">{t("settings:states.migrateUnsetOption")}</option>}
                   {remainingStates.map((st) => (
                     <option key={st.id} value={st.id}>
-                      {st.name}（{STATE_GROUP_META[st.state_group].label.split(" ")[0]}）
+                      {st.name} ({t(STATE_GROUP_META[st.state_group].labelKey).split(" ")[0]})
                     </option>
                   ))}
                 </select>

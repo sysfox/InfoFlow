@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { LogOut, Trash2, Users } from "lucide-react";
 import { api, ApiError } from "../../../api/client";
 import { useAuth } from "../../../hooks/useAuth";
@@ -20,6 +21,7 @@ import {
 const ALL_ROLES: WorkspaceRole[] = ["owner", "admin", "member", "guest"];
 
 export function MembersSection({ workspace }: { workspace: Workspace }) {
+  const { t } = useTranslation(["settings", "common"]);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { user } = useAuth();
@@ -50,7 +52,12 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
       ),
     onSuccess: (updated) => {
       setFeedbackError("");
-      setFeedbackSuccess(`已将 ${updated.name} 的角色更新为 ${WORKSPACE_ROLE_META[updated.role].label}。`);
+      setFeedbackSuccess(
+        t("settings:wsMembers.roleUpdated", {
+          name: updated.name,
+          role: t(WORKSPACE_ROLE_META[updated.role].labelKey),
+        })
+      );
       void queryClient.invalidateQueries({ queryKey: ["workspace-members", workspace.id] });
       void queryClient.invalidateQueries({ queryKey: ["project-members", workspace.id] });
       void queryClient.invalidateQueries({ queryKey: ["projects", workspace.id] });
@@ -60,10 +67,10 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
     onError: (err) => {
       setFeedbackSuccess("");
       if (err instanceof ApiError && err.code === "LAST_OWNER") {
-        setFeedbackError("无法降级工作区最后一位 Owner，请先指定其他成员为 Owner。");
+        setFeedbackError(t("settings:wsMembers.lastOwnerDemote"));
         return;
       }
-      setFeedbackError(err instanceof ApiError ? err.message : "更新成员角色失败。");
+      setFeedbackError(err instanceof ApiError ? err.message : t("settings:wsMembers.updateRoleFailed"));
     },
   });
 
@@ -82,17 +89,17 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
         navigate("/", { replace: true });
         return;
       }
-      setFeedbackSuccess(`已移除成员 ${member.name}。`);
+      setFeedbackSuccess(t("settings:wsMembers.removedMember", { name: member.name }));
       void queryClient.invalidateQueries({ queryKey: ["workspace-members", workspace.id] });
       void queryClient.invalidateQueries({ queryKey: ["project-members", workspace.id] });
       void queryClient.invalidateQueries({ queryKey: ["projects", workspace.id] });
     },
     onError: (err) => {
       if (err instanceof ApiError && err.code === "LAST_OWNER") {
-        setRemoveError("无法移除或退出工作区的最后一位 Owner。");
+        setRemoveError(t("settings:wsMembers.lastOwnerRemove"));
         return;
       }
-      setRemoveError(err instanceof ApiError ? err.message : "操作失败，请稍后重试。");
+      setRemoveError(err instanceof ApiError ? err.message : t("settings:wsMembers.actionFailed"));
     },
   });
 
@@ -123,37 +130,41 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
     <div className="space-y-4">
       {callerRole === "guest" && (
         <SettingsNotice variant="info">
-          你当前为 Guest 访客角色，仅显示你自己的成员信息。
+          {t("settings:wsMembers.guestNotice")}
         </SettingsNotice>
       )}
       {feedbackError && <SettingsNotice variant="danger">{feedbackError}</SettingsNotice>}
       {feedbackSuccess && <SettingsNotice variant="success">{feedbackSuccess}</SettingsNotice>}
 
       <SettingsCard
-        title={`工作区成员${members.length > 0 ? `（${members.length}）` : ""}`}
-        description="管理工作区内的成员权限。如需添加新成员，请前往「邀请链接」创建邀请。"
+        title={
+          members.length > 0
+            ? t("settings:wsMembers.cardTitleWithCount", { count: members.length })
+            : t("settings:wsMembers.cardTitle")
+        }
+        description={t("settings:wsMembers.cardDescription")}
       >
         {membersQuery.isLoading ? (
           <div className="flex justify-center py-10">
-            <Spinner size="md" label="加载成员列表" />
+            <Spinner size="md" label={t("settings:wsMembers.loading")} />
           </div>
         ) : membersQuery.isError ? (
           <SettingsNotice variant="danger">
             {membersQuery.error instanceof ApiError
               ? membersQuery.error.message
-              : "加载成员列表失败。"}
+              : t("settings:wsMembers.loadFailed")}
           </SettingsNotice>
         ) : members.length === 0 ? (
-          <EmptyState icon={<Users className="h-5 w-5" />} title="暂无成员" />
+          <EmptyState icon={<Users className="h-5 w-5" />} title={t("settings:wsMembers.emptyTitle")} />
         ) : (
           <div className="-mx-5 overflow-x-auto">
             <table className="w-full min-w-[600px] text-left text-13">
               <thead>
                 <tr className="border-b border-subtle bg-layer-1/50 text-11 font-medium uppercase tracking-wider text-tertiary">
-                  <th className="px-5 py-2.5">成员</th>
-                  <th className="px-4 py-2.5">角色</th>
-                  <th className="px-4 py-2.5">加入时间</th>
-                  <th className="px-5 py-2.5 text-right">操作</th>
+                  <th className="px-5 py-2.5">{t("settings:common.member")}</th>
+                  <th className="px-4 py-2.5">{t("settings:common.role")}</th>
+                  <th className="px-4 py-2.5">{t("settings:common.joinedAt")}</th>
+                  <th className="px-5 py-2.5 text-right">{t("settings:common.actions")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-subtle">
@@ -179,7 +190,7 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
                               </span>
                               {isSelf && (
                                 <Badge variant="accent" size="sm">
-                                  我
+                                  {t("settings:common.you")}
                                 </Badge>
                               )}
                             </div>
@@ -191,10 +202,10 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
                       <td className="px-4 py-3">
                         {editable ? (
                           <select
-                            aria-label={`修改 ${member.name} 的角色`}
+                            aria-label={t("settings:wsMembers.changeRoleAria", { name: member.name })}
                             value={member.role}
                             disabled={updateRoleMutation.isPending || isLastOwner}
-                            title={isLastOwner ? "无法降级最后一位 Owner" : undefined}
+                            title={isLastOwner ? t("settings:wsMembers.lastOwnerTooltip") : undefined}
                             onChange={(e) => {
                               const nextRole = e.target.value as WorkspaceRole;
                               if (nextRole !== member.role) {
@@ -205,13 +216,13 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
                           >
                             {getAvailableRoles(member).map((roleOption) => (
                               <option key={roleOption} value={roleOption}>
-                                {WORKSPACE_ROLE_META[roleOption].label}
+                                {t(WORKSPACE_ROLE_META[roleOption].labelKey)}
                               </option>
                             ))}
                           </select>
                         ) : (
                           <Badge variant={meta.variant} size="md">
-                            {meta.label}
+                            {t(meta.labelKey)}
                           </Badge>
                         )}
                       </td>
@@ -234,17 +245,17 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
                             {isSelf ? (
                               <>
                                 <LogOut className="h-3.5 w-3.5" />
-                                <span>退出</span>
+                                <span>{t("settings:wsMembers.leave")}</span>
                               </>
                             ) : (
                               <>
                                 <Trash2 className="h-3.5 w-3.5" />
-                                <span>移除</span>
+                                <span>{t("settings:common.remove")}</span>
                               </>
                             )}
                           </Button>
                         ) : isLastOwner ? (
-                          <span className="text-11 text-tertiary">唯一 Owner</span>
+                          <span className="text-11 text-tertiary">{t("settings:wsMembers.soleOwner")}</span>
                         ) : (
                           <span className="text-11 text-tertiary">—</span>
                         )}
@@ -258,7 +269,7 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
         )}
       </SettingsCard>
 
-      <SettingsCard title="角色权限说明">
+      <SettingsCard title={t("settings:wsMembers.roleLegendTitle")}>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {ALL_ROLES.map((r) => {
             const info = WORKSPACE_ROLE_META[r];
@@ -268,9 +279,9 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
                 className="rounded-lg border border-subtle bg-layer-1/50 p-3"
               >
                 <Badge variant={info.variant} size="sm">
-                  {info.label}
+                  {t(info.labelKey)}
                 </Badge>
-                <p className="mt-1.5 text-12 text-secondary leading-relaxed">{info.description}</p>
+                <p className="mt-1.5 text-12 text-secondary leading-relaxed">{t(info.descriptionKey)}</p>
               </div>
             );
           })}
@@ -283,21 +294,31 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
         onConfirm={() => {
           if (targetMember) removeMutation.mutate(targetMember);
         }}
-        title={targetMember?.user_id === user?.id ? "退出工作区" : "移除工作区成员"}
+        title={
+          targetMember?.user_id === user?.id
+            ? t("settings:wsMembers.leaveModalTitle")
+            : t("settings:wsMembers.removeModalTitle")
+        }
         description={
           targetMember?.user_id === user?.id ? (
             <>
-              确定要退出工作区 <strong className="text-primary">{workspace.name}</strong> 吗？
-              退出后将失去该工作区及其下所有项目的访问权限。
+              {t("settings:wsMembers.leaveModalDescBefore")}
+              <strong className="text-primary">{workspace.name}</strong>
+              {t("settings:wsMembers.leaveModalDescAfter")}
             </>
           ) : (
             <>
-              确定要将 <strong className="text-primary">{targetMember?.name}</strong>（
-              {targetMember?.email}）从工作区移除吗？该成员在工作区所有项目中的成员关系也会被一并清除。
+              {t("settings:wsMembers.removeModalDescBefore")}
+              <strong className="text-primary">{targetMember?.name}</strong>
+              {t("settings:wsMembers.removeModalDescMid", { email: targetMember?.email ?? "" })}
             </>
           )
         }
-        confirmText={targetMember?.user_id === user?.id ? "确认退出" : "确认移除"}
+        confirmText={
+          targetMember?.user_id === user?.id
+            ? t("settings:wsMembers.confirmLeave")
+            : t("settings:wsMembers.confirmRemove")
+        }
         loading={removeMutation.isPending}
         error={removeError}
       />

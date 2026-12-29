@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { Archive, Lock, Save, Trash2 } from "lucide-react";
 import { api, ApiError } from "../../../api/client";
 import { Badge, Button, cn, Input } from "../../../components/ui";
@@ -24,6 +25,7 @@ export function ProjectGeneralSection({
   workspaceId: string;
   project: ProjectDetail;
 }) {
+  const { t } = useTranslation("settings");
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -74,13 +76,13 @@ export function ProjectGeneralSection({
       api.patchData(`/api/v1/workspaces/${workspaceId}/projects/${project.id}`, payload),
     onSuccess: () => {
       setError("");
-      setSuccess("项目设置已保存。");
+      setSuccess(t("projGeneral.saved"));
       void queryClient.invalidateQueries({ queryKey: ["project", workspaceId, project.id] });
       void queryClient.invalidateQueries({ queryKey: ["projects", workspaceId] });
     },
     onError: (err) => {
       setSuccess("");
-      setError(err instanceof ApiError ? err.message : "保存项目设置失败。");
+      setError(err instanceof ApiError ? err.message : t("projGeneral.saveFailed"));
     },
   });
 
@@ -94,7 +96,7 @@ export function ProjectGeneralSection({
       navigate(`/w/${workspaceId}`, { replace: true });
     },
     onError: (err) => {
-      setDeleteError(err instanceof ApiError ? err.message : "删除项目失败。");
+      setDeleteError(err instanceof ApiError ? err.message : t("projGeneral.deleteFailed"));
     },
   });
 
@@ -107,11 +109,11 @@ export function ProjectGeneralSection({
     const trimmedName = name.trim();
     const trimmedDesc = description.trim();
     if (!trimmedName || trimmedName.length > 120) {
-      setError("项目名称长度需在 1 到 120 个字符之间。");
+      setError(t("projGeneral.nameValidation"));
       return;
     }
     if (trimmedDesc.length > 2000) {
-      setError("项目描述长度不能超过 2000 个字符。");
+      setError(t("projGeneral.descValidation"));
       return;
     }
 
@@ -128,17 +130,17 @@ export function ProjectGeneralSection({
     <div className="space-y-6">
       <form onSubmit={handleSubmit}>
         <SettingsCard
-          title="常规信息"
-          description="管理项目名称、描述、图标以及可见性与归档状态。"
+          title={t("projGeneral.cardTitle")}
+          description={t("projGeneral.cardDescription")}
           footer={
             <>
               <div className="flex flex-wrap items-center gap-3 text-12 text-tertiary">
                 <span>
-                  标识符：<code className="font-code text-primary">{project.identifier}</code>
+                  {t("projGeneral.identifierLabel")}<code className="font-code text-primary">{project.identifier}</code>
                 </span>
-                <span>创建于 {formatDate(project.created_at)}</span>
+                <span>{t("common.createdAt", { date: formatDate(project.created_at) })}</span>
                 {typeof project.issue_count === "number" && (
-                  <span>共 {project.issue_count} 个工作项</span>
+                  <span>{t("projGeneral.issueCount", { count: project.issue_count })}</span>
                 )}
               </div>
               {canAdmin && (
@@ -157,7 +159,7 @@ export function ProjectGeneralSection({
                         setSuccess("");
                       }}
                     >
-                      重置
+                      {t("common.reset")}
                     </Button>
                   )}
                   <Button
@@ -168,7 +170,7 @@ export function ProjectGeneralSection({
                     disabled={!isDirty}
                   >
                     <Save className="h-3.5 w-3.5" />
-                    <span>保存更改</span>
+                    <span>{t("common.saveChanges")}</span>
                   </Button>
                 </div>
               )}
@@ -191,18 +193,18 @@ export function ProjectGeneralSection({
                   {isPrivate && (
                     <Badge variant="warning" size="sm">
                       <Lock className="h-3 w-3" />
-                      私有
+                      {t("common.private")}
                     </Badge>
                   )}
                   {isArchived && (
                     <Badge variant="neutral" size="sm">
                       <Archive className="h-3 w-3" />
-                      已归档
+                      {t("common.archived")}
                     </Badge>
                   )}
                 </div>
                 <p className="mt-0.5 text-12 text-tertiary">
-                  标识符用于工作项编号（如 {project.identifier}-1），创建后不可更改。
+                  {t("projGeneral.identifierHint", { identifier: project.identifier })}
                 </p>
               </div>
             </div>
@@ -210,7 +212,7 @@ export function ProjectGeneralSection({
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Input
                 id="proj-settings-name"
-                label="项目名称"
+                label={t("projGeneral.nameLabel")}
                 value={name}
                 disabled={!canAdmin}
                 maxLength={120}
@@ -222,7 +224,7 @@ export function ProjectGeneralSection({
               />
               <Input
                 id="proj-settings-identifier"
-                label="项目标识符"
+                label={t("projGeneral.projIdentifierLabel")}
                 value={project.identifier}
                 disabled
                 className="font-code"
@@ -231,7 +233,7 @@ export function ProjectGeneralSection({
 
             <div className="flex flex-col gap-1.5">
               <label htmlFor="proj-settings-desc" className="text-12 font-medium text-secondary">
-                项目描述
+                {t("projGeneral.descLabel")}
               </label>
               <textarea
                 id="proj-settings-desc"
@@ -243,7 +245,7 @@ export function ProjectGeneralSection({
                   setDescription(e.target.value);
                   setSuccess("");
                 }}
-                placeholder="描述项目的目标、范围或关键里程碑…"
+                placeholder={t("projGeneral.descPlaceholder")}
                 className="w-full rounded-md border border-subtle bg-surface-1 px-3 py-2 text-13 text-primary placeholder:text-placeholder outline-none transition-colors focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle disabled:cursor-not-allowed disabled:bg-layer-disabled disabled:text-disabled resize-y"
               />
               <span className="text-right text-11 text-tertiary">{description.length} / 2000</span>
@@ -251,11 +253,11 @@ export function ProjectGeneralSection({
 
             {/* Icon Picker */}
             <div className="space-y-2">
-              <span className="block text-12 font-medium text-secondary">项目图标</span>
+              <span className="block text-12 font-medium text-secondary">{t("projGeneral.iconLabel")}</span>
               <div
                 className="grid grid-cols-4 gap-2 sm:grid-cols-6"
                 role="radiogroup"
-                aria-label="选择项目图标"
+                aria-label={t("projGeneral.iconGroupAria")}
               >
                 {PROJECT_ICON_OPTIONS.map((opt) => {
                   const selected = icon === opt.key;
@@ -280,7 +282,7 @@ export function ProjectGeneralSection({
                       )}
                     >
                       <ProjectIcon name={opt.key} className="h-4 w-4" />
-                      <span>{opt.label}</span>
+                      <span>{t(`icons.${opt.key}` as const)}</span>
                     </button>
                   );
                 })}
@@ -298,8 +300,8 @@ export function ProjectGeneralSection({
                     setIsPrivate(next);
                     setSuccess("");
                   }}
-                  label="私有项目"
-                  description="开启后仅工作区 Owner/Admin 及显式添加的项目成员可见。"
+                  label={t("projGeneral.privateLabel")}
+                  description={t("projGeneral.privateDescription")}
                 />
               </div>
               <div className="py-3.5">
@@ -311,8 +313,8 @@ export function ProjectGeneralSection({
                     setIsArchived(next);
                     setSuccess("");
                   }}
-                  label="归档项目"
-                  description="归档后的项目会排在列表底部，用于标记已完成或暂停的历史项目。"
+                  label={t("projGeneral.archivedLabel")}
+                  description={t("projGeneral.archivedDescription")}
                 />
               </div>
             </div>
@@ -326,8 +328,8 @@ export function ProjectGeneralSection({
       {canDelete && (
         <SettingsCard
           danger
-          title="危险区域"
-          description="删除项目将永久清除其下所有工作项、评论、活动记录、状态流、标签、迭代及模块，此操作无法撤销。"
+          title={t("common.dangerZone")}
+          description={t("projGeneral.dangerDescription")}
           actions={
             <Button
               variant="danger"
@@ -338,7 +340,7 @@ export function ProjectGeneralSection({
               }}
             >
               <Trash2 className="h-3.5 w-3.5" />
-              <span>删除项目</span>
+              <span>{t("projGeneral.deleteButton")}</span>
             </Button>
           }
         />
@@ -348,17 +350,18 @@ export function ProjectGeneralSection({
         open={deleteOpen}
         onClose={() => setDeleteOpen(false)}
         onConfirm={() => deleteMutation.mutate()}
-        title="永久删除项目"
+        title={t("projGeneral.deleteModalTitle")}
         description={
           <>
-            你正在删除项目 <strong className="text-primary">{project.name}</strong>（
-            <code className="font-code text-12">{project.identifier}</code>）。
-            此操作将永久删除该项目下的所有数据且无法恢复。
+            {t("projGeneral.deleteModalDescBefore")}
+            <strong className="text-primary">{project.name}</strong> (
+            <code className="font-code text-12">{project.identifier}</code>)
+            {t("projGeneral.deleteModalDescAfter")}
           </>
         }
         expectedValue={project.name}
-        expectedLabel={`请输入项目名称 "${project.name}" 以确认删除`}
-        confirmText="永久删除项目"
+        expectedLabel={t("projGeneral.deleteExpectedLabel", { name: project.name })}
+        confirmText={t("projGeneral.deleteConfirmText")}
         loading={deleteMutation.isPending}
         error={deleteError}
       />

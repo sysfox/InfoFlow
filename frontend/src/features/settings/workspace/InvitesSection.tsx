@@ -1,5 +1,6 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { Globe, Link2, Mail, Plus, Trash2 } from "lucide-react";
 import { api, ApiError } from "../../../api/client";
 import type { Project, Workspace, WorkspaceRole } from "../../../types/api";
@@ -21,13 +22,14 @@ import {
 type InviteRole = Exclude<WorkspaceRole, "owner">;
 
 const EXPIRY_PRESETS = [
-  { label: "24 小时", value: 24 },
-  { label: "7 天", value: 168 },
-  { label: "30 天", value: 720 },
-  { label: "90 天", value: 2160 },
-];
+  { labelKey: "settings:wsInvites.presets.h24", value: 24 },
+  { labelKey: "settings:wsInvites.presets.d7", value: 168 },
+  { labelKey: "settings:wsInvites.presets.d30", value: 720 },
+  { labelKey: "settings:wsInvites.presets.d90", value: 2160 },
+] as const;
 
 export function InvitesSection({ workspace }: { workspace: Workspace }) {
+  const { t } = useTranslation(["settings", "common"]);
   const queryClient = useQueryClient();
   const isManager = workspace.role === "owner" || workspace.role === "admin";
 
@@ -92,7 +94,7 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
       void queryClient.invalidateQueries({ queryKey: ["workspace-invites", workspace.id] });
     },
     onError: (err) => {
-      setFormError(err instanceof ApiError ? err.message : "创建邀请链接失败。");
+      setFormError(err instanceof ApiError ? err.message : t("settings:wsInvites.createFailed"));
     },
   });
 
@@ -105,7 +107,7 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
       void queryClient.invalidateQueries({ queryKey: ["workspace-invites", workspace.id] });
     },
     onError: (err) => {
-      setDeleteError(err instanceof ApiError ? err.message : "删除邀请链接失败。");
+      setDeleteError(err instanceof ApiError ? err.message : t("settings:wsInvites.deleteFailed"));
     },
   });
 
@@ -121,7 +123,7 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
 
     const hours = Number(expiresInHours);
     if (!Number.isInteger(hours) || hours < 1 || hours > 8760) {
-      setFormError("有效期必须为 1 到 8760 小时之间的整数。");
+      setFormError(t("settings:wsInvites.hoursValidation"));
       return;
     }
 
@@ -143,7 +145,7 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
     } else if (maxUses.trim()) {
       const parsedMax = Number(maxUses);
       if (!Number.isInteger(parsedMax) || parsedMax <= 0) {
-        setFormError("最大使用次数必须为正整数。");
+        setFormError(t("settings:wsInvites.maxUsesValidation"));
         return;
       }
       payload.max_uses = parsedMax;
@@ -154,8 +156,8 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
 
   if (!isManager) {
     return (
-      <SettingsNotice variant="warning" title="仅限管理员">
-        只有工作区 Owner 或 Admin 可以查看和管理邀请链接。
+      <SettingsNotice variant="warning" title={t("settings:common.adminsOnlyTitle")}>
+        {t("settings:wsInvites.adminsOnlyDescription")}
       </SettingsNotice>
     );
   }
@@ -166,10 +168,10 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
     <div className="space-y-4">
       {createdInviteUrl && (
         <CopyableSecretBanner
-          title="邀请链接已创建（仅显示一次）"
-          description={`出于安全考虑，完整链接关闭后将无法再次查看。受邀者将获得 ${
-            createdInviteRole ? WORKSPACE_ROLE_META[createdInviteRole].label : ""
-          } 角色。`}
+          title={t("settings:wsInvites.bannerTitle")}
+          description={t("settings:wsInvites.bannerDescription", {
+            role: createdInviteRole ? t(WORKSPACE_ROLE_META[createdInviteRole].labelKey) : "",
+          })}
           value={createdInviteUrl}
           onDismiss={() => {
             setCreatedInviteUrl(null);
@@ -179,8 +181,12 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
       )}
 
       <SettingsCard
-        title={`邀请链接${invites.length > 0 ? `（${invites.length}）` : ""}`}
-        description="生成定向邮箱邀请或可复用的公开链接，并可预先分配需要加入的项目。"
+        title={
+          invites.length > 0
+            ? t("settings:wsInvites.cardTitleWithCount", { count: invites.length })
+            : t("settings:wsInvites.cardTitle")
+        }
+        description={t("settings:wsInvites.cardDescription")}
         actions={
           <Button
             variant="primary"
@@ -191,25 +197,25 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
             }}
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>创建邀请</span>
+            <span>{t("settings:wsInvites.createButton")}</span>
           </Button>
         }
       >
         {invitesQuery.isLoading ? (
           <div className="flex justify-center py-10">
-            <Spinner size="md" label="加载邀请列表" />
+            <Spinner size="md" label={t("settings:wsInvites.loading")} />
           </div>
         ) : invitesQuery.isError ? (
           <SettingsNotice variant="danger">
             {invitesQuery.error instanceof ApiError
               ? invitesQuery.error.message
-              : "加载邀请列表失败。"}
+              : t("settings:wsInvites.loadFailed")}
           </SettingsNotice>
         ) : invites.length === 0 ? (
           <EmptyState
             icon={<Link2 className="h-5 w-5" />}
-            title="暂无活跃邀请"
-            description="点击右上角「创建邀请」生成邀请链接，发送给需要加入工作区的成员或外部访客。"
+            title={t("settings:wsInvites.emptyTitle")}
+            description={t("settings:wsInvites.emptyDescription")}
             action={
               <Button
                 variant="primary"
@@ -220,7 +226,7 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
                 }}
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>创建第一个邀请</span>
+                <span>{t("settings:wsInvites.createFirstButton")}</span>
               </Button>
             }
           />
@@ -229,12 +235,12 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
             <table className="w-full min-w-[680px] text-left text-13">
               <thead>
                 <tr className="border-b border-subtle bg-layer-1/50 text-11 font-medium uppercase tracking-wider text-tertiary">
-                  <th className="px-5 py-2.5">目标 / 类型</th>
-                  <th className="px-4 py-2.5">角色</th>
-                  <th className="px-4 py-2.5">预分配项目</th>
-                  <th className="px-4 py-2.5">使用次数</th>
-                  <th className="px-4 py-2.5">过期时间</th>
-                  <th className="px-5 py-2.5 text-right">操作</th>
+                  <th className="px-5 py-2.5">{t("settings:wsInvites.columns.target")}</th>
+                  <th className="px-4 py-2.5">{t("settings:wsInvites.columns.role")}</th>
+                  <th className="px-4 py-2.5">{t("settings:wsInvites.columns.projects")}</th>
+                  <th className="px-4 py-2.5">{t("settings:wsInvites.columns.uses")}</th>
+                  <th className="px-4 py-2.5">{t("settings:wsInvites.columns.expires")}</th>
+                  <th className="px-5 py-2.5 text-right">{t("settings:wsInvites.columns.actions")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-subtle">
@@ -259,17 +265,17 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
                           ) : (
                             <>
                               <Globe className="h-3.5 w-3.5 shrink-0 text-accent-primary" />
-                              <span className="font-medium text-primary">公开链接</span>
+                              <span className="font-medium text-primary">{t("settings:wsInvites.publicLink")}</span>
                             </>
                           )}
                           {expired && (
                             <Badge variant="danger" size="sm">
-                              已过期
+                              {t("settings:common.expired")}
                             </Badge>
                           )}
                           {!expired && exhausted && (
                             <Badge variant="warning" size="sm">
-                              已用尽
+                              {t("settings:common.exhausted")}
                             </Badge>
                           )}
                         </div>
@@ -277,7 +283,7 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
 
                       <td className="px-4 py-3">
                         <Badge variant={meta.variant} size="sm">
-                          {meta.label}
+                          {t(meta.labelKey)}
                         </Badge>
                       </td>
 
@@ -299,7 +305,7 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
                             )}
                           </div>
                         ) : (
-                          <span className="text-12 text-tertiary">无</span>
+                          <span className="text-12 text-tertiary">{t("settings:common.none")}</span>
                         )}
                       </td>
 
@@ -328,7 +334,7 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
                           className="text-danger-primary hover:bg-danger-subtle hover:text-danger-primary"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                          <span>撤销</span>
+                          <span>{t("settings:wsInvites.revokeButton")}</span>
                         </Button>
                       </td>
                     </tr>
@@ -344,13 +350,13 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
       <Modal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
-        title="创建邀请链接"
-        description="创建后将显示一次完整的邀请 URL，请及时复制并发送给受邀者。"
+        title={t("settings:wsInvites.modalTitle")}
+        description={t("settings:wsInvites.modalDescription")}
         size="md"
         footer={
           <>
             <Button variant="ghost" onClick={() => setCreateOpen(false)}>
-              取消
+              {t("settings:common.cancel")}
             </Button>
             <Button
               type="submit"
@@ -358,7 +364,7 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
               variant="primary"
               loading={createMutation.isPending}
             >
-              生成邀请链接
+              {t("settings:wsInvites.modalSubmit")}
             </Button>
           </>
         }
@@ -367,16 +373,16 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
           <Input
             id="invite-email"
             type="email"
-            label="受邀邮箱（可选）"
-            placeholder="留空则创建可分享的公开链接"
+            label={t("settings:wsInvites.emailLabel")}
+            placeholder={t("settings:wsInvites.emailPlaceholder")}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            hint={email.trim() ? "指定邮箱的邀请将自动限制为仅可使用 1 次。" : "留空时可自定义最大使用次数。"}
+            hint={email.trim() ? t("settings:wsInvites.emailHintRestricted") : t("settings:wsInvites.emailHintPublic")}
           />
 
           <div className="space-y-1.5">
             <label htmlFor="invite-role" className="block text-12 font-medium text-secondary">
-              工作区角色
+              {t("settings:wsInvites.roleLabel")}
             </label>
             <select
               id="invite-role"
@@ -384,11 +390,11 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
               onChange={(e) => setRole(e.target.value as InviteRole)}
               className="h-8 w-full rounded-md border border-subtle bg-surface-1 px-2.5 text-13 text-primary outline-none transition-colors focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
             >
-              <option value="member">Member（普通成员）</option>
-              <option value="admin">Admin（工作区管理员）</option>
-              <option value="guest">Guest（访客 — 仅可只读访问指定项目）</option>
+              <option value="member">{t("settings:wsInvites.roleOptions.member")}</option>
+              <option value="admin">{t("settings:wsInvites.roleOptions.admin")}</option>
+              <option value="guest">{t("settings:wsInvites.roleOptions.guest")}</option>
             </select>
-            <p className="text-11 text-tertiary">{WORKSPACE_ROLE_META[role].description}</p>
+            <p className="text-11 text-tertiary">{t(WORKSPACE_ROLE_META[role].descriptionKey)}</p>
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -398,7 +404,7 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
                 type="number"
                 min={1}
                 max={8760}
-                label="有效期（小时）"
+                label={t("settings:wsInvites.expiryLabel")}
                 value={expiresInHours}
                 onChange={(e) => setExpiresInHours(e.target.value)}
                 required
@@ -415,7 +421,7 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
                         : "border-subtle bg-layer-1 text-secondary hover:text-primary"
                     }`}
                   >
-                    {preset.label}
+                    {t(preset.labelKey)}
                   </button>
                 ))}
               </div>
@@ -425,8 +431,12 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
               id="invite-max-uses"
               type="number"
               min={1}
-              label="最大使用次数（可选）"
-              placeholder={email.trim() ? "绑定邮箱固定为 1" : "留空表示不限制"}
+              label={t("settings:wsInvites.maxUsesLabel")}
+              placeholder={
+                email.trim()
+                  ? t("settings:wsInvites.maxUsesPlaceholderBound")
+                  : t("settings:wsInvites.maxUsesPlaceholderPublic")
+              }
               value={email.trim() ? "1" : maxUses}
               disabled={Boolean(email.trim())}
               onChange={(e) => setMaxUses(e.target.value)}
@@ -437,7 +447,9 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-12 font-medium text-secondary">
-                预分配项目（可选{role === "guest" ? "，强烈建议为 Guest 勾选" : ""}）
+                {role === "guest"
+                  ? t("settings:wsInvites.projectsLabelGuest")
+                  : t("settings:wsInvites.projectsLabel")}
               </span>
               {selectedProjectIds.length > 0 && (
                 <button
@@ -445,13 +457,13 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
                   onClick={() => setSelectedProjectIds([])}
                   className="text-11 text-link-primary hover:underline"
                 >
-                  清空（{selectedProjectIds.length}）
+                  {t("settings:wsInvites.clearSelection", { count: selectedProjectIds.length })}
                 </button>
               )}
             </div>
             {projects.length === 0 ? (
               <p className="rounded-lg border border-dashed border-subtle bg-layer-1/50 px-3 py-2.5 text-12 text-tertiary">
-                当前工作区暂无可选项目。
+                {t("settings:wsInvites.noProjects")}
               </p>
             ) : (
               <div className="max-h-44 space-y-1 overflow-y-auto rounded-lg border border-subtle bg-layer-1/40 p-2 scrollbar-sm">
@@ -479,7 +491,7 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
                       <span className="text-11 font-code text-tertiary">{proj.identifier}</span>
                       {proj.is_private && (
                         <Badge variant="neutral" size="sm">
-                          私有
+                          {t("settings:common.private")}
                         </Badge>
                       )}
                     </label>
@@ -489,7 +501,7 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
             )}
             {role === "guest" && selectedProjectIds.length === 0 && (
               <SettingsNotice variant="warning">
-                未勾选项目时，Guest 访客加入后将无法看到任何项目内容。
+                {t("settings:wsInvites.guestNoProjectWarning")}
               </SettingsNotice>
             )}
           </div>
@@ -504,17 +516,17 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
         onConfirm={() => {
           if (deleteTarget) deleteMutation.mutate(deleteTarget.id);
         }}
-        title="撤销邀请链接"
+        title={t("settings:wsInvites.revokeModalTitle")}
         description={
           <>
-            确定要撤销{" "}
+            {t("settings:wsInvites.revokeModalDescBefore")}
             <strong className="text-primary">
-              {deleteTarget?.email ?? "该公开邀请链接"}
-            </strong>{" "}
-            吗？撤销后任何人都无法再通过此链接加入工作区。
+              {deleteTarget?.email ?? t("settings:wsInvites.revokeModalPublicTarget")}
+            </strong>
+            {t("settings:wsInvites.revokeModalDescAfter")}
           </>
         }
-        confirmText="确认撤销"
+        confirmText={t("settings:wsInvites.confirmRevoke")}
         loading={deleteMutation.isPending}
         error={deleteError}
       />
