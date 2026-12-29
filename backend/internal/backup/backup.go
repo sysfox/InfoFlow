@@ -276,8 +276,22 @@ func (s *Service) CreateBackup(ctx context.Context, createOpts CreateOptions) (*
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	migExists, err := db.TableExists(ctx, tx, "schema_migrations")
+	if err != nil {
+		_ = tw.Close()
+		_ = gzw.Close()
+		_ = outFile.Close()
+		return fail(fmt.Errorf("check schema_migrations: %w", err))
+	}
 	var schemaVersion string
-	_ = tx.QueryRow(ctx, "SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1").Scan(&schemaVersion)
+	if migExists {
+		if err := tx.QueryRow(ctx, "SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1").Scan(&schemaVersion); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			_ = tw.Close()
+			_ = gzw.Close()
+			_ = outFile.Close()
+			return fail(fmt.Errorf("read schema_migrations version: %w", err))
+		}
+	}
 	manifest.SchemaVersion = schemaVersion
 	rec.SchemaVersion = schemaVersion
 
@@ -293,7 +307,13 @@ func (s *Service) CreateBackup(ctx context.Context, createOpts CreateOptions) (*
 			continue
 		}
 		cols, err := db.TableColumns(ctx, tx, spec.Name)
-		if err != nil || len(cols) == 0 {
+		if err != nil {
+			_ = tw.Close()
+			_ = gzw.Close()
+			_ = outFile.Close()
+			return fail(fmt.Errorf("inspect columns for %s: %w", spec.Name, err))
+		}
+		if len(cols) == 0 {
 			continue
 		}
 		quotedCols := make([]string, len(cols))
@@ -540,6 +560,20 @@ func addUploadsToTar(tw *tar.Writer, uploadDir string, modTime time.Time) ([]Man
 	return entries, err
 }
 
+func cleanArchiveEntryPath(name string) (string, bool) {
+	if name == "" || strings.ContainsAny(name, "\\\x00") {
+		return "", false
+	}
+	if strings.HasPrefix(name, "/") {
+		return "", false
+	}
+	clean := path.Clean(name)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "../") {
+		return "", false
+	}
+	return clean, true
+}
+
 // VerifyArchive validates manifest presence and SHA-256 integrity of every archived table and upload.
 func VerifyArchive(archivePath string) (*VerifyResult, error) {
 	res := &VerifyResult{ArchivePath: archivePath}
@@ -576,11 +610,15 @@ func VerifyArchive(archivePath string) (*VerifyResult, error) {
 			res.Errors = append(res.Errors, "corrupt tar stream: "+err.Error())
 			return res, nil
 		}
+		if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink {
+			res.Errors = append(res.Errors, fmt.Sprintf("unsafe link archive entry %q", hdr.Name))
+			continue
+		}
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
-		clean := path.Clean(hdr.Name)
-		if strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "..") || strings.Contains(clean, "../") {
+		clean, ok := cleanArchiveEntryPath(hdr.Name)
+		if !ok {
 			res.Errors = append(res.Errors, fmt.Sprintf("unsafe archive path %q", hdr.Name))
 			continue
 		}
@@ -691,11 +729,14 @@ func RestoreArchive(ctx context.Context, mgr *db.Manager, uploadDir, archivePath
 		if err != nil {
 			return nil, err
 		}
+		if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink {
+			return nil, fmt.Errorf("unsafe link archive entry %q", hdr.Name)
+		}
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
-		clean := path.Clean(hdr.Name)
-		if strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "..") || strings.Contains(clean, "../") {
+		clean, ok := cleanArchiveEntryPath(hdr.Name)
+		if !ok {
 			return nil, fmt.Errorf("unsafe archive path %q", hdr.Name)
 		}
 		data, err := io.ReadAll(tr)
@@ -751,11 +792,17 @@ func RestoreArchive(ctx context.Context, mgr *db.Manager, uploadDir, archivePath
 			continue
 		}
 		exists, err := db.TableExists(ctx, tx, spec.Name)
-		if err != nil || !exists {
+		if err != nil {
+			return nil, fmt.Errorf("check table %s: %w", spec.Name, err)
+		}
+		if !exists {
 			continue
 		}
 		cols, err := db.TableColumns(ctx, tx, spec.Name)
-		if err != nil || len(cols) == 0 {
+		if err != nil {
+			return nil, fmt.Errorf("inspect columns for %s: %w", spec.Name, err)
+		}
+		if len(cols) == 0 {
 			continue
 		}
 		quotedCols := make([]string, len(cols))
@@ -810,6 +857,9 @@ func RestoreArchive(ctx context.Context, mgr *db.Manager, uploadDir, archivePath
 				return nil, fmt.Errorf("restore self-ref %s.%s: %w", spec.Name, spec.SelfRefColumn, err)
 			}
 		}
+		if err := db.ResetTableSequences(ctx, tx, spec.Name); err != nil {
+			return nil, err
+		}
 		result.TablesRestored++
 		result.RowsRestored += count
 		result.TableCounts[spec.Name] = count
@@ -862,7 +912,9 @@ func (s *Service) ListBackups(ctx context.Context) ([]Record, error) {
 			ORDER BY started_at DESC
 			LIMIT 200
 		`)
-		if err == nil {
+		if err != nil {
+			slog.Warn("failed to query backup_records; listing on-disk archives only", "err", err)
+		} else {
 			defer rows.Close()
 			for rows.Next() {
 				var r Record
@@ -871,13 +923,21 @@ func (s *Service) ListBackups(ctx context.Context) ([]Record, error) {
 					&r.ID, &r.Filename, &r.TriggerType, &r.Status, &r.SizeBytes, &r.ChecksumSHA256,
 					&r.SchemaVersion, &r.DBNode, &r.IncludeUploads, &r.UploadCount,
 					&countsRaw, &r.Note, &r.ErrorMessage, &r.StartedAt, &r.CompletedAt,
-				); scanErr == nil {
-					_ = json.Unmarshal(countsRaw, &r.TableCounts)
-					if r.TableCounts == nil {
-						r.TableCounts = map[string]int64{}
-					}
-					byName[r.Filename] = r
+				); scanErr != nil {
+					return nil, fmt.Errorf("scan backup_records row: %w", scanErr)
 				}
+				if len(countsRaw) > 0 {
+					if unmarshalErr := json.Unmarshal(countsRaw, &r.TableCounts); unmarshalErr != nil {
+						slog.Warn("failed to unmarshal backup table_counts", "filename", r.Filename, "err", unmarshalErr)
+					}
+				}
+				if r.TableCounts == nil {
+					r.TableCounts = map[string]int64{}
+				}
+				byName[r.Filename] = r
+			}
+			if err := rows.Err(); err != nil {
+				return nil, fmt.Errorf("iterate backup_records rows: %w", err)
 			}
 		}
 	}
@@ -950,16 +1010,22 @@ func (s *Service) ResolveBackupPath(ctx context.Context, idOrFilename string) (s
 	if matched != nil {
 		filename = matched.Filename
 	}
-	if filename == "" || strings.Contains(filename, "..") || strings.ContainsAny(filename, `/\`) {
+	if filename == "" || filename == "." || filename == ".." ||
+		!strings.HasSuffix(filename, ".tar.gz") ||
+		strings.Contains(filename, "..") || strings.ContainsAny(filename, `/\`) {
 		return "", nil, errors.New("invalid backup filename")
 	}
 	full := filepath.Join(s.opts.BackupDir, filename)
 	rel, err := filepath.Rel(s.opts.BackupDir, full)
-	if err != nil || strings.HasPrefix(rel, "..") {
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, "..") {
 		return "", nil, errors.New("backup path escapes backup directory")
 	}
-	if _, err := os.Stat(full); err != nil {
+	info, err := os.Lstat(full)
+	if err != nil {
 		return "", matched, fmt.Errorf("backup archive not found on disk: %s", filename)
+	}
+	if !info.Mode().IsRegular() {
+		return "", matched, fmt.Errorf("backup path is not a regular archive file: %s", filename)
 	}
 	return full, matched, nil
 }

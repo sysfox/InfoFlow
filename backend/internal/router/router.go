@@ -308,7 +308,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 				adm.With(auth.RequireSessionOnly).Post("/db/sync", adminH.DBSync)
 				adm.Get("/backups", adminH.ListBackups)
 				adm.With(auth.RequireSessionOnly).Post("/backups", adminH.CreateBackup)
-				adm.Post("/backups/{backupId}/verify", adminH.VerifyBackup)
+				adm.With(auth.RequireSessionOnly).Post("/backups/{backupId}/verify", adminH.VerifyBackup)
 				adm.With(auth.RequireSessionOnly).Get("/backups/{backupId}/download", adminH.DownloadBackup)
 				adm.With(auth.RequireSessionOnly).Delete("/backups/{backupId}", adminH.DeleteBackup)
 				adm.Get("/metrics/live", adminH.LiveMetrics)

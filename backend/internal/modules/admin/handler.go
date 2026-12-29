@@ -1,9 +1,12 @@
 package admin
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -138,6 +141,30 @@ type createBackupRequest struct {
 	IncludeUploads *bool  `json:"include_uploads"`
 }
 
+func decodeOptionalJSON(r *http.Request, dst any) error {
+	if r.Body == nil || r.Body == http.NoBody {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+	_ = r.Body.Close()
+	if err != nil {
+		return httpx.BadRequest("INVALID_JSON", "failed to read request body")
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return httpx.BadRequest("INVALID_JSON", "invalid request body: "+err.Error())
+	}
+	if dec.More() {
+		return httpx.BadRequest("INVALID_JSON", "request body must contain a single JSON object")
+	}
+	return nil
+}
+
 // CreateBackup triggers an immediate ad-hoc backup archive.
 func (h *Handler) CreateBackup(w http.ResponseWriter, r *http.Request) {
 	if h.backup == nil {
@@ -145,11 +172,9 @@ func (h *Handler) CreateBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req createBackupRequest
-	if r.ContentLength > 0 {
-		if err := httpx.DecodeJSON(r, &req); err != nil {
-			httpx.WriteError(w, err)
-			return
-		}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		httpx.WriteError(w, err)
+		return
 	}
 	rec, err := h.backup.CreateBackup(r.Context(), backup.CreateOptions{
 		Trigger:        backup.TriggerManual,
@@ -206,9 +231,17 @@ func (h *Handler) DownloadBackup(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	if !info.Mode().IsRegular() {
+		httpx.WriteError(w, httpx.NotFound("backup file not found"))
+		return
+	}
 	name := filepath.Base(full)
+	cd := mime.FormatMediaType("attachment", map[string]string{"filename": name})
+	if cd == "" {
+		cd = "attachment"
+	}
 	w.Header().Set("Content-Type", "application/gzip")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
+	w.Header().Set("Content-Disposition", cd)
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", info.Size()))
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, f)
