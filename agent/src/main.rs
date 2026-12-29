@@ -35,7 +35,7 @@ enum Commands {
     Enroll {
         #[arg(long)]
         master: String,
-        #[arg(long)]
+        #[arg(long, env = "INFOFLOW_AUTH_CODE")]
         auth_code: String,
         #[arg(long)]
         name: Option<String>,
@@ -149,6 +149,79 @@ async fn main() {
                 }
             }
             println!("Removed agent config at {}", config.display());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct EnvVarGuard {
+        key: &'static str,
+        prev: Option<String>,
+    }
+
+    impl EnvVarGuard {
+        fn set(key: &'static str, val: &str) -> Self {
+            let prev = std::env::var(key).ok();
+            std::env::set_var(key, val);
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    #[test]
+    fn test_enroll_accepts_infoflow_auth_code_env_var_and_flag() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _guard = EnvVarGuard::set("INFOFLOW_AUTH_CODE", "ifac_from_env_123");
+
+        // Parsed purely from INFOFLOW_AUTH_CODE env var (no --auth-code in argv)
+        let cli = Cli::try_parse_from([
+            "infoflow-agent",
+            "enroll",
+            "--master",
+            "https://panel.example.com",
+        ])
+        .expect("expected enroll to read INFOFLOW_AUTH_CODE from environment");
+
+        match cli.command {
+            Commands::Enroll {
+                master, auth_code, ..
+            } => {
+                assert_eq!(master, "https://panel.example.com");
+                assert_eq!(auth_code, "ifac_from_env_123");
+            }
+            _ => panic!("expected Enroll subcommand"),
+        }
+
+        // Backward-compatible --auth-code flag still works and takes precedence
+        let cli_flag = Cli::try_parse_from([
+            "infoflow-agent",
+            "enroll",
+            "--master",
+            "https://panel.example.com",
+            "--auth-code",
+            "ifac_from_flag_456",
+        ])
+        .expect("expected --auth-code flag to remain supported");
+
+        match cli_flag.command {
+            Commands::Enroll { auth_code, .. } => {
+                assert_eq!(auth_code, "ifac_from_flag_456");
+            }
+            _ => panic!("expected Enroll subcommand"),
         }
     }
 }
