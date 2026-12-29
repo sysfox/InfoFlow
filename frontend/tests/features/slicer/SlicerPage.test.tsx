@@ -61,6 +61,25 @@ function renderSlicer(role: "owner" | "admin" | "member" | "guest" = "owner") {
           201
         );
       }
+      if (url.endsWith("/slicer/compute-nodes") && method === "GET") {
+        return okJson([
+          {
+            id: "cn1",
+            name: "rtx-box",
+            display_name: "RTX Workstation",
+            status: "online",
+            connected: true,
+            os_name: "windows",
+            arch: "amd64",
+            platform: "windows",
+            paused: false,
+            host_allow_slicer: true,
+            slicer_available: true,
+            slicer_engine: "orcaslicer",
+            slicer_version: "2.3.0",
+          },
+        ]);
+      }
       if (url.endsWith("/slicer/workers") && method === "GET") {
         return okJson([
           {
@@ -128,8 +147,9 @@ describe("SlicerPage", () => {
       expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/slicer/presets"))).toBe(true);
     });
 
-    // Open Worker modal and verify local worker appears
+    // Open Worker modal and verify both built-in compute node and local worker appear
     await user.click(screen.getByRole("button", { name: /Manage Workers/i }));
+    expect(await screen.findByText("RTX Workstation")).toBeInTheDocument();
     expect(await screen.findByText("Local PC")).toBeInTheDocument();
     expect(screen.getByText(/server\.mjs/)).toBeInTheDocument();
   });

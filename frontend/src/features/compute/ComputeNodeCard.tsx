@@ -198,8 +198,13 @@ export function ComputeNodeCard({
       </div>
 
       {/* Compact environment chips */}
-      {envs.length > 0 && (
+      {(envs.length > 0 || node.binding.allow_slicer) && (
         <div className="flex flex-wrap gap-1">
+          {node.binding.allow_slicer && (
+            <Badge variant={node.compute_capabilities?.slicer?.available ? "accent" : "neutral"}>
+              OrcaSlicer
+            </Badge>
+          )}
           {envs.slice(0, 4).map((env) => {
             const isCondaRO = isReadOnlyHostCondaPreset(env);
             const isVenv = isIsolatedVenvPreset(env);

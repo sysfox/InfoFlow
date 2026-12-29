@@ -20,7 +20,13 @@ import { SlicerWorkerModal } from "./SlicerWorkerModal";
 import { packagePlateInWorker } from "./engine/workerProvider";
 import { computeWorldBounds } from "./engine/transformMath";
 import { matchFilamentProfile } from "./engine/profiles";
-import type { FilamentProfile, ProcessProfile, SceneObject, SlicerPresetDTO } from "./engine/types";
+import type { FilamentProfile, ProcessProfile, SceneObject, SlicerPresetDTO, SlicerWorkerDTO, ComputeSlicerNodeDTO } from "./engine/types";
+import type { ManagedPrinter } from "../printers/types";
+
+const EMPTY_PRINTERS: ManagedPrinter[] = [];
+const EMPTY_PRESETS: SlicerPresetDTO[] = [];
+const EMPTY_WORKERS: SlicerWorkerDTO[] = [];
+const EMPTY_COMPUTE_NODES: ComputeSlicerNodeDTO[] = [];
 
 export function SlicerPage() {
   const { t } = useTranslation("slicer");
@@ -58,23 +64,34 @@ export function SlicerPage() {
     queryFn: () => printersApi.list(wsId),
     enabled: Boolean(wsId) && !isGuest,
   });
-  const printers = printersQuery.data?.data ?? [];
+  const printers = printersQuery.data?.data ?? EMPTY_PRINTERS;
 
   const presetsQuery = useQuery({
     queryKey: ["slicer-presets", wsId],
     queryFn: () => slicerApi.listPresets(wsId),
     enabled: Boolean(wsId) && !isGuest,
   });
-  const customPresets = presetsQuery.data ?? [];
+  const customPresets = presetsQuery.data ?? EMPTY_PRESETS;
 
   const workersQuery = useQuery({
     queryKey: ["slicer-workers", wsId],
     queryFn: () => slicerApi.listWorkers(wsId),
     enabled: Boolean(wsId) && !isGuest,
   });
-  const workers = workersQuery.data ?? [];
+  const workers = workersQuery.data ?? EMPTY_WORKERS;
 
-  const wb = useSlicerWorkbench({ wsId, printers, initialPrinterId, workers });
+  const computeNodesQuery = useQuery({
+    queryKey: ["slicer-compute-nodes", wsId],
+    queryFn: () => slicerApi.listComputeNodes(wsId),
+    enabled: Boolean(wsId) && !isGuest,
+  });
+  const computeNodes = Array.isArray(computeNodesQuery.data) ? computeNodesQuery.data : EMPTY_COMPUTE_NODES;
+
+  const wb = useSlicerWorkbench({ wsId, printers, initialPrinterId, workers, computeNodes });
+  const wbRef = useRef(wb);
+  wbRef.current = wb;
+  const contextMenuRef = useRef(contextMenu);
+  contextMenuRef.current = contextMenu;
 
   // Reset preview sliders when a new slice result arrives
   useEffect(() => {
@@ -112,31 +129,32 @@ export function SlicerPage() {
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) {
         return;
       }
+      const curWb = wbRef.current;
       const k = e.key.toLowerCase();
       if (e.key === "Escape") {
-        if (contextMenu) {
+        if (contextMenuRef.current) {
           setContextMenu(null);
-        } else if (wb.transformMode === "lay_on_face") {
-          wb.setTransformMode("translate");
-        } else if (wb.selectedObjectId) {
-          wb.setSelectedObjectId(null);
+        } else if (curWb.transformMode === "lay_on_face") {
+          curWb.setTransformMode("translate");
+        } else if (curWb.selectedObjectId) {
+          curWb.setSelectedObjectId(null);
         }
         return;
       }
       if ((e.metaKey || e.ctrlKey) && k === "z" && !e.shiftKey) {
         e.preventDefault();
-        wb.undo();
+        curWb.undo();
       } else if ((e.metaKey || e.ctrlKey) && (k === "y" || (k === "z" && e.shiftKey))) {
         e.preventDefault();
-        wb.redo();
-      } else if ((e.metaKey || e.ctrlKey) && k === "d" && wb.selectedObjectId) {
+        curWb.redo();
+      } else if ((e.metaKey || e.ctrlKey) && k === "d" && curWb.selectedObjectId) {
         e.preventDefault();
-        wb.cloneObject(wb.selectedObjectId);
-      } else if (k === "m") wb.setTransformMode("translate");
-      else if (k === "r") wb.setTransformMode("rotate");
-      else if (k === "s" && !e.metaKey && !e.ctrlKey) wb.setTransformMode("scale");
-      else if (k === "f") wb.setTransformMode("lay_on_face");
-      else if (k === "a" && !e.metaKey && !e.ctrlKey) wb.arrangeActivePlate();
+        curWb.cloneObject(curWb.selectedObjectId);
+      } else if (k === "m") curWb.setTransformMode("translate");
+      else if (k === "r") curWb.setTransformMode("rotate");
+      else if (k === "s" && !e.metaKey && !e.ctrlKey) curWb.setTransformMode("scale");
+      else if (k === "f") curWb.setTransformMode("lay_on_face");
+      else if (k === "a" && !e.metaKey && !e.ctrlKey) curWb.arrangeActivePlate();
       else if (k === " " || (k === "c" && !e.metaKey && !e.ctrlKey)) {
         e.preventDefault();
         viewportRef.current?.resetCamera("fit");
@@ -148,27 +166,27 @@ export function SlicerPage() {
       else if (k === "5") viewportRef.current?.resetCamera("back");
       else if (k === "6") viewportRef.current?.resetCamera("bottom");
       else if (
-        wb.mode === "prepare" &&
-        wb.selectedObject &&
+        curWb.mode === "prepare" &&
+        curWb.selectedObject &&
         (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight")
       ) {
         e.preventDefault();
         const step = e.shiftKey ? 10 : e.altKey ? 0.1 : 1;
         const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
         const dy = e.key === "ArrowUp" ? step : e.key === "ArrowDown" ? -step : 0;
-        const cur = wb.selectedObject.position;
-        wb.updateObject(wb.selectedObject.id, {
+        const cur = curWb.selectedObject.position;
+        curWb.updateObject(curWb.selectedObject.id, {
           position: [Number((cur[0] + dx).toFixed(2)), Number((cur[1] + dy).toFixed(2)), cur[2]],
         });
-      } else if (wb.mode === "preview" && wb.activeSlice && (e.key === "[" || e.key === "]")) {
+      } else if (curWb.mode === "preview" && curWb.activeSlice && (e.key === "[" || e.key === "]")) {
         e.preventDefault();
-        const maxL = Math.max(1, wb.activeSlice.stats.layerCount);
+        const maxL = Math.max(1, curWb.activeSlice.stats.layerCount);
         setPreviewLayer((l) => Math.max(1, Math.min(maxL, l + (e.key === "]" ? 1 : -1))));
-      } else if ((k === "delete" || k === "backspace") && wb.selectedObjectId) wb.deleteObject(wb.selectedObjectId);
+      } else if ((k === "delete" || k === "backspace") && curWb.selectedObjectId) curWb.deleteObject(curWb.selectedObjectId);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [contextMenu, wb]);
+  }, []);
 
   const savePresetMutation = useMutation({
     mutationFn: (name: string) =>
@@ -364,6 +382,7 @@ export function SlicerPage() {
         onUndo={wb.undo}
         onRedo={wb.redo}
         workers={workers}
+        computeNodes={computeNodes}
         activeEngineId={wb.activeEngineId}
         onEngineChange={wb.setActiveEngineId}
         onManageWorkers={() => setWorkersOpen(true)}
@@ -626,6 +645,7 @@ export function SlicerPage() {
         wsId={wsId}
         canManage={canManage}
         workers={workers}
+        computeNodes={computeNodes}
         directTokens={wb.directWorkerTokens}
         onSetDirectToken={(workerId, tok) =>
           wb.setDirectWorkerTokens((prev) => {

@@ -343,3 +343,19 @@ export interface SlicerWorkerHealthResponse {
   checked_at: string;
   error?: string;
 }
+
+export interface ComputeSlicerNodeDTO {
+  id: string;
+  name: string;
+  display_name: string;
+  status: string;
+  connected: boolean;
+  os_name: string;
+  arch: string;
+  platform: string;
+  paused: boolean;
+  host_allow_slicer: boolean;
+  slicer_available: boolean;
+  slicer_engine: string;
+  slicer_version: string;
+}

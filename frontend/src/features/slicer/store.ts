@@ -11,6 +11,7 @@ import {
 } from "./engine/profiles";
 import type {
   BedPlateType,
+  ComputeSlicerNodeDTO,
   FilamentProfile,
   PlateSliceOutput,
   PreviewColorMode,
@@ -21,7 +22,12 @@ import type {
   SlicerWorkerDTO,
   TransformMode,
 } from "./engine/types";
-import { cancelBrowserSlice, sliceWithBrowserEngine, sliceWithExternalWorker } from "./engine/workerProvider";
+import {
+  cancelBrowserSlice,
+  sliceWithBrowserEngine,
+  sliceWithComputeNode,
+  sliceWithExternalWorker,
+} from "./engine/workerProvider";
 import { slicerApi } from "./api";
 import type { ManagedPrinter } from "../printers/types";
 
@@ -36,7 +42,7 @@ interface HistorySnapshot {
   activePlateIndex: number;
 }
 
-const MAX_HISTORY = 30;
+const MAX_HISTORY = 15;
 let objIdSeq = 1;
 
 function nextId(): string {
@@ -59,8 +65,9 @@ export function useSlicerWorkbench(opts: {
   printers: ManagedPrinter[];
   initialPrinterId?: string | null;
   workers: SlicerWorkerDTO[];
+  computeNodes: ComputeSlicerNodeDTO[];
 }) {
-  const { wsId, printers, initialPrinterId, workers } = opts;
+  const { wsId, printers, initialPrinterId, workers, computeNodes } = opts;
 
   const [mode, setMode] = useState<"prepare" | "preview">("prepare");
   const [transformMode, setTransformMode] = useState<TransformMode>("translate");
@@ -110,6 +117,35 @@ export function useSlicerWorkbench(opts: {
   const [previewColorMode, setPreviewColorMode] = useState<PreviewColorMode>("line_type");
   const [showTravel, setShowTravel] = useState(false);
   const [showOverhangs, setShowOverhangs] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      cancelBrowserSlice();
+    };
+  }, []);
+
+  useEffect(() => {
+    setRawFilesByObjId((prev) => {
+      if (prev.size === 0) return prev;
+      const keep = new Set<string>();
+      for (const o of objects) keep.add(o.id);
+      for (const snap of past) {
+        for (const o of snap.objects) keep.add(o.id);
+      }
+      for (const snap of future) {
+        for (const o of snap.objects) keep.add(o.id);
+      }
+      let pruned = false;
+      const next = new Map(prev);
+      for (const id of prev.keys()) {
+        if (!keep.has(id)) {
+          next.delete(id);
+          pruned = true;
+        }
+      }
+      return pruned ? next : prev;
+    });
+  }, [objects, past, future]);
 
   const initAppliedRef = useRef(false);
   useEffect(() => {
@@ -174,8 +210,19 @@ export function useSlicerWorkbench(opts: {
     [objects, selectedObjectId]
   );
 
+  const activeComputeNode = useMemo(
+    () =>
+      activeEngineId.startsWith("compute:")
+        ? computeNodes.find((n) => n.id === activeEngineId.slice("compute:".length)) ?? null
+        : null,
+    [activeEngineId, computeNodes]
+  );
+
   const activeWorker = useMemo(
-    () => (activeEngineId === "browser" ? null : workers.find((w) => w.id === activeEngineId) ?? null),
+    () =>
+      activeEngineId === "browser" || activeEngineId.startsWith("compute:")
+        ? null
+        : workers.find((w) => w.id === activeEngineId) ?? null,
     [activeEngineId, workers]
   );
 
@@ -198,8 +245,8 @@ export function useSlicerWorkbench(opts: {
     for (const file of fileList) {
       const lower = file.name.toLowerCase();
       if (lower.endsWith(".step") || lower.endsWith(".stp")) {
-        if (!activeWorker) {
-          warnings.push(`STEP "${file.name}" requires an external OrcaSlicer worker.`);
+        if (!activeWorker && !activeComputeNode) {
+          warnings.push(`STEP "${file.name}" requires a compute node or external OrcaSlicer worker.`);
           continue;
         }
         // Create lightweight placeholder entry so external worker can slice the STEP directly.
@@ -290,7 +337,7 @@ export function useSlicerWorkbench(opts: {
     }
 
     return warnings;
-  }, [activePlateIndex, activeWorker, invalidatePlateSlice, printerProfile.bedDepth, printerProfile.bedWidth, pushHistory, rawFilesByObjId]);
+  }, [activeComputeNode, activePlateIndex, activeWorker, invalidatePlateSlice, printerProfile.bedDepth, printerProfile.bedWidth, pushHistory, rawFilesByObjId]);
 
   const updateObject = useCallback(
     (id: string, patch: Partial<SceneObject>, recordHistory = true) => {
@@ -457,7 +504,22 @@ export function useSlicerWorkbench(opts: {
 
       try {
         let output: PlateSliceOutput;
-        if (activeWorker) {
+        if (activeComputeNode) {
+          const rawFile = rawFilesByObjId.get(visible[0].id);
+          if (!rawFile) {
+            throw new Error("Original mesh file not available for compute node OrcaSlicer");
+          }
+          output = await sliceWithComputeNode({
+            nodeId: activeComputeNode.id,
+            wsId,
+            file: rawFile,
+            printer: printerProfile,
+            filaments,
+            process: processProfile,
+            plateIndex: activePlateIndex,
+            computeSliceFn: slicerApi.sliceWithComputeNode,
+          });
+        } else if (activeWorker) {
           const rawFile = rawFilesByObjId.get(visible[0].id);
           if (!rawFile) {
             throw new Error("Original mesh file not available for external worker");
@@ -517,7 +579,7 @@ export function useSlicerWorkbench(opts: {
         setSliceProgress(null);
       }
     },
-    [activePlateIndex, activeWorker, directWorkerTokens, filaments, objects, printerProfile, processProfile, rawFilesByObjId, wsId]
+    [activeComputeNode, activePlateIndex, activeWorker, directWorkerTokens, filaments, objects, printerProfile, processProfile, rawFilesByObjId, wsId]
   );
 
   const cancelSlice = useCallback(() => {
@@ -552,6 +614,7 @@ export function useSlicerWorkbench(opts: {
     activeEngineId,
     setActiveEngineId,
     activeWorker,
+    activeComputeNode,
     directWorkerTokens,
     setDirectWorkerTokens,
     isSlicing,

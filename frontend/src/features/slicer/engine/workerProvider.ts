@@ -141,6 +141,20 @@ export async function sliceWithBrowserEngine(
       const worker = spawnWorker();
       workers.push(worker);
       const requestId = ++reqCounter;
+      const scopedCtx = {
+        ...ctx,
+        preparedObjects: ctx.preparedObjects.map((po) => ({
+          ...po,
+          buckets: po.buckets.map((b, li) => (li >= startLayer && li < endLayer ? b : [])),
+        })),
+        supportLayers: ctx.supportLayers.map((sl) =>
+          sl.map((layer, li) =>
+            li >= startLayer && li < endLayer
+              ? layer
+              : { regularPolys: [], interfacePolys: [] }
+          )
+        ),
+      };
 
       return new Promise<LayerChunkResult | null>((resolve, reject) => {
         worker.onmessage = (ev: MessageEvent<SlicerWorkerResponse>) => {
@@ -170,7 +184,7 @@ export async function sliceWithBrowserEngine(
         const req: SlicerWorkerRequest = {
           type: "slice_range",
           requestId,
-          payload: { ctx, startLayer, endLayer },
+          payload: { ctx: scopedCtx, startLayer, endLayer },
         };
         worker.postMessage(req);
       });
@@ -268,7 +282,17 @@ export async function packagePlateInWorker(opts: {
       requestId,
       payload: { plate: safePlate, printer, filaments, process, targetBrand, thumbnailPng },
     };
-    worker.postMessage(req);
+    const transfer: Transferable[] = [
+      safePlate.preview.positions.buffer,
+      safePlate.preview.lineTypes.buffer,
+      safePlate.preview.filamentSlots.buffer,
+      safePlate.preview.speeds.buffer,
+      safePlate.preview.layerOffsets.buffer,
+      safePlate.preview.layerZ.buffer,
+    ];
+    if (safePlate.preview.layerHeights) transfer.push(safePlate.preview.layerHeights.buffer);
+    if (safePlate.preview.objectIndices) transfer.push(safePlate.preview.objectIndices.buffer);
+    worker.postMessage(req, transfer);
   });
 }
 
@@ -328,6 +352,40 @@ async function parse3mfOrGcodeInWorker(
   });
 }
 
+async function handleSliceResponse(
+  resp: Response,
+  filaments: FilamentProfile[],
+  printer: PrinterProfile,
+  plateIndex: number
+): Promise<PlateSliceOutput> {
+  if (!resp.ok) {
+    let msg = `HTTP ${resp.status}`;
+    const text = await resp.text().catch(() => "");
+    if (text) {
+      try {
+        const parsed = JSON.parse(text) as { error?: { message?: string } | string; message?: string };
+        msg =
+          typeof parsed.error === "string"
+            ? parsed.error
+            : parsed.error?.message || parsed.message || msg;
+      } catch {
+        msg = text.slice(0, 200);
+      }
+    }
+    throw new Error(msg);
+  }
+
+  const ct = (resp.headers.get("Content-Type") || "").toLowerCase();
+  const cd = (resp.headers.get("Content-Disposition") || "").toLowerCase();
+  const buf = new Uint8Array(await resp.arrayBuffer());
+  const is3mf =
+    cd.includes(".3mf") ||
+    ct.includes("3dmanufacturing") ||
+    (buf.length >= 2 && buf[0] === 0x50 && buf[1] === 0x4b);
+
+  return parse3mfOrGcodeInWorker(is3mf, buf, filaments, printer.bedWidth, printer.bedDepth, plateIndex);
+}
+
 export async function sliceWithExternalWorker(opts: {
   worker: SlicerWorkerDTO;
   wsId: string;
@@ -357,30 +415,27 @@ export async function sliceWithExternalWorker(opts: {
     resp = await proxySliceFn(wsId, worker.id, fd);
   }
 
-  if (!resp.ok) {
-    let msg = `HTTP ${resp.status}`;
-    const text = await resp.text().catch(() => "");
-    if (text) {
-      try {
-        const parsed = JSON.parse(text) as { error?: { message?: string } | string; message?: string };
-        msg =
-          typeof parsed.error === "string"
-            ? parsed.error
-            : parsed.error?.message || parsed.message || msg;
-      } catch {
-        msg = text.slice(0, 200);
-      }
-    }
-    throw new Error(msg);
-  }
+  return handleSliceResponse(resp, filaments, printer, plateIndex);
+}
 
-  const ct = (resp.headers.get("Content-Type") || "").toLowerCase();
-  const cd = (resp.headers.get("Content-Disposition") || "").toLowerCase();
-  const buf = new Uint8Array(await resp.arrayBuffer());
-  const is3mf =
-    cd.includes(".3mf") ||
-    ct.includes("3dmanufacturing") ||
-    (buf.length >= 2 && buf[0] === 0x50 && buf[1] === 0x4b);
+export async function sliceWithComputeNode(opts: {
+  nodeId: string;
+  wsId: string;
+  file: File;
+  printer: PrinterProfile;
+  filaments: FilamentProfile[];
+  process: ProcessProfile;
+  plateIndex: number;
+  computeSliceFn: (wsId: string, nodeId: string, fd: FormData) => Promise<Response>;
+}): Promise<PlateSliceOutput> {
+  const { nodeId, wsId, file, printer, filaments, process, plateIndex, computeSliceFn } = opts;
 
-  return parse3mfOrGcodeInWorker(is3mf, buf, filaments, printer.bedWidth, printer.bedDepth, plateIndex);
+  const fd = new FormData();
+  fd.append("file", file, file.name);
+  fd.append("brand", printer.brand);
+  fd.append("model", printer.modelId);
+  fd.append("settings", JSON.stringify({ printer, filaments, process, plateIndex }));
+
+  const resp = await computeSliceFn(wsId, nodeId, fd);
+  return handleSliceResponse(resp, filaments, printer, plateIndex);
 }

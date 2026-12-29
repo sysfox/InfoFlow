@@ -21,7 +21,7 @@ import {
   Upload,
 } from "lucide-react";
 import { Button, cn } from "../../components/ui";
-import type { SlicerWorkerDTO, TransformMode } from "./engine/types";
+import type { ComputeSlicerNodeDTO, SlicerWorkerDTO, TransformMode } from "./engine/types";
 
 interface SlicerTopBarProps {
   wsId: string;
@@ -43,6 +43,7 @@ interface SlicerTopBarProps {
   onUndo: () => void;
   onRedo: () => void;
   workers: SlicerWorkerDTO[];
+  computeNodes: ComputeSlicerNodeDTO[];
   activeEngineId: string;
   onEngineChange: (id: string) => void;
   onManageWorkers: () => void;
@@ -241,6 +242,22 @@ export function SlicerTopBar(props: SlicerTopBarProps) {
             className="h-7 rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary focus:outline-none focus:border-accent-primary"
           >
             <option value="browser">{t("engine.browser")}</option>
+            {props.computeNodes.length > 0 && (
+              <optgroup label={t("engine.computeNodes")}>
+                {props.computeNodes.map((n) => {
+                  const statusLabel = !n.connected
+                    ? t("engine.offlineShort")
+                    : n.slicer_available && n.slicer_version
+                      ? n.slicer_version
+                      : t("engine.computeShort");
+                  return (
+                    <option key={n.id} value={`compute:${n.id}`}>
+                      {n.display_name || n.name} ({statusLabel})
+                    </option>
+                  );
+                })}
+              </optgroup>
+            )}
             {externalWorkers.map((w) => (
               <option key={w.id} value={w.id}>
                 {w.name} ({w.mode === "browser_direct" ? t("engine.directShort") : t("engine.remoteShort")})

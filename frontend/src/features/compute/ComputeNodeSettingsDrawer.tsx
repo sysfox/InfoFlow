@@ -18,6 +18,7 @@ import {
   normalizeReleaseOs,
 } from "../nodes/utils";
 import { computeApi } from "./api";
+import { slicerApi } from "../slicer/api";
 import type { ComputeNodeDTO } from "./types";
 
 export interface ComputeNodeSettingsDrawerProps {
@@ -41,12 +42,14 @@ export function ComputeNodeSettingsDrawer({
   const [enabled, setEnabled] = useState(true);
   const [allowMCP, setAllowMCP] = useState(true);
   const [allowMCPSubmit, setAllowMCPSubmit] = useState(true);
+  const [allowSlicer, setAllowSlicer] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(
     null
   );
   const [memberError, setMemberError] = useState("");
   const [selectedReleaseId, setSelectedReleaseId] = useState("");
   const [updateFeedback, setUpdateFeedback] = useState<SingleNodeUpdateFeedback | null>(null);
+  const [slicerInstallMsg, setSlicerInstallMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const initializedKeyRef = useRef<string | null>(null);
   const nodeId = node?.id ?? null;
@@ -63,10 +66,12 @@ export function ComputeNodeSettingsDrawer({
     setEnabled(Boolean(node.binding.enabled));
     setAllowMCP(Boolean(node.binding.allow_mcp));
     setAllowMCPSubmit(Boolean(node.binding.allow_mcp_submit));
+    setAllowSlicer(Boolean(node.binding.allow_slicer));
     setSaveFeedback(null);
     setMemberError("");
     setUpdateFeedback(null);
     setSelectedReleaseId("");
+    setSlicerInstallMsg(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, nodeId]);
 
@@ -156,6 +161,24 @@ export function ComputeNodeSettingsDrawer({
     },
   });
 
+  const installSlicerMutation = useMutation({
+    mutationFn: () => {
+      if (!node) throw new Error("No node selected");
+      return slicerApi.installComputeNodeSlicer(wsId, node.id, false);
+    },
+    onSuccess: () => {
+      setSlicerInstallMsg({ kind: "ok", text: t("settings.installSlicerStarted") });
+      void queryClient.invalidateQueries({ queryKey: ["compute-nodes", wsId] });
+      void queryClient.invalidateQueries({ queryKey: ["slicer-compute-nodes", wsId] });
+    },
+    onError: (err) => {
+      setSlicerInstallMsg({
+        kind: "err",
+        text: err instanceof Error && err.message ? err.message : t("settings.installSlicerFailed"),
+      });
+    },
+  });
+
   const saveMutation = useMutation({
     mutationFn: () => {
       if (!node) throw new Error("No node selected");
@@ -166,11 +189,13 @@ export function ComputeNodeSettingsDrawer({
         enabled,
         allow_mcp: allowMCP,
         allow_mcp_submit: allowMCP ? allowMCPSubmit : false,
+        allow_slicer: allowSlicer,
       });
     },
     onSuccess: () => {
       setSaveFeedback({ kind: "ok", text: t("settings.saved") });
       void queryClient.invalidateQueries({ queryKey: ["compute-nodes", wsId] });
+      void queryClient.invalidateQueries({ queryKey: ["slicer-compute-nodes", wsId] });
     },
     onError: (err) => {
       setSaveFeedback({
@@ -272,6 +297,52 @@ export function ComputeNodeSettingsDrawer({
                   {t("settings.allowMcpSubmit")}
                 </span>
               </label>
+              <label className="flex flex-wrap items-center gap-2 text-13 text-primary cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowSlicer}
+                  onChange={(e) => setAllowSlicer(e.target.checked)}
+                />
+                <span>{t("settings.allowSlicer")}</span>
+                {node.compute_config?.allow_slicer === false ? (
+                  <Badge variant="warning">{t("settings.slicerHostDisabled")}</Badge>
+                ) : node.compute_capabilities?.slicer?.available ? (
+                  <Badge variant="success">
+                    OrcaSlicer {node.compute_capabilities.slicer.version || ""}
+                  </Badge>
+                ) : (
+                  <Badge variant="neutral">{t("settings.slicerNotDetected")}</Badge>
+                )}
+              </label>
+              {node.binding.allow_slicer &&
+                node.connected &&
+                node.compute_config?.allow_slicer !== false &&
+                !node.compute_capabilities?.slicer?.available && (
+                  <div className="flex flex-wrap items-center gap-2 pl-6">
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      loading={installSlicerMutation.isPending}
+                      onClick={() => {
+                        setSlicerInstallMsg(null);
+                        installSlicerMutation.mutate();
+                      }}
+                    >
+                      {t("settings.installSlicer")}
+                    </Button>
+                    {slicerInstallMsg && (
+                      <span
+                        className={
+                          slicerInstallMsg.kind === "ok"
+                            ? "text-11 text-success-primary"
+                            : "text-11 text-danger-primary"
+                        }
+                      >
+                        {slicerInstallMsg.text}
+                      </span>
+                    )}
+                  </div>
+                )}
             </div>
 
             <div className="flex items-center justify-between gap-2 pt-1">

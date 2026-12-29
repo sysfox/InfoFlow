@@ -28,6 +28,13 @@ export interface ComputeEnvPreset {
   is_default?: boolean;
 }
 
+export interface ComputeSlicerInfo {
+  available: boolean;
+  engine?: string;
+  version?: string;
+  path?: string;
+}
+
 export interface ComputeCapabilities {
   gpus?: ComputeGPUMetric[];
   envs?: ComputeEnvPreset[];
@@ -35,6 +42,7 @@ export interface ComputeCapabilities {
   has_desktop?: boolean;
   disk_free_bytes?: number;
   agent_platform?: string;
+  slicer?: ComputeSlicerInfo;
 }
 
 export interface ComputeConfig {
@@ -45,6 +53,8 @@ export interface ComputeConfig {
   paused?: boolean;
   default_timeout_sec?: number;
   max_bundle_mb?: number;
+  allow_slicer?: boolean;
+  orca_slicer_bin?: string;
 }
 
 export interface ComputeTelemetrySnapshot extends TelemetrySnapshot {
@@ -67,6 +77,7 @@ export interface WorkspaceBindingDTO {
   enabled: boolean;
   allow_mcp: boolean;
   allow_mcp_submit: boolean;
+  allow_slicer?: boolean;
   max_concurrency: number;
   storage_quota_gb: number;
   isolate_storage: boolean;
@@ -235,6 +246,7 @@ export interface UpdateWorkspaceBindingRequest {
   enabled?: boolean;
   allow_mcp?: boolean;
   allow_mcp_submit?: boolean;
+  allow_slicer?: boolean;
   max_concurrency?: number;
   storage_quota_gb?: number;
   isolate_storage?: boolean;

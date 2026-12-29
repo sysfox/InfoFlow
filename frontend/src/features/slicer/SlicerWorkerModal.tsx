@@ -1,10 +1,11 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { Activity, Trash2 } from "lucide-react";
+import { Activity, Cpu, Download, Trash2 } from "lucide-react";
 import { Badge, Button, Input, Modal } from "../../components/ui";
 import { slicerApi } from "./api";
-import type { SlicerWorkerDTO } from "./engine/types";
+import type { ComputeSlicerNodeDTO, SlicerWorkerDTO } from "./engine/types";
 
 interface SlicerWorkerModalProps {
   open: boolean;
@@ -12,6 +13,7 @@ interface SlicerWorkerModalProps {
   wsId: string;
   canManage: boolean;
   workers: SlicerWorkerDTO[];
+  computeNodes: ComputeSlicerNodeDTO[];
   directTokens: Map<string, string>;
   onSetDirectToken: (workerId: string, token: string) => void;
 }
@@ -26,6 +28,7 @@ export function SlicerWorkerModal(props: SlicerWorkerModalProps) {
   const [authToken, setAuthToken] = useState("");
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
+  const [installingId, setInstallingId] = useState("");
 
   const createMutation = useMutation({
     mutationFn: () =>
@@ -84,14 +87,115 @@ export function SlicerWorkerModal(props: SlicerWorkerModalProps) {
     }
   };
 
+  const checkComputeHealth = async (n: ComputeSlicerNodeDTO) => {
+    setError("");
+    setFeedback("");
+    try {
+      const res = await slicerApi.checkComputeNodeHealth(props.wsId, n.id);
+      setFeedback(
+        res.ok
+          ? `${n.display_name || n.name}: ${res.status} (${res.version || res.engine})`
+          : `${n.display_name || n.name}: ${res.status} — ${res.error || ""}`
+      );
+      void queryClient.invalidateQueries({ queryKey: ["slicer-compute-nodes", props.wsId] });
+    } catch (e) {
+      setError(`${n.display_name || n.name}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const installOnCompute = async (n: ComputeSlicerNodeDTO) => {
+    setError("");
+    setFeedback("");
+    setInstallingId(n.id);
+    try {
+      const res = await slicerApi.installComputeNodeSlicer(props.wsId, n.id, false);
+      setFeedback(
+        `${n.display_name || n.name}: ${res.state?.message || res.state?.stage || t("workers.installingSlicer")}`
+      );
+      void queryClient.invalidateQueries({ queryKey: ["slicer-compute-nodes", props.wsId] });
+    } catch (e) {
+      setError(`${n.display_name || n.name}: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setInstallingId("");
+    }
+  };
+
   return (
     <Modal open={props.open} onClose={props.onClose} title={t("workers.title")} size="lg">
       <div className="space-y-4">
-        <div className="rounded-lg border border-subtle bg-layer-1 p-3 space-y-1">
-          <div className="text-11 font-semibold text-secondary">{t("workers.quickStart")}</div>
-          <code className="block rounded bg-surface-1 px-2 py-1.5 text-11 font-code text-primary select-all">
-            node scripts/orca-worker/server.mjs --port 7123
-          </code>
+        {/* Built-in Compute Nodes OrcaSlicer section */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-12 font-semibold text-primary">
+              <Cpu className="h-3.5 w-3.5 text-icon-tertiary" />
+              <span>{t("workers.computeNodesTitle")}</span>
+            </div>
+            <Link
+              to={`/w/${props.wsId}/compute`}
+              onClick={props.onClose}
+              className="text-11 text-accent-primary hover:underline"
+            >
+              {t("workers.manageComputeNodes")}
+            </Link>
+          </div>
+          {props.computeNodes.length === 0 ? (
+            <p className="text-12 text-tertiary">{t("workers.computeNodesEmpty")}</p>
+          ) : (
+            props.computeNodes.map((n) => (
+              <div
+                key={n.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-subtle bg-surface-1 px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-13 font-medium text-primary truncate">
+                      {n.display_name || n.name}
+                    </span>
+                    <Badge variant={n.connected ? "success" : "neutral"}>
+                      {n.connected ? t("engine.computeShort") : t("engine.offlineShort")}
+                    </Badge>
+                    {n.slicer_available && (
+                      <Badge variant="accent">OrcaSlicer {n.slicer_version || ""}</Badge>
+                    )}
+                  </div>
+                  <div className="text-11 font-code text-tertiary truncate">
+                    {n.os_name || n.platform} · {n.arch}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {props.canManage && n.connected && n.host_allow_slicer && !n.slicer_available && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      loading={installingId === n.id}
+                      onClick={() => void installOnCompute(n)}
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {t("workers.installSlicer")}
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!n.connected}
+                    onClick={() => void checkComputeHealth(n)}
+                  >
+                    <Activity className="h-3.5 w-3.5" />
+                    {t("workers.testHealth")}
+                  </Button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="border-t border-subtle pt-3">
+          <div className="rounded-lg border border-subtle bg-layer-1 p-3 space-y-1">
+            <div className="text-11 font-semibold text-secondary">{t("workers.quickStart")}</div>
+            <code className="block rounded bg-surface-1 px-2 py-1.5 text-11 font-code text-primary select-all">
+              node scripts/orca-worker/server.mjs --port 7123
+            </code>
+          </div>
         </div>
 
         {/* Worker list */}

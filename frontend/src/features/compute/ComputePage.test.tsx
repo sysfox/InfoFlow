@@ -859,4 +859,45 @@ describe("Compute Center", () => {
     expect(await screen.findByText(/install-compute\.ps1/)).toBeInTheDocument();
     expect(screen.getByText(/InfoFlowComputeAgent/)).toBeInTheDocument();
   });
+
+  it("toggles allow_slicer and saves it in ComputeNodeSettingsDrawer", async () => {
+    let savedBody: Record<string, unknown> | null = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/binding") && method === "PATCH") {
+        savedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return okJson({ data: { ...SAMPLE_NODE.binding, allow_slicer: true } });
+      }
+      return okJson({ data: [], meta: { total: 0, limit: 50, offset: 0 } });
+    });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter>
+          <ComputeNodeSettingsDrawer
+            open={true}
+            onClose={vi.fn()}
+            wsId="ws-1"
+            node={{
+              ...SAMPLE_NODE,
+              binding: { ...SAMPLE_NODE.binding, allow_slicer: false },
+            }}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    const checkbox = await screen.findByLabelText(/Allow as OrcaSlicer engine/i);
+    expect(checkbox).not.toBeChecked();
+    await user.click(checkbox);
+    expect(checkbox).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(savedBody).not.toBeNull();
+      expect(savedBody?.allow_slicer).toBe(true);
+    });
+  });
 });

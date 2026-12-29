@@ -28,6 +28,9 @@
     "browser": "浏览器引擎",
     "directShort": "直连",
     "remoteShort": "远程",
+    "computeShort": "算力节点",
+    "offlineShort": "离线",
+    "computeNodes": "计算节点 (OrcaSlicer)",
     "manage": "管理引擎..."
   },
   "viewport": {
@@ -277,6 +280,11 @@
     "endpoint": "地址 URL",
     "token": "Bearer 令牌",
     "tokenPlaceholder": "可选",
-    "addBtn": "添加引擎"
+    "addBtn": "添加引擎",
+    "computeNodesTitle": "计算节点（内置 OrcaSlicer）",
+    "computeNodesEmpty": "暂无开启 OrcaSlicer 的计算节点。",
+    "manageComputeNodes": "前往算力设置开启",
+    "installSlicer": "安装 OrcaSlicer",
+    "installingSlicer": "安装中..."
   }
 }

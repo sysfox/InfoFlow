@@ -28,6 +28,9 @@
     "browser": "Browser Engine",
     "directShort": "Direct",
     "remoteShort": "Remote",
+    "computeShort": "Compute",
+    "offlineShort": "Offline",
+    "computeNodes": "Compute Nodes (OrcaSlicer)",
     "manage": "Manage Workers..."
   },
   "viewport": {
@@ -277,6 +280,11 @@
     "endpoint": "Endpoint URL",
     "token": "Bearer Token",
     "tokenPlaceholder": "Optional",
-    "addBtn": "Add Worker"
+    "addBtn": "Add Worker",
+    "computeNodesTitle": "Compute Nodes (Built-in OrcaSlicer)",
+    "computeNodesEmpty": "No compute nodes enabled for OrcaSlicer.",
+    "manageComputeNodes": "Configure in Compute",
+    "installSlicer": "Install OrcaSlicer",
+    "installingSlicer": "Installing..."
   }
 }
