@@ -17,7 +17,7 @@ import {
 import { PrinterCloudPanel } from "./PrinterCloudPanel";
 import type { ManagedNode, Workspace } from "../../types/api";
 import type { DiscoveredPrinter, PrinterBrand } from "./types";
-import { Badge, Button, cn, EmptyState, Input, Modal, Spinner } from "../../components/ui";
+import { Badge, Button, cn, EmptyState, Input, Modal, PageSkeleton, SkeletonCard } from "../../components/ui";
 
 type HubTab = "fleet" | "cloud";
 
@@ -165,11 +165,7 @@ export function PrintersPage() {
   }
 
   if (workspaceQuery.isLoading) {
-    return (
-      <div className="p-12 flex justify-center">
-        <Spinner size="lg" />
-      </div>
-    );
+    return <PageSkeleton variant="cards" />;
   }
 
   if (isGuest) {
@@ -259,6 +255,7 @@ export function PrintersPage() {
         )}
       </nav>
 
+      <div key={tab} className="if-tab-enter">
       {tab === "cloud" && canManage ? (
         <PrinterCloudPanel
           wsId={wsId}
@@ -277,7 +274,7 @@ export function PrintersPage() {
       ) : (
         <div className="space-y-4">
           {/* KPIs */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+          <div className="grid grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-3">
             <KpiCard label={t("printers:kpi.total")} value={summary?.total_printers ?? 0} />
             <KpiCard label={t("printers:kpi.printing")} value={summary?.printing_count ?? 0} tone="accent" />
             <KpiCard label={t("printers:kpi.paused")} value={summary?.paused_count ?? 0} tone="warning" />
@@ -287,47 +284,71 @@ export function PrintersPage() {
           </div>
 
           {/* Filter bar */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative flex-1 min-w-[200px]">
-              <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-tertiary" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={t("printers:filters.searchPlaceholder")}
-                className="h-9 w-full rounded-md border border-subtle bg-layer-1 pl-8 pr-3 text-13 text-primary placeholder:text-tertiary focus:border-accent-primary focus:outline-none"
-              />
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+            <div className="flex items-center gap-2 sm:flex-1 min-w-0">
+              <div className="relative flex-1 min-w-0">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-tertiary" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={t("printers:filters.searchPlaceholder")}
+                  className="h-9 w-full rounded-md border border-subtle bg-layer-1 pl-8 pr-3 text-13 text-primary placeholder:text-tertiary focus:border-accent-primary focus:outline-none"
+                />
+              </div>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="sm:hidden if-touch-target h-9 w-9 shrink-0"
+                aria-label={t("printers:detail.refresh")}
+                onClick={() => void printersQuery.refetch()}
+              >
+                <RefreshCw className={cn("h-3.5 w-3.5", printersQuery.isFetching && "animate-spin")} />
+              </Button>
             </div>
-            <select
-              className="h-9 flex-1 sm:flex-initial min-w-[120px] rounded-md border border-subtle bg-layer-1 px-2.5 text-13 text-primary"
-              value={nodeFilter}
-              onChange={(e) => setNodeFilter(e.target.value)}
-            >
-              <option value="">{t("printers:filters.allNodes")}</option>
-              {nodes.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.name}
-                </option>
-              ))}
-            </select>
-            <select
-              className="h-9 flex-1 sm:flex-initial min-w-[120px] rounded-md border border-subtle bg-layer-1 px-2.5 text-13 text-primary"
-              value={brandFilter}
-              onChange={(e) => setBrandFilter(e.target.value as PrinterBrand | "")}
-            >
-              <option value="">{t("printers:filters.allBrands")}</option>
-              <option value="flashforge">FlashForge</option>
-              <option value="bambulab">Bambu Lab</option>
-            </select>
-            <Button size="sm" variant="ghost" onClick={() => void printersQuery.refetch()}>
-              <RefreshCw className={cn("h-3.5 w-3.5", printersQuery.isFetching && "animate-spin")} />
-            </Button>
+            <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0">
+              <select
+                aria-label={t("printers:filters.allNodes")}
+                className="h-9 min-w-0 sm:min-w-[128px] rounded-md border border-subtle bg-layer-1 px-2.5 text-13 text-primary"
+                value={nodeFilter}
+                onChange={(e) => setNodeFilter(e.target.value)}
+              >
+                <option value="">{t("printers:filters.allNodes")}</option>
+                {nodes.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label={t("printers:filters.allBrands")}
+                className="h-9 min-w-0 sm:min-w-[120px] rounded-md border border-subtle bg-layer-1 px-2.5 text-13 text-primary"
+                value={brandFilter}
+                onChange={(e) => setBrandFilter(e.target.value as PrinterBrand | "")}
+              >
+                <option value="">{t("printers:filters.allBrands")}</option>
+                <option value="flashforge">FlashForge</option>
+                <option value="bambulab">Bambu Lab</option>
+              </select>
+              <span className="hidden sm:inline-flex shrink-0">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={t("printers:detail.refresh")}
+                  onClick={() => void printersQuery.refetch()}
+                >
+                  <RefreshCw className={cn("h-3.5 w-3.5", printersQuery.isFetching && "animate-spin")} />
+                </Button>
+              </span>
+            </div>
           </div>
 
           {/* Cards */}
           {printersQuery.isLoading ? (
-            <div className="py-12 flex justify-center">
-              <Spinner size="md" />
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4" role="status" aria-busy="true">
+              {Array.from({ length: 3 }).map((_, i) => (
+                <SkeletonCard key={i} lines={2} hasFooter />
+              ))}
             </div>
           ) : printersQuery.isError ? (
             <div className="rounded-xl border border-subtle bg-surface-1 p-6 text-13 text-danger-primary">
@@ -431,6 +452,7 @@ export function PrintersPage() {
           )}
         </div>
       )}
+      </div>
 
       {/* Discover Modal */}
       <Modal
@@ -690,9 +712,9 @@ function KpiCard({
           ? "text-danger-primary"
           : "text-primary";
   return (
-    <div className="rounded-xl border border-subtle bg-surface-1 p-3.5">
-      <div className="text-11 text-tertiary">{label}</div>
-      <div className={cn("mt-1 text-20 font-semibold font-code", color)}>{value}</div>
+    <div className="rounded-xl border border-subtle bg-surface-1 px-2.5 py-2 sm:p-3.5">
+      <div className="text-10 sm:text-11 text-tertiary truncate">{label}</div>
+      <div className={cn("mt-0.5 sm:mt-1 text-16 sm:text-20 font-semibold font-code tabular-nums", color)}>{value}</div>
     </div>
   );
 }

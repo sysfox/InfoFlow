@@ -3,7 +3,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Cpu, History, ListOrdered, Lock, Plus, RefreshCw, Square } from "lucide-react";
-import { Badge, Button, cn, EmptyState, Spinner } from "../../components/ui";
+import { Badge, Button, cn, EmptyState, Skeleton, SkeletonCard, SkeletonRow } from "../../components/ui";
 import { formatTimeAgo } from "../nodes/utils";
 import { computeApi } from "./api";
 import { ComputeNodeCard } from "./ComputeNodeCard";
@@ -20,6 +20,32 @@ import {
 } from "./types";
 
 type PageTab = "queue" | "jobs";
+
+function useIsNarrowViewport(query = "(max-width: 767px)"): boolean {
+  const [matches, setMatches] = useState(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    return window.matchMedia(query).matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mql = window.matchMedia(query);
+    setMatches(mql.matches);
+    const onChange = (e: MediaQueryListEvent) => setMatches(e.matches);
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", onChange);
+      return () => mql.removeEventListener("change", onChange);
+    }
+    mql.addListener(onChange);
+    return () => mql.removeListener(onChange);
+  }, [query]);
+
+  return matches;
+}
 
 function KpiCard({ label, value }: { label: string; value: string }) {
   return (
@@ -221,8 +247,25 @@ export function ComputePage() {
 
       {/* Nodes & KPI strip */}
       {nodesQuery.isLoading ? (
-        <div className="py-16 flex justify-center">
-          <Spinner size="lg" />
+        <div className="space-y-4" role="status" aria-busy="true">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="rounded-xl border border-subtle bg-surface-1 px-3.5 py-3 space-y-2">
+                <Skeleton rounded="sm" className="h-3 w-16" />
+                <Skeleton rounded="md" className="h-5 w-12" />
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {Array.from({ length: 3 }).map((_, i) => (
+              <SkeletonCard key={i} lines={3} hasFooter />
+            ))}
+          </div>
+          <div className="rounded-xl border border-subtle bg-surface-1 overflow-hidden">
+            {Array.from({ length: 3 }).map((_, i) => (
+              <SkeletonRow key={i} columns={4} />
+            ))}
+          </div>
         </div>
       ) : nodes.length === 0 ? (
         <EmptyState
@@ -260,8 +303,8 @@ export function ComputePage() {
 
           {/* Underline Tabs matching NodesPage */}
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-subtle">
-              <nav aria-label={t("title")} className="flex items-center gap-1 overflow-x-auto scrollbar-none">
+            <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 border-b border-subtle">
+              <nav aria-label={t("title")} className="if-scroll-fade-x flex items-center gap-1 overflow-x-auto scrollbar-none min-w-0">
                 <button
                   type="button"
                   onClick={() => setTab("queue")}
@@ -345,26 +388,28 @@ export function ComputePage() {
               </div>
             </div>
 
-            {tabParam === "queue" ? (
-              <QueueTable
-                entries={queueQuery.data ?? []}
-                loading={queueQuery.isLoading}
-                isAdmin={Boolean(selectedNode?.is_admin)}
-                cancelling={cancelMutation.isPending}
-                onOpenJob={openJobDrawer}
-                onCancel={(jobId) => cancelMutation.mutate(jobId)}
-                onChangePriority={(jobId, priority) =>
-                  priorityMutation.mutate({ jobId, priority })
-                }
-              />
-            ) : (
-              <JobsTable
-                jobs={jobsQuery.data ?? []}
-                loading={jobsQuery.isLoading}
-                isAdmin={isAdmin}
-                onOpenJob={openJobDrawer}
-              />
-            )}
+            <div key={tabParam} className="if-tab-enter">
+              {tabParam === "queue" ? (
+                <QueueTable
+                  entries={queueQuery.data ?? []}
+                  loading={queueQuery.isLoading}
+                  isAdmin={Boolean(selectedNode?.is_admin)}
+                  cancelling={cancelMutation.isPending}
+                  onOpenJob={openJobDrawer}
+                  onCancel={(jobId) => cancelMutation.mutate(jobId)}
+                  onChangePriority={(jobId, priority) =>
+                    priorityMutation.mutate({ jobId, priority })
+                  }
+                />
+              ) : (
+                <JobsTable
+                  jobs={jobsQuery.data ?? []}
+                  loading={jobsQuery.isLoading}
+                  isAdmin={isAdmin}
+                  onOpenJob={openJobDrawer}
+                />
+              )}
+            </div>
           </div>
         </>
       )}
@@ -420,16 +465,150 @@ function QueueTable({
   onChangePriority: (jobId: string, priority: number) => void;
 }) {
   const { t } = useTranslation("compute");
+  const isMobile = useIsNarrowViewport();
 
   if (loading) {
     return (
-      <div className="py-10 flex justify-center">
-        <Spinner size="md" />
+      <div className="rounded-xl border border-subtle bg-surface-1 overflow-hidden shadow-raised-100" role="status" aria-busy="true">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <SkeletonRow key={i} columns={4} />
+        ))}
       </div>
     );
   }
   if (entries.length === 0) {
     return <EmptyState title={t("empty.noQueue")} />;
+  }
+
+  if (isMobile) {
+    return (
+      <div
+        role="region"
+        aria-label={t("tabs.queue")}
+        className="rounded-xl border border-subtle bg-surface-1 divide-y divide-subtle/70 shadow-raised-100 overflow-hidden"
+      >
+        {entries.map((entry, idx) => {
+          if (entry.is_external) {
+            return (
+              <div
+                key={`ext-${idx}`}
+                data-testid="foreign-queue-row"
+                className="p-3.5 bg-layer-1/40 text-tertiary space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-13 font-medium">
+                    <span className="font-code text-11">
+                      {entry.queue_position > 0
+                        ? t("queue.position", { pos: entry.queue_position })
+                        : "-"}
+                    </span>
+                    <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t("queue.externalJob")}</span>
+                  </span>
+                  <Badge variant={jobStatusBadgeVariant(entry.status)} className="shrink-0">
+                    {t(`status.${entry.status}`, { defaultValue: entry.status })}
+                  </Badge>
+                </div>
+                {entry.started_at && (
+                  <div className="text-11 text-tertiary">{formatTimeAgo(entry.started_at)}</div>
+                )}
+              </div>
+            );
+          }
+
+          const local = entry as LocalQueueEntry;
+          const canInspect = isAdmin || local.is_mine;
+          const canCancel =
+            canInspect &&
+            (local.status === "queued" || isActiveJobStatus(local.status)) &&
+            local.status !== "cancelling";
+
+          return (
+            <div key={local.id} className="p-3.5 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-code text-11 text-tertiary shrink-0">
+                      {local.queue_position > 0
+                        ? t("queue.position", { pos: local.queue_position })
+                        : "-"}
+                    </span>
+                    <Badge variant={jobStatusBadgeVariant(local.status)} className="shrink-0">
+                      {t(`status.${local.status}`, { defaultValue: local.status })}
+                    </Badge>
+                  </div>
+                  {canInspect ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenJob(local.id)}
+                      className="block w-full text-left text-13 font-medium text-primary hover:text-accent-primary break-all sm:break-normal leading-snug"
+                    >
+                      {local.name}
+                    </button>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-1.5 text-13 text-secondary">
+                      <span className="break-all leading-snug">{local.name}</span>
+                      <Badge variant="neutral">{t("queue.privateJob")}</Badge>
+                    </div>
+                  )}
+                </div>
+
+                {canCancel && (
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="if-touch-target shrink-0 -mr-1"
+                    disabled={cancelling}
+                    aria-label={t("actions.cancelJob")}
+                    title={t("actions.cancelJob")}
+                    onClick={() => onCancel(local.id)}
+                  >
+                    <Square className="h-3.5 w-3.5 text-danger-primary" aria-hidden="true" />
+                  </Button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-11 text-tertiary">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                  <span className="text-secondary truncate max-w-[180px]">
+                    {local.submitter_name || "-"}
+                  </span>
+                  {local.env_preset && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-code truncate max-w-[140px]">{local.env_preset}</span>
+                    </>
+                  )}
+                  {local.started_at && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="whitespace-nowrap">{formatTimeAgo(local.started_at)}</span>
+                    </>
+                  )}
+                </div>
+                {isAdmin && local.status === "queued" && (
+                  <label className="inline-flex items-center gap-1 shrink-0">
+                    <span>{t("queue.priority")}</span>
+                    <input
+                      type="number"
+                      aria-label={t("queue.priority")}
+                      defaultValue={local.priority}
+                      className="w-14 h-7 rounded border border-subtle bg-layer-1 px-1.5 text-11 font-code text-primary text-right"
+                      onBlur={(e) => {
+                        const next = Math.round(Number(e.target.value));
+                        if (Number.isFinite(next) && next !== local.priority) {
+                          onChangePriority(local.id, next);
+                        }
+                      }}
+                    />
+                  </label>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
   }
 
   return (
@@ -439,7 +618,7 @@ function QueueTable({
       aria-label={t("tabs.queue")}
       className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto overscroll-x-contain shadow-raised-100"
     >
-      <table className="w-full text-12">
+      <table className="w-full min-w-[620px] text-12">
         <thead className="bg-surface-2 border-b border-subtle text-tertiary text-left">
           <tr>
             <th className="py-2 px-3 font-medium w-16">#</th>
@@ -499,12 +678,12 @@ function QueueTable({
                 key={local.id}
                 className="hover:bg-layer-transparent-hover transition-colors"
               >
-                <td className="py-2.5 px-3 font-code text-secondary">
+                <td className="py-2.5 px-3 font-code text-secondary whitespace-nowrap">
                   {local.queue_position > 0
                     ? t("queue.position", { pos: local.queue_position })
                     : "-"}
                 </td>
-                <td className="py-2.5 px-3">
+                <td className="py-2.5 px-3 whitespace-nowrap">
                   {canInspect ? (
                     <button
                       type="button"
@@ -520,7 +699,7 @@ function QueueTable({
                     </span>
                   )}
                 </td>
-                <td className="py-2.5 px-3">
+                <td className="py-2.5 px-3 whitespace-nowrap">
                   <Badge variant={jobStatusBadgeVariant(local.status)}>
                     {t(`status.${local.status}`, { defaultValue: local.status })}
                   </Badge>
@@ -598,16 +777,82 @@ function JobsTable({
   onOpenJob: (jobId: string) => void;
 }) {
   const { t } = useTranslation("compute");
+  const isMobile = useIsNarrowViewport();
 
   if (loading) {
     return (
-      <div className="py-10 flex justify-center">
-        <Spinner size="md" />
+      <div className="rounded-xl border border-subtle bg-surface-1 overflow-hidden shadow-raised-100" role="status" aria-busy="true">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <SkeletonRow key={i} columns={4} />
+        ))}
       </div>
     );
   }
   if (jobs.length === 0) {
     return <EmptyState title={t("empty.noJobs")} />;
+  }
+
+  if (isMobile) {
+    return (
+      <div
+        role="region"
+        aria-label={t("tabs.jobs")}
+        className="rounded-xl border border-subtle bg-surface-1 divide-y divide-subtle/70 shadow-raised-100 overflow-hidden"
+      >
+        {jobs.map((job) => {
+          const canInspect = isAdmin || job.is_mine;
+          const durationSec =
+            job.started_at && job.finished_at
+              ? Math.max(
+                  0,
+                  Math.round(
+                    (new Date(job.finished_at).getTime() - new Date(job.started_at).getTime()) /
+                      1000
+                  )
+                )
+              : null;
+          return (
+            <div key={job.id} className="p-3.5 space-y-1.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  {canInspect ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenJob(job.id)}
+                      className="block w-full text-left text-13 font-medium text-primary hover:text-accent-primary break-all leading-snug"
+                    >
+                      {job.name}
+                    </button>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-1.5 text-13 text-secondary">
+                      <span className="break-all leading-snug">{job.name}</span>
+                      <Badge variant="neutral">{t("queue.privateJob")}</Badge>
+                    </div>
+                  )}
+                </div>
+                <Badge variant={jobStatusBadgeVariant(job.status)} className="shrink-0">
+                  {t(`status.${job.status}`, { defaultValue: job.status })}
+                </Badge>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-11 text-tertiary">
+                <span className="truncate max-w-[160px]">
+                  {job.node_name || job.node_id.slice(0, 8)}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{t(`source.${job.source}`, { defaultValue: job.source })}</span>
+                {durationSec !== null && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-code text-secondary">{formatDurationSec(durationSec)}</span>
+                  </>
+                )}
+                <span className="ml-auto whitespace-nowrap">{formatTimeAgo(job.created_at)}</span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
   }
 
   return (
@@ -617,7 +862,7 @@ function JobsTable({
       aria-label={t("tabs.jobs")}
       className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto overscroll-x-contain shadow-raised-100"
     >
-      <table className="w-full text-12">
+      <table className="w-full min-w-[600px] text-12">
         <thead className="bg-surface-2 border-b border-subtle text-tertiary text-left">
           <tr>
             <th className="py-2 px-3 font-medium">{t("jobs.name")}</th>

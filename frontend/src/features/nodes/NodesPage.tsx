@@ -41,7 +41,7 @@ import {
   usageBarColor,
 } from "./utils";
 import type { ManagedNode, NodeAlertRule, NodeAuthCodeCreateResult, NodeKind, NodeRelease, NodeTaskRun, Workspace } from "../../types/api";
-import { Badge, Button, cn, EmptyState, Input, Modal, Spinner } from "../../components/ui";
+import { Badge, Button, cn, EmptyState, Input, Modal, PageSkeleton, SkeletonCard } from "../../components/ui";
 
 type HubTab = "fleet" | "auth-codes" | "tasks" | "monitors" | "alerts" | "releases" | "audit";
 
@@ -101,11 +101,7 @@ export function NodesPage() {
   ];
 
   if (workspaceQuery.isLoading) {
-    return (
-      <div className="py-12 flex justify-center">
-        <Spinner size="md" label={t("hub.loadingPermissions")} />
-      </div>
-    );
+    return <PageSkeleton variant="cards" />;
   }
 
   if (workspaceQuery.isError) {
@@ -141,7 +137,7 @@ export function NodesPage() {
         )}
       </div>
 
-      <nav aria-label={t("hub.title")} className="flex items-center gap-1 border-b border-subtle overflow-x-auto scrollbar-none">
+      <nav aria-label={t("hub.title")} className="if-scroll-fade-x flex items-center gap-1 border-b border-subtle overflow-x-auto scrollbar-none">
         {tabs.map((item) => {
           const Icon = item.icon;
           const active = tab === item.id;
@@ -165,22 +161,24 @@ export function NodesPage() {
         })}
       </nav>
 
-      {tab === "fleet" && (
-        <FleetTab wsId={wsId} canManage={canManage} onAddNode={() => setTab("auth-codes")} />
-      )}
-      {tab === "auth-codes" && (
-        <AuthCodesTab
-          wsId={wsId}
-          canManage={canManage}
-          isSystemAdmin={isSystemAdmin}
-          onOpenReleases={() => setTab("releases")}
-        />
-      )}
-      {tab === "tasks" && <TasksTab wsId={wsId} canManage={canManage} />}
-      {tab === "monitors" && <MonitorsTab wsId={wsId} canManage={canManage} />}
-      {tab === "alerts" && <AlertsTab wsId={wsId} canManage={canManage} />}
-      {tab === "releases" && <NodeUpdateCenter wsId={wsId} canManage={canManage} isSystemAdmin={isSystemAdmin} />}
-      {tab === "audit" && <AuditTab wsId={wsId} />}
+      <div key={tab} className="if-tab-enter">
+        {tab === "fleet" && (
+          <FleetTab wsId={wsId} canManage={canManage} onAddNode={() => setTab("auth-codes")} />
+        )}
+        {tab === "auth-codes" && (
+          <AuthCodesTab
+            wsId={wsId}
+            canManage={canManage}
+            isSystemAdmin={isSystemAdmin}
+            onOpenReleases={() => setTab("releases")}
+          />
+        )}
+        {tab === "tasks" && <TasksTab wsId={wsId} canManage={canManage} />}
+        {tab === "monitors" && <MonitorsTab wsId={wsId} canManage={canManage} />}
+        {tab === "alerts" && <AlertsTab wsId={wsId} canManage={canManage} />}
+        {tab === "releases" && <NodeUpdateCenter wsId={wsId} canManage={canManage} isSystemAdmin={isSystemAdmin} />}
+        {tab === "audit" && <AuditTab wsId={wsId} />}
+      </div>
     </div>
   );
 }
@@ -306,7 +304,7 @@ function FleetTab({
           <button
             type="button"
             onClick={() => setViewMode("cards")}
-            className={cn("p-1.5 rounded-md", viewMode === "cards" ? "bg-accent-subtle text-accent-primary" : "text-tertiary hover:text-primary")}
+            className={cn("if-touch-target p-1.5 rounded-md inline-flex items-center justify-center", viewMode === "cards" ? "bg-accent-subtle text-accent-primary" : "text-tertiary hover:text-primary")}
             aria-label={t("fleet.cardViewAria")}
           >
             <LayoutGrid className="h-4 w-4" />
@@ -314,7 +312,7 @@ function FleetTab({
           <button
             type="button"
             onClick={() => setViewMode("table")}
-            className={cn("p-1.5 rounded-md", viewMode === "table" ? "bg-accent-subtle text-accent-primary" : "text-tertiary hover:text-primary")}
+            className={cn("if-touch-target p-1.5 rounded-md inline-flex items-center justify-center", viewMode === "table" ? "bg-accent-subtle text-accent-primary" : "text-tertiary hover:text-primary")}
             aria-label={t("fleet.tableViewAria")}
           >
             <List className="h-4 w-4" />
@@ -323,8 +321,10 @@ function FleetTab({
       </div>
 
       {nodesQuery.isLoading ? (
-        <div className="py-12 flex justify-center">
-          <Spinner size="md" label={t("fleet.loading")} />
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4" role="status" aria-busy="true">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <SkeletonCard key={i} lines={3} hasFooter />
+          ))}
         </div>
       ) : nodesQuery.isError ? (
         <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-4 py-3 text-12 text-danger-primary flex items-center justify-between gap-3">
@@ -418,9 +418,9 @@ function FleetTab({
 
 function KpiCard({ label, value, accent }: { label: string; value: string; accent?: "danger" }) {
   return (
-    <div className="rounded-xl border border-subtle bg-surface-1 px-3.5 py-3">
-      <div className="text-11 text-tertiary">{label}</div>
-      <div className={cn("text-18 font-semibold font-code mt-0.5", accent === "danger" ? "text-danger-primary" : "text-primary")}>
+    <div className="rounded-xl border border-subtle bg-surface-1 px-3 py-2.5 sm:px-3.5 sm:py-3">
+      <div className="text-11 text-tertiary truncate">{label}</div>
+      <div className={cn("text-16 sm:text-18 font-semibold font-code mt-0.5 tabular-nums", accent === "danger" ? "text-danger-primary" : "text-primary")}>
         {value}
       </div>
     </div>
@@ -436,19 +436,23 @@ function NodeCard({ wsId, node }: { wsId: string; node: ManagedNode }) {
   return (
     <div className="group rounded-xl border border-subtle bg-surface-1 hover:border-strong transition-colors shadow-raised-100 flex flex-col">
       <Link to={`/w/${wsId}/nodes/${node.id}`} className="p-4 space-y-3 block flex-1">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               <span className={cn("h-2 w-2 rounded-full shrink-0", online ? "bg-success-primary" : node.status === "revoked" ? "bg-danger-primary" : "bg-icon-placeholder")} />
               <span className="text-14 font-semibold text-primary truncate group-hover:text-accent-primary">{node.name}</span>
             </div>
-            <div className="text-11 text-tertiary truncate mt-0.5 font-code">
-              {node.os_name || "Linux"} · {node.arch || "amd64"} · {formatVersion(node.agent_version)}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <NodeKindBadge kind={node.node_kind} />
+              <span className="rounded bg-layer-2 px-1.5 py-0.5 text-10 font-code text-tertiary max-w-[110px] truncate">{node.node_group}</span>
             </div>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <NodeKindBadge kind={node.node_kind} />
-            <span className="rounded bg-layer-2 px-1.5 py-0.5 text-10 font-code text-tertiary">{node.node_group}</span>
+          <div className="text-11 text-tertiary font-code flex flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-snug">
+            <span className="whitespace-nowrap">{node.os_name || "Linux"}</span>
+            <span aria-hidden="true">·</span>
+            <span className="whitespace-nowrap">{node.arch || "amd64"}</span>
+            <span aria-hidden="true">·</span>
+            <span className="whitespace-nowrap text-secondary">{formatVersion(node.agent_version)}</span>
           </div>
         </div>
 

@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Check, Copy, Lock, RotateCw, Square, X } from "lucide-react";
 import { ApiError } from "../../api/client";
 import type { NodeMetricPoint } from "../../types/api";
-import { Badge, Button, cn, Spinner } from "../../components/ui";
+import { Badge, Button, cn, Drawer, Skeleton, SkeletonText } from "../../components/ui";
 import { MetricChart } from "../nodes/MetricChart";
 import { formatTimeAgo } from "../nodes/utils";
 import { ArtifactBrowser } from "./ArtifactBrowser";
@@ -65,15 +65,6 @@ export function JobDetailDrawer({
     setPrepProgress(null);
     setCancelError("");
   }, [open, jobId]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
 
   const jobQuery = useQuery({
     queryKey: ["compute-job", wsId, jobId],
@@ -169,8 +160,6 @@ export function JobDetailDrawer({
     },
   });
 
-  if (!open || !jobId) return null;
-
   const canCancel = Boolean(
     job &&
       (isAdmin || job.is_mine) &&
@@ -184,79 +173,91 @@ export function JobDetailDrawer({
       ? Math.max(0, Math.round((new Date(job.finished_at).getTime() - new Date(job.started_at).getTime()) / 1000))
       : null;
 
-  return (
+  const drawerHeader = (
     <div
-      className="fixed inset-0 z-50 flex justify-end"
-      role="dialog"
-      aria-modal="true"
-      aria-label={job?.name ?? t("title")}
+      data-drawer-handle
+      className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-2 sm:gap-3 px-4 sm:px-5 pt-[max(0.875rem,env(safe-area-inset-top))] pb-3 sm:pb-3.5 border-b border-subtle shrink-0"
     >
-      <div
-        className="fixed inset-0 bg-backdrop backdrop-blur-[1px]"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-      <aside className="relative z-10 w-full max-w-3xl h-full bg-surface-1 border-l border-subtle shadow-overlay-200 flex flex-col">
-        {/* Header */}
-        <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-2 sm:gap-3 px-4 sm:px-5 pt-[max(1rem,env(safe-area-inset-top))] pb-3.5 sm:pb-4 border-b border-subtle shrink-0">
-          <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-15 font-semibold text-primary truncate">
-                {job?.name ?? jobId.slice(0, 8)}
-              </h2>
-              {job && (
-                <>
-                  <Badge variant={jobStatusBadgeVariant(job.status)}>
-                    {t(`status.${job.status}`, { defaultValue: job.status })}
-                  </Badge>
-                  <Badge variant="neutral">
-                    {t(`source.${job.source}`, { defaultValue: job.source })}
-                  </Badge>
-                </>
-              )}
-            </div>
-            {job && (
-              <p className="text-11 text-tertiary font-code truncate">
-                {job.node_name || node?.display_name || job.node_id.slice(0, 8)} ·{" "}
-                {job.submitter_name || "-"} · {job.id.slice(0, 8)}
-              </p>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {job && isTerminalJobStatus(job.status) && canInspect && onRerun && (
-              <Button
-                size="xs"
-                variant="secondary"
-                onClick={() => onRerun(job)}
-              >
-                <RotateCw className="h-3 w-3" aria-hidden="true" />
-                {t("actions.rerun")}
-              </Button>
-            )}
-            {canCancel && (
-              <Button
-                size="xs"
-                variant="danger"
-                loading={cancelMutation.isPending}
-                onClick={() => cancelMutation.mutate()}
-              >
-                <Square className="h-3 w-3" aria-hidden="true" />
-                {t("actions.cancelJob")}
-              </Button>
-            )}
-            <Button size="icon" variant="ghost" aria-label={t("actions.close")} onClick={onClose}>
-              <X className="h-4 w-4" aria-hidden="true" />
-            </Button>
-          </div>
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-15 font-semibold text-primary truncate">
+            {job?.name ?? (jobId ? jobId.slice(0, 8) : t("title"))}
+          </h2>
+          {job && (
+            <>
+              <Badge variant={jobStatusBadgeVariant(job.status)}>
+                {t(`status.${job.status}`, { defaultValue: job.status })}
+              </Badge>
+              <Badge variant="neutral">
+                {t(`source.${job.source}`, { defaultValue: job.source })}
+              </Badge>
+            </>
+          )}
         </div>
+        {job && (
+          <p className="text-11 text-tertiary font-code truncate">
+            {job.node_name || node?.display_name || job.node_id.slice(0, 8)} ·{" "}
+            {job.submitter_name || "-"} · {job.id.slice(0, 8)}
+          </p>
+        )}
+      </div>
 
-        {/* Body */}
-        {jobQuery.isLoading ? (
-          <div className="flex-1 flex items-center justify-center">
-            <Spinner size="lg" />
+      <div className="flex items-center gap-1.5 shrink-0">
+        {job && isTerminalJobStatus(job.status) && canInspect && onRerun && (
+          <Button
+            size="xs"
+            variant="secondary"
+            onClick={() => onRerun(job)}
+          >
+            <RotateCw className="h-3 w-3" aria-hidden="true" />
+            {t("actions.rerun")}
+          </Button>
+        )}
+        {canCancel && (
+          <Button
+            size="xs"
+            variant="danger"
+            loading={cancelMutation.isPending}
+            onClick={() => cancelMutation.mutate()}
+          >
+            <Square className="h-3 w-3" aria-hidden="true" />
+            {t("actions.cancelJob")}
+          </Button>
+        )}
+        <Button size="icon" variant="ghost" className="if-touch-target" aria-label={t("actions.close")} onClick={onClose}>
+          <X className="h-4 w-4" aria-hidden="true" />
+        </Button>
+      </div>
+    </div>
+  );
+
+  return (
+    <Drawer
+      open={Boolean(open && jobId)}
+      onClose={onClose}
+      side="right"
+      size="xl"
+      mobilePlacement="side"
+      ariaLabel={job?.name ?? t("title")}
+      header={drawerHeader}
+      className="sm:max-w-3xl"
+      bodyClassName="flex flex-col p-0 overflow-hidden"
+    >
+      {/* Body */}
+      {jobQuery.isLoading ? (
+        <div className="p-4 sm:p-5 space-y-4" role="status" aria-busy="true">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {Array.from({ length: 8 }).map((_, i) => (
+              <div key={i} className="space-y-1.5">
+                <Skeleton rounded="sm" className="h-3 w-14" />
+                <Skeleton rounded="sm" className="h-4 w-20" />
+              </div>
+            ))}
           </div>
-        ) : jobQuery.isError || !job ? (
+          <Skeleton rounded="lg" className="h-10 w-full" />
+          <SkeletonText lines={6} />
+        </div>
+      ) : jobQuery.isError || !job ? (
           <div className="p-5 text-13 text-danger-primary">
             {jobQuery.error instanceof ApiError ? jobQuery.error.message : t("empty.noJobs")}
           </div>
@@ -355,7 +356,7 @@ export function JobDetailDrawer({
 
                 {/* Tabs */}
                 <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 pt-3 border-b border-subtle shrink-0">
-                  <div className="flex items-center gap-1 overflow-x-auto scrollbar-none">
+                  <div className="if-scroll-fade-x flex items-center gap-1 overflow-x-auto scrollbar-none">
                     {(["logs", "metrics", "artifacts"] as const).map((key) => (
                       <button
                         key={key}
@@ -426,7 +427,7 @@ export function JobDetailDrawer({
                 </div>
 
                 {/* Tab Content */}
-                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain scrollbar-sm p-4 sm:p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+                <div key={tab} className="if-tab-enter flex-1 min-h-0 overflow-y-auto overscroll-contain scrollbar-sm p-4 sm:p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
                   {tab === "logs" && (
                     <div className="space-y-2">
                       {job.status === "preparing" && prepProgress && (
@@ -480,8 +481,9 @@ export function JobDetailDrawer({
                   {tab === "metrics" && (
                     <div className="space-y-4">
                       {metricsQuery.isLoading ? (
-                        <div className="py-10 flex justify-center">
-                          <Spinner size="md" />
+                        <div className="space-y-4" role="status" aria-busy="true">
+                          <Skeleton rounded="lg" className="h-[190px] w-full" />
+                          <Skeleton rounded="lg" className="h-[190px] w-full" />
                         </div>
                       ) : (
                         <>
@@ -539,7 +541,6 @@ export function JobDetailDrawer({
             )}
           </div>
         )}
-      </aside>
-    </div>
+    </Drawer>
   );
 }

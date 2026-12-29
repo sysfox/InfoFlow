@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { ArrowUpCircle, Box, FolderLock, Lock, Plus, RefreshCw, Terminal, Trash2, Unlock, X } from "lucide-react";
 import { api, ApiError } from "../../api/client";
 import type { WorkspaceMember } from "../../types/api";
-import { Avatar, Badge, Button, Input, Spinner } from "../../components/ui";
+import { Avatar, Badge, Button, Drawer, Input, Skeleton } from "../../components/ui";
 import { nodesApi } from "../nodes/api";
 import { NodeUninstallGuide } from "../nodes/NodeUninstallGuide";
 import { NodeUpdateProgressBanner } from "../nodes/NodeUpdateFeedback";
@@ -83,15 +83,6 @@ export function ComputeNodeSettingsDrawer({
     setSlicerInstallMsg(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, nodeId]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
 
   const membersQuery = useQuery({
     queryKey: ["workspace-members", wsId],
@@ -285,34 +276,40 @@ export function ComputeNodeSettingsDrawer({
     },
   });
 
-  if (!open || !node) return null;
-
   const grantedIds = new Set((nodeMembersQuery.data ?? []).map((m) => m.user_id));
   const eligibleMembers = (membersQuery.data ?? []).filter((m) => m.role === "member");
-  const sharedDirs = node.binding.shared_data_dirs ?? [];
-  const nodeOs = normalizeReleaseOs("compute", node.platform, node.os_name);
-  const nodeArch = normalizeReleaseArch(node.arch) || "-";
-  const updateBusy = triggerUpdateMutation.isPending || isUpdateInProgress(node.update_status);
+  const sharedDirs = node?.binding.shared_data_dirs ?? [];
+  const nodeOs = node ? normalizeReleaseOs("compute", node.platform, node.os_name) : "linux";
+  const nodeArch = node ? normalizeReleaseArch(node.arch) || "-" : "-";
+  const updateBusy = Boolean(node && (triggerUpdateMutation.isPending || isUpdateInProgress(node.update_status)));
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={t("settings.title")}>
-      <div
-        className="fixed inset-0 bg-backdrop backdrop-blur-[1px]"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-      <aside className="relative z-10 w-full max-w-md h-full bg-surface-1 border-l border-subtle shadow-overlay-200 flex flex-col">
-        <div className="flex items-center justify-between gap-3 px-4 sm:px-5 pt-[max(1rem,env(safe-area-inset-top))] pb-3.5 sm:pb-4 border-b border-subtle shrink-0">
-          <div className="min-w-0">
-            <h2 className="text-15 font-semibold text-primary truncate">{t("settings.title")}</h2>
-            <p className="text-11 font-code text-tertiary truncate">{node.name}</p>
+    <>
+      <Drawer
+        open={Boolean(open && node)}
+        onClose={onClose}
+        side="right"
+        size="md"
+        mobilePlacement="side"
+        ariaLabel={t("settings.title")}
+        header={
+          <div
+            data-drawer-handle
+            className="flex items-center justify-between gap-3 px-4 sm:px-5 pt-[max(0.875rem,env(safe-area-inset-top))] pb-3 sm:pb-3.5 border-b border-subtle shrink-0"
+          >
+            <div className="min-w-0">
+              <h2 className="text-15 font-semibold text-primary truncate">{t("settings.title")}</h2>
+              {node && <p className="text-11 font-code text-tertiary truncate">{node.name}</p>}
+            </div>
+            <Button size="icon" variant="ghost" className="if-touch-target" aria-label={t("actions.close")} onClick={onClose}>
+              <X className="h-4 w-4" aria-hidden="true" />
+            </Button>
           </div>
-          <Button size="icon" variant="ghost" aria-label={t("actions.close")} onClick={onClose}>
-            <X className="h-4 w-4" aria-hidden="true" />
-          </Button>
-        </div>
-
-        <div className="flex-1 overflow-y-auto overscroll-contain scrollbar-sm px-4 sm:px-5 py-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-6">
+        }
+        bodyClassName="px-4 sm:px-5 py-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-6"
+      >
+        {node && (
+          <>
           {/* Workspace binding policy */}
           <div className="space-y-3">
             <Input
@@ -514,7 +511,7 @@ export function ComputeNodeSettingsDrawer({
                     {t("settings.pushRelease")}
                   </label>
                   {releasesQuery.isLoading ? (
-                    <Spinner size="sm" />
+                    <Skeleton rounded="md" className="h-8 w-full" />
                   ) : compatibleReleases.length === 0 ? (
                     <p className="text-11 text-tertiary">{t("settings.noCompatibleReleases")}</p>
                   ) : (
@@ -741,8 +738,10 @@ export function ComputeNodeSettingsDrawer({
             )}
 
             {membersQuery.isLoading || nodeMembersQuery.isLoading ? (
-              <div className="py-4 flex justify-center">
-                <Spinner size="sm" />
+              <div className="space-y-1.5">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <Skeleton key={i} rounded="lg" className="h-12 w-full" />
+                ))}
               </div>
             ) : eligibleMembers.length === 0 ? (
               <p className="text-12 text-tertiary">{t("empty.noMembers")}</p>
@@ -795,18 +794,21 @@ export function ComputeNodeSettingsDrawer({
               />
             </div>
           </details>
-        </div>
-      </aside>
+          </>
+        )}
+      </Drawer>
 
-      <CondaEnvModal
-        open={condaModalOpen}
-        onClose={() => setCondaModalOpen(false)}
-        wsId={wsId}
-        node={node}
-        defaultMode="shared"
-        allowSharedMode={node.binding.allow_shared_conda_env !== false}
-        allowTaskMode={node.binding.allow_task_conda_env !== false}
-      />
-    </div>
+      {node && (
+        <CondaEnvModal
+          open={condaModalOpen}
+          onClose={() => setCondaModalOpen(false)}
+          wsId={wsId}
+          node={node}
+          defaultMode="shared"
+          allowSharedMode={node.binding.allow_shared_conda_env !== false}
+          allowTaskMode={node.binding.allow_task_conda_env !== false}
+        />
+      )}
+    </>
   );
 }

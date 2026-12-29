@@ -11,7 +11,7 @@ import {
   Users,
 } from "lucide-react";
 import { api, ApiError } from "../../api/client";
-import { Badge, EmptyState, Spinner } from "../../components/ui";
+import { Badge, EmptyState, PageSkeleton } from "../../components/ui";
 import {
   SettingsLayout,
   SettingsNotice,
@@ -93,8 +93,8 @@ export function ProjectSettingsPage() {
 
   if (projectQuery.isLoading) {
     return (
-      <div className="flex min-h-[50vh] items-center justify-center">
-        <Spinner size="lg" label={t("settings:project.loading")} />
+      <div className="mx-auto w-full max-w-6xl">
+        <PageSkeleton variant="split" />
       </div>
     );
   }

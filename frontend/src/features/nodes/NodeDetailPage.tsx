@@ -36,7 +36,7 @@ import { NodeUpdateProgressBanner, useUpdateStageLabel } from "./NodeUpdateFeedb
 import { useSingleNodeUpdate } from "./useNodeUpdates";
 import { formatBytes, formatSpeed, formatTimeAgo, formatUptime, formatVersion, isReleaseCompatibleWithNode, isUpdateInProgress, normalizeReleaseOs, usageBarColor } from "./utils";
 import type { ManagedNode, NodeRelease, NodeTaskRun, NodeWorkspaceBinding, RemoteFileEntry, RemoteProcess, RemoteService, Workspace } from "../../types/api";
-import { Badge, Button, cn, Input, Modal, Spinner } from "../../components/ui";
+import { Badge, Button, cn, Input, Modal, PageSkeleton, Spinner } from "../../components/ui";
 
 type DetailTab = "overview" | "terminal" | "exec" | "files" | "processes" | "printers";
 
@@ -170,11 +170,7 @@ export function NodeDetailPage() {
   const node = nodeQuery.data;
 
   if (workspaceQuery.isLoading || nodeQuery.isLoading) {
-    return (
-      <div className="p-12 flex justify-center">
-        <Spinner size="lg" label={t("detail.loading")} />
-      </div>
-    );
+    return <PageSkeleton variant="detail" />;
   }
   if (workspaceQuery.isError) {
     return (
@@ -261,13 +257,13 @@ export function NodeDetailPage() {
         </div>
 
         {canManage && (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto [&>*]:justify-center sm:[&>*]:justify-start">
             {isCompute && (
               <Link
                 to={`/w/${wsId}/compute`}
-                className="inline-flex items-center gap-1.5 h-8 rounded-md bg-accent-primary px-3 text-12 font-medium text-on-color hover:bg-accent-primary-hover transition-colors"
+                className="if-btn inline-flex items-center justify-center gap-1.5 h-9 sm:h-8 rounded-md bg-accent-primary px-3 text-12 font-medium text-on-color hover:bg-accent-primary-hover transition-colors whitespace-nowrap"
               >
-                <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+                <Cpu className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 {t("detail.openComputeCenter")}
               </Link>
             )}
@@ -375,7 +371,7 @@ export function NodeDetailPage() {
       )}
 
       {/* Tabs */}
-      <nav aria-label={node.name} className="flex items-center gap-1 border-b border-subtle overflow-x-auto scrollbar-none">
+      <nav aria-label={node.name} className="if-scroll-fade-x flex items-center gap-1 border-b border-subtle overflow-x-auto scrollbar-none">
         {(
           [
             { id: "overview", label: t("detail.tabs.overview"), icon: Activity, adminOnly: false },
@@ -410,6 +406,7 @@ export function NodeDetailPage() {
           })}
       </nav>
 
+      <div key={tab} className="if-tab-enter space-y-5">
       {tab === "overview" && (
         <div className="space-y-5">
           {/* Quick live bars */}
@@ -564,6 +561,7 @@ export function NodeDetailPage() {
       {canManage && tab === "files" && <FilesPanel wsId={wsId} nodeId={nodeId} disabled={node.status !== "online" || !node.allow_file_manage} />}
       {canManage && tab === "processes" && <ProcessesPanel wsId={wsId} nodeId={nodeId} disabled={node.status !== "online"} />}
       {!isCompute && tab === "printers" && <NodePrintersPanel wsId={wsId} nodeId={nodeId} />}
+      </div>
 
       {canManage && (
         <Modal

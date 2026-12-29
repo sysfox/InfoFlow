@@ -4,8 +4,6 @@ import { AlertTriangle, Fan, Lightbulb, Pause, Play, Square, Thermometer } from 
 import {
   BAMBU_SPEED_LEVELS,
   formatPrinterDuration,
-  normalizePrinterState,
-  stateBadgeVariant,
   TEMP_PRESETS,
 } from "./constants";
 import { PrinterCameraPanel } from "./PrinterCameraPanel";
@@ -46,7 +44,6 @@ export function PrinterOverviewTab({
   const [fanAux, setFanAux] = useState(0);
   const [fanChamber, setFanChamber] = useState(0);
 
-  const stateKey = normalizePrinterState(status?.state ?? printer.last_state);
   const pct = status?.progress_percent ?? 0;
   const nozzle0 = status?.nozzle_temps?.[0];
   const nozzle1 = status?.nozzle_temps?.[1];
@@ -75,12 +72,7 @@ export function PrinterOverviewTab({
         {/* Print Job Card */}
         <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <h3 className="text-14 font-semibold text-primary">{t("overview.jobTitle")}</h3>
-              <Badge variant={stateBadgeVariant(stateKey)}>
-                {t(`states.${stateKey}` as "states.idle", { defaultValue: stateKey })}
-              </Badge>
-            </div>
+            <h3 className="text-14 font-semibold text-primary">{t("overview.jobTitle")}</h3>
             <div className="flex flex-wrap items-center gap-2">
               <Button size="sm" variant="secondary" disabled={disabled} onClick={() => void onCommand("pause")}>
                 <Pause className="h-3.5 w-3.5" />
@@ -447,7 +439,7 @@ function TempRow({
       <div className="flex items-center gap-1.5">
         <input
           type="number"
-          className="w-16 h-8 rounded border border-subtle bg-layer-1 px-2 text-12 font-code text-primary"
+          className="w-16 h-9 sm:h-8 rounded border border-subtle bg-layer-1 px-2 text-12 font-code text-primary"
           value={inputVal}
           onChange={(e) => setInputVal(e.target.value)}
           disabled={disabled}

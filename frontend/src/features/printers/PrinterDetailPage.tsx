@@ -27,7 +27,7 @@ import { PrinterFilesTab } from "./PrinterFilesTab";
 import { PrinterAdvancedTab } from "./PrinterAdvancedTab";
 import { PrinterCloudPanel } from "./PrinterCloudPanel";
 import type { ManagedNode, Workspace } from "../../types/api";
-import { Badge, Button, cn, Spinner } from "../../components/ui";
+import { Badge, Button, cn, PageSkeleton } from "../../components/ui";
 
 type DetailTab = "overview" | "motion" | "material" | "files" | "advanced" | "cloud";
 
@@ -126,11 +126,7 @@ export function PrinterDetailPage() {
   }
 
   if (printerQuery.isLoading || workspaceQuery.isLoading) {
-    return (
-      <div className="p-12 flex justify-center">
-        <Spinner size="lg" label={t("detail.loading")} />
-      </div>
-    );
+    return <PageSkeleton variant="detail" />;
   }
 
   if (!printer) {
@@ -184,12 +180,12 @@ export function PrinterDetailPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto [&>*]:justify-center sm:[&>*]:justify-start">
           <Link
             to={`/w/${wsId}/slicer?printerId=${encodeURIComponent(printerId)}`}
-            className="inline-flex items-center gap-1.5 h-8 rounded-md border border-subtle bg-surface-1 px-2.5 text-12 font-medium text-primary hover:bg-layer-transparent-hover transition-colors"
+            className="if-btn inline-flex items-center justify-center gap-1.5 h-9 sm:h-8 rounded-md border border-subtle bg-surface-1 px-2.5 text-12 font-medium text-primary hover:bg-layer-transparent-hover transition-colors whitespace-nowrap"
           >
-            <Scissors className="h-3.5 w-3.5" />
+            <Scissors className="h-3.5 w-3.5 shrink-0" />
             {t("detail.openSlicer")}
           </Link>
           <Button size="sm" variant="secondary" disabled={!printer.node_connected} onClick={() => void statusQuery.refetch()}>
@@ -264,7 +260,7 @@ export function PrinterDetailPage() {
       )}
 
       {/* Tabs */}
-      <nav aria-label={printer.name} className="flex items-center gap-1 border-b border-subtle overflow-x-auto scrollbar-none">
+      <nav aria-label={printer.name} className="if-scroll-fade-x flex items-center gap-1 border-b border-subtle overflow-x-auto scrollbar-none">
         {tabs
           .filter((tb) => !tb.adminOnly || canManage)
           .map((tb) => {
@@ -290,6 +286,7 @@ export function PrinterDetailPage() {
           })}
       </nav>
 
+      <div key={tab} className="if-tab-enter">
       {tab === "overview" && (
         <PrinterOverviewTab
           wsId={wsId}
@@ -334,6 +331,7 @@ export function PrinterDetailPage() {
           defaultBrand={printer.brand}
         />
       )}
+      </div>
     </div>
   );
 }

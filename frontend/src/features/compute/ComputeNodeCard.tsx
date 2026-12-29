@@ -40,8 +40,8 @@ function MiniBar({
   return (
     <div className="space-y-0.5">
       <div className="flex items-center justify-between gap-2 text-11">
-        <span className="text-tertiary font-medium">{label}</span>
-        <span className="font-code text-secondary truncate">{right}</span>
+        <span className="text-tertiary font-medium shrink-0">{label}</span>
+        <span className="font-code text-secondary whitespace-nowrap tabular-nums">{right}</span>
       </div>
       <div className="h-1.5 rounded-full bg-layer-2 overflow-hidden">
         <div
@@ -106,9 +106,9 @@ export function ComputeNodeCard({
       )}
     >
       {/* Header */}
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             {isWin ? (
               <Monitor className="h-4 w-4 text-icon-secondary shrink-0" aria-hidden="true" />
             ) : (
@@ -118,39 +118,52 @@ export function ComputeNodeCard({
               {node.display_name || node.name}
             </h3>
           </div>
-          <p className="mt-0.5 text-11 text-tertiary font-code truncate">
-            {node.os_name || (isWin ? "Windows" : "Linux")} · {node.arch || "-"} · {node.cpu_cores}C /{" "}
-            {formatBytes(node.mem_total_bytes)}
-            {node.agent_version ? ` · ${formatVersion(node.agent_version)}` : ""}
-          </p>
-          {((node.update_status && node.update_status.stage !== "up_to_date") ||
-            node.available_version) && (
-            <div className="mt-1">
-              <NodeUpdateStatusBadge
-                status={node.update_status}
-                availableVersion={node.available_version}
-              />
-            </div>
-          )}
+
+          <div className="flex items-center gap-1 shrink-0">
+            {statusBadge}
+            {node.is_admin && onOpenSettings && (
+              <Button
+                size="icon"
+                variant="ghost"
+                className="if-touch-target"
+                aria-label={t("actions.settings")}
+                title={t("actions.settings")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenSettings(node);
+                }}
+              >
+                <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
-          {statusBadge}
-          {node.is_admin && onOpenSettings && (
-            <Button
-              size="icon"
-              variant="ghost"
-              aria-label={t("actions.settings")}
-              title={t("actions.settings")}
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenSettings(node);
-              }}
-            >
-              <Settings className="h-3.5 w-3.5" aria-hidden="true" />
-            </Button>
+        <p className="text-11 text-tertiary font-code flex flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-snug">
+          <span className="whitespace-nowrap">{node.os_name || (isWin ? "Windows" : "Linux")}</span>
+          <span aria-hidden="true">·</span>
+          <span className="whitespace-nowrap">{node.arch || "-"}</span>
+          <span aria-hidden="true">·</span>
+          <span className="whitespace-nowrap tabular-nums">
+            {node.cpu_cores}C / {formatBytes(node.mem_total_bytes)}
+          </span>
+          {node.agent_version && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="whitespace-nowrap text-secondary">{formatVersion(node.agent_version)}</span>
+            </>
           )}
-        </div>
+        </p>
+
+        {((node.update_status && node.update_status.stage !== "up_to_date") ||
+          node.available_version) && (
+          <div>
+            <NodeUpdateStatusBadge
+              status={node.update_status}
+              availableVersion={node.available_version}
+            />
+          </div>
+        )}
       </div>
 
       {/* GPUs */}

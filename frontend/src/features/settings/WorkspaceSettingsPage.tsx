@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../../api/client";
 import type { Workspace } from "../../types/api";
-import { Badge, EmptyState, Spinner } from "../../components/ui";
+import { Badge, EmptyState, PageSkeleton } from "../../components/ui";
 import { SettingsLayout, type SettingsNavItem } from "./SettingsComponents";
 import { WORKSPACE_ROLE_META } from "./constants";
 import { GeneralSection } from "./workspace/GeneralSection";
@@ -119,8 +119,8 @@ export function WorkspaceSettingsPage() {
 
   if (workspaceQuery.isLoading) {
     return (
-      <div className="flex min-h-[50vh] items-center justify-center">
-        <Spinner size="lg" label={t("settings:workspace.loading")} />
+      <div className="mx-auto w-full max-w-6xl">
+        <PageSkeleton variant="split" />
       </div>
     );
   }

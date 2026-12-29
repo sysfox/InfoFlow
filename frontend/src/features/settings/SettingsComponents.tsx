@@ -104,7 +104,7 @@ export function SettingsLayout<T extends string>({
 
         {/* Mobile/tablet horizontal tabs */}
         <div
-          className="-mx-4 flex gap-1 overflow-x-auto border-b border-subtle px-4 pb-2 scrollbar-none lg:hidden"
+          className="if-scroll-fade-x -mx-4 flex gap-1 overflow-x-auto border-b border-subtle pl-4 pr-8 pb-2 scrollbar-none lg:hidden"
           role="tablist"
           aria-label={t("layout.navAriaLabel")}
         >
@@ -118,7 +118,7 @@ export function SettingsLayout<T extends string>({
                 aria-selected={isActive}
                 onClick={() => onSelectTab(item.id)}
                 className={cn(
-                  "inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-2 text-12 transition-colors whitespace-nowrap",
+                  "inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-2.5 sm:py-2 text-12 transition-colors whitespace-nowrap",
                   isActive
                     ? "bg-accent-subtle font-medium text-accent-primary"
                     : "text-secondary hover:bg-layer-transparent-hover hover:text-primary"
@@ -132,7 +132,9 @@ export function SettingsLayout<T extends string>({
         </div>
 
         {/* Main section content */}
-        <div className="min-w-0 flex-1 space-y-6">{children}</div>
+        <div key={activeTab} className="if-tab-enter min-w-0 flex-1 space-y-6">
+          {children}
+        </div>
       </div>
     </div>
   );
