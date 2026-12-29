@@ -2,6 +2,7 @@
   "appName": "InfoFlow",
   "loading": "Loading",
   "loadingApp": "Loading InfoFlow",
+  "serviceUnavailable": "Service temporarily unavailable",
   "actions": {
     "save": "Save",
     "saving": "Saving...",

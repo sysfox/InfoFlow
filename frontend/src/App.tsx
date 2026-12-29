@@ -7,7 +7,7 @@ import { api } from "./api/client";
 import { useAuth } from "./hooks/useAuth";
 import type { Workspace } from "./types/api";
 import { AppShell } from "./components/layout/AppShell";
-import { EmptyState, PageSkeleton, Spinner } from "./components/ui";
+import { Button, EmptyState, PageSkeleton, Spinner } from "./components/ui";
 import { InviteAcceptPage, LoginPage, RegisterPage, SetupPage } from "./features/auth";
 import { ProjectIssuesPage } from "./features/issues";
 import { CyclesPage } from "./features/cycles";
@@ -49,12 +49,33 @@ function FullPageLoader() {
   );
 }
 
+function ServiceUnavailableState({ onRetry }: { onRetry: () => void }) {
+  const { t } = useTranslation("common");
+  return (
+    <div
+      role="alert"
+      className="min-h-[100dvh] flex flex-col items-center justify-center gap-4 bg-canvas text-primary px-6 text-center"
+    >
+      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent-primary text-on-color text-15 font-bold shadow-overlay-100 select-none">
+        IF
+      </div>
+      <p className="text-14 font-medium text-primary">{t("serviceUnavailable")}</p>
+      <Button variant="secondary" size="sm" onClick={onRetry}>
+        {t("actions.retry")}
+      </Button>
+    </div>
+  );
+}
+
 function RequireAuth({ children }: { children: ReactNode }) {
-  const { isLoading, isAuthenticated, status } = useAuth();
+  const { isLoading, isAuthenticated, status, userError, refetchAuth } = useAuth();
   const location = useLocation();
 
   if (isLoading) return <FullPageLoader />;
   if (status && !status.initialized) return <Navigate to="/setup" replace />;
+  if (!isAuthenticated && userError) {
+    return <ServiceUnavailableState onRetry={() => void refetchAuth()} />;
+  }
   if (!isAuthenticated) {
     return <Navigate to="/login" state={{ from: location.pathname + location.search }} replace />;
   }
@@ -63,7 +84,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
 
 function HomeRedirect() {
   const { t } = useTranslation("common");
-  const { isLoading, isAuthenticated, status } = useAuth();
+  const { isLoading, isAuthenticated, status, userError, refetchAuth } = useAuth();
 
   const workspacesQuery = useQuery({
     queryKey: ["workspaces"],
@@ -78,6 +99,9 @@ function HomeRedirect() {
     return <FullPageLoader />;
   }
   if (status && !status.initialized) return <Navigate to="/setup" replace />;
+  if (!isAuthenticated && userError) {
+    return <ServiceUnavailableState onRetry={() => void refetchAuth()} />;
+  }
   if (!isAuthenticated) return <Navigate to="/login" replace />;
 
   const firstWs = workspacesQuery.data?.[0];

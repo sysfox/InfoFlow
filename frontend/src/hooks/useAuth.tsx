@@ -28,6 +28,7 @@ interface AuthContextValue {
   statusError: boolean;
   user: User | null;
   userLoading: boolean;
+  userError: boolean;
   isLoading: boolean;
   isAuthenticated: boolean;
   refetchAuth: () => Promise<void>;
@@ -39,6 +40,19 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+const AUTH_RETRY_BASE_MS = import.meta.env.MODE === "test" ? 10 : 1000;
+
+function isRetryableAuthError(err: unknown): boolean {
+  if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+    return false;
+  }
+  return true;
+}
+
+function authRetryDelay(attempt: number): number {
+  return Math.min(AUTH_RETRY_BASE_MS * 2 ** attempt, AUTH_RETRY_BASE_MS * 4);
+}
 
 export const authQueryKeys = {
   status: ["system", "status"] as const,
@@ -55,7 +69,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     queryKey: authQueryKeys.status,
     queryFn: () => api.getData<SystemStatus>("/api/v1/system/status"),
     staleTime: 30_000,
-    retry: 1,
+    retry: (failureCount, err) => isRetryableAuthError(err) && failureCount < 3,
+    retryDelay: authRetryDelay,
   });
 
   const meQuery = useQuery({
@@ -74,7 +89,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     },
     staleTime: 60_000,
-    retry: false,
+    retry: (failureCount, err) => isRetryableAuthError(err) && failureCount < 4,
+    retryDelay: authRetryDelay,
   });
 
   const setSessionUser = useCallback(
@@ -152,6 +168,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       statusError: statusQuery.isError,
       user: meQuery.data ?? null,
       userLoading: meQuery.isLoading,
+      userError: meQuery.isError,
       isLoading: statusQuery.isLoading || meQuery.isLoading,
       isAuthenticated: Boolean(meQuery.data),
       refetchAuth,
@@ -161,7 +178,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       logout,
       setSessionUser,
     }),
-    [statusQuery.data, statusQuery.isLoading, statusQuery.isError, meQuery.data, meQuery.isLoading, refetchAuth, login, register, setup, logout, setSessionUser]
+    [statusQuery.data, statusQuery.isLoading, statusQuery.isError, meQuery.data, meQuery.isLoading, meQuery.isError, refetchAuth, login, register, setup, logout, setSessionUser]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
