@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -84,16 +84,61 @@ export function CommandPalette({
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [scopeToProject, setScopeToProject] = useState(Boolean(projectId));
+  const [mounted, setMounted] = useState(open);
+  const [dataState, setDataState] = useState<"open" | "closing">(open ? "open" : "closing");
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 639px)").matches
+      : false
+  );
+  const exitTimerRef = useRef<number | null>(null);
 
-  // Reset input & default scope when opening/closing
   useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 639px)");
+    const onChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
+    setIsMobile(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  // Reset input, scope & handle mount/exit transition
+  useEffect(() => {
+    if (exitTimerRef.current !== null) {
+      window.clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = null;
+    }
+
     if (open) {
       setScopeToProject(Boolean(projectId));
-    } else {
-      setQuery("");
-      setDebouncedQuery("");
+      setMounted(true);
+      setDataState("open");
+      return;
     }
-  }, [open, projectId]);
+
+    if (mounted) {
+      setDataState("closing");
+      const reduced =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      exitTimerRef.current = window.setTimeout(() => {
+        exitTimerRef.current = null;
+        setMounted(false);
+        setQuery("");
+        setDebouncedQuery("");
+      }, reduced ? 80 : 180);
+    }
+  }, [open, mounted, projectId]);
+
+  useEffect(() => {
+    return () => {
+      if (exitTimerRef.current !== null) {
+        window.clearTimeout(exitTimerRef.current);
+        exitTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Close on Escape
   useEffect(() => {
@@ -350,38 +395,53 @@ export function CommandPalette({
     themeItems.length > 0 ||
     languageItems.length > 0;
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const runAndClose = (fn: () => void) => {
     fn();
     onClose();
   };
 
+  const isOpen = dataState === "open";
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[max(0.75rem,env(safe-area-inset-top))] sm:pt-[12dvh] px-2.5 sm:px-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={t("commandPalette.ariaLabel")}
+      data-state={dataState}
+      className={cn(
+        "fixed inset-0 z-50 flex items-start justify-center pt-0 sm:pt-[12dvh] px-0 sm:px-4",
+        !isOpen && "pointer-events-none"
+      )}
+      role={isOpen ? "dialog" : undefined}
+      aria-modal={isOpen ? "true" : undefined}
+      aria-hidden={!isOpen ? "true" : undefined}
+      aria-label={isOpen ? t("commandPalette.ariaLabel") : undefined}
+      inert={!isOpen}
     >
       {/* Backdrop */}
       <div
-        className="fixed inset-0 bg-backdrop backdrop-blur-[2px]"
+        data-state={dataState}
+        className="if-cmdk-backdrop fixed inset-0 bg-backdrop backdrop-blur-[2px]"
         onClick={onClose}
         aria-hidden="true"
       />
 
       {/* Palette container */}
-      <div className="relative z-10 w-full max-w-2xl overflow-hidden rounded-xl bg-surface-1 border border-subtle shadow-overlay-200">
+      <div
+        data-state={dataState}
+        className="if-cmdk-panel relative z-10 w-full max-w-2xl overflow-hidden rounded-b-2xl rounded-t-none sm:rounded-xl bg-surface-1 border-b sm:border border-subtle shadow-overlay-200 pt-[env(safe-area-inset-top)] sm:pt-0"
+      >
         <Command shouldFilter={false} loop className="flex flex-col">
           {/* Search input header */}
-          <div className="flex items-center gap-2 sm:gap-2.5 px-3 sm:px-4 h-12 border-b border-subtle shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 px-3 sm:px-4 h-13 sm:h-12 border-b border-subtle shrink-0">
             <Search className="h-4 w-4 text-icon-tertiary shrink-0" />
             <Command.Input
               autoFocus
               value={query}
               onValueChange={setQuery}
-              placeholder={t("commandPalette.placeholder")}
+              placeholder={
+                isMobile
+                  ? t("commandPalette.placeholderShort")
+                  : t("commandPalette.placeholder")
+              }
               className="flex-1 min-w-0 bg-transparent text-14 text-primary placeholder:text-placeholder outline-none"
             />
             {isSearching && <Spinner size="xs" label={t("commandPalette.searching")} />}
@@ -390,7 +450,7 @@ export function CommandPalette({
                 type="button"
                 onClick={() => setScopeToProject((v) => !v)}
                 className={cn(
-                  "rounded-md border px-2 py-1 sm:py-0.5 text-11 font-medium transition-colors shrink-0",
+                  "rounded-md border px-2 h-8 sm:h-auto sm:py-0.5 text-11 font-medium transition-colors shrink-0 inline-flex items-center",
                   scopeToProject
                     ? "border-accent-strong/50 bg-accent-subtle text-accent-primary"
                     : "border-subtle bg-layer-1 text-secondary hover:text-primary"
@@ -407,14 +467,14 @@ export function CommandPalette({
               type="button"
               onClick={onClose}
               aria-label={t("actions.close")}
-              className="sm:hidden inline-flex h-8 w-8 -mr-1 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover shrink-0"
+              className="if-touch-target sm:hidden inline-flex h-10 w-10 -mr-1.5 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover shrink-0"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
 
           {/* Results list */}
-          <Command.List className="max-h-[calc(100dvh-6.5rem)] sm:max-h-[60dvh] overflow-y-auto overscroll-contain scrollbar-sm p-2 space-y-2">
+          <Command.List className="max-h-[calc(100dvh-5.5rem-env(safe-area-inset-top))] sm:max-h-[60dvh] overflow-y-auto overscroll-contain scrollbar-sm p-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2 scroll-pb-4">
             {!hasAnyResults && !isSearching && (
               <div className="py-10 text-center text-13 text-tertiary">
                 {t("commandPalette.noResults", { query: query.trim() })}
@@ -434,7 +494,7 @@ export function CommandPalette({
                       key={item.id}
                       value={item.id}
                       onSelect={() => runAndClose(() => navigate(item.to))}
-                      className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 sm:py-2 text-13 text-primary cursor-pointer transition-colors data-[selected=true]:bg-accent-subtle data-[selected=true]:text-accent-primary"
+                      className="flex items-center justify-between gap-2 rounded-lg px-2.5 min-h-[44px] sm:min-h-0 py-2.5 sm:py-2 text-13 text-primary cursor-pointer transition-colors data-[selected=true]:bg-accent-subtle data-[selected=true]:text-accent-primary"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <Icon className="h-4 w-4 text-icon-tertiary shrink-0" />
@@ -468,7 +528,7 @@ export function CommandPalette({
                         )
                       )
                     }
-                    className="flex items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-13 text-primary cursor-pointer transition-colors data-[selected=true]:bg-accent-subtle data-[selected=true]:text-accent-primary"
+                    className="flex items-center justify-between gap-3 rounded-lg px-2.5 min-h-[44px] sm:min-h-0 py-2 text-13 text-primary cursor-pointer transition-colors data-[selected=true]:bg-accent-subtle data-[selected=true]:text-accent-primary"
                   >
                     <div className="flex items-center gap-2 min-w-0 flex-1">
                       <span
@@ -515,7 +575,7 @@ export function CommandPalette({
                         )
                       )
                     }
-                    className="flex items-start gap-2.5 rounded-lg px-2.5 py-2 text-13 text-primary cursor-pointer transition-colors data-[selected=true]:bg-accent-subtle data-[selected=true]:text-accent-primary"
+                    className="flex items-start gap-2.5 rounded-lg px-2.5 min-h-[44px] sm:min-h-0 py-2 text-13 text-primary cursor-pointer transition-colors data-[selected=true]:bg-accent-subtle data-[selected=true]:text-accent-primary"
                   >
                     <FileText className="h-4 w-4 mt-0.5 text-icon-tertiary shrink-0" />
                     <div className="min-w-0 flex-1">
@@ -555,7 +615,7 @@ export function CommandPalette({
                       key={`theme-${opt.value}`}
                       value={`theme-${opt.value}`}
                       onSelect={() => runAndClose(() => setTheme(opt.value))}
-                      className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 sm:py-2 text-13 text-primary cursor-pointer transition-colors data-[selected=true]:bg-accent-subtle data-[selected=true]:text-accent-primary"
+                      className="flex items-center justify-between gap-2 rounded-lg px-2.5 min-h-[44px] sm:min-h-0 py-2.5 sm:py-2 text-13 text-primary cursor-pointer transition-colors data-[selected=true]:bg-accent-subtle data-[selected=true]:text-accent-primary"
                     >
                       <div className="flex items-center gap-2.5">
                         <Icon className="h-4 w-4 text-icon-tertiary shrink-0" />
@@ -582,7 +642,7 @@ export function CommandPalette({
                       key={`lang-${opt.value}`}
                       value={`lang-${opt.value}`}
                       onSelect={() => runAndClose(() => setLanguage(opt.value))}
-                      className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 sm:py-2 text-13 text-primary cursor-pointer transition-colors data-[selected=true]:bg-accent-subtle data-[selected=true]:text-accent-primary"
+                      className="flex items-center justify-between gap-2 rounded-lg px-2.5 min-h-[44px] sm:min-h-0 py-2.5 sm:py-2 text-13 text-primary cursor-pointer transition-colors data-[selected=true]:bg-accent-subtle data-[selected=true]:text-accent-primary"
                     >
                       <div className="flex items-center gap-2.5">
                         <Icon className="h-4 w-4 text-icon-tertiary shrink-0" />

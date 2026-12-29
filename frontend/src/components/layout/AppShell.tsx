@@ -4,7 +4,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   Check,
-  ChevronDown,
   ChevronRight,
   ChevronsUpDown,
   CircleDot,
@@ -42,7 +41,7 @@ import type { ManagedNode, Project, RealtimeEvent, Workspace } from "../../types
 import type { ManagedPrinter } from "../../features/printers/types";
 import { computeApi } from "../../features/compute/api";
 import type { JobDTO } from "../../features/compute/types";
-import { Avatar, Button, cn, Input, Modal, ProjectIcon } from "../ui";
+import { Avatar, Button, cn, Input, Modal, ProjectIcon, RouteProgressBar } from "../ui";
 
 const SIDEBAR_KEY = "infoflow-sidebar-collapsed";
 
@@ -72,9 +71,10 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
   const { theme, setTheme } = useTheme();
   const { resolvedLanguage, setLanguage } = useLanguage();
   const [computeToasts, setComputeToasts] = useState<
-    Array<{ id: string; workspaceId: string; jobId: string; name?: string; status?: string }>
+    Array<{ id: string; workspaceId: string; jobId: string; name?: string; status?: string; closing?: boolean }>
   >([]);
   const toastTimersRef = useRef<Record<string, number>>({});
+  const toastExitTimersRef = useRef<Record<string, number>>({});
 
   const dismissComputeToast = (id: string) => {
     const timer = toastTimersRef.current[id];
@@ -82,7 +82,18 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
       window.clearTimeout(timer);
       delete toastTimersRef.current[id];
     }
-    setComputeToasts((prev) => prev.filter((item) => item.id !== id));
+    if (toastExitTimersRef.current[id] !== undefined) return;
+    setComputeToasts((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, closing: true } : item))
+    );
+    const reduced =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    toastExitTimersRef.current[id] = window.setTimeout(() => {
+      delete toastExitTimersRef.current[id];
+      setComputeToasts((prev) => prev.filter((item) => item.id !== id));
+    }, reduced ? 80 : 190);
   };
 
   useEffect(() => {
@@ -91,6 +102,10 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
         window.clearTimeout(timer);
       }
       toastTimersRef.current = {};
+      for (const timer of Object.values(toastExitTimersRef.current)) {
+        window.clearTimeout(timer);
+      }
+      toastExitTimersRef.current = {};
     };
   }, []);
 
@@ -138,6 +153,10 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
     }
   });
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [drawerMounted, setDrawerMounted] = useState(false);
+  const [drawerState, setDrawerState] = useState<"open" | "closing">("closing");
+  const [drawerDragX, setDrawerDragX] = useState<number | null>(null);
+  const drawerExitTimerRef = useRef<number | null>(null);
   const [wsMenuOpen, setWsMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
@@ -155,7 +174,44 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
 
   const wsMenuRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
-  const drawerTouchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const drawerTouchStartRef = useRef<{ x: number; y: number; axis: "x" | null; startTime: number } | null>(null);
+
+  // Mobile sidebar drawer mount/exit animation lifecycle
+  useEffect(() => {
+    if (drawerExitTimerRef.current !== null) {
+      window.clearTimeout(drawerExitTimerRef.current);
+      drawerExitTimerRef.current = null;
+    }
+    if (mobileOpen) {
+      setDrawerMounted(true);
+      setDrawerState("open");
+      setDrawerDragX(null);
+      return;
+    }
+    setWsMenuOpen(false);
+    setUserMenuOpen(false);
+    if (drawerMounted) {
+      setDrawerState("closing");
+      setDrawerDragX(null);
+      const reduced =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      drawerExitTimerRef.current = window.setTimeout(() => {
+        drawerExitTimerRef.current = null;
+        setDrawerMounted(false);
+      }, reduced ? 80 : 220);
+    }
+  }, [mobileOpen, drawerMounted]);
+
+  useEffect(() => {
+    return () => {
+      if (drawerExitTimerRef.current !== null) {
+        window.clearTimeout(drawerExitTimerRef.current);
+        drawerExitTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const workspacesQuery = useQuery({
     queryKey: ["workspaces"],
@@ -394,7 +450,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
             </button>
 
             {wsMenuOpen && (
-              <div className="absolute left-0 top-full z-40 mt-1 w-60 max-w-[calc(100vw-2rem)] rounded-lg bg-surface-1 border border-subtle shadow-overlay-200 p-1">
+              <div className="if-popover-enter absolute left-0 top-full z-40 mt-1 w-60 max-w-[calc(100vw-2rem)] rounded-lg bg-surface-1 border border-subtle shadow-overlay-200 p-1">
                 <div className="px-2 py-1.5 text-11 font-medium text-tertiary uppercase tracking-wider">
                   {t("nav.workspaces")}
                 </div>
@@ -458,7 +514,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
             type="button"
             onClick={() => setMobileOpen(false)}
             aria-label={t("nav.closeNavigation")}
-            className="lg:hidden inline-flex h-9 w-9 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover shrink-0"
+            className="if-touch-target lg:hidden inline-flex h-10 w-10 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover shrink-0"
           >
             <X className="h-4 w-4" />
           </button>
@@ -474,7 +530,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
             }}
             className={cn(
               "flex w-full items-center gap-2 rounded-md bg-layer-1 border border-subtle px-2.5 text-12 text-tertiary",
-              isMobileDrawer ? "h-9" : "h-8",
+              isMobileDrawer ? "h-10" : "h-8",
               "hover:border-strong hover:text-secondary transition-colors",
               isCollapsed && "justify-center px-0"
             )}
@@ -555,7 +611,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                       aria-label={t("nav.newProject")}
                       className={cn(
                         "inline-flex items-center justify-center rounded text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors",
-                        isMobileDrawer ? "h-7 w-7" : "p-0.5"
+                        isMobileDrawer ? "h-9 w-9" : "p-0.5"
                       )}
                     >
                       <Plus className="h-3.5 w-3.5" />
@@ -588,7 +644,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                           title={isCollapsed ? project.name : undefined}
                           className={cn(
                             "flex flex-1 min-w-0 items-center gap-2 text-13",
-                            isMobileDrawer ? "h-10" : "h-8",
+                            isMobileDrawer ? "h-11" : "h-8",
                             isCollapsed ? "justify-center px-0" : "pl-2 pr-1"
                           )}
                         >
@@ -608,60 +664,70 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                             aria-label={t("nav.toggleProjectNav", { name: project.name })}
                             className={cn(
                               "mr-1 inline-flex items-center justify-center rounded text-icon-tertiary/70 hover:text-icon-primary hover:bg-layer-transparent-hover shrink-0 transition-colors",
-                              isMobileDrawer ? "h-8 w-8" : "h-6 w-6"
+                              isMobileDrawer ? "h-9 w-9" : "h-6 w-6"
                             )}
                           >
-                            {isExpanded ? (
-                              <ChevronDown className="h-3.5 w-3.5" />
-                            ) : (
-                              <ChevronRight className="h-3.5 w-3.5" />
-                            )}
+                            <ChevronRight
+                              className={cn(
+                                "h-3.5 w-3.5 transition-transform duration-150 motion-reduce:transition-none",
+                                isExpanded && "rotate-90"
+                              )}
+                            />
                           </button>
                         )}
                       </div>
 
-                      {!isCollapsed && isExpanded && (
-                        <div className="mt-0.5 ml-3 pl-2.5 border-l border-subtle space-y-0.5">
-                          <SidebarLink
-                            to={`/w/${wsId}/projects/${project.id}/issues`}
-                            collapsed={false}
-                            touch={isMobileDrawer}
-                            icon={<CircleDot className="h-3.5 w-3.5" />}
-                            label={t("nav.issues")}
-                            compact
-                          />
-                          <SidebarLink
-                            to={`/w/${wsId}/projects/${project.id}/cycles`}
-                            collapsed={false}
-                            touch={isMobileDrawer}
-                            icon={<Contrast className="h-3.5 w-3.5" />}
-                            label={t("nav.cycles")}
-                            compact
-                          />
-                          <SidebarLink
-                            to={`/w/${wsId}/projects/${project.id}/modules`}
-                            collapsed={false}
-                            touch={isMobileDrawer}
-                            icon={<Layers className="h-3.5 w-3.5" />}
-                            label={t("nav.modules")}
-                            compact
-                          />
-                          <SidebarLink
-                            to={`/w/${wsId}/projects/${project.id}/pages`}
-                            collapsed={false}
-                            touch={isMobileDrawer}
-                            icon={<FileText className="h-3.5 w-3.5" />}
-                            label={t("nav.pages")}
-                            compact
-                          />
-                          <SidebarLink
-                            to={`/w/${wsId}/projects/${project.id}/settings`}
-                            collapsed={false}
-                            touch={isMobileDrawer}
-                            icon={<Settings className="h-3.5 w-3.5" />}
-                            label={t("nav.settings")}
-                            compact
-                          />
+                      {!isCollapsed && (
+                        <div
+                          className="if-collapsible"
+                          data-open={isExpanded ? "true" : "false"}
+                          aria-hidden={!isExpanded}
+                          inert={!isExpanded}
+                        >
+                          <div className="if-collapsible-inner">
+                            <div className="mt-0.5 ml-3 pl-2.5 border-l border-subtle space-y-0.5 pb-0.5">
+                              <SidebarLink
+                                to={`/w/${wsId}/projects/${project.id}/issues`}
+                                collapsed={false}
+                                touch={isMobileDrawer}
+                                icon={<CircleDot className="h-3.5 w-3.5" />}
+                                label={t("nav.issues")}
+                                compact
+                              />
+                              <SidebarLink
+                                to={`/w/${wsId}/projects/${project.id}/cycles`}
+                                collapsed={false}
+                                touch={isMobileDrawer}
+                                icon={<Contrast className="h-3.5 w-3.5" />}
+                                label={t("nav.cycles")}
+                                compact
+                              />
+                              <SidebarLink
+                                to={`/w/${wsId}/projects/${project.id}/modules`}
+                                collapsed={false}
+                                touch={isMobileDrawer}
+                                icon={<Layers className="h-3.5 w-3.5" />}
+                                label={t("nav.modules")}
+                                compact
+                              />
+                              <SidebarLink
+                                to={`/w/${wsId}/projects/${project.id}/pages`}
+                                collapsed={false}
+                                touch={isMobileDrawer}
+                                icon={<FileText className="h-3.5 w-3.5" />}
+                                label={t("nav.pages")}
+                                compact
+                              />
+                              <SidebarLink
+                                to={`/w/${wsId}/projects/${project.id}/settings`}
+                                collapsed={false}
+                                touch={isMobileDrawer}
+                                icon={<Settings className="h-3.5 w-3.5" />}
+                                label={t("nav.settings")}
+                                compact
+                              />
+                            </div>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -762,7 +828,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
             </button>
 
             {userMenuOpen && (
-              <div className="absolute bottom-full left-0 z-40 mb-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-lg bg-surface-1 border border-subtle shadow-overlay-200 p-1">
+              <div className="if-popover-enter-up absolute bottom-full left-0 z-40 mb-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-lg bg-surface-1 border border-subtle shadow-overlay-200 p-1">
                 <div className="px-2.5 py-2 border-b border-subtle mb-1">
                   <p className="text-13 font-medium text-primary truncate">{user?.name}</p>
                   <p className="text-11 text-tertiary truncate">{user?.email}</p>
@@ -821,7 +887,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                             title={label}
                             onClick={() => setTheme(value)}
                             className={cn(
-                              "inline-flex h-7 w-8 lg:h-6 lg:w-7 items-center justify-center rounded-[5px] transition-colors",
+                              "inline-flex h-9 w-9 lg:h-6 lg:w-7 items-center justify-center rounded-[5px] transition-colors",
                               active
                                 ? "bg-surface-1 text-primary shadow-raised-100"
                                 : "text-tertiary hover:text-primary"
@@ -846,7 +912,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                         aria-label={t("language.switchTo", { label: t("language.zhCN") })}
                         onClick={() => setLanguage("zh-CN")}
                         className={cn(
-                          "inline-flex h-7 lg:h-6 items-center rounded-[5px] px-2.5 lg:px-2 text-11 font-medium transition-colors",
+                          "inline-flex h-9 lg:h-6 items-center rounded-[5px] px-3 lg:px-2 text-11 font-medium transition-colors",
                           resolvedLanguage === "zh-CN"
                             ? "bg-surface-1 text-primary shadow-raised-100"
                             : "text-tertiary hover:text-primary"
@@ -860,7 +926,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                         aria-label={t("language.switchTo", { label: t("language.english") })}
                         onClick={() => setLanguage("en")}
                         className={cn(
-                          "inline-flex h-7 lg:h-6 items-center rounded-[5px] px-2.5 lg:px-2 text-11 font-medium transition-colors",
+                          "inline-flex h-9 lg:h-6 items-center rounded-[5px] px-3 lg:px-2 text-11 font-medium transition-colors",
                           resolvedLanguage === "en"
                             ? "bg-surface-1 text-primary shadow-raised-100"
                             : "text-tertiary hover:text-primary"
@@ -891,13 +957,24 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
 
   const nodeLabel = cachedNodeQuery.data?.name ?? (nodeId ? nodeId.slice(0, 8) : "");
   const printerLabel = cachedPrinterQuery.data?.name ?? (printerId ? printerId.slice(0, 8) : "");
+  const hasBreadcrumbChild = Boolean(
+    activeProject ||
+      isNodesRoute ||
+      isComputeRoute ||
+      isPrintersRoute ||
+      isSlicerRoute ||
+      isWorkspacePagesRoute ||
+      isWorkspaceSettingsRoute
+  );
 
   return (
     <div className="flex h-[100dvh] w-full overflow-hidden bg-canvas text-primary">
+      <RouteProgressBar routeKey={location.pathname} />
+
       {/* Desktop sidebar */}
       <aside
         className={cn(
-          "hidden lg:block h-full shrink-0 transition-[width] duration-150 ease-out",
+          "hidden lg:block h-full shrink-0 transition-[width] duration-[220ms] ease-[var(--ease-out-expo)] motion-reduce:transition-none",
           collapsed ? "w-14" : "w-60"
         )}
       >
@@ -905,36 +982,77 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
       </aside>
 
       {/* Mobile sidebar drawer */}
-      {mobileOpen && (
+      {drawerMounted && (
         <div
-          className="fixed inset-0 z-50 lg:hidden flex"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t("nav.navigationDrawer")}
+          data-state={drawerState}
+          className={cn("fixed inset-0 z-50 lg:hidden flex", drawerState === "closing" && "pointer-events-none")}
+          role={drawerState === "open" ? "dialog" : undefined}
+          aria-modal={drawerState === "open" ? "true" : undefined}
+          aria-hidden={drawerState === "closing" ? "true" : undefined}
+          aria-label={drawerState === "open" ? t("nav.navigationDrawer") : undefined}
+          inert={drawerState === "closing"}
         >
           <div
-            className="fixed inset-0 bg-backdrop backdrop-blur-[1px]"
+            data-state={drawerState}
+            className="if-drawer-backdrop fixed inset-0 bg-backdrop backdrop-blur-[1px] touch-none overscroll-contain"
             onClick={() => setMobileOpen(false)}
             aria-hidden="true"
           />
           <aside
-            className="relative z-10 h-full w-72 max-w-[85dvw] shadow-overlay-200"
+            data-state={drawerState}
+            style={
+              drawerDragX !== null
+                ? { transform: `translate3d(${drawerDragX}px, 0, 0)`, transition: "none" }
+                : undefined
+            }
+            className="if-drawer-panel-left relative z-10 h-full w-72 max-w-[85dvw] shadow-overlay-200 overscroll-contain"
             onTouchStart={(e) => {
               const touch = e.touches[0];
               if (touch) {
-                drawerTouchStartRef.current = { x: touch.clientX, y: touch.clientY };
+                drawerTouchStartRef.current = {
+                  x: touch.clientX,
+                  y: touch.clientY,
+                  axis: null,
+                  startTime: Date.now(),
+                };
               }
+            }}
+            onTouchMove={(e) => {
+              const start = drawerTouchStartRef.current;
+              const touch = e.touches[0];
+              if (!start || !touch) return;
+              const dx = touch.clientX - start.x;
+              const dy = touch.clientY - start.y;
+              if (!start.axis) {
+                if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+                if (dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+                  start.axis = "x";
+                } else {
+                  drawerTouchStartRef.current = null;
+                  return;
+                }
+              }
+              setDrawerDragX(Math.min(0, dx));
             }}
             onTouchEnd={(e) => {
               const start = drawerTouchStartRef.current;
               drawerTouchStartRef.current = null;
               const touch = e.changedTouches[0];
-              if (!start || !touch) return;
-              const dx = touch.clientX - start.x;
-              const dy = touch.clientY - start.y;
-              if (dx < -60 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+              if (!start || !start.axis || !touch) {
+                setDrawerDragX(null);
+                return;
+              }
+              const dx = Math.min(0, touch.clientX - start.x);
+              const elapsed = Math.max(1, Date.now() - start.startTime);
+              const velocity = Math.abs(dx) / elapsed;
+              setDrawerDragX(null);
+              if (dx < -72 || (dx < -36 && velocity > 0.45)) {
                 setMobileOpen(false);
               }
+            }}
+            onTouchCancel={() => {
+              drawerTouchStartRef.current = null;
+              setDrawerDragX(null);
             }}
           >
             {renderSidebar(true)}
@@ -965,7 +1083,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
               onClick={() => setMobileOpen(true)}
               aria-label={t("nav.openNavigation")}
               aria-expanded={mobileOpen}
-              className="lg:hidden inline-flex h-9 w-9 -ml-1 items-center justify-center rounded-md text-icon-secondary hover:bg-layer-transparent-hover shrink-0"
+              className="if-touch-target lg:hidden inline-flex h-10 w-10 -ml-1.5 items-center justify-center rounded-md text-icon-secondary hover:bg-layer-transparent-hover shrink-0"
             >
               <Menu className="h-4 w-4" />
             </button>
@@ -975,10 +1093,10 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                 <Link
                   to={`/w/${wsId}`}
                   className={cn(
-                    "truncate max-w-[100px] sm:max-w-[180px] rounded px-1 py-0.5 transition-colors hover:bg-layer-transparent-hover hover:text-primary",
-                    activeProject || isNodesRoute || isComputeRoute || isPrintersRoute || isSlicerRoute || isWorkspacePagesRoute || isWorkspaceSettingsRoute
-                      ? "font-medium text-secondary"
-                      : "font-semibold text-primary"
+                    "truncate rounded px-1 py-0.5 transition-colors hover:bg-layer-transparent-hover hover:text-primary",
+                    hasBreadcrumbChild
+                      ? "max-w-[116px] sm:max-w-[180px] font-medium text-secondary"
+                      : "max-w-[min(65vw,260px)] sm:max-w-[280px] font-semibold text-primary"
                   )}
                 >
                   {activeWorkspace?.name ?? t("appName")}
@@ -1082,7 +1200,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
           {projectNavItems.length > 0 && (
             <nav
               aria-label={t("nav.projectNav")}
-              className="order-3 md:order-2 flex basis-full md:basis-auto md:flex-1 items-center gap-1 md:gap-0.5 overflow-x-auto scrollbar-none min-w-0 justify-start md:justify-center -mx-3 px-3 md:mx-0 md:px-1 py-1.5 md:py-0 border-t border-subtle md:border-t-0"
+              className="if-scroll-fade-x order-3 md:order-2 flex basis-full md:basis-auto md:flex-1 items-center gap-1 md:gap-0.5 overflow-x-auto scrollbar-none min-w-0 justify-start md:justify-center -mx-3 px-3 pr-7 md:mx-0 md:px-1 md:pr-1 py-1.5 md:py-0 border-t border-subtle md:border-t-0"
             >
               {projectNavItems.map(({ to, label, icon: Icon }) => (
                 <NavLink
@@ -1090,7 +1208,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                   to={to}
                   className={({ isActive }) =>
                     cn(
-                      "inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 md:px-2.5 h-8 md:h-7 text-12 whitespace-nowrap transition-colors",
+                      "inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 md:px-2.5 h-9 md:h-7 text-12 whitespace-nowrap transition-colors",
                       isActive
                         ? "bg-accent-subtle text-accent-primary font-medium"
                         : "text-secondary hover:text-primary hover:bg-layer-transparent-hover"
@@ -1111,15 +1229,17 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
               onClick={() => onOpenCommandPalette?.()}
               aria-label={t("nav.openCommandPalette")}
               title={t("nav.searchTooltip")}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-md text-icon-secondary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors"
+              className="if-touch-target inline-flex h-10 w-10 items-center justify-center rounded-md text-icon-secondary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors"
             >
               <Search className="h-4 w-4" />
             </button>
           </div>
         </header>
 
-        <main className="flex-1 min-h-0 overflow-y-auto scrollbar-sm bg-canvas pb-[env(safe-area-inset-bottom)]">
-          {children ?? <Outlet />}
+        <main className="flex-1 min-h-0 overflow-y-auto scrollbar-sm scroll-pb-[calc(1rem+env(safe-area-inset-bottom))] bg-canvas pb-[env(safe-area-inset-bottom)]">
+          <div key={location.pathname} className="if-page-enter h-full">
+            {children ?? <Outlet />}
+          </div>
         </main>
       </div>
 
@@ -1260,7 +1380,10 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
           {computeToasts.map((toast) => (
             <div
               key={toast.id}
-              className="rounded-xl border border-subtle bg-surface-1 shadow-overlay-200 px-3.5 py-2.5 flex items-start justify-between gap-2.5 text-12"
+              className={cn(
+                "rounded-xl border border-subtle bg-surface-1 shadow-overlay-200 px-3.5 py-2.5 flex items-start justify-between gap-2.5 text-12",
+                toast.closing ? "if-toast-exit" : "if-toast-enter"
+              )}
             >
               <div className="flex items-start gap-2 min-w-0">
                 <Cpu className="h-4 w-4 text-accent-primary shrink-0 mt-0.5" aria-hidden="true" />
@@ -1288,7 +1411,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                 type="button"
                 aria-label={t("actions.close")}
                 onClick={() => dismissComputeToast(toast.id)}
-                className="text-tertiary hover:text-primary shrink-0"
+                className="inline-flex h-8 w-8 -mr-1.5 -mt-1 items-center justify-center rounded-md text-tertiary hover:text-primary hover:bg-layer-transparent-hover transition-colors shrink-0"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -1327,10 +1450,10 @@ function SidebarLink({
           "flex items-center gap-2 rounded-md transition-colors",
           compact
             ? touch
-              ? "h-9 px-2 text-13"
+              ? "h-10 px-2 text-13"
               : "h-7 px-2 text-12"
             : touch
-              ? "h-10 px-2.5 text-13"
+              ? "h-11 px-2.5 text-13"
               : "h-8 px-2 text-13",
           collapsed && "justify-center px-0",
           isActive

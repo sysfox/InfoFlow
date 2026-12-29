@@ -219,6 +219,7 @@
   "commandPalette": {
     "ariaLabel": "Command palette",
     "placeholder": "Search issues, pages, projects, or run a command...",
+    "placeholderShort": "Search or run command...",
     "searching": "Searching",
     "toggleScope": "Toggle search scope",
     "scopeProject": "Current project",

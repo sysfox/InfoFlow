@@ -219,6 +219,7 @@
   "commandPalette": {
     "ariaLabel": "命令面板",
     "placeholder": "搜索任务、文档、项目或输入命令...",
+    "placeholderShort": "搜索或输入命令...",
     "searching": "搜索中",
     "toggleScope": "切换搜索范围",
     "scopeProject": "当前项目",

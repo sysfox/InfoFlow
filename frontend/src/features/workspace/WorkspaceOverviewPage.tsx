@@ -19,7 +19,16 @@ import { api, ApiError } from "../../api/client";
 import { nodesApi } from "../nodes/api";
 import { printersApi } from "../printers/api";
 import type { Page, Project, Workspace } from "../../types/api";
-import { Badge, Button, EmptyState, Input, Modal, ProjectIcon } from "../../components/ui";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Input,
+  Modal,
+  ProjectIcon,
+  Skeleton,
+  SkeletonCard,
+} from "../../components/ui";
 
 export function WorkspaceOverviewPage() {
   const { t } = useTranslation("common");
@@ -133,80 +142,98 @@ export function WorkspaceOverviewPage() {
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <a
             href="#workspace-projects"
-            className="group rounded-xl bg-surface-1 border border-subtle p-4 shadow-raised-100 hover:border-strong transition-colors"
+            className="group flex flex-col justify-between rounded-xl bg-surface-1 border border-subtle p-3.5 sm:p-4 min-h-[88px] sm:min-h-[96px] shadow-raised-100 hover:border-strong transition-colors"
           >
             <div className="flex items-center justify-between gap-2 text-secondary">
-              <span className="text-12 font-medium">{t("home.pulse.projects")}</span>
-              <FolderKanban className="h-4 w-4 text-icon-tertiary group-hover:text-accent-primary transition-colors" />
+              <span className="text-12 font-medium truncate">{t("home.pulse.projects")}</span>
+              <FolderKanban className="h-4 w-4 shrink-0 text-icon-tertiary group-hover:text-accent-primary transition-colors" />
             </div>
-            <div className="mt-2 flex items-baseline gap-2">
-              <span className="text-20 font-semibold text-primary tabular-nums">
-                {projectsQuery.isLoading ? "—" : projects.length}
-              </span>
+            <div className="mt-2 space-y-1">
+              {projectsQuery.isLoading ? (
+                <Skeleton className="h-6 w-10" />
+              ) : (
+                <span className="block text-20 font-semibold leading-tight text-primary tabular-nums">
+                  {projects.length}
+                </span>
+              )}
+              <div className="min-h-[18px]" aria-hidden="true" />
             </div>
           </a>
 
           <Link
             to={`/w/${wsId}/nodes`}
-            className="group rounded-xl bg-surface-1 border border-subtle p-4 shadow-raised-100 hover:border-strong transition-colors"
+            className="group flex flex-col justify-between rounded-xl bg-surface-1 border border-subtle p-3.5 sm:p-4 min-h-[88px] sm:min-h-[96px] shadow-raised-100 hover:border-strong transition-colors"
           >
             <div className="flex items-center justify-between gap-2 text-secondary">
-              <span className="text-12 font-medium">{t("home.pulse.nodes")}</span>
-              <Server className="h-4 w-4 text-icon-tertiary group-hover:text-accent-primary transition-colors" />
+              <span className="text-12 font-medium truncate">{t("home.pulse.nodes")}</span>
+              <Server className="h-4 w-4 shrink-0 text-icon-tertiary group-hover:text-accent-primary transition-colors" />
             </div>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <span className="text-20 font-semibold text-primary tabular-nums">
-                {nodesSummary
-                  ? `${nodesSummary.online_nodes} / ${nodesSummary.total_nodes}`
-                  : nodesSummaryQuery.isLoading
-                    ? "—"
+            <div className="mt-2 space-y-1">
+              {nodesSummaryQuery.isLoading ? (
+                <Skeleton className="h-6 w-14" />
+              ) : (
+                <span className="block text-20 font-semibold leading-tight text-primary tabular-nums whitespace-nowrap">
+                  {nodesSummary
+                    ? `${nodesSummary.online_nodes} / ${nodesSummary.total_nodes}`
                     : "0 / 0"}
-              </span>
-              <span className="text-11 text-tertiary">{t("home.pulse.online")}</span>
-              {nodesSummary && nodesSummary.firing_alerts > 0 && (
-                <Badge variant="warning" size="sm">
-                  {t("home.pulse.alerts", { count: nodesSummary.firing_alerts })}
-                </Badge>
+                </span>
               )}
+              <div className="flex flex-wrap items-center gap-1.5 min-h-[18px]">
+                <span className="text-11 text-tertiary whitespace-nowrap">
+                  {t("home.pulse.online")}
+                </span>
+                {nodesSummary && nodesSummary.firing_alerts > 0 && (
+                  <Badge variant="warning" size="sm">
+                    {t("home.pulse.alerts", { count: nodesSummary.firing_alerts })}
+                  </Badge>
+                )}
+              </div>
             </div>
           </Link>
 
           <Link
             to={`/w/${wsId}/printers`}
-            className="group rounded-xl bg-surface-1 border border-subtle p-4 shadow-raised-100 hover:border-strong transition-colors"
+            className="group flex flex-col justify-between rounded-xl bg-surface-1 border border-subtle p-3.5 sm:p-4 min-h-[88px] sm:min-h-[96px] shadow-raised-100 hover:border-strong transition-colors"
           >
             <div className="flex items-center justify-between gap-2 text-secondary">
-              <span className="text-12 font-medium">{t("home.pulse.printers")}</span>
-              <Printer className="h-4 w-4 text-icon-tertiary group-hover:text-accent-primary transition-colors" />
+              <span className="text-12 font-medium truncate">{t("home.pulse.printers")}</span>
+              <Printer className="h-4 w-4 shrink-0 text-icon-tertiary group-hover:text-accent-primary transition-colors" />
             </div>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <span className="text-20 font-semibold text-primary tabular-nums">
-                {printersSummary
-                  ? printersSummary.total_printers
-                  : printersSummaryQuery.isLoading
-                    ? "—"
-                    : 0}
-              </span>
-              {printersSummary && printersSummary.printing_count > 0 && (
-                <Badge variant="info" size="sm">
-                  {t("home.pulse.printing", { count: printersSummary.printing_count })}
-                </Badge>
+            <div className="mt-2 space-y-1">
+              {printersSummaryQuery.isLoading ? (
+                <Skeleton className="h-6 w-10" />
+              ) : (
+                <span className="block text-20 font-semibold leading-tight text-primary tabular-nums">
+                  {printersSummary ? printersSummary.total_printers : 0}
+                </span>
               )}
+              <div className="flex flex-wrap items-center gap-1.5 min-h-[18px]">
+                {printersSummary && printersSummary.printing_count > 0 && (
+                  <Badge variant="info" size="sm">
+                    {t("home.pulse.printing", { count: printersSummary.printing_count })}
+                  </Badge>
+                )}
+              </div>
             </div>
           </Link>
 
           <Link
             to={`/w/${wsId}/pages`}
-            className="group rounded-xl bg-surface-1 border border-subtle p-4 shadow-raised-100 hover:border-strong transition-colors"
+            className="group flex flex-col justify-between rounded-xl bg-surface-1 border border-subtle p-3.5 sm:p-4 min-h-[88px] sm:min-h-[96px] shadow-raised-100 hover:border-strong transition-colors"
           >
             <div className="flex items-center justify-between gap-2 text-secondary">
-              <span className="text-12 font-medium">{t("home.pulse.docs")}</span>
-              <FileText className="h-4 w-4 text-icon-tertiary group-hover:text-accent-primary transition-colors" />
+              <span className="text-12 font-medium truncate">{t("home.pulse.docs")}</span>
+              <FileText className="h-4 w-4 shrink-0 text-icon-tertiary group-hover:text-accent-primary transition-colors" />
             </div>
-            <div className="mt-2 flex items-baseline gap-2">
-              <span className="text-20 font-semibold text-primary tabular-nums">
-                {pagesQuery.isLoading ? "—" : docsCount}
-              </span>
+            <div className="mt-2 space-y-1">
+              {pagesQuery.isLoading ? (
+                <Skeleton className="h-6 w-10" />
+              ) : (
+                <span className="block text-20 font-semibold leading-tight text-primary tabular-nums">
+                  {docsCount}
+                </span>
+              )}
+              <div className="min-h-[18px]" aria-hidden="true" />
             </div>
           </Link>
         </div>
@@ -223,7 +250,13 @@ export function WorkspaceOverviewPage() {
           </div>
         </div>
 
-        {projects.length === 0 && !projectsQuery.isLoading ? (
+        {projectsQuery.isLoading ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {Array.from({ length: 3 }).map((_, i) => (
+              <SkeletonCard key={i} lines={2} hasFooter />
+            ))}
+          </div>
+        ) : projects.length === 0 ? (
           <EmptyState
             icon={<FolderKanban className="h-5 w-5" />}
             title={t("home.noProjectsTitle")}

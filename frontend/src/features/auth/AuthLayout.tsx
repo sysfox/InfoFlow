@@ -33,7 +33,7 @@ export function AuthLayout({
             type="button"
             onClick={toggleLanguage}
             aria-label={t("language.toggleAria")}
-            className="inline-flex h-9 sm:h-8 items-center gap-1.5 rounded-md border border-subtle bg-surface-1 px-2.5 text-12 font-medium text-icon-secondary hover:text-icon-primary hover:bg-layer-1 transition-colors"
+            className="if-touch-target inline-flex h-10 sm:h-8 items-center gap-1.5 rounded-md border border-subtle bg-surface-1 px-3 sm:px-2.5 text-12 font-medium text-icon-secondary hover:text-icon-primary hover:bg-layer-1 transition-colors"
           >
             <Globe className="h-3.5 w-3.5" />
             <span>{t("language.toggleLabel")}</span>
@@ -42,7 +42,7 @@ export function AuthLayout({
             type="button"
             onClick={toggleTheme}
             aria-label={isDark ? t("theme.switchToLight") : t("theme.switchToDark")}
-            className="inline-flex h-9 w-9 sm:h-8 sm:w-8 items-center justify-center rounded-md border border-subtle bg-surface-1 text-icon-secondary hover:text-icon-primary hover:bg-layer-1 transition-colors"
+            className="if-touch-target inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-md border border-subtle bg-surface-1 text-icon-secondary hover:text-icon-primary hover:bg-layer-1 transition-colors"
           >
             {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
@@ -50,13 +50,17 @@ export function AuthLayout({
       </header>
 
       <main className="flex-1 flex items-center justify-center px-3 sm:px-4 py-6 sm:py-10">
-        <div className="w-full max-w-md rounded-xl bg-surface-1 border border-subtle shadow-overlay-100 p-5 sm:p-7">
+        <div className="if-page-enter w-full max-w-md rounded-xl bg-surface-1 border border-subtle shadow-overlay-100 p-5 sm:p-7">
           <div className="mb-6">
             <h1 className="text-20 font-semibold text-primary tracking-tight">{title}</h1>
             {subtitle && <p className="mt-1.5 text-13 text-secondary">{subtitle}</p>}
           </div>
           {children}
-          {footer && <div className="mt-5 pt-4 border-t border-subtle text-center text-12 text-secondary">{footer}</div>}
+          {footer && (
+            <div className="mt-5 pt-4 border-t border-subtle text-center text-12 text-secondary [&_a]:inline-flex [&_a]:items-center [&_a]:min-h-[40px] sm:[&_a]:min-h-0">
+              {footer}
+            </div>
+          )}
         </div>
       </main>
     </div>

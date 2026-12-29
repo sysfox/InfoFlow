@@ -7,7 +7,7 @@ import { api } from "./api/client";
 import { useAuth } from "./hooks/useAuth";
 import type { Workspace } from "./types/api";
 import { AppShell } from "./components/layout/AppShell";
-import { EmptyState, Spinner } from "./components/ui";
+import { EmptyState, PageSkeleton, Spinner } from "./components/ui";
 import { InviteAcceptPage, LoginPage, RegisterPage, SetupPage } from "./features/auth";
 import { ProjectIssuesPage } from "./features/issues";
 import { CyclesPage } from "./features/cycles";
@@ -29,8 +29,22 @@ const ComputePage = lazy(() =>
 function FullPageLoader() {
   const { t } = useTranslation("common");
   return (
-    <div className="min-h-[100dvh] flex items-center justify-center bg-canvas text-primary">
-      <Spinner size="lg" label={t("loadingApp")} />
+    <div
+      role="status"
+      aria-live="polite"
+      aria-label={t("loadingApp")}
+      className="min-h-[100dvh] flex flex-col items-center justify-center gap-4 bg-canvas text-primary"
+    >
+      <div className="relative flex items-center justify-center">
+        <span
+          aria-hidden="true"
+          className="if-brand-pulse absolute inset-0 rounded-xl bg-accent-primary/25"
+        />
+        <div className="relative flex h-11 w-11 items-center justify-center rounded-xl bg-accent-primary text-on-color text-15 font-bold shadow-overlay-100 select-none">
+          IF
+        </div>
+      </div>
+      <Spinner size="sm" tone="muted" label={t("loadingApp")} />
     </div>
   );
 }
@@ -126,7 +140,7 @@ export function App() {
         <Route
           path="compute"
           element={
-            <Suspense fallback={<FullPageLoader />}>
+            <Suspense fallback={<PageSkeleton variant="default" />}>
               <ComputePage />
             </Suspense>
           }
@@ -136,7 +150,7 @@ export function App() {
         <Route
           path="slicer"
           element={
-            <Suspense fallback={<FullPageLoader />}>
+            <Suspense fallback={<PageSkeleton variant="split" />}>
               <SlicerPage />
             </Suspense>
           }
