@@ -59,13 +59,13 @@ func (h *Handler) loadMonitorsForNode(ctx context.Context, wsID, nodeID uuid.UUI
 }
 
 func (h *Handler) syncMonitorsToWorkspace(ctx context.Context, wsID uuid.UUID) {
-	for _, nid := range h.hub.OnlineNodeIDs(wsID) {
+	for _, nid := range h.hub.OnlineGatewayNodeIDs(wsID) {
 		specs, err := h.fetchMonitorsForNode(ctx, wsID, nid)
 		if err != nil {
 			slog.Warn("skipping monitor sync due to DB error", "ws_id", wsID, "node_id", nid, "err", err)
 			continue
 		}
-		_ = h.hub.SendEnvelope(nid, "monitors_sync", map[string]any{"monitors": specs})
+		_ = h.hub.sendMessage(nid, "monitors_sync", map[string]any{"monitors": specs})
 	}
 }
 
@@ -221,6 +221,10 @@ func (h *Handler) CreateMonitor(w http.ResponseWriter, r *http.Request) {
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
+	}
+	if err := h.ensureGatewayTargetNodes(r.Context(), wsID, req.TargetNodeIDs); err != nil {
+		httpx.WriteError(w, err)
+		return
 	}
 	idsBytes, _ := json.Marshal(req.TargetNodeIDs)
 	if len(idsBytes) == 0 || string(idsBytes) == "null" {

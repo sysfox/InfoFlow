@@ -19,10 +19,14 @@ import (
 const (
 	MaxManifestBytes = 2 << 20 // 2 MiB
 	maxRedirects     = 5
+
+	AgentKindGateway = "gateway"
+	AgentKindCompute = "compute"
 )
 
-// AgentAsset describes a single downloadable Linux agent binary in agent-manifest.json.
+// AgentAsset describes a single downloadable agent binary in agent-manifest.json.
 type AgentAsset struct {
+	AgentKind string `json:"agent_kind,omitempty"`
 	OS        string `json:"os"`
 	Arch      string `json:"arch"`
 	File      string `json:"file"`
@@ -199,7 +203,58 @@ func fetchAgentManifest(baseURL string, allowInsecureHTTP bool, timeout time.Dur
 	if _, ok := ParseSemver(manifest.Version); !ok {
 		return AgentManifest{}, fmt.Errorf("invalid manifest version %q", manifest.Version)
 	}
+	normalizeManifestAssets(&manifest)
 	return manifest, nil
+}
+
+// NormalizeAgentKind canonicalizes an agent kind string, defaulting empty values to gateway.
+func NormalizeAgentKind(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case AgentKindCompute:
+		return AgentKindCompute
+	case "", AgentKindGateway:
+		return AgentKindGateway
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+func normalizeManifestAssets(m *AgentManifest) {
+	if m == nil || len(m.Assets) == 0 {
+		return
+	}
+	for key, asset := range m.Assets {
+		lowerKey := strings.ToLower(strings.TrimSpace(key))
+		kind := strings.ToLower(strings.TrimSpace(asset.AgentKind))
+		rest := lowerKey
+		if strings.HasPrefix(lowerKey, "compute-") {
+			if kind == "" {
+				kind = AgentKindCompute
+			}
+			rest = strings.TrimPrefix(lowerKey, "compute-")
+		} else if strings.HasPrefix(lowerKey, "gateway-") {
+			if kind == "" {
+				kind = AgentKindGateway
+			}
+			rest = strings.TrimPrefix(lowerKey, "gateway-")
+		} else if kind == "" {
+			kind = AgentKindGateway
+		}
+		asset.AgentKind = kind
+		asset.OS = strings.ToLower(strings.TrimSpace(asset.OS))
+		asset.Arch = strings.ToLower(strings.TrimSpace(asset.Arch))
+		if asset.OS == "" || asset.Arch == "" {
+			if osPart, archPart, ok := strings.Cut(rest, "-"); ok {
+				if asset.OS == "" {
+					asset.OS = osPart
+				}
+				if asset.Arch == "" {
+					asset.Arch = archPart
+				}
+			}
+		}
+		m.Assets[key] = asset
+	}
 }
 
 func downloadVerifiedAsset(assetURL, baseURL string, expectedSize int64, expectedSHA256 string, maxBytes int64, allowInsecureHTTP bool, timeout time.Duration) ([]byte, string, error) {

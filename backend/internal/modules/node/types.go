@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"time"
 
@@ -11,6 +12,9 @@ const (
 	AuthCodePrefix  = "ifac_"
 	NodeTokenPrefix = "ifnd_"
 
+	NodeKindGateway = "gateway"
+	NodeKindCompute = "compute"
+
 	StatusOnline  = "online"
 	StatusOffline = "offline"
 	StatusRevoked = "revoked"
@@ -19,6 +23,53 @@ const (
 	MetricsPersistInterval      = 15 * time.Second
 	MaxRPCSize                  = 16 << 20 // 16 MiB WS frame limit
 )
+
+// ComputeMessageHandler receives compute.* WebSocket frames forwarded by AgentWS.
+type ComputeMessageHandler func(ctx context.Context, nodeID, wsID uuid.UUID, msgType string, payload json.RawMessage)
+
+// GPUMetric describes a single GPU snapshot reported by a compute node.
+type GPUMetric struct {
+	Index       int     `json:"index"`
+	Name        string  `json:"name"`
+	UtilPercent float64 `json:"util_percent"`
+	MemUsedMB   int64   `json:"mem_used_mb"`
+	MemTotalMB  int64   `json:"mem_total_mb"`
+	MemPercent  float64 `json:"mem_percent"`
+	TempC       float64 `json:"temp_c"`
+	PowerW      float64 `json:"power_w"`
+}
+
+// ComputeEnvPreset describes a detected software/runtime environment on a compute node.
+type ComputeEnvPreset struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"` // matlab, python, conda, mamba, uv, venv
+	Name      string `json:"name"`
+	Version   string `json:"version,omitempty"`
+	Path      string `json:"path,omitempty"`
+	ReadOnly  bool   `json:"read_only,omitempty"`
+	IsDefault bool   `json:"is_default,omitempty"`
+}
+
+// ComputeCapabilities holds the latest hardware/software probe snapshot for a compute node.
+type ComputeCapabilities struct {
+	GPUs          []GPUMetric        `json:"gpus,omitempty"`
+	Envs          []ComputeEnvPreset `json:"envs,omitempty"`
+	OSFamily      string             `json:"os_family,omitempty"`
+	HasDesktop    bool               `json:"has_desktop,omitempty"`
+	DiskFreeBytes int64              `json:"disk_free_bytes,omitempty"`
+	AgentPlatform string             `json:"agent_platform,omitempty"`
+}
+
+// ComputeConfig mirrors the node-local compute configuration reported by the agent.
+type ComputeConfig struct {
+	GlobalMaxConcurrency   int    `json:"global_max_concurrency,omitempty"`
+	GCRetentionDays        int    `json:"gc_retention_days,omitempty"`
+	GCDiskHighWatermarkPct int    `json:"gc_disk_high_watermark_pct,omitempty"`
+	DataRoot               string `json:"data_root,omitempty"`
+	Paused                 bool   `json:"paused,omitempty"`
+	DefaultTimeoutSec      int    `json:"default_timeout_sec,omitempty"`
+	MaxBundleMB            int64  `json:"max_bundle_mb,omitempty"`
+}
 
 // Envelope is the unified JSON frame exchanged over /api/v1/agent/ws.
 type Envelope struct {
@@ -97,6 +148,7 @@ type TelemetrySnapshot struct {
 	ProcessCount   int           `json:"process_count"`
 	UptimeSec      int64         `json:"uptime_sec"`
 	Temps          []TempReading `json:"temps,omitempty"`
+	GPUs           []GPUMetric   `json:"gpus,omitempty"`
 }
 
 type RPCRequest struct {
@@ -207,6 +259,7 @@ type NodeAuthCodeDTO struct {
 	Label       string     `json:"label"`
 	CodePrefix  string     `json:"code_prefix"`
 	NodeGroup   string     `json:"node_group"`
+	NodeKind    string     `json:"node_kind"`
 	MaxUses     int        `json:"max_uses"`
 	UsedCount   int        `json:"used_count"`
 	ExpiresAt   time.Time  `json:"expires_at"`
@@ -219,9 +272,12 @@ type NodeDTO struct {
 	ID              uuid.UUID          `json:"id"`
 	WorkspaceID     uuid.UUID          `json:"workspace_id"`
 	AuthCodeID      *uuid.UUID         `json:"auth_code_id,omitempty"`
-	Name            string             `json:"name"`
-	NodeGroup       string             `json:"node_group"`
-	Tags            []string           `json:"tags"`
+	Name                string               `json:"name"`
+	NodeGroup           string               `json:"node_group"`
+	NodeKind            string               `json:"node_kind"`
+	ComputeConfig       *ComputeConfig       `json:"compute_config,omitempty"`
+	ComputeCapabilities *ComputeCapabilities `json:"compute_capabilities,omitempty"`
+	Tags                []string             `json:"tags"`
 	Note            string             `json:"note"`
 	MachineID       string             `json:"machine_id"`
 	Status          string             `json:"status"`
@@ -275,10 +331,13 @@ type NodeMetricPointDTO struct {
 	UDPConns       int       `json:"udp_conns"`
 	ProcessCount   int       `json:"process_count"`
 	UptimeSec      int64     `json:"uptime_sec"`
+	GPUPercent     float64   `json:"gpu_percent"`
+	GPUMemPercent  float64   `json:"gpu_mem_percent"`
 }
 
 type NodeReleaseDTO struct {
 	ID           uuid.UUID  `json:"id"`
+	AgentKind    string     `json:"agent_kind"`
 	Version      string     `json:"version"`
 	OS           string     `json:"os"`
 	Arch         string     `json:"arch"`

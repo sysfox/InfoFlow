@@ -290,3 +290,63 @@ func TestPublicURLContextRoundTrip(t *testing.T) {
 		t.Fatalf("expected trimmed public URL, got %q", got)
 	}
 }
+
+func TestAgentManifestParsesComputeAssets(t *testing.T) {
+	rawManifest := `{
+		"version": "0.4.0",
+		"tag": "v0.4.0",
+		"releaseDate": "2026-12-29",
+		"assets": {
+			"gateway-linux-amd64": {
+				"agent_kind": "gateway",
+				"os": "linux",
+				"arch": "amd64",
+				"file": "infoflow-agent-v0.4.0-linux-amd64",
+				"size_bytes": 100,
+				"sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			},
+			"compute-windows-amd64": {
+				"agent_kind": "compute",
+				"os": "windows",
+				"arch": "amd64",
+				"file": "infoflow-compute-agent-v0.4.0-windows-amd64.exe",
+				"size_bytes": 200,
+				"sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+			},
+			"linux-amd64": {
+				"os": "linux",
+				"arch": "amd64",
+				"file": "infoflow-agent-v0.4.0-linux-amd64",
+				"size_bytes": 100,
+				"sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			}
+		}
+	}`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/agent-manifest.json" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(rawManifest))
+	}))
+	defer srv.Close()
+
+	manifest, err := fetchAgentManifest(srv.URL, true, defaultManifestFetchTimout)
+	if err != nil {
+		t.Fatalf("fetchAgentManifest failed: %v", err)
+	}
+	if got := manifest.Assets["gateway-linux-amd64"].AgentKind; got != AgentKindGateway {
+		t.Fatalf("expected gateway-linux-amd64 agent_kind=gateway, got %q", got)
+	}
+	if got := manifest.Assets["compute-windows-amd64"].AgentKind; got != AgentKindCompute {
+		t.Fatalf("expected compute-windows-amd64 agent_kind=compute, got %q", got)
+	}
+	if got := manifest.Assets["compute-windows-amd64"].OS; got != "windows" {
+		t.Fatalf("expected compute-windows-amd64 os=windows, got %q", got)
+	}
+	if got := manifest.Assets["linux-amd64"].AgentKind; got != AgentKindGateway {
+		t.Fatalf("expected legacy linux-amd64 agent_kind to default to gateway, got %q", got)
+	}
+}

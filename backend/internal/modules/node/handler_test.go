@@ -559,3 +559,218 @@ func TestEnrichNodeAvailableVersion(t *testing.T) {
 		t.Fatalf("expected newestVersionFromMap=0.3.0, got %q", got)
 	}
 }
+
+func TestComputeNodeGlobalLifecycleRequiresSystemAdmin(t *testing.T) {
+	origRole := requireWorkspaceRoleFn
+	origOwner := isInstanceOwnerFn
+	origGetNode := getNodeDTOFn
+	t.Cleanup(func() {
+		requireWorkspaceRoleFn = origRole
+		isInstanceOwnerFn = origOwner
+		getNodeDTOFn = origGetNode
+	})
+
+	wsID := uuid.New()
+	nodeID := uuid.New()
+	computeNode := NodeDTO{
+		ID:              nodeID,
+		WorkspaceID:     wsID,
+		NodeKind:        NodeKindCompute,
+		Name:            "gpu-node-1",
+		Status:          StatusOnline,
+		AllowRemoteExec: true,
+		AllowTerminal:   true,
+		AllowFileManage: true,
+	}
+
+	requireWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID, _ ...string) (string, error) {
+		return auth.RoleOwner, nil
+	}
+	isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) {
+		return false, nil
+	}
+	getNodeDTOFn = func(_ *Handler, _ context.Context, _, _ uuid.UUID) (NodeDTO, error) {
+		return computeNode, nil
+	}
+
+	h := NewHandler(nil, nil, nil, Options{})
+	principal := auth.Principal{UserID: uuid.New(), AuthKind: auth.AuthCookie}
+
+	r := chi.NewRouter()
+	r.Patch("/workspaces/{wsId}/nodes/{nodeId}", h.UpdateNode)
+	r.Post("/workspaces/{wsId}/nodes/{nodeId}/revoke", h.RevokeNode)
+	r.Delete("/workspaces/{wsId}/nodes/{nodeId}", h.DeleteNode)
+	r.Post("/workspaces/{wsId}/nodes/{nodeId}/update", h.TriggerNodeUpdate)
+	r.Post("/workspaces/{wsId}/nodes/{nodeId}/terminal/ticket", h.CreateTerminalTicket)
+	r.Post("/workspaces/{wsId}/nodes/{nodeId}/exec", h.ExecCommand)
+	r.Post("/workspaces/{wsId}/nodes/{nodeId}/power", h.PowerAction)
+	r.Get("/workspaces/{wsId}/nodes/{nodeId}/files/list", h.ListFiles)
+	r.Get("/workspaces/{wsId}/nodes/{nodeId}/files/read", h.ReadFile)
+	r.Post("/workspaces/{wsId}/nodes/{nodeId}/files/write", h.WriteFile)
+
+	base := "/workspaces/" + wsID.String() + "/nodes/" + nodeID.String()
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{"UpdateNode", http.MethodPatch, base, `{"name":"renamed"}`},
+		{"RevokeNode", http.MethodPost, base + "/revoke", ""},
+		{"DeleteNode", http.MethodDelete, base, ""},
+		{"TriggerNodeUpdate", http.MethodPost, base + "/update", ""},
+		{"CreateTerminalTicket", http.MethodPost, base + "/terminal/ticket", ""},
+		{"ExecCommand", http.MethodPost, base + "/exec", `{"command":"echo hi"}`},
+		{"PowerAction", http.MethodPost, base + "/power", `{"action":"reboot"}`},
+		{"ListFiles", http.MethodGet, base + "/files/list?path=/", ""},
+		{"ReadFile", http.MethodGet, base + "/files/read?path=/etc/hostname", ""},
+		{"WriteFile", http.MethodPost, base + "/files/write", `{"path":"/tmp/x","content":"y"}`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req = req.WithContext(auth.ContextWithPrincipal(req.Context(), principal))
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("expected 403 Forbidden for non-system-admin workspace owner on compute %s, got %d: %s", tc.name, rec.Code, rec.Body.String())
+			}
+			var body struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("failed to decode error JSON: %v", err)
+			}
+			if body.Error.Code != "ADMIN_REQUIRED" {
+				t.Fatalf("expected error code ADMIN_REQUIRED, got %q", body.Error.Code)
+			}
+		})
+	}
+}
+
+func TestAuditLogsHideComputeDetailsFromOtherMembers(t *testing.T) {
+	origRole := requireWorkspaceRoleFn
+	origList := listAuditLogsFn
+	t.Cleanup(func() {
+		requireWorkspaceRoleFn = origRole
+		listAuditLogsFn = origList
+	})
+
+	wsID := uuid.New()
+	userA := uuid.New()
+	userB := uuid.New()
+	seeded := []NodeAuditLogDTO{
+		{ID: uuid.New(), WorkspaceID: wsID, ActorUserID: &userA, Action: "compute.job.submit", Target: "train-a"},
+		{ID: uuid.New(), WorkspaceID: wsID, ActorUserID: &userB, Action: "compute.job.submit", Target: "train-b"},
+		{ID: uuid.New(), WorkspaceID: wsID, ActorUserID: &userA, Action: "mcp.tool_call", Target: "list_compute_nodes"},
+		{ID: uuid.New(), WorkspaceID: wsID, ActorUserID: &userB, Action: "mcp.tool_call", Target: "submit_compute_job"},
+	}
+
+	var gotIncludeAll bool
+	listAuditLogsFn = func(_ *Handler, _ context.Context, _ uuid.UUID, _ *uuid.UUID, _ string, includeAllCompute bool, viewerID uuid.UUID, _, _ int) ([]NodeAuditLogDTO, int64, error) {
+		gotIncludeAll = includeAllCompute
+		out := make([]NodeAuditLogDTO, 0, len(seeded))
+		for _, it := range seeded {
+			if isAuditLogVisibleTo(it, includeAllCompute, viewerID) {
+				out = append(out, it)
+			}
+		}
+		return out, int64(len(out)), nil
+	}
+
+	h := NewHandler(nil, nil, nil, Options{})
+	r := chi.NewRouter()
+	r.Get("/workspaces/{wsId}/nodes/audit-logs", h.ListAuditLogs)
+
+	// Member (userA) sees only userA's compute/mcp audit rows.
+	requireWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID, _ ...string) (string, error) {
+		return auth.RoleMember, nil
+	}
+	reqMember := httptest.NewRequest(http.MethodGet, "/workspaces/"+wsID.String()+"/nodes/audit-logs", nil)
+	reqMember = reqMember.WithContext(auth.ContextWithPrincipal(reqMember.Context(), auth.Principal{UserID: userA, AuthKind: auth.AuthCookie}))
+	recMember := httptest.NewRecorder()
+	r.ServeHTTP(recMember, reqMember)
+	if recMember.Code != http.StatusOK {
+		t.Fatalf("member audit list expected 200, got %d: %s", recMember.Code, recMember.Body.String())
+	}
+	if gotIncludeAll {
+		t.Fatal("expected includeAllCompute=false for RoleMember")
+	}
+	var memberResp struct {
+		Data []NodeAuditLogDTO `json:"data"`
+		Meta struct {
+			Total int64 `json:"total"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(recMember.Body.Bytes(), &memberResp); err != nil {
+		t.Fatalf("decode member response failed: %v", err)
+	}
+	if len(memberResp.Data) != 2 || memberResp.Meta.Total != 2 {
+		t.Fatalf("expected RoleMember to see 2 own rows, got len=%d total=%d", len(memberResp.Data), memberResp.Meta.Total)
+	}
+	for _, row := range memberResp.Data {
+		if row.ActorUserID == nil || *row.ActorUserID != userA {
+			t.Fatalf("RoleMember leaked row belonging to another user: %+v", row)
+		}
+	}
+
+	// Admin sees both userA's and userB's rows.
+	requireWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID, _ ...string) (string, error) {
+		return auth.RoleAdmin, nil
+	}
+	reqAdmin := httptest.NewRequest(http.MethodGet, "/workspaces/"+wsID.String()+"/nodes/audit-logs", nil)
+	reqAdmin = reqAdmin.WithContext(auth.ContextWithPrincipal(reqAdmin.Context(), auth.Principal{UserID: userA, AuthKind: auth.AuthCookie}))
+	recAdmin := httptest.NewRecorder()
+	r.ServeHTTP(recAdmin, reqAdmin)
+	if recAdmin.Code != http.StatusOK {
+		t.Fatalf("admin audit list expected 200, got %d: %s", recAdmin.Code, recAdmin.Body.String())
+	}
+	if !gotIncludeAll {
+		t.Fatal("expected includeAllCompute=true for RoleAdmin")
+	}
+	var adminResp struct {
+		Data []NodeAuditLogDTO `json:"data"`
+		Meta struct {
+			Total int64 `json:"total"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(recAdmin.Body.Bytes(), &adminResp); err != nil {
+		t.Fatalf("decode admin response failed: %v", err)
+	}
+	if len(adminResp.Data) != 4 || adminResp.Meta.Total != 4 {
+		t.Fatalf("expected RoleAdmin to see all 4 rows, got len=%d total=%d", len(adminResp.Data), adminResp.Meta.Total)
+	}
+
+	// Verify SQL privacy predicate explicitly filters compute.% and mcp.% by actor_user_id.
+	if !strings.Contains(auditLogsPrivacyPredicate, "compute.%") ||
+		!strings.Contains(auditLogsPrivacyPredicate, "mcp.%") ||
+		!strings.Contains(auditLogsPrivacyPredicate, "actor_user_id") {
+		t.Fatalf("auditLogsPrivacyPredicate missing required filters: %s", auditLogsPrivacyPredicate)
+	}
+}
+
+func TestServeComputeInstallStubsReturn404(t *testing.T) {
+	h := NewHandler(nil, nil, nil, Options{})
+	for _, tc := range []struct {
+		name string
+		fn   http.HandlerFunc
+		path string
+	}{
+		{"sh", h.ServeComputeInstallSh, "/api/v1/agent/install-compute.sh"},
+		{"ps1", h.ServeComputeInstallPs1, "/api/v1/agent/install-compute.ps1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			rec := httptest.NewRecorder()
+			tc.fn(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("expected 404 for %s stub, got %d", tc.path, rec.Code)
+			}
+		})
+	}
+}

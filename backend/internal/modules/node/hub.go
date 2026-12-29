@@ -41,10 +41,11 @@ type CameraTicket struct {
 	ExpiresAt time.Time
 }
 
-// AgentConn represents one live WebSocket connection to a Linux sub-node agent.
+// AgentConn represents one live WebSocket connection to a sub-node agent.
 type AgentConn struct {
 	NodeID      uuid.UUID
 	WorkspaceID uuid.UUID
+	NodeKind    string
 	Conn        *websocket.Conn
 	ConnectedAt time.Time
 
@@ -63,6 +64,7 @@ func newAgentConn(nodeID, wsID uuid.UUID, conn *websocket.Conn) *AgentConn {
 	return &AgentConn{
 		NodeID:      nodeID,
 		WorkspaceID: wsID,
+		NodeKind:    NodeKindGateway,
 		Conn:        conn,
 		ConnectedAt: time.Now().UTC(),
 		done:        make(chan struct{}),
@@ -250,6 +252,21 @@ func (h *Hub) OnlineNodeIDs(workspaceID uuid.UUID) []uuid.UUID {
 	return out
 }
 
+func (h *Hub) OnlineGatewayNodeIDs(workspaceID uuid.UUID) []uuid.UUID {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]uuid.UUID, 0, len(h.conns))
+	for nid, c := range h.conns {
+		if c.NodeKind == NodeKindCompute {
+			continue
+		}
+		if workspaceID == uuid.Nil || c.WorkspaceID == workspaceID {
+			out = append(out, nid)
+		}
+	}
+	return out
+}
+
 func (h *Hub) SetLatestMetrics(nodeID uuid.UUID, snap TelemetrySnapshot) {
 	h.mu.Lock()
 	h.metrics[nodeID] = snap
@@ -336,11 +353,16 @@ func (h *Hub) DisconnectNode(nodeID uuid.UUID, reason string) {
 	}
 }
 
-func (h *Hub) SendEnvelope(nodeID uuid.UUID, msgType string, payload any) error {
+// SendEnvelope delivers a pre-built Envelope frame to a connected agent.
+func (h *Hub) SendEnvelope(nodeID uuid.UUID, env Envelope) error {
 	ac := h.GetConn(nodeID)
 	if ac == nil {
 		return ErrNodeOffline
 	}
+	return ac.Send(env)
+}
+
+func (h *Hub) sendMessage(nodeID uuid.UUID, msgType string, payload any) error {
 	var raw json.RawMessage
 	if payload != nil {
 		b, err := json.Marshal(payload)
@@ -349,7 +371,12 @@ func (h *Hub) SendEnvelope(nodeID uuid.UUID, msgType string, payload any) error 
 		}
 		raw = b
 	}
-	return ac.Send(Envelope{Type: msgType, Payload: raw})
+	return h.SendEnvelope(nodeID, Envelope{Type: msgType, Payload: raw})
+}
+
+// CallRPC invokes a request/response RPC operation on a connected agent.
+func (h *Hub) CallRPC(ctx context.Context, nodeID uuid.UUID, op string, payload any, timeout time.Duration) (RPCResponse, error) {
+	return h.SendRequest(ctx, nodeID, op, payload, timeout)
 }
 
 func (h *Hub) SendRequest(ctx context.Context, nodeID uuid.UUID, op string, payload any, timeout time.Duration) (RPCResponse, error) {
@@ -575,7 +602,7 @@ func (h *Handler) StartSweeper(ctx context.Context) {
 			return
 		case <-ticker.C:
 			rows, err := h.db.Query(ctx, `
-				SELECT id, workspace_id, name
+				SELECT id, workspace_id, name, node_kind
 				FROM nodes
 				WHERE status = 'online' AND (last_seen_at IS NULL OR last_seen_at < NOW() - INTERVAL '90 seconds')
 			`)
@@ -583,14 +610,15 @@ func (h *Handler) StartSweeper(ctx context.Context) {
 				continue
 			}
 			type stale struct {
-				id   uuid.UUID
-				wsID uuid.UUID
-				name string
+				id       uuid.UUID
+				wsID     uuid.UUID
+				name     string
+				nodeKind string
 			}
 			var list []stale
 			for rows.Next() {
 				var s stale
-				if rows.Scan(&s.id, &s.wsID, &s.name) == nil && !h.hub.IsOnline(s.id) {
+				if rows.Scan(&s.id, &s.wsID, &s.name, &s.nodeKind) == nil && !h.hub.IsOnline(s.id) {
 					list = append(list, s)
 				}
 			}
@@ -611,7 +639,11 @@ func (h *Handler) StartSweeper(ctx context.Context) {
 				`, s.id)
 				if uErr == nil && tag.RowsAffected() > 0 {
 					h.publishEvent(ctx, s.wsID, "node.offline", s.id)
-					if h.onOffline != nil {
+					if s.nodeKind == NodeKindCompute {
+						if h.onComputeOffline != nil {
+							h.onComputeOffline(ctx, s.id)
+						}
+					} else if h.onOffline != nil {
 						h.onOffline(ctx, s.wsID, s.id, s.name)
 					}
 				}

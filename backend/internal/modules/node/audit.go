@@ -30,7 +30,26 @@ func (h *Handler) recordAudit(ctx context.Context, wsID uuid.UUID, nodeID *uuid.
 	}
 }
 
+const auditLogsPrivacyPredicate = `($4::boolean OR (LOWER(l.action) NOT LIKE 'compute.%' AND LOWER(l.action) NOT LIKE 'mcp.%') OR l.actor_user_id = $5)`
+
+var listAuditLogsFn = func(h *Handler, ctx context.Context, wsID uuid.UUID, nodeID *uuid.UUID, actionFilter string, includeAllCompute bool, viewerID uuid.UUID, limit, offset int) ([]NodeAuditLogDTO, int64, error) {
+	return h.queryAuditLogs(ctx, wsID, nodeID, actionFilter, includeAllCompute, viewerID, limit, offset)
+}
+
+func isComputeOrMCPAuditAction(action string) bool {
+	lower := strings.ToLower(strings.TrimSpace(action))
+	return strings.HasPrefix(lower, "compute.") || strings.HasPrefix(lower, "mcp.")
+}
+
+func isAuditLogVisibleTo(item NodeAuditLogDTO, includeAllCompute bool, viewerID uuid.UUID) bool {
+	if includeAllCompute || !isComputeOrMCPAuditAction(item.Action) {
+		return true
+	}
+	return item.ActorUserID != nil && *item.ActorUserID == viewerID
+}
+
 // ListAuditLogs returns paginated node audit events for a workspace.
+// Compute and MCP audit records are restricted to workspace owner/admin or the acting user.
 func (h *Handler) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
 	if err != nil {
@@ -38,7 +57,8 @@ func (h *Handler) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin, auth.RoleMember); err != nil {
+	role, err := requireWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin, auth.RoleMember)
+	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -57,19 +77,30 @@ func (h *Handler) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
 		nodeID = &parsed
 	}
 
+	includeAllCompute := role == auth.RoleOwner || role == auth.RoleAdmin
+	items, total, err := listAuditLogsFn(h, r.Context(), wsID, nodeID, actionFilter, includeAllCompute, p.UserID, limit, offset)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	httpx.WriteList(w, http.StatusOK, items, total, limit, offset)
+}
+
+func (h *Handler) queryAuditLogs(ctx context.Context, wsID uuid.UUID, nodeID *uuid.UUID, actionFilter string, includeAllCompute bool, viewerID uuid.UUID, limit, offset int) ([]NodeAuditLogDTO, int64, error) {
 	var total int64
-	if err := h.db.QueryRow(r.Context(), `
+	if err := h.db.QueryRow(ctx, `
 		SELECT COUNT(*)
 		FROM node_audit_logs l
 		WHERE l.workspace_id = $1
 		  AND ($2::uuid IS NULL OR l.node_id = $2)
 		  AND ($3 = '' OR l.action ILIKE '%' || $3 || '%' ESCAPE '\')
-	`, wsID, nodeID, actionFilter).Scan(&total); err != nil {
-		httpx.WriteError(w, err)
-		return
+		  AND `+auditLogsPrivacyPredicate+`
+	`, wsID, nodeID, actionFilter, includeAllCompute, viewerID).Scan(&total); err != nil {
+		return nil, 0, err
 	}
 
-	rows, err := h.db.Query(r.Context(), `
+	rows, err := h.db.Query(ctx, `
 		SELECT l.id, l.workspace_id, l.node_id, COALESCE(n.name, ''),
 		       l.actor_user_id, COALESCE(u.name, ''), l.action, l.target,
 		       l.details, l.source_ip, l.created_at
@@ -79,12 +110,12 @@ func (h *Handler) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
 		WHERE l.workspace_id = $1
 		  AND ($2::uuid IS NULL OR l.node_id = $2)
 		  AND ($3 = '' OR l.action ILIKE '%' || $3 || '%' ESCAPE '\')
+		  AND `+auditLogsPrivacyPredicate+`
 		ORDER BY l.created_at DESC
-		LIMIT $4 OFFSET $5
-	`, wsID, nodeID, actionFilter, limit, offset)
+		LIMIT $6 OFFSET $7
+	`, wsID, nodeID, actionFilter, includeAllCompute, viewerID, limit, offset)
 	if err != nil {
-		httpx.WriteError(w, err)
-		return
+		return nil, 0, err
 	}
 	defer rows.Close()
 
@@ -97,8 +128,7 @@ func (h *Handler) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
 			&it.ActorUserID, &it.ActorName, &it.Action, &it.Target,
 			&rawDetails, &it.SourceIP, &it.CreatedAt,
 		); scanErr != nil {
-			httpx.WriteError(w, scanErr)
-			return
+			return nil, 0, scanErr
 		}
 		if len(rawDetails) > 0 {
 			_ = json.Unmarshal(rawDetails, &it.Details)
@@ -106,12 +136,12 @@ func (h *Handler) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
 		if it.Details == nil {
 			it.Details = map[string]any{}
 		}
-		items = append(items, it)
+		if isAuditLogVisibleTo(it, includeAllCompute, viewerID) {
+			items = append(items, it)
+		}
 	}
 	if err := rows.Err(); err != nil {
-		httpx.WriteError(w, err)
-		return
+		return nil, 0, err
 	}
-
-	httpx.WriteList(w, http.StatusOK, items, total, limit, offset)
+	return items, total, nil
 }

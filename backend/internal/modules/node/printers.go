@@ -227,8 +227,19 @@ func (h *Handler) buildPrinterTarget(rec printerRecord) (map[string]any, error) 
 	return target, nil
 }
 
-func (h *Handler) ensureNodeInWorkspace(ctx context.Context, wsID, nodeID uuid.UUID) (NodeDTO, error) {
+func (h *Handler) ensureGatewayNodeInWorkspace(ctx context.Context, wsID, nodeID uuid.UUID) (NodeDTO, error) {
 	dto, err := h.getNodeDTO(ctx, wsID, nodeID)
+	if err != nil {
+		return NodeDTO{}, err
+	}
+	if dto.NodeKind == NodeKindCompute {
+		return NodeDTO{}, httpx.BadRequest("INVALID_NODE_KIND", "3D printer operations require a gateway node")
+	}
+	return dto, nil
+}
+
+func (h *Handler) ensureNodeInWorkspace(ctx context.Context, wsID, nodeID uuid.UUID) (NodeDTO, error) {
+	dto, err := h.ensureGatewayNodeInWorkspace(ctx, wsID, nodeID)
 	if err != nil {
 		return NodeDTO{}, err
 	}
@@ -286,6 +297,7 @@ func (h *Handler) ListPrinters(w http.ResponseWriter, r *http.Request) {
 		FROM node_printers p
 		LEFT JOIN nodes n ON n.id = p.node_id
 		WHERE p.workspace_id = $1
+		  AND (n.id IS NULL OR n.node_kind = 'gateway')
 		  AND ($2::uuid IS NULL OR p.node_id = $2)
 		  AND ($3 = '' OR p.brand = $3)
 		  AND ($4 = '' OR p.name ILIKE '%' || $4 || '%' ESCAPE '\' OR p.serial ILIKE '%' || $4 || '%' ESCAPE '\' OR p.ip ILIKE '%' || $4 || '%' ESCAPE '\' OR p.model ILIKE '%' || $4 || '%' ESCAPE '\')
@@ -550,7 +562,7 @@ func (h *Handler) CreatePrinter(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
-		if _, err := h.getNodeDTO(r.Context(), wsID, nodeID); err != nil {
+		if _, err := h.ensureGatewayNodeInWorkspace(r.Context(), wsID, nodeID); err != nil {
 			httpx.WriteError(w, err)
 			return
 		}
@@ -704,7 +716,7 @@ func (h *Handler) UpdatePrinter(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, httpx.BadRequest("INVALID_ID", "invalid node_id"))
 			return
 		}
-		if _, err := h.getNodeDTO(r.Context(), wsID, nid); err != nil {
+		if _, err := h.ensureGatewayNodeInWorkspace(r.Context(), wsID, nid); err != nil {
 			httpx.WriteError(w, err)
 			return
 		}

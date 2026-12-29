@@ -566,6 +566,10 @@ func (h *Handler) CreateAlertRule(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
+	if err := h.ensureGatewayTargetNodes(r.Context(), wsID, req.TargetNodeIDs); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 	idsBytes, _ := json.Marshal(req.TargetNodeIDs)
 	if len(idsBytes) == 0 || string(idsBytes) == "null" {
 		idsBytes = []byte("[]")
@@ -639,7 +643,12 @@ func (h *Handler) ListAlertEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	limit, offset := httpx.ParsePagination(r, 50, 200)
 	var total int64
-	if err := h.db.QueryRow(r.Context(), `SELECT COUNT(*) FROM node_alert_events WHERE workspace_id = $1`, wsID).Scan(&total); err != nil {
+	if err := h.db.QueryRow(r.Context(), `
+		SELECT COUNT(*)
+		FROM node_alert_events e
+		LEFT JOIN nodes n ON n.id = e.node_id
+		WHERE e.workspace_id = $1 AND (n.id IS NULL OR n.node_kind = 'gateway')
+	`, wsID).Scan(&total); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -650,7 +659,7 @@ func (h *Handler) ListAlertEvents(w http.ResponseWriter, r *http.Request) {
 		       e.message, e.triggered_at, e.resolved_at
 		FROM node_alert_events e
 		LEFT JOIN nodes n ON n.id = e.node_id
-		WHERE e.workspace_id = $1
+		WHERE e.workspace_id = $1 AND (n.id IS NULL OR n.node_kind = 'gateway')
 		ORDER BY e.status = 'firing' DESC, e.triggered_at DESC
 		LIMIT $2 OFFSET $3
 	`, wsID, limit, offset)

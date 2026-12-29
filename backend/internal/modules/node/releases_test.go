@@ -97,3 +97,87 @@ func TestEnsureLatestReleasesSyncedAlwaysChecksRemote(t *testing.T) {
 		t.Fatal("expected LastCheckError to be recorded on failure")
 	}
 }
+
+func TestValidateReleaseForNodeTaxonomy(t *testing.T) {
+	gatewayNode := NodeDTO{NodeKind: NodeKindGateway, OSName: "Ubuntu", Arch: "amd64"}
+	computeLinuxAmd64 := NodeDTO{NodeKind: NodeKindCompute, Platform: "linux", OSName: "Ubuntu", Arch: "amd64"}
+	computeLinuxArm64 := NodeDTO{NodeKind: NodeKindCompute, Platform: "linux", OSName: "Ubuntu", Arch: "aarch64"}
+	computeWinAmd64 := NodeDTO{NodeKind: NodeKindCompute, Platform: "windows", OSName: "Windows 11", Arch: "x86_64"}
+
+	cases := []struct {
+		name    string
+		rel     NodeReleaseDTO
+		node    NodeDTO
+		wantErr bool
+	}{
+		{
+			name:    "gateway accepts gateway linux/amd64",
+			rel:     NodeReleaseDTO{AgentKind: NodeKindGateway, OS: "linux", Arch: "amd64"},
+			node:    gatewayNode,
+			wantErr: false,
+		},
+		{
+			name:    "gateway rejects windows release",
+			rel:     NodeReleaseDTO{AgentKind: NodeKindGateway, OS: "windows", Arch: "amd64"},
+			node:    gatewayNode,
+			wantErr: true,
+		},
+		{
+			name:    "gateway rejects compute release",
+			rel:     NodeReleaseDTO{AgentKind: NodeKindCompute, OS: "linux", Arch: "amd64"},
+			node:    gatewayNode,
+			wantErr: true,
+		},
+		{
+			name:    "compute accepts compute linux/amd64",
+			rel:     NodeReleaseDTO{AgentKind: NodeKindCompute, OS: "linux", Arch: "amd64"},
+			node:    computeLinuxAmd64,
+			wantErr: false,
+		},
+		{
+			name:    "compute accepts compute linux/arm64",
+			rel:     NodeReleaseDTO{AgentKind: NodeKindCompute, OS: "linux", Arch: "arm64"},
+			node:    computeLinuxArm64,
+			wantErr: false,
+		},
+		{
+			name:    "compute accepts compute windows/amd64",
+			rel:     NodeReleaseDTO{AgentKind: NodeKindCompute, OS: "windows", Arch: "amd64"},
+			node:    computeWinAmd64,
+			wantErr: false,
+		},
+		{
+			name:    "compute rejects gateway release on linux",
+			rel:     NodeReleaseDTO{AgentKind: NodeKindGateway, OS: "linux", Arch: "amd64"},
+			node:    computeLinuxAmd64,
+			wantErr: true,
+		},
+		{
+			name:    "compute rejects gateway release on windows",
+			rel:     NodeReleaseDTO{AgentKind: NodeKindGateway, OS: "linux", Arch: "amd64"},
+			node:    computeWinAmd64,
+			wantErr: true,
+		},
+		{
+			name:    "compute rejects windows release on linux node",
+			rel:     NodeReleaseDTO{AgentKind: NodeKindCompute, OS: "windows", Arch: "amd64"},
+			node:    computeLinuxAmd64,
+			wantErr: true,
+		},
+		{
+			name:    "compute rejects unsupported windows/arm64 release",
+			rel:     NodeReleaseDTO{AgentKind: NodeKindCompute, OS: "windows", Arch: "arm64"},
+			node:    NodeDTO{NodeKind: NodeKindCompute, Platform: "windows", Arch: "arm64"},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateReleaseForNode(tc.rel, tc.node)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("validateReleaseForNode(%+v, %+v) err=%v, wantErr=%v", tc.rel, tc.node, err, tc.wantErr)
+			}
+		})
+	}
+}

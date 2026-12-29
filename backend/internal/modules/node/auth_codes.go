@@ -16,10 +16,22 @@ import (
 )
 
 type createAuthCodeRequest struct {
-	Label       string `json:"label"`
-	NodeGroup   string `json:"node_group"`
-	MaxUses     int    `json:"max_uses"`
-	ExpiresInH  int    `json:"expires_in_hours"`
+	Label      string `json:"label"`
+	NodeGroup  string `json:"node_group"`
+	NodeKind   string `json:"node_kind"`
+	MaxUses    int    `json:"max_uses"`
+	ExpiresInH int    `json:"expires_in_hours"`
+}
+
+func normalizeNodeKind(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case NodeKindCompute:
+		return NodeKindCompute
+	case "", NodeKindGateway:
+		return NodeKindGateway
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
 }
 
 // CreateAuthCode issues a new authorization code required to enroll Linux sub-nodes.
@@ -54,6 +66,11 @@ func (h *Handler) CreateAuthCode(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("INVALID_GROUP", "node_group must be at most 64 characters"))
 		return
 	}
+	req.NodeKind = normalizeNodeKind(req.NodeKind)
+	if req.NodeKind != NodeKindGateway && req.NodeKind != NodeKindCompute {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_NODE_KIND", "node_kind must be 'gateway' or 'compute'"))
+		return
+	}
 	if req.MaxUses <= 0 {
 		req.MaxUses = 1
 	}
@@ -84,11 +101,11 @@ func (h *Handler) CreateAuthCode(w http.ResponseWriter, r *http.Request) {
 
 	var dto NodeAuthCodeDTO
 	err = h.db.QueryRow(r.Context(), `
-		INSERT INTO node_auth_codes (id, workspace_id, label, code_prefix, code_hash, node_group, max_uses, expires_at, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		RETURNING id, workspace_id, label, code_prefix, node_group, max_uses, used_count, expires_at, revoked_at, created_by, created_at
-	`, codeID, wsID, req.Label, prefix, codeHash, req.NodeGroup, req.MaxUses, expiresAt, p.UserID).Scan(
-		&dto.ID, &dto.WorkspaceID, &dto.Label, &dto.CodePrefix, &dto.NodeGroup,
+		INSERT INTO node_auth_codes (id, workspace_id, label, code_prefix, code_hash, node_group, node_kind, max_uses, expires_at, created_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		RETURNING id, workspace_id, label, code_prefix, node_group, node_kind, max_uses, used_count, expires_at, revoked_at, created_by, created_at
+	`, codeID, wsID, req.Label, prefix, codeHash, req.NodeGroup, req.NodeKind, req.MaxUses, expiresAt, p.UserID).Scan(
+		&dto.ID, &dto.WorkspaceID, &dto.Label, &dto.CodePrefix, &dto.NodeGroup, &dto.NodeKind,
 		&dto.MaxUses, &dto.UsedCount, &dto.ExpiresAt, &dto.RevokedAt, &dto.CreatedBy, &dto.CreatedAt,
 	)
 	if err != nil {
@@ -101,16 +118,28 @@ func (h *Handler) CreateAuthCode(w http.ResponseWriter, r *http.Request) {
 		"code_prefix": dto.CodePrefix,
 		"max_uses":    dto.MaxUses,
 		"node_group":  dto.NodeGroup,
+		"node_kind":   dto.NodeKind,
 		"expires_at":  dto.ExpiresAt,
 	}, httpx.ClientIP(r))
 
 	masterURL := h.resolvePublicURL(r)
-	httpx.WriteJSON(w, http.StatusCreated, map[string]any{
-		"auth_code":            dto,
-		"code":                 rawCode,
-		"install_cmd_guided":   "curl -fsSL " + masterURL + "/api/v1/agent/install.sh | sudo bash",
-		"install_cmd_headless": "curl -fsSL " + masterURL + "/api/v1/agent/install.sh | sudo bash -s -- --master " + masterURL + " --auth-code " + rawCode + " --yes",
-	})
+	resp := map[string]any{
+		"auth_code": dto,
+		"code":      rawCode,
+	}
+	if dto.NodeKind == NodeKindCompute {
+		linuxGuided := "curl -fsSL " + masterURL + "/api/v1/agent/install-compute.sh | bash"
+		linuxHeadless := "curl -fsSL " + masterURL + "/api/v1/agent/install-compute.sh | INFOFLOW_AUTH_CODE='" + rawCode + "' bash -s -- --master " + masterURL + " --yes"
+		winCmd := "$env:INFOFLOW_AUTH_CODE='" + rawCode + "'; $env:INFOFLOW_MASTER='" + masterURL + "'; irm " + masterURL + "/api/v1/agent/install-compute.ps1 | iex"
+		resp["install_cmd_guided"] = linuxGuided
+		resp["install_cmd_headless"] = linuxHeadless
+		resp["install_cmd_linux"] = linuxHeadless
+		resp["install_cmd_windows"] = winCmd
+	} else {
+		resp["install_cmd_guided"] = "curl -fsSL " + masterURL + "/api/v1/agent/install.sh | sudo bash"
+		resp["install_cmd_headless"] = "curl -fsSL " + masterURL + "/api/v1/agent/install.sh | sudo bash -s -- --master " + masterURL + " --auth-code " + rawCode + " --yes"
+	}
+	httpx.WriteJSON(w, http.StatusCreated, resp)
 }
 
 // ListAuthCodes returns all authorization codes in a workspace (without secrets).
@@ -127,7 +156,7 @@ func (h *Handler) ListAuthCodes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := h.db.Query(r.Context(), `
-		SELECT id, workspace_id, label, code_prefix, node_group, max_uses, used_count, expires_at, revoked_at, created_by, created_at
+		SELECT id, workspace_id, label, code_prefix, node_group, node_kind, max_uses, used_count, expires_at, revoked_at, created_by, created_at
 		FROM node_auth_codes
 		WHERE workspace_id = $1
 		ORDER BY created_at DESC
@@ -142,12 +171,13 @@ func (h *Handler) ListAuthCodes(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var dto NodeAuthCodeDTO
 		if scanErr := rows.Scan(
-			&dto.ID, &dto.WorkspaceID, &dto.Label, &dto.CodePrefix, &dto.NodeGroup,
+			&dto.ID, &dto.WorkspaceID, &dto.Label, &dto.CodePrefix, &dto.NodeGroup, &dto.NodeKind,
 			&dto.MaxUses, &dto.UsedCount, &dto.ExpiresAt, &dto.RevokedAt, &dto.CreatedBy, &dto.CreatedAt,
 		); scanErr != nil {
 			httpx.WriteError(w, scanErr)
 			return
 		}
+		dto.NodeKind = normalizeNodeKind(dto.NodeKind)
 		list = append(list, dto)
 	}
 	if err := rows.Err(); err != nil {
@@ -296,17 +326,18 @@ func (h *Handler) Enroll(w http.ResponseWriter, r *http.Request) {
 		codeID    uuid.UUID
 		wsID      uuid.UUID
 		nodeGroup string
+		nodeKind  string
 		maxUses   int
 		usedCount int
 		expiresAt time.Time
 		revokedAt *time.Time
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT id, workspace_id, node_group, max_uses, used_count, expires_at, revoked_at
+		SELECT id, workspace_id, node_group, node_kind, max_uses, used_count, expires_at, revoked_at
 		FROM node_auth_codes
 		WHERE code_hash = $1
 		FOR UPDATE
-	`, codeHash).Scan(&codeID, &wsID, &nodeGroup, &maxUses, &usedCount, &expiresAt, &revokedAt)
+	`, codeHash).Scan(&codeID, &wsID, &nodeGroup, &nodeKind, &maxUses, &usedCount, &expiresAt, &revokedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.WriteError(w, httpx.Forbidden("INVALID_AUTH_CODE", "authorization code is invalid"))
@@ -315,6 +346,7 @@ func (h *Handler) Enroll(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	nodeKind = normalizeNodeKind(nodeKind)
 	if revokedAt != nil {
 		httpx.WriteError(w, httpx.Forbidden("AUTH_CODE_REVOKED", "authorization code has been revoked"))
 		return
@@ -328,6 +360,16 @@ func (h *Handler) Enroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if nodeKind == NodeKindCompute {
+		// Shared compute nodes always start with host exec, terminal, and file manage disabled.
+		allowExec = false
+		allowTerm = false
+		allowFiles = false
+		if strings.TrimSpace(req.Name) == "" && strings.TrimSpace(req.Hostname) == "" {
+			nodeName = "compute-node"
+		}
+	}
+
 	if _, err := tx.Exec(ctx, `UPDATE node_auth_codes SET used_count = used_count + 1 WHERE id = $1`, codeID); err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -336,19 +378,19 @@ func (h *Handler) Enroll(w http.ResponseWriter, r *http.Request) {
 	nodeID := id.New()
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO nodes (
-			id, workspace_id, auth_code_id, name, node_group, machine_id, token_hash, status,
+			id, workspace_id, auth_code_id, name, node_group, node_kind, machine_id, token_hash, status,
 			auto_update, allow_remote_exec, allow_terminal, allow_file_manage,
 			hostname, os_name, os_version, kernel_version, arch, platform, virtualization,
 			cpu_model, cpu_cores, mem_total_bytes, swap_total_bytes, disk_total_bytes,
 			ip_addresses, public_ip, agent_version
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7, 'offline',
-			$8, $9, $10, $11,
-			$12, $13, $14, $15, $16, $17, $18,
-			$19, $20, $21, $22, $23,
-			$24, $25, $26
+			$1, $2, $3, $4, $5, $6, $7, $8, 'offline',
+			$9, $10, $11, $12,
+			$13, $14, $15, $16, $17, $18, $19,
+			$20, $21, $22, $23, $24,
+			$25, $26, $27
 		)
-	`, nodeID, wsID, codeID, nodeName, nodeGroup, strings.TrimSpace(req.MachineID), tokenHash,
+	`, nodeID, wsID, codeID, nodeName, nodeGroup, nodeKind, strings.TrimSpace(req.MachineID), tokenHash,
 		autoUpdate, allowExec, allowTerm, allowFiles,
 		strings.TrimSpace(req.Hostname), strings.TrimSpace(req.OSName), strings.TrimSpace(req.OSVersion),
 		strings.TrimSpace(req.KernelVersion), strings.TrimSpace(req.Arch), strings.TrimSpace(req.Platform),
@@ -360,6 +402,17 @@ func (h *Handler) Enroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if nodeKind == NodeKindCompute {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO node_workspace_bindings (id, node_id, workspace_id, enabled)
+			VALUES ($1, $2, $3, TRUE)
+			ON CONFLICT (node_id, workspace_id) DO NOTHING
+		`, id.New(), nodeID, wsID); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -367,6 +420,7 @@ func (h *Handler) Enroll(w http.ResponseWriter, r *http.Request) {
 
 	h.recordAudit(ctx, wsID, &nodeID, nil, "node.enroll", nodeName, map[string]any{
 		"auth_code_id":  codeID.String(),
+		"node_kind":     nodeKind,
 		"arch":          req.Arch,
 		"os_name":       req.OSName,
 		"agent_version": req.AgentVersion,
@@ -377,6 +431,7 @@ func (h *Handler) Enroll(w http.ResponseWriter, r *http.Request) {
 		"node_id":                nodeID,
 		"node_token":             rawNodeToken,
 		"workspace_id":           wsID,
+		"node_kind":              nodeKind,
 		"telemetry_interval_sec": DefaultTelemetryIntervalSec,
 	})
 }
@@ -396,16 +451,17 @@ func (h *Handler) authenticateAgent(ctx context.Context, r *http.Request) (nodeR
 
 	var a nodeRowAuth
 	err := h.db.QueryRow(ctx, `
-		SELECT id, workspace_id, name, status, auto_update, allow_remote_exec, allow_terminal, allow_file_manage
+		SELECT id, workspace_id, name, node_kind, status, auto_update, allow_remote_exec, allow_terminal, allow_file_manage, os_name, platform, arch
 		FROM nodes
 		WHERE token_hash = $1
-	`, tokenHash).Scan(&a.ID, &a.WorkspaceID, &a.Name, &a.Status, &a.AutoUpdate, &a.AllowRemoteExec, &a.AllowTerminal, &a.AllowFileManage)
+	`, tokenHash).Scan(&a.ID, &a.WorkspaceID, &a.Name, &a.NodeKind, &a.Status, &a.AutoUpdate, &a.AllowRemoteExec, &a.AllowTerminal, &a.AllowFileManage, &a.OSName, &a.Platform, &a.Arch)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nodeRowAuth{}, httpx.Unauthorized("invalid node token")
 		}
 		return nodeRowAuth{}, err
 	}
+	a.NodeKind = normalizeNodeKind(a.NodeKind)
 	if a.Status == StatusRevoked {
 		return nodeRowAuth{}, httpx.Forbidden("NODE_REVOKED", "node credentials have been revoked")
 	}
@@ -419,9 +475,13 @@ type nodeRowAuth struct {
 	ID              uuid.UUID
 	WorkspaceID     uuid.UUID
 	Name            string
+	NodeKind        string
 	Status          string
 	AutoUpdate      bool
 	AllowRemoteExec bool
 	AllowTerminal   bool
 	AllowFileManage bool
+	OSName          string
+	Platform        string
+	Arch            string
 }

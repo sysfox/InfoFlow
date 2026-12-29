@@ -266,7 +266,7 @@ func (h *Handler) PrinterCameraWS(w http.ResponseWriter, r *http.Request) {
 	bridge := newWSCameraBridge(conn)
 	h.hub.RegisterCamera(sessID, rec.dto.NodeID, bridge)
 
-	if err := h.hub.SendEnvelope(rec.dto.NodeID, "camera_open", CameraOpenPayload{
+	if err := h.hub.sendMessage(rec.dto.NodeID, "camera_open", CameraOpenPayload{
 		SessionID: sessID,
 		Target:    targetBytes,
 		FPS:       fps,
@@ -278,7 +278,7 @@ func (h *Handler) PrinterCameraWS(w http.ResponseWriter, r *http.Request) {
 
 	defer func() {
 		h.hub.UnregisterCamera(sessID)
-		_ = h.hub.SendEnvelope(rec.dto.NodeID, "camera_close", CameraClosePayload{SessionID: sessID})
+		_ = h.hub.sendMessage(rec.dto.NodeID, "camera_close", CameraClosePayload{SessionID: sessID})
 		bridge.Close()
 	}()
 

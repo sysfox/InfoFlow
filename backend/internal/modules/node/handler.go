@@ -38,10 +38,19 @@ type Handler struct {
 	alertStateMu sync.Mutex
 	alertState   map[string]*alertRuntimeState
 
-	onTelemetry func(ctx context.Context, wsID, nodeID uuid.UUID, nodeName string, snap TelemetrySnapshot)
-	onOffline   func(ctx context.Context, wsID, nodeID uuid.UUID, nodeName string)
-	onOnline    func(ctx context.Context, wsID, nodeID uuid.UUID, nodeName string)
+	onTelemetry       func(ctx context.Context, wsID, nodeID uuid.UUID, nodeName string, snap TelemetrySnapshot)
+	onOffline         func(ctx context.Context, wsID, nodeID uuid.UUID, nodeName string)
+	onOnline          func(ctx context.Context, wsID, nodeID uuid.UUID, nodeName string)
+	computeMsgHandler ComputeMessageHandler
+	onComputeOnline   func(ctx context.Context, nodeID uuid.UUID)
+	onComputeOffline  func(ctx context.Context, nodeID uuid.UUID)
 }
+
+var (
+	getNodeDTOFn = func(h *Handler, ctx context.Context, wsID, nodeID uuid.UUID) (NodeDTO, error) {
+		return h.getNodeDTO(ctx, wsID, nodeID)
+	}
+)
 
 type Options struct {
 	ReleasesDir    string
@@ -90,6 +99,40 @@ func (h *Handler) WithOTA(svc *ota.Service) *Handler {
 	return h
 }
 
+// WithComputeMessageHandler wires a callback that receives compute.* WebSocket frames.
+func (h *Handler) WithComputeMessageHandler(fn ComputeMessageHandler) *Handler {
+	h.computeMsgHandler = fn
+	return h
+}
+
+// WithComputeLifecycleHooks wires online/offline callbacks for compute nodes.
+func (h *Handler) WithComputeLifecycleHooks(onOnline func(ctx context.Context, nodeID uuid.UUID), onOffline func(ctx context.Context, nodeID uuid.UUID)) *Handler {
+	h.onComputeOnline = onOnline
+	h.onComputeOffline = onOffline
+	return h
+}
+
+func (h *Handler) requireSystemAdmin(ctx context.Context, userID uuid.UUID, msg string) error {
+	isAdmin, err := isInstanceOwnerFn(ctx, h.db, userID)
+	if err != nil {
+		return err
+	}
+	if !isAdmin {
+		return httpx.Forbidden("ADMIN_REQUIRED", msg)
+	}
+	return nil
+}
+
+func (h *Handler) requireComputeLifecycleAdmin(ctx context.Context, p auth.Principal, msg string) error {
+	if err := h.requireSystemAdmin(ctx, p.UserID, msg); err != nil {
+		return err
+	}
+	if p.AuthKind != auth.AuthCookie {
+		return httpx.Forbidden("SESSION_REQUIRED", "interactive session is required for compute node lifecycle operations")
+	}
+	return nil
+}
+
 func (h *Handler) publishEvent(ctx context.Context, wsID uuid.UUID, evType string, nodeID uuid.UUID) {
 	if h.broker == nil {
 		return
@@ -134,9 +177,10 @@ func (h *Handler) scanNodeDTO(rows interface {
 	Scan(dest ...any) error
 }) (NodeDTO, error) {
 	var dto NodeDTO
-	var tagsRaw, ipsRaw, metricsRaw []byte
+	var tagsRaw, ipsRaw, metricsRaw, computeCfgRaw, computeCapsRaw []byte
 	err := rows.Scan(
 		&dto.ID, &dto.WorkspaceID, &dto.AuthCodeID, &dto.Name, &dto.NodeGroup,
+		&dto.NodeKind, &computeCfgRaw, &computeCapsRaw,
 		&tagsRaw, &dto.Note, &dto.MachineID, &dto.Status,
 		&dto.AutoUpdate, &dto.AllowRemoteExec, &dto.AllowTerminal, &dto.AllowFileManage,
 		&dto.Hostname, &dto.OSName, &dto.OSVersion, &dto.KernelVersion,
@@ -148,6 +192,19 @@ func (h *Handler) scanNodeDTO(rows interface {
 	)
 	if err != nil {
 		return dto, err
+	}
+	dto.NodeKind = normalizeNodeKind(dto.NodeKind)
+	if len(computeCfgRaw) > 2 {
+		var cc ComputeConfig
+		if json.Unmarshal(computeCfgRaw, &cc) == nil {
+			dto.ComputeConfig = &cc
+		}
+	}
+	if len(computeCapsRaw) > 2 {
+		var caps ComputeCapabilities
+		if json.Unmarshal(computeCapsRaw, &caps) == nil {
+			dto.ComputeCapabilities = &caps
+		}
 	}
 	if len(tagsRaw) > 0 {
 		_ = json.Unmarshal(tagsRaw, &dto.Tags)
@@ -180,42 +237,62 @@ func (h *Handler) scanNodeDTO(rows interface {
 	return dto, nil
 }
 
-func (h *Handler) localLatestVersionsByArch(ctx context.Context) map[string]string {
+func releasePlatformKey(agentKind, osName, arch string) string {
+	return normalizeNodeKind(agentKind) + ":" + strings.ToLower(strings.TrimSpace(osName)) + ":" + normalizeNodeArch(arch)
+}
+
+func (h *Handler) localLatestVersionsByTarget(ctx context.Context) map[string]string {
 	out := make(map[string]string)
 	if h.db == nil || h.db.ActivePool() == nil {
 		return out
 	}
 	rows, err := h.db.Query(ctx, `
-		SELECT DISTINCT ON (arch) arch, version
+		SELECT DISTINCT ON (agent_kind, os, arch) agent_kind, os, arch, version
 		FROM node_releases
-		WHERE os = 'linux'
-		ORDER BY arch, is_latest DESC, created_at DESC
+		ORDER BY agent_kind, os, arch, is_latest DESC, created_at DESC
 	`)
 	if err != nil {
 		return out
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var arch, version string
-		if rows.Scan(&arch, &version) == nil {
-			norm := normalizeNodeArch(arch)
-			out[norm] = strings.TrimSpace(version)
+		var kind, osName, arch, version string
+		if rows.Scan(&kind, &osName, &arch, &version) == nil {
+			out[releasePlatformKey(kind, osName, arch)] = strings.TrimSpace(version)
 		}
 	}
 	return out
 }
 
-func (h *Handler) latestAvailableVersionsByArch(ctx context.Context) map[string]string {
-	latest := h.localLatestVersionsByArch(ctx)
+func (h *Handler) localLatestVersionsByArch(ctx context.Context) map[string]string {
+	out := make(map[string]string)
+	for k, v := range h.localLatestVersionsByTarget(ctx) {
+		if strings.HasPrefix(k, NodeKindGateway+":linux:") {
+			out[strings.TrimPrefix(k, NodeKindGateway+":linux:")] = v
+		}
+	}
+	return out
+}
+
+func (h *Handler) latestAvailableVersionsByTarget(ctx context.Context) map[string]string {
+	latest := h.localLatestVersionsByTarget(ctx)
 	if h.otaSvc != nil {
-		for _, arch := range []string{"amd64", "arm64"} {
-			remoteVer := h.otaSvc.CachedRemoteVersionForArch(arch)
+		targets := []struct{ kind, osName, arch string }{
+			{NodeKindGateway, "linux", "amd64"},
+			{NodeKindGateway, "linux", "arm64"},
+			{NodeKindCompute, "linux", "amd64"},
+			{NodeKindCompute, "linux", "arm64"},
+			{NodeKindCompute, "windows", "amd64"},
+		}
+		for _, t := range targets {
+			remoteVer := h.otaSvc.CachedRemoteVersionForTarget(t.kind, t.osName, t.arch)
 			if remoteVer == "" {
 				continue
 			}
-			localVer := latest[arch]
+			key := releasePlatformKey(t.kind, t.osName, t.arch)
+			localVer := latest[key]
 			if localVer == "" || ota.IsNewer(remoteVer, localVer) {
-				latest[arch] = remoteVer
+				latest[key] = remoteVer
 			}
 		}
 	}
@@ -250,8 +327,25 @@ func enrichNodeAvailableVersion(dto *NodeDTO, latestByArch map[string]string) {
 	}
 }
 
+func enrichNodeAvailableVersionByTarget(dto *NodeDTO, latestByTarget map[string]string) {
+	if dto == nil || dto.Status == StatusRevoked {
+		return
+	}
+	kind := normalizeNodeKind(dto.NodeKind)
+	osName := normalizeNodeOS(kind, dto.Platform, dto.OSName)
+	target := latestByTarget[releasePlatformKey(kind, osName, dto.Arch)]
+	if target == "" {
+		return
+	}
+	cur := strings.TrimSpace(dto.AgentVersion)
+	if cur == "" || ota.IsNewer(target, cur) {
+		dto.AvailableVersion = target
+	}
+}
+
 const nodeSelectCols = `
 	id, workspace_id, auth_code_id, name, node_group,
+	node_kind, compute_config, compute_capabilities,
 	tags, note, machine_id, status,
 	auto_update, allow_remote_exec, allow_terminal, allow_file_manage,
 	hostname, os_name, os_version, kernel_version,
@@ -270,24 +364,36 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin, auth.RoleMember); err != nil {
+	if _, err := requireWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin, auth.RoleMember); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 
 	groupFilter := strings.TrimSpace(r.URL.Query().Get("group"))
 	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
+	kindFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("kind")))
+	if kindFilter != "" && kindFilter != NodeKindGateway && kindFilter != NodeKindCompute {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_KIND", "kind must be 'gateway' or 'compute'"))
+		return
+	}
 	search := escapeILIKE(strings.TrimSpace(r.URL.Query().Get("q")))
 
 	rows, err := h.db.Query(r.Context(), `
 		SELECT `+nodeSelectCols+`
 		FROM nodes
-		WHERE workspace_id = $1
+		WHERE (
+			(node_kind = 'gateway' AND workspace_id = $1)
+			OR (node_kind = 'compute' AND EXISTS (
+				SELECT 1 FROM node_workspace_bindings b
+				WHERE b.node_id = nodes.id AND b.workspace_id = $1
+			))
+		)
 		  AND ($2 = '' OR node_group = $2)
 		  AND ($3 = '' OR status = $3)
 		  AND ($4 = '' OR name ILIKE '%' || $4 || '%' ESCAPE '\' OR hostname ILIKE '%' || $4 || '%' ESCAPE '\' OR public_ip ILIKE '%' || $4 || '%' ESCAPE '\')
+		  AND ($5 = '' OR node_kind = $5)
 		ORDER BY status = 'online' DESC, name ASC, created_at DESC
-	`, wsID, groupFilter, statusFilter, search)
+	`, wsID, groupFilter, statusFilter, search, kindFilter)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -299,8 +405,8 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 	var cpuSum, memSum float64
 	var metricNodes int
 
-	latestByArch := h.latestAvailableVersionsByArch(r.Context())
-	summary.LatestAgentVersion = newestVersionFromMap(latestByArch)
+	latestByTarget := h.latestAvailableVersionsByTarget(r.Context())
+	summary.LatestAgentVersion = newestVersionFromMap(latestByTarget)
 	summary.ServerVersion = buildinfo.Version
 	if h.otaSvc != nil {
 		summary.RemoteAgentVersion = h.otaSvc.CachedRemoteVersion()
@@ -314,7 +420,7 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, scanErr)
 			return
 		}
-		enrichNodeAvailableVersion(&dto, latestByArch)
+		enrichNodeAvailableVersionByTarget(&dto, latestByTarget)
 		if dto.AvailableVersion != "" {
 			summary.OutdatedNodes++
 		}
@@ -348,7 +454,10 @@ func (h *Handler) ListNodes(w http.ResponseWriter, r *http.Request) {
 		summary.AvgMemPercent = memSum / float64(metricNodes)
 	}
 	if err := h.db.QueryRow(r.Context(), `
-		SELECT COUNT(*) FROM node_alert_events WHERE workspace_id = $1 AND status = 'firing'
+		SELECT COUNT(*)
+		FROM node_alert_events e
+		LEFT JOIN nodes n ON n.id = e.node_id
+		WHERE e.workspace_id = $1 AND e.status = 'firing' AND (n.id IS NULL OR n.node_kind = 'gateway')
 	`, wsID).Scan(&summary.FiringAlerts); err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -381,12 +490,12 @@ func (h *Handler) GetNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dto, err := h.getNodeDTO(r.Context(), wsID, nodeID)
+	dto, err := getNodeDTOFn(h, r.Context(), wsID, nodeID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	enrichNodeAvailableVersion(&dto, h.latestAvailableVersionsByArch(r.Context()))
+	enrichNodeAvailableVersionByTarget(&dto, h.latestAvailableVersionsByTarget(r.Context()))
 	httpx.WriteJSON(w, http.StatusOK, dto)
 }
 
@@ -394,7 +503,13 @@ func (h *Handler) getNodeDTO(ctx context.Context, wsID, nodeID uuid.UUID) (NodeD
 	row := h.db.QueryRow(ctx, `
 		SELECT `+nodeSelectCols+`
 		FROM nodes
-		WHERE id = $1 AND workspace_id = $2
+		WHERE id = $1 AND (
+			(node_kind = 'gateway' AND workspace_id = $2)
+			OR (node_kind = 'compute' AND EXISTS (
+				SELECT 1 FROM node_workspace_bindings b
+				WHERE b.node_id = nodes.id AND b.workspace_id = $2
+			))
+		)
 	`, nodeID, wsID)
 	dto, err := h.scanNodeDTO(row)
 	if err != nil {
@@ -430,9 +545,20 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
+	if _, err := requireWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
 		httpx.WriteError(w, err)
 		return
+	}
+	existing, err := getNodeDTOFn(h, r.Context(), wsID, nodeID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if existing.NodeKind == NodeKindCompute {
+		if err := h.requireComputeLifecycleAdmin(r.Context(), p, "system admin privileges are required to update compute nodes"); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
 	}
 
 	var req updateNodeRequest
@@ -448,18 +574,18 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 
 	row := h.db.QueryRow(r.Context(), `
 		UPDATE nodes SET
-			name = COALESCE(NULLIF($3, ''), name),
-			node_group = COALESCE(NULLIF($4, ''), node_group),
-			tags = COALESCE($5::jsonb, tags),
-			note = COALESCE($6, note),
-			auto_update = COALESCE($7, auto_update),
-			allow_remote_exec = COALESCE($8, allow_remote_exec),
-			allow_terminal = COALESCE($9, allow_terminal),
-			allow_file_manage = COALESCE($10, allow_file_manage),
+			name = COALESCE(NULLIF($2, ''), name),
+			node_group = COALESCE(NULLIF($3, ''), node_group),
+			tags = COALESCE($4::jsonb, tags),
+			note = COALESCE($5, note),
+			auto_update = COALESCE($6, auto_update),
+			allow_remote_exec = COALESCE($7, allow_remote_exec),
+			allow_terminal = COALESCE($8, allow_terminal),
+			allow_file_manage = COALESCE($9, allow_file_manage),
 			updated_at = NOW()
-		WHERE id = $1 AND workspace_id = $2
+		WHERE id = $1
 		RETURNING `+nodeSelectCols,
-		nodeID, wsID,
+		nodeID,
 		trimPtr(req.Name), trimPtr(req.NodeGroup), nullableJSON(tagsBytes), req.Note,
 		req.AutoUpdate, req.AllowRemoteExec, req.AllowTerminal, req.AllowFileManage,
 	)
@@ -475,7 +601,7 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 
 	// Push updated capability flags to connected agent immediately.
 	if h.hub.IsOnline(nodeID) {
-		_ = h.hub.SendEnvelope(nodeID, "config_sync", map[string]any{
+		_ = h.hub.sendMessage(nodeID, "config_sync", map[string]any{
 			"auto_update":       dto.AutoUpdate,
 			"allow_remote_exec": dto.AllowRemoteExec,
 			"allow_terminal":    dto.AllowTerminal,
@@ -506,17 +632,28 @@ func (h *Handler) RevokeNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
+	if _, err := requireWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
 		httpx.WriteError(w, err)
 		return
+	}
+	existing, err := getNodeDTOFn(h, r.Context(), wsID, nodeID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if existing.NodeKind == NodeKindCompute {
+		if err := h.requireComputeLifecycleAdmin(r.Context(), p, "system admin privileges are required to revoke compute nodes"); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
 	}
 
 	var name string
 	err = h.db.QueryRow(r.Context(), `
 		UPDATE nodes SET status = 'revoked', updated_at = NOW()
-		WHERE id = $1 AND workspace_id = $2
+		WHERE id = $1
 		RETURNING name
-	`, nodeID, wsID).Scan(&name)
+	`, nodeID).Scan(&name)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.WriteError(w, httpx.NotFound("node not found"))
@@ -547,15 +684,26 @@ func (h *Handler) DeleteNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
+	if _, err := requireWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
 		httpx.WriteError(w, err)
 		return
+	}
+	existing, err := getNodeDTOFn(h, r.Context(), wsID, nodeID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if existing.NodeKind == NodeKindCompute {
+		if err := h.requireComputeLifecycleAdmin(r.Context(), p, "system admin privileges are required to delete compute nodes"); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
 	}
 
 	var name string
 	err = h.db.QueryRow(r.Context(), `
-		DELETE FROM nodes WHERE id = $1 AND workspace_id = $2 RETURNING name
-	`, nodeID, wsID).Scan(&name)
+		DELETE FROM nodes WHERE id = $1 RETURNING name
+	`, nodeID).Scan(&name)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.WriteError(w, httpx.NotFound("node not found"))
@@ -592,14 +740,9 @@ func (h *Handler) GetNodeMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Ensure node belongs to workspace.
-	var exists bool
-	if err := h.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM nodes WHERE id = $1 AND workspace_id = $2)`, nodeID, wsID).Scan(&exists); err != nil {
+	// Ensure node is accessible in workspace (via binding for compute nodes).
+	if _, err := getNodeDTOFn(h, r.Context(), wsID, nodeID); err != nil {
 		httpx.WriteError(w, err)
-		return
-	}
-	if !exists {
-		httpx.WriteError(w, httpx.NotFound("node not found"))
 		return
 	}
 
@@ -625,7 +768,8 @@ func (h *Handler) GetNodeMetrics(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.db.Query(r.Context(), `
 		SELECT recorded_at, cpu_percent, mem_percent, swap_percent, disk_percent,
 		       load1, load5, load15, net_in_speed, net_out_speed, net_total_in, net_total_out,
-		       disk_read_speed, disk_write_speed, tcp_conns, udp_conns, process_count, uptime_sec
+		       disk_read_speed, disk_write_speed, tcp_conns, udp_conns, process_count, uptime_sec,
+		       gpu_percent, gpu_mem_percent
 		FROM node_metrics
 		WHERE node_id = $1 AND recorded_at >= $2
 		ORDER BY recorded_at ASC
@@ -644,6 +788,7 @@ func (h *Handler) GetNodeMetrics(w http.ResponseWriter, r *http.Request) {
 			&pt.RecordedAt, &pt.CPUPercent, &pt.MemPercent, &pt.SwapPercent, &pt.DiskPercent,
 			&pt.Load1, &pt.Load5, &pt.Load15, &pt.NetInSpeed, &pt.NetOutSpeed, &pt.NetTotalIn, &pt.NetTotalOut,
 			&pt.DiskReadSpeed, &pt.DiskWriteSpeed, &pt.TCPConns, &pt.UDPConns, &pt.ProcessCount, &pt.UptimeSec,
+			&pt.GPUPercent, &pt.GPUMemPercent,
 		); scanErr != nil {
 			httpx.WriteError(w, scanErr)
 			return

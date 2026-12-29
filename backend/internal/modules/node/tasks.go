@@ -295,6 +295,10 @@ func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if err := h.ensureGatewayTargetNodes(r.Context(), wsID, req.TargetNodeIDs); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 	idsBytes, _ := json.Marshal(req.TargetNodeIDs)
 	if len(idsBytes) == 0 || string(idsBytes) == "null" {
 		idsBytes = []byte("[]")
@@ -357,6 +361,10 @@ func (h *Handler) UpdateTask(w http.ResponseWriter, r *http.Request) {
 
 	merged, err := applyTaskUpdate(existing, req, time.Now().UTC())
 	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if err := h.ensureGatewayTargetNodes(r.Context(), wsID, merged.TargetNodeIDs); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -504,8 +512,12 @@ func (h *Handler) ListTaskRuns(w http.ResponseWriter, r *http.Request) {
 
 	var total int64
 	if err := h.db.QueryRow(r.Context(), `
-		SELECT COUNT(*) FROM node_task_runs
-		WHERE workspace_id = $1 AND ($2::uuid IS NULL OR node_id = $2)
+		SELECT COUNT(*)
+		FROM node_task_runs r
+		LEFT JOIN nodes n ON n.id = r.node_id
+		WHERE r.workspace_id = $1
+		  AND ($2::uuid IS NULL OR r.node_id = $2)
+		  AND (n.id IS NULL OR n.node_kind = 'gateway')
 	`, wsID, nodeFilter).Scan(&total); err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -517,7 +529,9 @@ func (h *Handler) ListTaskRuns(w http.ResponseWriter, r *http.Request) {
 		       r.duration_ms, r.triggered_by, r.started_at, r.finished_at, r.created_at
 		FROM node_task_runs r
 		LEFT JOIN nodes n ON n.id = r.node_id
-		WHERE r.workspace_id = $1 AND ($2::uuid IS NULL OR r.node_id = $2)
+		WHERE r.workspace_id = $1
+		  AND ($2::uuid IS NULL OR r.node_id = $2)
+		  AND (n.id IS NULL OR n.node_kind = 'gateway')
 		ORDER BY r.created_at DESC
 		LIMIT $3 OFFSET $4
 	`, wsID, nodeFilter, limit, offset)

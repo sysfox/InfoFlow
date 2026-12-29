@@ -90,16 +90,21 @@ func (h *Handler) requireNodeControl(r *http.Request, capability string) (wsID u
 		return
 	}
 	p = auth.MustPrincipal(r.Context())
-	if _, err = auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
+	if _, err = requireWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
 		return
 	}
-	dto, err = h.getNodeDTO(r.Context(), wsID, nodeID)
+	dto, err = getNodeDTOFn(h, r.Context(), wsID, nodeID)
 	if err != nil {
 		return
 	}
 	if dto.Status == StatusRevoked {
 		err = httpx.Forbidden("NODE_REVOKED", "node has been revoked")
 		return
+	}
+	if dto.NodeKind == NodeKindCompute {
+		if err = h.requireSystemAdmin(r.Context(), p.UserID, "system admin privileges are required to control compute nodes"); err != nil {
+			return
+		}
 	}
 	switch capability {
 	case "exec":
@@ -218,12 +223,36 @@ func (h *Handler) BatchExec(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, results)
 }
 
+func (h *Handler) ensureGatewayTargetNodes(ctx context.Context, wsID uuid.UUID, nodeIDs []uuid.UUID) error {
+	if len(nodeIDs) == 0 {
+		return nil
+	}
+	var computeCount int
+	if err := h.db.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM nodes
+		WHERE id = ANY($2::uuid[])
+		  AND node_kind = 'compute'
+		  AND (
+			workspace_id = $1
+			OR EXISTS (SELECT 1 FROM node_workspace_bindings b WHERE b.node_id = nodes.id AND b.workspace_id = $1)
+		  )
+	`, wsID, nodeIDs).Scan(&computeCount); err != nil {
+		return err
+	}
+	if computeCount > 0 {
+		return httpx.BadRequest("INVALID_NODE_KIND", "compute nodes are not supported by gateway tasks, monitors, or alerts")
+	}
+	return nil
+}
+
 func (h *Handler) resolveTargetNodes(ctx context.Context, wsID uuid.UUID, nodeIDs []uuid.UUID, group string) ([]NodeDTO, error) {
 	group = strings.TrimSpace(group)
 	rows, err := h.db.Query(ctx, `
 		SELECT `+nodeSelectCols+`
 		FROM nodes
 		WHERE workspace_id = $1
+		  AND node_kind = 'gateway'
 		  AND status != 'revoked'
 		  AND ($2::uuid[] IS NULL OR cardinality($2::uuid[]) = 0 OR id = ANY($2::uuid[]))
 		  AND ($3 = '' OR node_group = $3)
@@ -639,7 +668,7 @@ func (h *Handler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 // --- Process & Systemd Services ---
 
 func (h *Handler) ListProcesses(w http.ResponseWriter, r *http.Request) {
-	_, dto, _, err := h.requireNodeControl(r, "")
+	_, dto, _, err := h.requireNodeControl(r, "host")
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -679,7 +708,7 @@ func (h *Handler) SignalProcess(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ListServices(w http.ResponseWriter, r *http.Request) {
-	_, dto, _, err := h.requireNodeControl(r, "")
+	_, dto, _, err := h.requireNodeControl(r, "host")
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

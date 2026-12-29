@@ -26,8 +26,11 @@ const SERVER_ASSET_MATCHERS = [
 ];
 
 const AGENT_ASSET_MATCHERS = [
-  { key: 'linux-amd64', os: 'linux', arch: 'amd64', re: /^infoflow-agent-v.+-linux-amd64$/i },
-  { key: 'linux-arm64', os: 'linux', arch: 'arm64', re: /^infoflow-agent-v.+-linux-arm64$/i },
+  { key: 'linux-amd64', agent_kind: 'gateway', os: 'linux', arch: 'amd64', re: /^infoflow-agent-v.+-linux-amd64$/i },
+  { key: 'linux-arm64', agent_kind: 'gateway', os: 'linux', arch: 'arm64', re: /^infoflow-agent-v.+-linux-arm64$/i },
+  { key: 'compute-linux-amd64', agent_kind: 'compute', os: 'linux', arch: 'amd64', re: /^infoflow-compute-agent-v.+-linux-amd64$/i },
+  { key: 'compute-linux-arm64', agent_kind: 'compute', os: 'linux', arch: 'arm64', re: /^infoflow-compute-agent-v.+-linux-arm64$/i },
+  { key: 'compute-windows-amd64', agent_kind: 'compute', os: 'windows', arch: 'amd64', re: /^infoflow-compute-agent-v.+-windows-amd64(?:\.exe)?$/i },
 ];
 
 function computeFileMeta(dir, base) {
@@ -99,6 +102,7 @@ export function buildAgentManifest({
     for (const m of AGENT_ASSET_MATCHERS) {
       if (m.re.test(base) && !assets[m.key]) {
         const entry = {
+          agent_kind: m.agent_kind,
           os: m.os,
           arch: m.arch,
           file: base,

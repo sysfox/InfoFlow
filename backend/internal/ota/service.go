@@ -21,13 +21,15 @@ const (
 	DefaultCheckIntervalMin    = 360
 	MinCheckIntervalMinutes    = 5
 	MaxCheckIntervalMinutes    = 43200
-	defaultManifestFetchTimout = 20 * time.Second
-	defaultAssetFetchTimeout   = 3 * time.Minute
-	initialSchedulerDelay      = 30 * time.Second
+	defaultManifestFetchTimout   = 20 * time.Second
+	defaultAssetFetchTimeout     = 3 * time.Minute
+	initialSchedulerDelay        = 30 * time.Second
+	defaultComputeMaxBinaryBytes = 128 << 20 // 128 MiB for embedded local GUI
 )
 
 // ImportAgentReleaseInput carries a verified agent binary ready to be registered in node_releases.
 type ImportAgentReleaseInput struct {
+	AgentKind    string
 	Version      string
 	OS           string
 	Arch         string
@@ -42,6 +44,7 @@ type ImportAgentReleaseInput struct {
 // ImportAgentReleaseResult describes the outcome of importing a single agent release binary.
 type ImportAgentReleaseResult struct {
 	ReleaseID uuid.UUID `json:"release_id"`
+	AgentKind string    `json:"agent_kind,omitempty"`
 	Version   string    `json:"version"`
 	OS        string    `json:"os"`
 	Arch      string    `json:"arch"`
@@ -96,14 +99,15 @@ type SettingsPatch struct {
 
 // SyncItem summarizes one architecture sync result.
 type SyncItem struct {
-	Key     string `json:"key"`
-	OS      string `json:"os"`
-	Arch    string `json:"arch"`
-	File    string `json:"file"`
-	Version string `json:"version"`
-	SHA256  string `json:"sha256,omitempty"`
-	Status  string `json:"status"` // imported | skipped | failed
-	Error   string `json:"error,omitempty"`
+	Key       string `json:"key"`
+	AgentKind string `json:"agent_kind,omitempty"`
+	OS        string `json:"os"`
+	Arch      string `json:"arch"`
+	File      string `json:"file"`
+	Version   string `json:"version"`
+	SHA256    string `json:"sha256,omitempty"`
+	Status    string `json:"status"` // imported | skipped | failed
+	Error     string `json:"error,omitempty"`
 }
 
 // SyncResult summarizes an agent release sync run.
@@ -337,18 +341,36 @@ func (s *Service) CachedRemoteVersion() string {
 	return strings.TrimSpace(s.remoteManifest.Version)
 }
 
-// CachedRemoteVersionForArch returns the cached remote manifest version if an asset exists for linux/<arch>.
+// CachedRemoteVersionForArch returns the cached remote manifest version if an asset exists for gateway linux/<arch>.
 func (s *Service) CachedRemoteVersionForArch(arch string) string {
+	return s.CachedRemoteVersionForTarget(AgentKindGateway, "linux", arch)
+}
+
+// CachedRemoteVersionForTarget returns the cached remote manifest version if an asset exists for (agentKind, osName, arch).
+func (s *Service) CachedRemoteVersionForTarget(agentKind, osName, arch string) string {
 	s.stateMu.RLock()
 	defer s.stateMu.RUnlock()
 	if s.remoteManifest == nil {
 		return ""
 	}
-	key := "linux-" + strings.ToLower(strings.TrimSpace(arch))
-	if _, ok := s.remoteManifest.Assets[key]; !ok {
-		return ""
+	wantKind := NormalizeAgentKind(agentKind)
+	wantOS := strings.ToLower(strings.TrimSpace(osName))
+	if wantOS == "" {
+		wantOS = "linux"
 	}
-	return strings.TrimSpace(s.remoteManifest.Version)
+	wantArch := strings.ToLower(strings.TrimSpace(arch))
+	for key, asset := range s.remoteManifest.Assets {
+		ak := NormalizeAgentKind(asset.AgentKind)
+		if asset.AgentKind == "" && strings.HasPrefix(strings.ToLower(key), "compute-") {
+			ak = AgentKindCompute
+		}
+		ao := strings.ToLower(strings.TrimSpace(asset.OS))
+		aa := strings.ToLower(strings.TrimSpace(asset.Arch))
+		if ak == wantKind && ao == wantOS && aa == wantArch {
+			return strings.TrimSpace(s.remoteManifest.Version)
+		}
+	}
+	return ""
 }
 
 // LastCheckedAt returns the timestamp of the last remote manifest check, if any.
@@ -392,7 +414,41 @@ func (s *Service) CheckNow(ctx context.Context) (StatusSnapshot, error) {
 	return s.Status(ctx), fetchErr
 }
 
-// SyncAgents downloads verified linux/amd64 and linux/arm64 binaries from agent-manifest.json
+type syncTarget struct {
+	agentKind string
+	osName    string
+	arch      string
+	keys      []string // preferred manifest key order
+}
+
+var defaultSyncTargets = []syncTarget{
+	{AgentKindGateway, "linux", "amd64", []string{"gateway-linux-amd64", "linux-amd64"}},
+	{AgentKindGateway, "linux", "arm64", []string{"gateway-linux-arm64", "linux-arm64"}},
+	{AgentKindCompute, "linux", "amd64", []string{"compute-linux-amd64"}},
+	{AgentKindCompute, "linux", "arm64", []string{"compute-linux-arm64"}},
+	{AgentKindCompute, "windows", "amd64", []string{"compute-windows-amd64"}},
+}
+
+func resolveManifestAssetForTarget(assets map[string]AgentAsset, t syncTarget) (string, AgentAsset, bool) {
+	for _, k := range t.keys {
+		if asset, ok := assets[k]; ok {
+			if NormalizeAgentKind(asset.AgentKind) != t.agentKind {
+				continue
+			}
+			return k, asset, true
+		}
+	}
+	for k, asset := range assets {
+		if NormalizeAgentKind(asset.AgentKind) == t.agentKind &&
+			strings.ToLower(strings.TrimSpace(asset.OS)) == t.osName &&
+			strings.ToLower(strings.TrimSpace(asset.Arch)) == t.arch {
+			return k, asset, true
+		}
+	}
+	return "", AgentAsset{}, false
+}
+
+// SyncAgents downloads verified gateway and compute agent binaries from agent-manifest.json
 // and imports them into node_releases, optionally dispatching updates to online auto-update nodes.
 func (s *Service) SyncAgents(ctx context.Context, dispatchOnline bool, actorUserID *uuid.UUID) (SyncResult, error) {
 	if s.importer == nil {
@@ -435,23 +491,24 @@ func (s *Service) SyncAgents(ctx context.Context, dispatchOnline bool, actorUser
 	allSucceeded := true
 	importedOrSkipped := 0
 
-	for _, key := range []string{"linux-amd64", "linux-arm64"} {
-		asset, ok := manifest.Assets[key]
+	for _, target := range defaultSyncTargets {
+		key, asset, ok := resolveManifestAssetForTarget(manifest.Assets, target)
 		if !ok {
 			continue
 		}
 		item := SyncItem{
-			Key:     key,
-			OS:      strings.ToLower(strings.TrimSpace(asset.OS)),
-			Arch:    strings.ToLower(strings.TrimSpace(asset.Arch)),
-			File:    path.Base(strings.TrimSpace(asset.File)),
-			Version: manifest.Version,
+			Key:       key,
+			AgentKind: target.agentKind,
+			OS:        strings.ToLower(strings.TrimSpace(asset.OS)),
+			Arch:      strings.ToLower(strings.TrimSpace(asset.Arch)),
+			File:      path.Base(strings.TrimSpace(asset.File)),
+			Version:   manifest.Version,
 		}
 		if item.OS == "" {
-			item.OS = "linux"
+			item.OS = target.osName
 		}
 		if item.Arch == "" {
-			item.Arch = strings.TrimPrefix(key, "linux-")
+			item.Arch = target.arch
 		}
 		downloadURL := strings.TrimSpace(asset.URL)
 		if downloadURL == "" && item.File != "" {
@@ -462,12 +519,17 @@ func (s *Service) SyncAgents(ctx context.Context, dispatchOnline bool, actorUser
 			downloadURL = baseURL + "/" + item.File
 		}
 
+		maxBytes := s.opts.MaxBinaryBytes
+		if target.agentKind == AgentKindCompute && maxBytes < defaultComputeMaxBinaryBytes {
+			maxBytes = defaultComputeMaxBinaryBytes
+		}
+
 		data, actualSHA, dlErr := downloadVerifiedAsset(
 			downloadURL,
 			baseURL,
 			asset.SizeBytes,
 			asset.SHA256,
-			s.opts.MaxBinaryBytes,
+			maxBytes,
 			s.opts.AllowInsecureHTTP,
 			defaultAssetFetchTimeout,
 		)
@@ -483,6 +545,7 @@ func (s *Service) SyncAgents(ctx context.Context, dispatchOnline bool, actorUser
 		}
 
 		impRes, impErr := s.importer.ImportAgentRelease(ctx, ImportAgentReleaseInput{
+			AgentKind:    target.agentKind,
 			Version:      manifest.Version,
 			OS:           item.OS,
 			Arch:         item.Arch,
@@ -516,7 +579,7 @@ func (s *Service) SyncAgents(ctx context.Context, dispatchOnline bool, actorUser
 	}
 
 	if importedOrSkipped == 0 && firstErr == nil {
-		firstErr = errors.New("agent-manifest.json contains no linux-amd64 or linux-arm64 assets")
+		firstErr = errors.New("agent-manifest.json contains no supported agent assets")
 		allSucceeded = false
 	}
 

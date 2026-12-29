@@ -55,10 +55,28 @@ func isValidReleaseVersion(v string) bool {
 	return validVersionRe.MatchString(v) && !strings.Contains(v, "..")
 }
 
+const defaultComputeMaxBinaryBytes = 128 << 20 // 128 MiB for embedded local GUI
+
+func (h *Handler) maxBinaryBytesForKind(agentKind string) int64 {
+	if agentKind == NodeKindCompute && h.maxBinaryBytes < defaultComputeMaxBinaryBytes {
+		return defaultComputeMaxBinaryBytes
+	}
+	return h.maxBinaryBytes
+}
+
 func (h *Handler) signRelease(version, osName, arch, shaHex string) string {
 	mac := hmac.New(sha256.New, []byte(h.signingSecret))
 	mac.Write([]byte("v1|" + version + "|" + osName + "|" + arch + "|" + shaHex))
 	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (h *Handler) signReleaseForKind(agentKind, version, osName, arch, shaHex string) string {
+	if normalizeNodeKind(agentKind) == NodeKindCompute {
+		mac := hmac.New(sha256.New, []byte(h.signingSecret))
+		mac.Write([]byte("v2|compute|" + version + "|" + osName + "|" + arch + "|" + shaHex))
+		return hex.EncodeToString(mac.Sum(nil))
+	}
+	return h.signRelease(version, osName, arch, shaHex)
 }
 
 func (h *Handler) signInstallerDownload(releaseID uuid.UUID, expUnix int64) string {
@@ -90,12 +108,64 @@ func normalizeNodeArch(raw string) string {
 	}
 }
 
+func normalizeNodeOS(nodeKind, platform, osName string) string {
+	if normalizeNodeKind(nodeKind) != NodeKindCompute {
+		return "linux"
+	}
+	for _, candidate := range []string{platform, osName} {
+		c := strings.ToLower(strings.TrimSpace(candidate))
+		if c == "" {
+			continue
+		}
+		if c == "windows" || strings.Contains(c, "windows") || c == "win32" {
+			return "windows"
+		}
+		if c == "linux" || strings.Contains(c, "ubuntu") || strings.Contains(c, "debian") ||
+			strings.Contains(c, "centos") || strings.Contains(c, "fedora") || strings.Contains(c, "alpine") ||
+			strings.Contains(c, "arch") || strings.Contains(c, "rocky") || strings.Contains(c, "rhel") ||
+			strings.Contains(c, "red hat") || strings.Contains(c, "opensuse") || strings.Contains(c, "suse") {
+			return "linux"
+		}
+		return c
+	}
+	return "linux"
+}
+
+func isAllowedReleasePlatform(agentKind, osName, arch string) bool {
+	switch normalizeNodeKind(agentKind) {
+	case NodeKindGateway:
+		return osName == "linux" && (arch == "amd64" || arch == "arm64")
+	case NodeKindCompute:
+		if osName == "linux" {
+			return arch == "amd64" || arch == "arm64"
+		}
+		if osName == "windows" {
+			return arch == "amd64"
+		}
+		return false
+	default:
+		return false
+	}
+}
+
 func validateReleaseForNode(rel NodeReleaseDTO, dto NodeDTO) error {
+	nodeKind := normalizeNodeKind(dto.NodeKind)
+	relKind := normalizeNodeKind(rel.AgentKind)
+	if relKind != nodeKind {
+		return httpx.BadRequest("INCOMPATIBLE_RELEASE", fmt.Sprintf("release agent_kind %q does not match node kind %q", relKind, nodeKind))
+	}
+
 	nodeArch := normalizeNodeArch(dto.Arch)
 	relOS := strings.ToLower(strings.TrimSpace(rel.OS))
 	relArch := normalizeNodeArch(rel.Arch)
-	if relOS != "linux" {
-		return httpx.BadRequest("INCOMPATIBLE_RELEASE", fmt.Sprintf("release OS %q is incompatible with linux node", rel.OS))
+	if !isAllowedReleasePlatform(relKind, relOS, relArch) {
+		return httpx.BadRequest("INCOMPATIBLE_RELEASE", fmt.Sprintf("release %s/%s is unsupported for %s node", rel.OS, rel.Arch, nodeKind))
+	}
+	if nodeKind == NodeKindCompute && (strings.TrimSpace(dto.Platform) != "" || strings.TrimSpace(dto.OSName) != "") {
+		nodeOS := normalizeNodeOS(nodeKind, dto.Platform, dto.OSName)
+		if relOS != nodeOS {
+			return httpx.BadRequest("INCOMPATIBLE_RELEASE", fmt.Sprintf("release OS %q does not match node OS %q", rel.OS, nodeOS))
+		}
 	}
 	if relArch != nodeArch {
 		return httpx.BadRequest("INCOMPATIBLE_RELEASE", fmt.Sprintf("release arch %q does not match node arch %q", rel.Arch, nodeArch))
@@ -114,6 +184,16 @@ func (h *Handler) ServeInstallScript(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(script))
 }
 
+// ServeComputeInstallSh serves the Linux compute agent installer script (stubbed until Task 9 embeds it).
+func (h *Handler) ServeComputeInstallSh(w http.ResponseWriter, _ *http.Request) {
+	httpx.WriteError(w, httpx.NotFound("compute installer script not available"))
+}
+
+// ServeComputeInstallPs1 serves the Windows compute agent installer script (stubbed until Task 9 embeds it).
+func (h *Handler) ServeComputeInstallPs1(w http.ResponseWriter, _ *http.Request) {
+	httpx.WriteError(w, httpx.NotFound("compute installer script not available"))
+}
+
 // ListReleases returns all uploaded agent binaries.
 func (h *Handler) ListReleases(w http.ResponseWriter, r *http.Request) {
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
@@ -122,16 +202,23 @@ func (h *Handler) ListReleases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin, auth.RoleMember); err != nil {
+	if _, err := requireWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin, auth.RoleMember); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 
+	kindFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("agent_kind")))
+	if kindFilter != "" && kindFilter != NodeKindGateway && kindFilter != NodeKindCompute {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_AGENT_KIND", "agent_kind must be 'gateway' or 'compute'"))
+		return
+	}
+
 	rows, err := h.db.Query(r.Context(), `
-		SELECT id, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, uploaded_by, created_at
+		SELECT id, agent_kind, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, uploaded_by, created_at
 		FROM node_releases
+		WHERE ($1 = '' OR agent_kind = $1)
 		ORDER BY created_at DESC
-	`)
+	`, kindFilter)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -142,13 +229,14 @@ func (h *Handler) ListReleases(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var dto NodeReleaseDTO
 		if scanErr := rows.Scan(
-			&dto.ID, &dto.Version, &dto.OS, &dto.Arch, &dto.Filename,
+			&dto.ID, &dto.AgentKind, &dto.Version, &dto.OS, &dto.Arch, &dto.Filename,
 			&dto.SHA256, &dto.Signature, &dto.SizeBytes, &dto.ReleaseNotes,
 			&dto.IsLatest, &dto.UploadedBy, &dto.CreatedAt,
 		); scanErr != nil {
 			httpx.WriteError(w, scanErr)
 			return
 		}
+		dto.AgentKind = normalizeNodeKind(dto.AgentKind)
 		list = append(list, dto)
 	}
 	if err := rows.Err(); err != nil {
@@ -158,7 +246,7 @@ func (h *Handler) ListReleases(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteList(w, http.StatusOK, list, int64(len(list)), len(list), 0)
 }
 
-// UploadRelease stores a compiled Linux agent binary, computes SHA-256 and HMAC signature.
+// UploadRelease stores a compiled agent binary, computes SHA-256 and HMAC signature.
 func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
 	if err != nil {
@@ -174,7 +262,7 @@ func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Now().Add(5 * time.Minute))
 
-	r.Body = http.MaxBytesReader(w, r.Body, h.maxBinaryBytes+(2<<20))
+	r.Body = http.MaxBytesReader(w, r.Body, h.maxBinaryBytesForKind(NodeKindCompute)+(2<<20))
 	defer func() {
 		if r.MultipartForm != nil {
 			_ = r.MultipartForm.RemoveAll()
@@ -185,6 +273,11 @@ func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	agentKind := normalizeNodeKind(r.FormValue("agent_kind"))
+	if agentKind != NodeKindGateway && agentKind != NodeKindCompute {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_AGENT_KIND", "agent_kind must be 'gateway' or 'compute'"))
+		return
+	}
 	version := strings.TrimSpace(r.FormValue("version"))
 	osName := strings.ToLower(strings.TrimSpace(r.FormValue("os")))
 	if osName == "" {
@@ -198,12 +291,8 @@ func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("INVALID_VERSION", "invalid version string"))
 		return
 	}
-	if osName != "linux" {
-		httpx.WriteError(w, httpx.BadRequest("INVALID_OS", "currently only linux agent releases are supported"))
-		return
-	}
-	if arch != "amd64" && arch != "arm64" {
-		httpx.WriteError(w, httpx.BadRequest("INVALID_ARCH", "arch must be 'amd64' or 'arm64'"))
+	if !isAllowedReleasePlatform(agentKind, osName, arch) {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_PLATFORM", fmt.Sprintf("unsupported %s release platform %s/%s", agentKind, osName, arch)))
 		return
 	}
 
@@ -220,7 +309,11 @@ func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 	}
 
 	releaseID := id.New()
-	storedName := fmt.Sprintf("infoflow-agent-%s-%s-%s-%s", version, osName, arch, releaseID.String()[:8])
+	prefix := "infoflow-agent"
+	if agentKind == NodeKindCompute {
+		prefix = "infoflow-compute-agent"
+	}
+	storedName := fmt.Sprintf("%s-%s-%s-%s-%s", prefix, version, osName, arch, releaseID.String()[:8])
 	tmpPath := filepath.Join(h.releasesDir, ".tmp-"+storedName)
 	finalPath := filepath.Join(h.releasesDir, storedName)
 
@@ -230,8 +323,9 @@ func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	maxBytes := h.maxBinaryBytesForKind(agentKind)
 	hasher := sha256.New()
-	limited := io.LimitReader(file, h.maxBinaryBytes+1)
+	limited := io.LimitReader(file, maxBytes+1)
 	written, copyErr := io.Copy(io.MultiWriter(outFile, hasher), limited)
 	closeErr := outFile.Close()
 	if copyErr != nil || closeErr != nil {
@@ -244,7 +338,7 @@ func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("EMPTY_BINARY", "uploaded binary is empty"))
 		return
 	}
-	if written > h.maxBinaryBytes {
+	if written > maxBytes {
 		_ = os.Remove(tmpPath)
 		httpx.WriteError(w, httpx.BadRequest("BINARY_TOO_LARGE", "binary exceeds maximum allowed size"))
 		return
@@ -257,10 +351,10 @@ func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 	}
 
 	shaHex := hex.EncodeToString(hasher.Sum(nil))
-	sigHex := h.signRelease(version, osName, arch, shaHex)
+	sigHex := h.signReleaseForKind(agentKind, version, osName, arch, shaHex)
 	origName := filepath.Base(header.Filename)
 	if origName == "." || origName == "" {
-		origName = "infoflow-agent"
+		origName = prefix
 	}
 
 	tx, err := h.db.Begin(r.Context())
@@ -272,7 +366,7 @@ func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = tx.Rollback(r.Context()) }()
 
 	if isLatest {
-		if _, err := tx.Exec(r.Context(), `UPDATE node_releases SET is_latest = FALSE WHERE os = $1 AND arch = $2`, osName, arch); err != nil {
+		if _, err := tx.Exec(r.Context(), `UPDATE node_releases SET is_latest = FALSE WHERE agent_kind = $1 AND os = $2 AND arch = $3`, agentKind, osName, arch); err != nil {
 			_ = os.Remove(finalPath)
 			httpx.WriteError(w, err)
 			return
@@ -281,11 +375,11 @@ func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 
 	var dto NodeReleaseDTO
 	err = tx.QueryRow(r.Context(), `
-		INSERT INTO node_releases (id, version, os, arch, filename, storage_path, sha256, signature, size_bytes, release_notes, is_latest, uploaded_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-		RETURNING id, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, uploaded_by, created_at
-	`, releaseID, version, osName, arch, origName, finalPath, shaHex, sigHex, written, releaseNotes, isLatest, p.UserID).Scan(
-		&dto.ID, &dto.Version, &dto.OS, &dto.Arch, &dto.Filename,
+		INSERT INTO node_releases (id, agent_kind, version, os, arch, filename, storage_path, sha256, signature, size_bytes, release_notes, is_latest, uploaded_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		RETURNING id, agent_kind, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, uploaded_by, created_at
+	`, releaseID, agentKind, version, osName, arch, origName, finalPath, shaHex, sigHex, written, releaseNotes, isLatest, p.UserID).Scan(
+		&dto.ID, &dto.AgentKind, &dto.Version, &dto.OS, &dto.Arch, &dto.Filename,
 		&dto.SHA256, &dto.Signature, &dto.SizeBytes, &dto.ReleaseNotes,
 		&dto.IsLatest, &dto.UploadedBy, &dto.CreatedAt,
 	)
@@ -301,10 +395,11 @@ func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.recordAudit(r.Context(), wsID, nil, &p.UserID, "release.upload", dto.Version, map[string]any{
-		"os":        dto.OS,
-		"arch":      dto.Arch,
-		"sha256":    dto.SHA256,
-		"is_latest": dto.IsLatest,
+		"agent_kind": dto.AgentKind,
+		"os":         dto.OS,
+		"arch":       dto.Arch,
+		"sha256":     dto.SHA256,
+		"is_latest":  dto.IsLatest,
 	}, httpx.ClientIP(r))
 
 	httpx.WriteJSON(w, http.StatusCreated, dto)
@@ -366,8 +461,8 @@ func (h *Handler) SetLatestRelease(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
 
-	var osName, arch, version string
-	err = tx.QueryRow(r.Context(), `SELECT os, arch, version FROM node_releases WHERE id = $1`, relID).Scan(&osName, &arch, &version)
+	var agentKind, osName, arch, version string
+	err = tx.QueryRow(r.Context(), `SELECT agent_kind, os, arch, version FROM node_releases WHERE id = $1`, relID).Scan(&agentKind, &osName, &arch, &version)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.WriteError(w, httpx.NotFound("release not found"))
@@ -376,7 +471,8 @@ func (h *Handler) SetLatestRelease(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if _, err := tx.Exec(r.Context(), `UPDATE node_releases SET is_latest = FALSE WHERE os = $1 AND arch = $2`, osName, arch); err != nil {
+	agentKind = normalizeNodeKind(agentKind)
+	if _, err := tx.Exec(r.Context(), `UPDATE node_releases SET is_latest = FALSE WHERE agent_kind = $1 AND os = $2 AND arch = $3`, agentKind, osName, arch); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -388,13 +484,18 @@ func (h *Handler) SetLatestRelease(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	h.recordAudit(r.Context(), wsID, nil, &p.UserID, "release.set_latest", version, map[string]any{"os": osName, "arch": arch}, httpx.ClientIP(r))
+	h.recordAudit(r.Context(), wsID, nil, &p.UserID, "release.set_latest", version, map[string]any{"agent_kind": agentKind, "os": osName, "arch": arch}, httpx.ClientIP(r))
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // GetLatestReleaseForAgent returns the latest agent release metadata.
-// Publicly returns a short-lived signed download URL so install-agent.sh can verify and download before enrolling.
+// Publicly returns a short-lived signed download URL so install scripts can verify and download before enrolling.
 func (h *Handler) GetLatestReleaseForAgent(w http.ResponseWriter, r *http.Request) {
+	agentKind := normalizeNodeKind(r.URL.Query().Get("agent_kind"))
+	if agentKind != NodeKindGateway && agentKind != NodeKindCompute {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_AGENT_KIND", "agent_kind must be 'gateway' or 'compute'"))
+		return
+	}
 	osName := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("os")))
 	if osName == "" {
 		osName = "linux"
@@ -403,24 +504,25 @@ func (h *Handler) GetLatestReleaseForAgent(w http.ResponseWriter, r *http.Reques
 
 	var dto NodeReleaseDTO
 	err := h.db.QueryRow(r.Context(), `
-		SELECT id, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, created_at
+		SELECT id, agent_kind, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, created_at
 		FROM node_releases
-		WHERE os = $1 AND arch = $2
+		WHERE agent_kind = $1 AND os = $2 AND arch = $3
 		ORDER BY is_latest DESC, created_at DESC
 		LIMIT 1
-	`, osName, arch).Scan(
-		&dto.ID, &dto.Version, &dto.OS, &dto.Arch, &dto.Filename,
+	`, agentKind, osName, arch).Scan(
+		&dto.ID, &dto.AgentKind, &dto.Version, &dto.OS, &dto.Arch, &dto.Filename,
 		&dto.SHA256, &dto.Signature, &dto.SizeBytes, &dto.ReleaseNotes,
 		&dto.IsLatest, &dto.CreatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.WriteError(w, httpx.NotFound("no agent release available for "+osName+"/"+arch))
+			httpx.WriteError(w, httpx.NotFound("no agent release available for "+agentKind+"/"+osName+"/"+arch))
 			return
 		}
 		httpx.WriteError(w, err)
 		return
 	}
+	dto.AgentKind = normalizeNodeKind(dto.AgentKind)
 
 	expUnix := time.Now().Add(15 * time.Minute).Unix()
 	sig := h.signInstallerDownload(dto.ID, expUnix)
@@ -499,14 +601,32 @@ type triggerUpdateRequest struct {
 	SyncIfNeeded *bool      `json:"sync_if_needed"`
 }
 
+type releaseTarget struct {
+	agentKind string
+	osName    string
+	arch      string
+}
+
 func (h *Handler) ensureLatestReleasesSynced(ctx context.Context, actorUserID *uuid.UUID, requiredArches []string) (string, error) {
-	if h.otaSvc == nil || len(requiredArches) == 0 {
+	targets := make([]releaseTarget, 0, len(requiredArches))
+	for _, a := range requiredArches {
+		targets = append(targets, releaseTarget{
+			agentKind: NodeKindGateway,
+			osName:    "linux",
+			arch:      normalizeNodeArch(a),
+		})
+	}
+	return h.ensureLatestReleasesSyncedForTargets(ctx, actorUserID, targets)
+}
+
+func (h *Handler) ensureLatestReleasesSyncedForTargets(ctx context.Context, actorUserID *uuid.UUID, targets []releaseTarget) (string, error) {
+	if h.otaSvc == nil || len(targets) == 0 {
 		return "", nil
 	}
-	localByArch := h.localLatestVersionsByArch(ctx)
+	localByTarget := h.localLatestVersionsByTarget(ctx)
 	missingLocal := false
-	for _, a := range requiredArches {
-		if localByArch[normalizeNodeArch(a)] == "" {
+	for _, t := range targets {
+		if localByTarget[releasePlatformKey(t.agentKind, t.osName, t.arch)] == "" {
 			missingLocal = true
 			break
 		}
@@ -521,10 +641,10 @@ func (h *Handler) ensureLatestReleasesSynced(ctx context.Context, actorUserID *u
 
 	needSync := missingLocal
 	if !needSync {
-		for _, a := range requiredArches {
-			norm := normalizeNodeArch(a)
-			remoteVer := h.otaSvc.CachedRemoteVersionForArch(norm)
-			if remoteVer != "" && (localByArch[norm] == "" || ota.IsNewer(remoteVer, localByArch[norm])) {
+		for _, t := range targets {
+			key := releasePlatformKey(t.agentKind, t.osName, t.arch)
+			remoteVer := h.otaSvc.CachedRemoteVersionForTarget(t.agentKind, t.osName, t.arch)
+			if remoteVer != "" && (localByTarget[key] == "" || ota.IsNewer(remoteVer, localByTarget[key])) {
 				needSync = true
 				break
 			}
@@ -568,6 +688,10 @@ func (h *Handler) TriggerNodeUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	if dto.NodeKind == NodeKindCompute && p.AuthKind != auth.AuthCookie {
+		httpx.WriteError(w, httpx.Forbidden("SESSION_REQUIRED", "interactive session is required to trigger compute node updates"))
+		return
+	}
 	var req triggerUpdateRequest
 	if r.ContentLength > 0 {
 		if err := httpx.DecodeJSON(r, &req); err != nil {
@@ -580,7 +704,13 @@ func (h *Handler) TriggerNodeUpdate(w http.ResponseWriter, r *http.Request) {
 	var syncErr error
 	shouldSync := req.ReleaseID == nil && (req.SyncIfNeeded == nil || *req.SyncIfNeeded)
 	if shouldSync {
-		syncedVersion, syncErr = h.ensureLatestReleasesSynced(r.Context(), &p.UserID, []string{normalizeNodeArch(dto.Arch)})
+		kind := normalizeNodeKind(dto.NodeKind)
+		osName := normalizeNodeOS(kind, dto.Platform, dto.OSName)
+		syncedVersion, syncErr = h.ensureLatestReleasesSyncedForTargets(r.Context(), &p.UserID, []releaseTarget{{
+			agentKind: kind,
+			osName:    osName,
+			arch:      normalizeNodeArch(dto.Arch),
+		}})
 	}
 
 	rel, err := h.resolveReleaseForNode(r, dto, req.ReleaseID)
@@ -625,7 +755,7 @@ func (h *Handler) TriggerNodeUpdate(w http.ResponseWriter, r *http.Request) {
 		"to":         rel.Version,
 	}, httpx.ClientIP(r))
 
-	if err := h.hub.SendEnvelope(dto.ID, "update", cmd); err != nil {
+	if err := h.hub.sendMessage(dto.ID, "update", cmd); err != nil {
 		httpx.WriteError(w, httpx.Conflict("UPDATE_DISPATCH_FAILED", err.Error()))
 		return
 	}
@@ -728,7 +858,7 @@ func (h *Handler) BatchUpdate(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		cmd := h.buildUpdateCommand(rel, masterURL)
-		if err := h.hub.SendEnvelope(n.ID, "update", cmd); err != nil {
+		if err := h.hub.sendMessage(n.ID, "update", cmd); err != nil {
 			results = append(results, map[string]any{"node_id": n.ID, "name": n.Name, "status": "error", "error": err.Error()})
 			continue
 		}
@@ -748,10 +878,10 @@ func (h *Handler) resolveReleaseForNode(r *http.Request, dto NodeDTO, releaseID 
 	var err error
 	if releaseID != nil {
 		err = h.db.QueryRow(r.Context(), `
-			SELECT id, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, created_at
+			SELECT id, agent_kind, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, created_at
 			FROM node_releases WHERE id = $1
 		`, *releaseID).Scan(
-			&rel.ID, &rel.Version, &rel.OS, &rel.Arch, &rel.Filename,
+			&rel.ID, &rel.AgentKind, &rel.Version, &rel.OS, &rel.Arch, &rel.Filename,
 			&rel.SHA256, &rel.Signature, &rel.SizeBytes, &rel.ReleaseNotes,
 			&rel.IsLatest, &rel.CreatedAt,
 		)
@@ -761,21 +891,24 @@ func (h *Handler) resolveReleaseForNode(r *http.Request, dto NodeDTO, releaseID 
 			}
 			return rel, err
 		}
+		rel.AgentKind = normalizeNodeKind(rel.AgentKind)
 		if vErr := validateReleaseForNode(rel, dto); vErr != nil {
 			return rel, vErr
 		}
 		return rel, nil
 	}
 
+	kind := normalizeNodeKind(dto.NodeKind)
+	osName := normalizeNodeOS(kind, dto.Platform, dto.OSName)
 	arch := normalizeNodeArch(dto.Arch)
 	err = h.db.QueryRow(r.Context(), `
-		SELECT id, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, created_at
+		SELECT id, agent_kind, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, created_at
 		FROM node_releases
-		WHERE os = 'linux' AND arch = $1
+		WHERE agent_kind = $1 AND os = $2 AND arch = $3
 		ORDER BY is_latest DESC, created_at DESC
 		LIMIT 1
-	`, arch).Scan(
-		&rel.ID, &rel.Version, &rel.OS, &rel.Arch, &rel.Filename,
+	`, kind, osName, arch).Scan(
+		&rel.ID, &rel.AgentKind, &rel.Version, &rel.OS, &rel.Arch, &rel.Filename,
 		&rel.SHA256, &rel.Signature, &rel.SizeBytes, &rel.ReleaseNotes,
 		&rel.IsLatest, &rel.CreatedAt,
 	)
@@ -785,11 +918,16 @@ func (h *Handler) resolveReleaseForNode(r *http.Request, dto NodeDTO, releaseID 
 		}
 		return rel, err
 	}
+	rel.AgentKind = normalizeNodeKind(rel.AgentKind)
 	return rel, nil
 }
 
 // ImportAgentRelease verifies and persists a binary fetched by the OTA service into node_releases.
 func (h *Handler) ImportAgentRelease(ctx context.Context, in ota.ImportAgentReleaseInput) (ota.ImportAgentReleaseResult, error) {
+	agentKind := normalizeNodeKind(in.AgentKind)
+	if agentKind != NodeKindGateway && agentKind != NodeKindCompute {
+		return ota.ImportAgentReleaseResult{}, fmt.Errorf("unsupported agent kind %q", in.AgentKind)
+	}
 	version := strings.TrimSpace(in.Version)
 	osName := strings.ToLower(strings.TrimSpace(in.OS))
 	if osName == "" {
@@ -800,17 +938,15 @@ func (h *Handler) ImportAgentRelease(ctx context.Context, in ota.ImportAgentRele
 	if !isValidReleaseVersion(version) {
 		return ota.ImportAgentReleaseResult{}, fmt.Errorf("invalid agent version %q", version)
 	}
-	if osName != "linux" {
-		return ota.ImportAgentReleaseResult{}, fmt.Errorf("unsupported agent OS %q", osName)
-	}
-	if arch != "amd64" && arch != "arm64" {
-		return ota.ImportAgentReleaseResult{}, fmt.Errorf("unsupported agent arch %q", arch)
+	if !isAllowedReleasePlatform(agentKind, osName, arch) {
+		return ota.ImportAgentReleaseResult{}, fmt.Errorf("unsupported %s agent platform %s/%s", agentKind, osName, arch)
 	}
 	if len(in.Data) == 0 {
 		return ota.ImportAgentReleaseResult{}, errors.New("agent binary is empty")
 	}
-	if int64(len(in.Data)) > h.maxBinaryBytes {
-		return ota.ImportAgentReleaseResult{}, fmt.Errorf("agent binary exceeds maximum allowed size (%d bytes)", h.maxBinaryBytes)
+	maxBytes := h.maxBinaryBytesForKind(agentKind)
+	if int64(len(in.Data)) > maxBytes {
+		return ota.ImportAgentReleaseResult{}, fmt.Errorf("agent binary exceeds maximum allowed size (%d bytes)", maxBytes)
 	}
 
 	sum := sha256.Sum256(in.Data)
@@ -820,15 +956,15 @@ func (h *Handler) ImportAgentRelease(ctx context.Context, in ota.ImportAgentRele
 		return ota.ImportAgentReleaseResult{}, fmt.Errorf("agent binary SHA-256 mismatch: expected %s, got %s", expectedSHA, actualSHA)
 	}
 
-	// Idempotency check if (version, os, arch) already exists.
+	// Idempotency check if (agent_kind, version, os, arch) already exists.
 	var existingID uuid.UUID
 	var existingSHA string
 	err := h.db.QueryRow(ctx, `
-		SELECT id, sha256 FROM node_releases WHERE version = $1 AND os = $2 AND arch = $3
-	`, version, osName, arch).Scan(&existingID, &existingSHA)
+		SELECT id, sha256 FROM node_releases WHERE agent_kind = $1 AND version = $2 AND os = $3 AND arch = $4
+	`, agentKind, version, osName, arch).Scan(&existingID, &existingSHA)
 	if err == nil {
 		if !strings.EqualFold(existingSHA, actualSHA) {
-			return ota.ImportAgentReleaseResult{}, fmt.Errorf("release %s (%s/%s) already exists with a different SHA-256", version, osName, arch)
+			return ota.ImportAgentReleaseResult{}, fmt.Errorf("release %s %s (%s/%s) already exists with a different SHA-256", agentKind, version, osName, arch)
 		}
 		if in.IsLatest {
 			tx, txErr := h.db.Begin(ctx)
@@ -836,7 +972,7 @@ func (h *Handler) ImportAgentRelease(ctx context.Context, in ota.ImportAgentRele
 				return ota.ImportAgentReleaseResult{}, txErr
 			}
 			defer func() { _ = tx.Rollback(ctx) }()
-			if _, txErr = tx.Exec(ctx, `UPDATE node_releases SET is_latest = FALSE WHERE os = $1 AND arch = $2`, osName, arch); txErr != nil {
+			if _, txErr = tx.Exec(ctx, `UPDATE node_releases SET is_latest = FALSE WHERE agent_kind = $1 AND os = $2 AND arch = $3`, agentKind, osName, arch); txErr != nil {
 				return ota.ImportAgentReleaseResult{}, txErr
 			}
 			if _, txErr = tx.Exec(ctx, `UPDATE node_releases SET is_latest = TRUE WHERE id = $1`, existingID); txErr != nil {
@@ -848,6 +984,7 @@ func (h *Handler) ImportAgentRelease(ctx context.Context, in ota.ImportAgentRele
 		}
 		return ota.ImportAgentReleaseResult{
 			ReleaseID: existingID,
+			AgentKind: agentKind,
 			Version:   version,
 			OS:        osName,
 			Arch:      arch,
@@ -863,7 +1000,11 @@ func (h *Handler) ImportAgentRelease(ctx context.Context, in ota.ImportAgentRele
 	}
 
 	releaseID := id.New()
-	storedName := fmt.Sprintf("infoflow-agent-%s-%s-%s-%s", version, osName, arch, releaseID.String()[:8])
+	prefix := "infoflow-agent"
+	if agentKind == NodeKindCompute {
+		prefix = "infoflow-compute-agent"
+	}
+	storedName := fmt.Sprintf("%s-%s-%s-%s-%s", prefix, version, osName, arch, releaseID.String()[:8])
 	tmpPath := filepath.Join(h.releasesDir, ".tmp-"+storedName)
 	finalPath := filepath.Join(h.releasesDir, storedName)
 
@@ -875,10 +1016,10 @@ func (h *Handler) ImportAgentRelease(ctx context.Context, in ota.ImportAgentRele
 		return ota.ImportAgentReleaseResult{}, err
 	}
 
-	sigHex := h.signRelease(version, osName, arch, actualSHA)
+	sigHex := h.signReleaseForKind(agentKind, version, osName, arch, actualSHA)
 	origName := filepath.Base(strings.TrimSpace(in.Filename))
 	if origName == "." || origName == "" {
-		origName = fmt.Sprintf("infoflow-agent-v%s-%s-%s", version, osName, arch)
+		origName = fmt.Sprintf("%s-v%s-%s-%s", prefix, version, osName, arch)
 	}
 
 	tx, err := h.db.Begin(ctx)
@@ -889,16 +1030,16 @@ func (h *Handler) ImportAgentRelease(ctx context.Context, in ota.ImportAgentRele
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	if in.IsLatest {
-		if _, err := tx.Exec(ctx, `UPDATE node_releases SET is_latest = FALSE WHERE os = $1 AND arch = $2`, osName, arch); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE node_releases SET is_latest = FALSE WHERE agent_kind = $1 AND os = $2 AND arch = $3`, agentKind, osName, arch); err != nil {
 			_ = os.Remove(finalPath)
 			return ota.ImportAgentReleaseResult{}, err
 		}
 	}
 
 	_, err = tx.Exec(ctx, `
-		INSERT INTO node_releases (id, version, os, arch, filename, storage_path, sha256, signature, size_bytes, release_notes, is_latest, uploaded_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-	`, releaseID, version, osName, arch, origName, finalPath, actualSHA, sigHex, int64(len(in.Data)), strings.TrimSpace(in.ReleaseNotes), in.IsLatest, in.ActorUserID)
+		INSERT INTO node_releases (id, agent_kind, version, os, arch, filename, storage_path, sha256, signature, size_bytes, release_notes, is_latest, uploaded_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+	`, releaseID, agentKind, version, osName, arch, origName, finalPath, actualSHA, sigHex, int64(len(in.Data)), strings.TrimSpace(in.ReleaseNotes), in.IsLatest, in.ActorUserID)
 	if err != nil {
 		_ = os.Remove(finalPath)
 		return ota.ImportAgentReleaseResult{}, err
@@ -910,6 +1051,7 @@ func (h *Handler) ImportAgentRelease(ctx context.Context, in ota.ImportAgentRele
 
 	return ota.ImportAgentReleaseResult{
 		ReleaseID: releaseID,
+		AgentKind: agentKind,
 		Version:   version,
 		OS:        osName,
 		Arch:      arch,
@@ -918,20 +1060,26 @@ func (h *Handler) ImportAgentRelease(ctx context.Context, in ota.ImportAgentRele
 	}, nil
 }
 
-func (h *Handler) latestReleaseForArch(ctx context.Context, arch string) (NodeReleaseDTO, error) {
+func (h *Handler) latestReleaseForTarget(ctx context.Context, agentKind, osName, arch string) (NodeReleaseDTO, error) {
+	normKind := normalizeNodeKind(agentKind)
+	normOS := strings.ToLower(strings.TrimSpace(osName))
+	if normOS == "" {
+		normOS = "linux"
+	}
 	normArch := normalizeNodeArch(arch)
 	var rel NodeReleaseDTO
 	err := h.db.QueryRow(ctx, `
-		SELECT id, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, created_at
+		SELECT id, agent_kind, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, created_at
 		FROM node_releases
-		WHERE os = 'linux' AND arch = $1
+		WHERE agent_kind = $1 AND os = $2 AND arch = $3
 		ORDER BY is_latest DESC, created_at DESC
 		LIMIT 1
-	`, normArch).Scan(
-		&rel.ID, &rel.Version, &rel.OS, &rel.Arch, &rel.Filename,
+	`, normKind, normOS, normArch).Scan(
+		&rel.ID, &rel.AgentKind, &rel.Version, &rel.OS, &rel.Arch, &rel.Filename,
 		&rel.SHA256, &rel.Signature, &rel.SizeBytes, &rel.ReleaseNotes,
 		&rel.IsLatest, &rel.CreatedAt,
 	)
+	rel.AgentKind = normalizeNodeKind(rel.AgentKind)
 	return rel, err
 }
 
@@ -960,7 +1108,7 @@ func (h *Handler) DispatchLatestUpdateAll(ctx context.Context) ([]ota.AgentAutoD
 	}
 
 	rows, err := h.db.Query(ctx, `
-		SELECT id, workspace_id, name, arch, agent_version
+		SELECT id, workspace_id, name, node_kind, os_name, platform, arch, agent_version
 		FROM nodes
 		WHERE status = 'online' AND auto_update = TRUE
 	`)
@@ -970,16 +1118,19 @@ func (h *Handler) DispatchLatestUpdateAll(ctx context.Context) ([]ota.AgentAutoD
 	defer rows.Close()
 
 	type candidate struct {
-		id      uuid.UUID
-		wsID    uuid.UUID
-		name    string
-		arch    string
-		version string
+		id       uuid.UUID
+		wsID     uuid.UUID
+		name     string
+		nodeKind string
+		osName   string
+		platform string
+		arch     string
+		version  string
 	}
 	var candidates []candidate
 	for rows.Next() {
 		var c candidate
-		if scanErr := rows.Scan(&c.id, &c.wsID, &c.name, &c.arch, &c.version); scanErr != nil {
+		if scanErr := rows.Scan(&c.id, &c.wsID, &c.name, &c.nodeKind, &c.osName, &c.platform, &c.arch, &c.version); scanErr != nil {
 			return nil, scanErr
 		}
 		candidates = append(candidates, c)
@@ -994,7 +1145,9 @@ func (h *Handler) DispatchLatestUpdateAll(ctx context.Context) ([]ota.AgentAutoD
 			results = append(results, ota.AgentAutoDispatchResult{NodeID: c.id, Name: c.name, Status: "offline"})
 			continue
 		}
-		rel, relErr := h.latestReleaseForArch(ctx, c.arch)
+		kind := normalizeNodeKind(c.nodeKind)
+		osName := normalizeNodeOS(kind, c.platform, c.osName)
+		rel, relErr := h.latestReleaseForTarget(ctx, kind, osName, c.arch)
 		if relErr != nil {
 			results = append(results, ota.AgentAutoDispatchResult{NodeID: c.id, Name: c.name, Status: "no_release", Error: relErr.Error()})
 			continue
@@ -1004,7 +1157,7 @@ func (h *Handler) DispatchLatestUpdateAll(ctx context.Context) ([]ota.AgentAutoD
 			continue
 		}
 		cmd := h.buildUpdateCommand(rel, masterURL)
-		if sendErr := h.hub.SendEnvelope(c.id, "update", cmd); sendErr != nil {
+		if sendErr := h.hub.sendMessage(c.id, "update", cmd); sendErr != nil {
 			results = append(results, ota.AgentAutoDispatchResult{NodeID: c.id, Name: c.name, Status: "error", Error: sendErr.Error()})
 			continue
 		}
@@ -1015,6 +1168,7 @@ func (h *Handler) DispatchLatestUpdateAll(ctx context.Context) ([]ota.AgentAutoD
 		})
 		h.recordAudit(ctx, c.wsID, &c.id, nil, "node.update_auto_trigger", rel.Version, map[string]any{
 			"release_id": rel.ID.String(),
+			"agent_kind": kind,
 			"from":       c.version,
 			"to":         rel.Version,
 		}, "")
@@ -1036,7 +1190,16 @@ func (h *Handler) DispatchLatestUpdateForNode(ctx context.Context, wsID, nodeID 
 	if !h.hub.IsOnline(nodeID) {
 		return false, nil
 	}
-	rel, err := h.latestReleaseForArch(ctx, arch)
+	kind := NodeKindGateway
+	osName := "linux"
+	if h.db != nil && h.db.ActivePool() != nil {
+		var dbKind, dbOS, dbPlatform string
+		if qErr := h.db.QueryRow(ctx, `SELECT node_kind, os_name, platform FROM nodes WHERE id = $1`, nodeID).Scan(&dbKind, &dbOS, &dbPlatform); qErr == nil {
+			kind = normalizeNodeKind(dbKind)
+			osName = normalizeNodeOS(kind, dbPlatform, dbOS)
+		}
+	}
+	rel, err := h.latestReleaseForTarget(ctx, kind, osName, arch)
 	if err != nil {
 		return false, err
 	}
@@ -1044,7 +1207,7 @@ func (h *Handler) DispatchLatestUpdateForNode(ctx context.Context, wsID, nodeID 
 		return false, nil
 	}
 	cmd := h.buildUpdateCommand(rel, masterURL)
-	if err := h.hub.SendEnvelope(nodeID, "update", cmd); err != nil {
+	if err := h.hub.sendMessage(nodeID, "update", cmd); err != nil {
 		return false, err
 	}
 	h.hub.SetUpdateStatus(nodeID, NodeUpdateStatus{
@@ -1054,6 +1217,7 @@ func (h *Handler) DispatchLatestUpdateForNode(ctx context.Context, wsID, nodeID 
 	})
 	h.recordAudit(ctx, wsID, &nodeID, nil, "node.update_auto_trigger", rel.Version, map[string]any{
 		"release_id": rel.ID.String(),
+		"agent_kind": kind,
 		"from":       currentVersion,
 		"to":         rel.Version,
 		"reason":     "reconnect",

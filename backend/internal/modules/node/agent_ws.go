@@ -41,6 +41,7 @@ func (h *Handler) AgentWS(w http.ResponseWriter, r *http.Request) {
 	})
 
 	ac := newAgentConn(agentAuth.ID, agentAuth.WorkspaceID, conn)
+	ac.NodeKind = agentAuth.NodeKind
 	h.hub.Register(ac)
 
 	clientIP := httpx.ClientIP(r)
@@ -56,12 +57,19 @@ func (h *Handler) AgentWS(w http.ResponseWriter, r *http.Request) {
 	}
 	h.publishEvent(bgCtx, agentAuth.WorkspaceID, "node.online", agentAuth.ID)
 
-	if h.onOnline != nil {
+	if agentAuth.NodeKind == NodeKindCompute {
+		if h.onComputeOnline != nil {
+			h.onComputeOnline(bgCtx, agentAuth.ID)
+		}
+	} else if h.onOnline != nil {
 		h.onOnline(bgCtx, agentAuth.WorkspaceID, agentAuth.ID, agentAuth.Name)
 	}
 
-	// Send initial welcome config + active monitors.
-	monitors := h.loadMonitorsForNode(bgCtx, agentAuth.WorkspaceID, agentAuth.ID)
+	// Send initial welcome config + active monitors (gateway nodes only).
+	monitors := []MonitorSpec{}
+	if agentAuth.NodeKind != NodeKindCompute {
+		monitors = h.loadMonitorsForNode(bgCtx, agentAuth.WorkspaceID, agentAuth.ID)
+	}
 	welcomeBytes, _ := json.Marshal(WelcomePayload{
 		NodeID:               agentAuth.ID.String(),
 		TelemetryIntervalSec: DefaultTelemetryIntervalSec,
@@ -102,7 +110,11 @@ func (h *Handler) AgentWS(w http.ResponseWriter, r *http.Request) {
 				WHERE id = $1 AND status = 'online'
 			`, agentAuth.ID)
 			h.publishEvent(context.Background(), agentAuth.WorkspaceID, "node.offline", agentAuth.ID)
-			if h.onOffline != nil {
+			if agentAuth.NodeKind == NodeKindCompute {
+				if h.onComputeOffline != nil {
+					h.onComputeOffline(context.Background(), agentAuth.ID)
+				}
+			} else if h.onOffline != nil {
 				h.onOffline(context.Background(), agentAuth.WorkspaceID, agentAuth.ID, agentAuth.Name)
 			}
 		}
@@ -121,6 +133,13 @@ func (h *Handler) AgentWS(w http.ResponseWriter, r *http.Request) {
 		var env Envelope
 		if err := json.Unmarshal(data, &env); err != nil {
 			slog.Warn("invalid agent envelope JSON", "node_id", agentAuth.ID, "err", err)
+			continue
+		}
+
+		if strings.HasPrefix(env.Type, "compute.") {
+			if agentAuth.NodeKind == NodeKindCompute && h.computeMsgHandler != nil {
+				h.computeMsgHandler(bgCtx, agentAuth.ID, agentAuth.WorkspaceID, env.Type, env.Payload)
+			}
 			continue
 		}
 
@@ -155,6 +174,9 @@ func (h *Handler) AgentWS(w http.ResponseWriter, r *http.Request) {
 				h.hub.DispatchCameraExit(ac.NodeID, ce)
 			}
 		case "monitor_result":
+			if agentAuth.NodeKind == NodeKindCompute {
+				continue
+			}
 			var mr MonitorResultPayload
 			if err := json.Unmarshal(env.Payload, &mr); err == nil {
 				h.handleMonitorResult(bgCtx, agentAuth, mr)
@@ -248,6 +270,22 @@ func clampAgentTimestamp(ts, now time.Time) time.Time {
 	return ts
 }
 
+func aggregateGPUPercent(gpus []GPUMetric) (gpuPct, gpuMemPct float64) {
+	for _, g := range gpus {
+		if g.UtilPercent > gpuPct {
+			gpuPct = g.UtilPercent
+		}
+		mp := g.MemPercent
+		if mp == 0 && g.MemTotalMB > 0 {
+			mp = float64(g.MemUsedMB) * 100.0 / float64(g.MemTotalMB)
+		}
+		if mp > gpuMemPct {
+			gpuMemPct = mp
+		}
+	}
+	return gpuPct, gpuMemPct
+}
+
 func (h *Handler) handleAgentTelemetry(ctx context.Context, ac *AgentConn, a nodeRowAuth, raw json.RawMessage) {
 	var snap TelemetrySnapshot
 	if err := json.Unmarshal(raw, &snap); err != nil {
@@ -280,25 +318,29 @@ func (h *Handler) handleAgentTelemetry(ctx context.Context, ac *AgentConn, a nod
 	// Persist historical sample every MetricsPersistInterval (15s).
 	if ac.lastPersistAt.IsZero() || now.Sub(ac.lastPersistAt) >= MetricsPersistInterval {
 		ac.lastPersistAt = now
+		gpuPct, gpuMemPct := aggregateGPUPercent(snap.GPUs)
 		_, err := h.db.Exec(ctx, `
 			INSERT INTO node_metrics (
 				node_id, recorded_at, cpu_percent, mem_percent, swap_percent, disk_percent,
 				load1, load5, load15, net_in_speed, net_out_speed, net_total_in, net_total_out,
-				disk_read_speed, disk_write_speed, tcp_conns, udp_conns, process_count, uptime_sec
+				disk_read_speed, disk_write_speed, tcp_conns, udp_conns, process_count, uptime_sec,
+				gpu_percent, gpu_mem_percent
 			) VALUES (
 				$1, $2, $3, $4, $5, $6,
 				$7, $8, $9, $10, $11, $12, $13,
-				$14, $15, $16, $17, $18, $19
+				$14, $15, $16, $17, $18, $19,
+				$20, $21
 			)
 		`, a.ID, snap.Timestamp, snap.CPUPercent, snap.MemPercent, snap.SwapPercent, snap.DiskPercent,
 			snap.Load1, snap.Load5, snap.Load15, snap.NetInSpeed, snap.NetOutSpeed, snap.NetTotalIn, snap.NetTotalOut,
-			snap.DiskReadSpeed, snap.DiskWriteSpeed, snap.TCPConns, snap.UDPConns, snap.ProcessCount, snap.UptimeSec)
+			snap.DiskReadSpeed, snap.DiskWriteSpeed, snap.TCPConns, snap.UDPConns, snap.ProcessCount, snap.UptimeSec,
+			gpuPct, gpuMemPct)
 		if err != nil {
 			slog.Warn("failed to persist node telemetry", "node_id", a.ID, "err", err)
 		}
 	}
 
-	if h.onTelemetry != nil {
+	if a.NodeKind != NodeKindCompute && h.onTelemetry != nil {
 		h.onTelemetry(ctx, a.WorkspaceID, a.ID, a.Name, snap)
 	}
 }

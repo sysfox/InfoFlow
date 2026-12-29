@@ -174,12 +174,12 @@ func (h *Handler) CreateTerminalTicket(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Forbidden("SESSION_REQUIRED", "interactive session is required to open a terminal"))
 		return
 	}
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
+	if _, err := requireWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 
-	dto, err := h.getNodeDTO(r.Context(), wsID, nodeID)
+	dto, err := getNodeDTOFn(h, r.Context(), wsID, nodeID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -187,6 +187,12 @@ func (h *Handler) CreateTerminalTicket(w http.ResponseWriter, r *http.Request) {
 	if dto.Status == StatusRevoked {
 		httpx.WriteError(w, httpx.Forbidden("NODE_REVOKED", "node is revoked"))
 		return
+	}
+	if dto.NodeKind == NodeKindCompute {
+		if err := h.requireSystemAdmin(r.Context(), p.UserID, "system admin privileges are required to open a compute node terminal"); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
 	}
 	if !dto.AllowTerminal {
 		httpx.WriteError(w, httpx.Forbidden("TERMINAL_DISABLED", "interactive terminal is disabled on this node"))
@@ -260,14 +266,20 @@ func (h *Handler) TerminalWS(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Unauthorized("account is disabled"))
 		return
 	}
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, actorUserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
+	if _, err := requireWorkspaceRoleFn(r.Context(), h.db, wsID, actorUserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	dto, err := h.getNodeDTO(r.Context(), wsID, nodeID)
+	dto, err := getNodeDTOFn(h, r.Context(), wsID, nodeID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
+	}
+	if dto.NodeKind == NodeKindCompute {
+		if err := h.requireSystemAdmin(r.Context(), actorUserID, "system admin privileges are required to open a compute node terminal"); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
 	}
 	if dto.Status == StatusRevoked || !dto.AllowTerminal {
 		httpx.WriteError(w, httpx.Forbidden("TERMINAL_DISABLED", "interactive terminal is not permitted on this node"))
@@ -308,7 +320,7 @@ func (h *Handler) TerminalWS(w http.ResponseWriter, r *http.Request) {
 
 	cols := 120
 	rows := 36
-	if err := h.hub.SendEnvelope(nodeID, "pty_open", PTYOpenPayload{
+	if err := h.hub.sendMessage(nodeID, "pty_open", PTYOpenPayload{
 		SessionID: sessID,
 		Cols:      cols,
 		Rows:      rows,
@@ -327,7 +339,7 @@ func (h *Handler) TerminalWS(w http.ResponseWriter, r *http.Request) {
 
 	defer func() {
 		h.hub.UnregisterPTY(sessID)
-		_ = h.hub.SendEnvelope(nodeID, "pty_close", PTYClosePayload{SessionID: sessID})
+		_ = h.hub.sendMessage(nodeID, "pty_close", PTYClosePayload{SessionID: sessID})
 		bridge.Close()
 		closeAuditCtx, closeAuditCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer closeAuditCancel()
@@ -350,7 +362,7 @@ func (h *Handler) TerminalWS(w http.ResponseWriter, r *http.Request) {
 		switch msg.Type {
 		case "input":
 			if msg.Data != "" {
-				if err := h.hub.SendEnvelope(nodeID, "pty_input", PTYInputPayload{
+				if err := h.hub.sendMessage(nodeID, "pty_input", PTYInputPayload{
 					SessionID: sessID,
 					DataB64:   msg.Data,
 				}); err != nil {
@@ -369,7 +381,7 @@ func (h *Handler) TerminalWS(w http.ResponseWriter, r *http.Request) {
 			} else if rw > 200 {
 				rw = 200
 			}
-			_ = h.hub.SendEnvelope(nodeID, "pty_resize", PTYResizePayload{
+			_ = h.hub.sendMessage(nodeID, "pty_resize", PTYResizePayload{
 				SessionID: sessID,
 				Cols:      c,
 				Rows:      rw,
