@@ -210,12 +210,19 @@ export function SlicerLeftPanel(props: SlicerLeftPanelProps) {
     >
       {props.mobileOpen && props.onCloseMobile && (
         <div
-          className="fixed inset-0 bg-backdrop backdrop-blur-[1px] lg:hidden"
+          data-state="open"
+          className="if-drawer-backdrop fixed inset-0 bg-backdrop backdrop-blur-[2px] lg:hidden"
           onClick={props.onCloseMobile}
           aria-hidden="true"
         />
       )}
-      <aside className="relative z-10 w-80 max-w-[88dvw] lg:w-76 shrink-0 border-r border-subtle bg-surface-1 flex flex-col min-h-0 h-full overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] lg:pt-0 lg:pb-0 shadow-overlay-200 lg:shadow-none">
+      <aside
+        data-state={props.mobileOpen ? "open" : undefined}
+        className={cn(
+          "relative z-10 w-80 max-w-[88dvw] lg:w-76 shrink-0 border-r border-subtle bg-surface-1 flex flex-col min-h-0 h-full overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] lg:pt-0 lg:pb-0 shadow-overlay-200 lg:shadow-none",
+          props.mobileOpen && "if-drawer-panel-left lg:animate-none"
+        )}
+      >
         {props.onCloseMobile && (
           <div className="lg:hidden flex items-center justify-between gap-2 px-3 py-2.5 border-b border-subtle shrink-0">
             <span className="text-13 font-semibold text-primary">{t("panel.title")}</span>
@@ -223,7 +230,7 @@ export function SlicerLeftPanel(props: SlicerLeftPanelProps) {
               type="button"
               onClick={props.onCloseMobile}
               aria-label={t("viewport.cancel")}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover"
+              className="if-touch-target inline-flex h-9 w-9 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover"
             >
               <X className="h-4 w-4" />
             </button>

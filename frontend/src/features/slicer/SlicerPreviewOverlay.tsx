@@ -46,9 +46,9 @@ export function SlicerPreviewOverlay(props: SlicerPreviewOverlayProps) {
             onClick={() => setStatsCollapsed((c) => !c)}
             aria-expanded={!statsCollapsed}
             aria-label={t("preview.toggleStats")}
-            className="inline-flex h-6 w-6 items-center justify-center rounded text-tertiary hover:text-primary hover:bg-layer-transparent-hover shrink-0"
+            className="if-touch-target inline-flex h-8 w-8 items-center justify-center rounded text-tertiary hover:text-primary hover:bg-layer-transparent-hover shrink-0"
           >
-            {statsCollapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+            {statsCollapsed ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
           </button>
         </div>
 
@@ -152,14 +152,14 @@ export function SlicerPreviewOverlay(props: SlicerPreviewOverlayProps) {
       </div>
 
       {/* Bottom intra-layer step slider */}
-      <div className="pointer-events-auto absolute bottom-20 sm:bottom-12 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 rounded-full border border-subtle bg-surface-1/90 px-3 py-1.5 shadow-overlay-200 backdrop-blur-sm w-80 max-w-[calc(100%-1rem)]">
+      <div className="pointer-events-auto absolute bottom-3 sm:bottom-12 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 rounded-full border border-subtle bg-surface-1/90 px-3 py-1.5 shadow-overlay-200 backdrop-blur-sm w-80 max-w-[calc(100%-1rem)]">
         <button
           type="button"
           onClick={props.onTogglePlay}
           aria-label={isPlaying ? t("preview.pause") : t("preview.play")}
-          className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-layer-2 text-primary hover:bg-layer-3"
+          className="if-touch-target inline-flex h-8 w-8 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-full bg-layer-2 text-primary hover:bg-layer-3"
         >
-          {isPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+          {isPlaying ? <Pause className="h-3.5 w-3.5 sm:h-3 sm:w-3" /> : <Play className="h-3.5 w-3.5 sm:h-3 sm:w-3" />}
         </button>
         <input
           type="range"

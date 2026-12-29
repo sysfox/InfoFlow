@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { api } from "../../api/client";
 import { printersApi } from "../printers/api";
 import type { Workspace } from "../../types/api";
-import { Spinner } from "../../components/ui";
+import { PageSkeleton, Spinner } from "../../components/ui";
 import { slicerApi } from "./api";
 import { cloneProcess, useSlicerWorkbench } from "./store";
 import { SlicerTopBar } from "./SlicerTopBar";
@@ -345,11 +345,7 @@ export function SlicerPage() {
   }, [wb.objects]);
 
   if (workspaceQuery.isLoading) {
-    return (
-      <div className="p-12 flex justify-center">
-        <Spinner size="lg" />
-      </div>
-    );
+    return <PageSkeleton variant="split" />;
   }
 
   if (isGuest) {
@@ -444,6 +440,7 @@ export function SlicerPage() {
         />
 
         <div className="relative flex-1 flex flex-col min-w-0 min-h-0">
+          <div className="relative flex-1 flex flex-col min-w-0 min-h-0">
           <SlicerViewport3D
             ref={viewportRef}
             mode={wb.mode}
@@ -543,46 +540,48 @@ export function SlicerPage() {
               onTogglePlay={() => setIsPlaying((v) => !v)}
             />
           )}
-
-          {/* Bottom-left compact camera view pill */}
-          <div
-            className="pointer-events-auto absolute bottom-12 left-2 sm:bottom-3 sm:left-3 z-10 inline-flex max-w-[calc(100%-1rem)] overflow-x-auto scrollbar-none items-center gap-0.5 rounded-full border border-white/15 bg-surface-1/90 px-1.5 py-1 shadow-overlay-200 backdrop-blur-sm text-11"
-            data-testid="slicer-camera-pill"
-          >
-            {(
-              [
-                ["iso", "0"],
-                ["top", "1"],
-                ["front", "2"],
-                ["right", "3"],
-                ["fit", "Space"],
-              ] as Array<[CameraViewPreset, string]>
-            ).map(([view, shortcut]) => (
-              <button
-                key={view}
-                type="button"
-                title={`${t(`camera.${view}` as "camera.iso")} (${shortcut})`}
-                onClick={() => viewportRef.current?.resetCamera(view)}
-                className="shrink-0 rounded-full px-2 py-0.5 text-secondary hover:bg-layer-transparent-hover hover:text-primary transition-colors"
-              >
-                {t(`camera.${view}` as "camera.iso")}
-              </button>
-            ))}
           </div>
 
-          {/* Bottom-center plate switcher */}
-          <div className="pointer-events-none absolute bottom-2 sm:bottom-3 left-1/2 -translate-x-1/2 z-10 max-w-[calc(100%-1rem)]">
-            <SlicerPlateStrip
-              plates={wb.plates}
-              activePlateIndex={wb.activePlateIndex}
-              objectCountByPlate={objectCountByPlate}
-              onSelectPlate={(idx) => {
-                wb.setActivePlateIndex(idx);
-                wb.setSelectedObjectId(null);
-              }}
-              onAddPlate={wb.addPlate}
-              onRemovePlate={wb.removePlate}
-            />
+          {/* Mobile docked bar / Desktop floating bottom-left camera pill & bottom-center plate strip */}
+          <div className="flex sm:contents items-center justify-between gap-2 border-t border-subtle bg-surface-1/95 px-2 py-1.5 shrink-0">
+            <div
+              className="if-scroll-fade-x pointer-events-auto sm:absolute sm:bottom-3 sm:left-3 z-10 inline-flex min-w-0 sm:max-w-[calc(100%-1rem)] overflow-x-auto scrollbar-none items-center gap-0.5 rounded-full border border-subtle sm:border-white/15 bg-layer-1 sm:bg-surface-1/90 px-1 py-0.5 sm:px-1.5 sm:py-1 sm:shadow-overlay-200 backdrop-blur-sm text-11"
+              data-testid="slicer-camera-pill"
+            >
+              {(
+                [
+                  ["iso", "0"],
+                  ["top", "1"],
+                  ["front", "2"],
+                  ["right", "3"],
+                  ["fit", "Space"],
+                ] as Array<[CameraViewPreset, string]>
+              ).map(([view, shortcut]) => (
+                <button
+                  key={view}
+                  type="button"
+                  title={`${t(`camera.${view}` as "camera.iso")} (${shortcut})`}
+                  onClick={() => viewportRef.current?.resetCamera(view)}
+                  className="shrink-0 h-7 sm:h-auto rounded-full px-2 py-0.5 text-secondary hover:bg-layer-transparent-hover hover:text-primary transition-colors"
+                >
+                  {t(`camera.${view}` as "camera.iso")}
+                </button>
+              ))}
+            </div>
+
+            <div className="pointer-events-none shrink-0 sm:absolute sm:bottom-3 sm:left-1/2 sm:-translate-x-1/2 z-10 max-w-[calc(100%-1rem)]">
+              <SlicerPlateStrip
+                plates={wb.plates}
+                activePlateIndex={wb.activePlateIndex}
+                objectCountByPlate={objectCountByPlate}
+                onSelectPlate={(idx) => {
+                  wb.setActivePlateIndex(idx);
+                  wb.setSelectedObjectId(null);
+                }}
+                onAddPlate={wb.addPlate}
+                onRemovePlate={wb.removePlate}
+              />
+            </div>
           </div>
 
           {/* STEP import progress overlay */}

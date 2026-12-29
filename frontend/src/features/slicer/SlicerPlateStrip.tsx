@@ -23,7 +23,7 @@ export function SlicerPlateStrip({
   const { t } = useTranslation("slicer");
 
   return (
-    <div className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-white/15 bg-surface-1/90 px-2 py-1 shadow-overlay-200 backdrop-blur-sm">
+    <div className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-subtle sm:border-white/15 bg-layer-1 sm:bg-surface-1/90 px-1.5 sm:px-2 py-0.5 sm:py-1 sm:shadow-overlay-200 backdrop-blur-sm overflow-x-auto scrollbar-none max-w-full">
       {plates.map((plate) => {
         const active = plate.index === activePlateIndex;
         const count = objectCountByPlate[plate.index] ?? 0;
@@ -31,7 +31,7 @@ export function SlicerPlateStrip({
           <div
             key={plate.index}
             className={cn(
-              "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-12 transition-colors",
+              "inline-flex items-center gap-1 rounded-full h-7 sm:h-auto px-2 sm:px-2.5 py-0.5 text-12 transition-colors shrink-0 whitespace-nowrap",
               active ? "bg-accent-primary text-white" : "text-secondary hover:bg-layer-transparent-hover hover:text-primary"
             )}
           >
@@ -63,7 +63,7 @@ export function SlicerPlateStrip({
         type="button"
         aria-label={t("plates.add")}
         onClick={onAddPlate}
-        className="inline-flex h-6 w-6 items-center justify-center rounded-full text-secondary hover:bg-layer-transparent-hover hover:text-primary"
+        className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-full text-secondary hover:bg-layer-transparent-hover hover:text-primary"
       >
         <Plus className="h-3.5 w-3.5" />
       </button>
