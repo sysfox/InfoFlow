@@ -6,10 +6,11 @@ import {
   useState,
   type ChangeEvent,
   type FormEvent,
+  type ImgHTMLAttributes,
 } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   AlertCircle,
@@ -31,9 +32,132 @@ import {
   Unlock,
   X,
 } from "lucide-react";
-import { api, ApiError, buildApiUrl } from "../../api/client";
-import type { Attachment, Page, Project, Workspace } from "../../types/api";
+import { api, ApiError, buildApiUrl, getApiBaseUrl } from "../../api/client";
+import type { Attachment, Page, Project, SignedAttachmentURL, Workspace } from "../../types/api";
 import { Badge, Button, EmptyState, Input, Modal, Spinner, cn } from "../../components/ui";
+
+const ATTACHMENT_IMG_PATH_RE = /^\/api\/v1\/workspaces\/([^/?#]+)\/attachments\/([^/?#]+)$/;
+
+function parseAttachmentImageSrc(src?: string): { wsId: string; attachmentId: string } | null {
+  if (!src) return null;
+  const trimmed = src.trim();
+  if (!trimmed) return null;
+
+  const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
+  const allowedOrigins = new Set<string>([origin]);
+  const apiBase = getApiBaseUrl();
+  let apiBasePath = "";
+  if (apiBase) {
+    try {
+      const baseUrl = new URL(apiBase, origin);
+      allowedOrigins.add(baseUrl.origin);
+      apiBasePath = baseUrl.pathname.replace(/\/+$/, "");
+    } catch {
+      // ignore invalid base
+    }
+  }
+
+  try {
+    const parsed = new URL(trimmed, origin);
+    if (!allowedOrigins.has(parsed.origin)) {
+      return null;
+    }
+    let pathname = parsed.pathname;
+    if (apiBasePath && pathname.startsWith(`${apiBasePath}/`)) {
+      pathname = pathname.slice(apiBasePath.length);
+    }
+    const match = ATTACHMENT_IMG_PATH_RE.exec(pathname);
+    if (!match) return null;
+    return {
+      wsId: decodeURIComponent(match[1]),
+      attachmentId: decodeURIComponent(match[2]),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function PageMarkdownImage({ src, alt, ...props }: ImgHTMLAttributes<HTMLImageElement>) {
+  const attRef = useMemo(() => parseAttachmentImageSrc(src), [src]);
+  const retriedRef = useRef(false);
+
+  const signQuery = useQuery({
+    queryKey: ["attachment-sign", attRef?.wsId, attRef?.attachmentId],
+    queryFn: async () => {
+      const signed = await api.postData<SignedAttachmentURL>(
+        `/api/v1/workspaces/${encodeURIComponent(attRef!.wsId)}/attachments/${encodeURIComponent(attRef!.attachmentId)}/sign`
+      );
+      const resolved = /^https?:\/\//i.test(signed.url) ? signed.url : buildApiUrl(signed.url);
+      return { ...signed, url: resolved };
+    },
+    enabled: Boolean(attRef),
+    staleTime: 8 * 60 * 1000,
+    retry: 1,
+  });
+
+  useEffect(() => {
+    retriedRef.current = false;
+  }, [src]);
+
+  if (attRef) {
+    if (signQuery.isLoading) {
+      return (
+        <span className="inline-flex items-center gap-2 rounded-lg border border-subtle bg-layer-1 px-3 py-2 my-2 text-12 text-tertiary">
+          <Spinner size="xs" />
+          <span>加载图片中...</span>
+        </span>
+      );
+    }
+    if (signQuery.isError || !signQuery.data?.url) {
+      return (
+        <span className="inline-flex items-center gap-1.5 rounded-lg border border-subtle bg-layer-1 px-3 py-2 my-2 text-12 text-tertiary">
+          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+          <span>{alt || "图片无法加载"}</span>
+        </span>
+      );
+    }
+    return (
+      <img
+        {...props}
+        src={signQuery.data.url}
+        alt={alt || ""}
+        loading="lazy"
+        onError={() => {
+          if (!retriedRef.current) {
+            retriedRef.current = true;
+            void signQuery.refetch();
+          }
+        }}
+        className="max-w-full rounded-lg border border-subtle my-2"
+      />
+    );
+  }
+
+  return (
+    <img
+      {...props}
+      src={src}
+      alt={alt || ""}
+      loading="lazy"
+      className="max-w-full rounded-lg border border-subtle my-2"
+    />
+  );
+}
+
+const MARKDOWN_COMPONENTS: Components = {
+  img: ({ src, alt, ...props }) => <PageMarkdownImage {...props} src={src} alt={alt} />,
+  a: ({ href, children, ...props }) => (
+    <a {...props} href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  ),
+};
+
+interface PageBaseline {
+  id: string;
+  title: string;
+  content: string;
+}
 
 interface PageWithAuthor extends Page {
   author?: {
@@ -146,7 +270,13 @@ export function PagesPage() {
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const hydratedPageRef = useRef<string | null>(null);
+  const [baseline, setBaseline] = useState<PageBaseline | null>(null);
+  const baselineRef = useRef<PageBaseline | null>(null);
+  baselineRef.current = baseline;
+  const draftTitleRef = useRef(draftTitle);
+  draftTitleRef.current = draftTitle;
+  const draftContentRef = useRef(draftContent);
+  draftContentRef.current = draftContent;
 
   // Reset local editor selection when switching between workspace/project scopes
   const prevScopeRef = useRef(`${wsId}:${scopeKey}`);
@@ -154,7 +284,8 @@ export function PagesPage() {
     const nextScope = `${wsId}:${scopeKey}`;
     if (prevScopeRef.current !== nextScope) {
       prevScopeRef.current = nextScope;
-      hydratedPageRef.current = null;
+      baselineRef.current = null;
+      setBaseline(null);
       setSelectedPageId(pageParam);
       setDraftTitle("");
       setDraftContent("");
@@ -261,23 +392,57 @@ export function PagesPage() {
     }
   }, [pagesQuery.isLoading, pages, pageMap, pageTree, pageParam, selectedPageId]);
 
-  // Hydrate draft when switching selected page
+  // Hydrate draft on page switch, or sync clean drafts when server data updates (e.g. SSE)
   useEffect(() => {
     if (!selectedPage) {
-      hydratedPageRef.current = null;
+      baselineRef.current = null;
+      setBaseline(null);
       return;
     }
-    if (hydratedPageRef.current !== selectedPage.id) {
-      hydratedPageRef.current = selectedPage.id;
+    const prev = baselineRef.current;
+    if (!prev || prev.id !== selectedPage.id) {
+      const nextBaseline: PageBaseline = {
+        id: selectedPage.id,
+        title: selectedPage.title,
+        content: selectedPage.content,
+      };
+      baselineRef.current = nextBaseline;
+      setBaseline(nextBaseline);
       setDraftTitle(selectedPage.title);
       setDraftContent(selectedPage.content);
       setSaveStatus("saved");
       setSaveError("");
+      return;
+    }
+    if (selectedPage.title !== prev.title || selectedPage.content !== prev.content) {
+      const isCleanDraft =
+        draftTitleRef.current === prev.title && draftContentRef.current === prev.content;
+      const matchesServer =
+        draftTitleRef.current === selectedPage.title &&
+        draftContentRef.current === selectedPage.content;
+      if (isCleanDraft || matchesServer) {
+        const nextBaseline: PageBaseline = {
+          id: selectedPage.id,
+          title: selectedPage.title,
+          content: selectedPage.content,
+        };
+        baselineRef.current = nextBaseline;
+        setBaseline(nextBaseline);
+        if (isCleanDraft) {
+          setDraftTitle(selectedPage.title);
+          setDraftContent(selectedPage.content);
+        }
+        setSaveStatus("saved");
+        setSaveError("");
+      }
     }
   }, [selectedPage]);
 
   const isDirty = Boolean(
-    selectedPage && (draftTitle !== selectedPage.title || draftContent !== selectedPage.content)
+    selectedPage &&
+      baseline &&
+      baseline.id === selectedPage.id &&
+      (draftTitle !== baseline.title || draftContent !== baseline.content)
   );
 
   useEffect(() => {
@@ -323,7 +488,8 @@ export function PagesPage() {
       if (created.parent_id) {
         setExpanded((prev) => ({ ...prev, [created.parent_id!]: true }));
       }
-      hydratedPageRef.current = null;
+      baselineRef.current = null;
+      setBaseline(null);
       setSelectedPageId(created.id);
       setSearchParams(
         (prev) => {
@@ -352,6 +518,7 @@ export function PagesPage() {
     }: {
       pageId: string;
       title: string;
+      rawTitle: string;
       content: string;
     }) =>
       api.patchData<PageWithAuthor>(`/api/v1/workspaces/${wsId}/pages/${pageId}`, {
@@ -362,17 +529,35 @@ export function PagesPage() {
       setSaveStatus("saving");
       setSaveError("");
     },
-    onSuccess: (updated) => {
+    onSuccess: (updated, variables) => {
       queryClient.setQueryData<PageWithAuthor[]>(["pages", wsId, scopeKey], (old) =>
         old ? old.map((p) => (p.id === updated.id ? updated : p)) : [updated]
       );
       void queryClient.invalidateQueries({ queryKey: ["pages", wsId] });
-      if (hydratedPageRef.current === updated.id) {
-        setDraftTitle(updated.title);
-        setDraftContent(updated.content);
+      if (baselineRef.current?.id === updated.id) {
+        const nextBaseline: PageBaseline = {
+          id: updated.id,
+          title: updated.title,
+          content: updated.content,
+        };
+        baselineRef.current = nextBaseline;
+        setBaseline(nextBaseline);
+
+        const titleUnchanged = draftTitleRef.current === variables.rawTitle;
+        const contentUnchanged = draftContentRef.current === variables.content;
+        if (titleUnchanged) {
+          setDraftTitle(updated.title);
+        }
+        if (contentUnchanged) {
+          setDraftContent(updated.content);
+        }
+        const nextTitle = titleUnchanged ? updated.title : draftTitleRef.current;
+        const nextContent = contentUnchanged ? updated.content : draftContentRef.current;
+        setSaveStatus(
+          nextTitle !== updated.title || nextContent !== updated.content ? "dirty" : "saved"
+        );
+        setSaveError("");
       }
-      setSaveStatus("saved");
-      setSaveError("");
     },
     onError: (err) => {
       setSaveStatus("error");
@@ -402,7 +587,8 @@ export function PagesPage() {
     onSuccess: (_, deletedId) => {
       void queryClient.invalidateQueries({ queryKey: ["pages", wsId] });
       if (selectedPageId === deletedId) {
-        hydratedPageRef.current = null;
+        baselineRef.current = null;
+        setBaseline(null);
         setSelectedPageId(null);
         setSearchParams(
           (prev) => {
@@ -437,6 +623,7 @@ export function PagesPage() {
     savePageMutation.mutate({
       pageId: selectedPage.id,
       title: trimmedTitle,
+      rawTitle: draftTitle,
       content: draftContent,
     });
   }, [selectedPage, canEditCurrent, savePageMutation, draftTitle, draftContent]);
@@ -473,13 +660,9 @@ export function PagesPage() {
         `/api/v1/workspaces/${wsId}/attachments`,
         formData
       );
-      const signed = await api.postData<{ url: string }>(
-        `/api/v1/workspaces/${wsId}/attachments/${attachment.id}/sign`
-      );
-      const resolvedUrl =
-        /^https?:\/\//i.test(signed.url) ? signed.url : buildApiUrl(signed.url);
+      const canonicalUrl = `/api/v1/workspaces/${encodeURIComponent(wsId)}/attachments/${encodeURIComponent(attachment.id)}`;
       const safeAlt = (attachment.filename || file.name).replace(/[\[\]]/g, "");
-      const markdownSnippet = `![${safeAlt}](${resolvedUrl})`;
+      const markdownSnippet = `![${safeAlt}](${canonicalUrl})`;
 
       const textarea = textareaRef.current;
       if (textarea) {
@@ -959,27 +1142,7 @@ export function PagesPage() {
                     <article className="if-prose max-w-none">
                       <ReactMarkdown
                         remarkPlugins={[remarkGfm]}
-                        components={{
-                          img: ({ src, alt, ...props }) => (
-                            <img
-                              {...props}
-                              src={src}
-                              alt={alt || ""}
-                              loading="lazy"
-                              className="max-w-full rounded-lg border border-subtle my-2"
-                            />
-                          ),
-                          a: ({ href, children, ...props }) => (
-                            <a
-                              {...props}
-                              href={href}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              {children}
-                            </a>
-                          ),
-                        }}
+                        components={MARKDOWN_COMPONENTS}
                       >
                         {draftContent}
                       </ReactMarkdown>

@@ -2,8 +2,8 @@ import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "../../api/client";
-import { useAuth } from "../../hooks/useAuth";
-import type { AuthResponse, InvitePreview, Workspace } from "../../types/api";
+import { authQueryKeys, useAuth } from "../../hooks/useAuth";
+import type { AcceptInviteResponse, InvitePreview } from "../../types/api";
 import { Badge, Button, Input, Spinner } from "../../components/ui";
 import { AuthLayout } from "./AuthLayout";
 
@@ -33,13 +33,12 @@ export function InviteAcceptPage() {
     setError("");
     setSubmitting(true);
     try {
-      const res = await api.postData<{ workspace?: Workspace }>(
+      const res = await api.postData<AcceptInviteResponse>(
         `/api/v1/invites/${encodeURIComponent(token)}/accept`,
         {}
       );
       await queryClient.invalidateQueries({ queryKey: ["workspaces"] });
-      const wsId = res?.workspace?.id ?? invite?.workspace_id;
-      navigate(wsId ? `/w/${wsId}` : "/", { replace: true });
+      navigate(res?.workspace_id ? `/w/${res.workspace_id}` : "/", { replace: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to accept invite.");
     } finally {
@@ -57,19 +56,28 @@ export function InviteAcceptPage() {
     }
     setSubmitting(true);
     try {
-      const res = await api.postData<AuthResponse>(
+      const res = await api.postData<AcceptInviteResponse>(
         `/api/v1/invites/${encodeURIComponent(token)}/accept`,
         {
           name: name.trim(),
-          email: (invite?.email ?? email).trim(),
+          email: email.trim(),
           password,
         }
       );
       if (res?.user) {
-        setSessionUser(res);
+        setSessionUser({
+          user: {
+            ...res.user,
+            is_active: true,
+            created_at: "",
+            updated_at: "",
+          },
+          token: res.token,
+        });
+        await queryClient.invalidateQueries({ queryKey: authQueryKeys.me });
       }
-      const wsId = res?.workspace?.id ?? invite?.workspace_id;
-      navigate(wsId ? `/w/${wsId}` : "/", { replace: true });
+      await queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+      navigate(res?.workspace_id ? `/w/${res.workspace_id}` : "/", { replace: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not accept invite.");
     } finally {
@@ -108,11 +116,7 @@ export function InviteAcceptPage() {
   return (
     <AuthLayout
       title={`Join ${invite.workspace_name}`}
-      subtitle={
-        invite.invited_by_name
-          ? `${invite.invited_by_name} invited you to collaborate on InfoFlow.`
-          : "You've been invited to collaborate on InfoFlow."
-      }
+      subtitle="You've been invited to collaborate on InfoFlow."
       footer={
         !isAuthenticated ? (
           <span>
@@ -137,6 +141,16 @@ export function InviteAcceptPage() {
           {invite.role}
         </Badge>
       </div>
+
+      {invite.email_required && (
+        <div className="mb-4 rounded-md bg-layer-1 border border-subtle px-3 py-2 text-12 text-secondary">
+          This invitation is restricted to{" "}
+          <span className="font-medium font-code text-primary">
+            {invite.email_hint || "a specific email address"}
+          </span>
+          .
+        </div>
+      )}
 
       {isAuthenticated ? (
         <div className="space-y-4">
@@ -173,10 +187,14 @@ export function InviteAcceptPage() {
             id="invite-email"
             type="email"
             label="Email"
-            placeholder="you@company.com"
-            value={invite.email ?? email}
+            placeholder={invite.email_hint || "you@company.com"}
+            hint={
+              invite.email_required && invite.email_hint
+                ? `Use the invited email (${invite.email_hint})`
+                : undefined
+            }
+            value={email}
             onChange={(e) => setEmail(e.target.value)}
-            disabled={Boolean(invite.email)}
             required
           />
           <Input

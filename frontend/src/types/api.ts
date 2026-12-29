@@ -32,6 +32,7 @@ export interface User {
   name: string;
   avatar_color: string;
   is_active: boolean;
+  is_system_admin?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -87,15 +88,28 @@ export interface WorkspaceInvite {
 }
 
 export interface InvitePreview {
+  workspace_name: string;
+  workspace_slug: string;
+  role: Exclude<WorkspaceRole, "owner">;
+  email_required: boolean;
+  email_hint?: string;
+  expires_at: string;
+}
+
+export interface AcceptedUser {
   id: string;
+  email: string;
+  name: string;
+  avatar_color: string;
+}
+
+export interface AcceptInviteResponse {
   workspace_id: string;
   workspace_name: string;
   workspace_slug: string;
-  email: string | null;
   role: Exclude<WorkspaceRole, "owner">;
-  project_ids: string[];
-  expires_at: string;
-  invited_by_name?: string;
+  user: AcceptedUser;
+  token?: string;
 }
 
 export interface APIToken {
