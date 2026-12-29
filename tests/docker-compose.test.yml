@@ -1,0 +1,122 @@
+# InfoFlow Isolated Test Infrastructure Stack
+#
+# Completely isolated from developer Compose stacks and ports:
+#   - Project name: infoflow-test (override with `-p <name>` when running concurrent checks)
+#   - PostgreSQL uses tmpfs (ephemeral RAM-backed storage, zero disk residue)
+#   - Redis runs with persistence disabled
+#   - All host bindings are strictly scoped to 127.0.0.1 on non-conflicting 1xxxx ports
+#
+# Profiles:
+#   deps       -> postgres-test + redis-test (for Go integration tests)
+#   agent-e2e  -> postgres-test + redis-test + backend-test
+#   fullstack  -> postgres-test + redis-test + backend-test + frontend-test (for black-box E2E)
+#
+# Examples:
+#   docker compose -p infoflow-test -f tests/docker-compose.test.yml --profile deps up -d --wait
+#   docker compose -p infoflow-test -f tests/docker-compose.test.yml --profile fullstack up -d --build --wait
+#   docker compose -p infoflow-test -f tests/docker-compose.test.yml --profile fullstack down -v --remove-orphans
+
+name: infoflow-test
+
+services:
+  postgres-test:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: infoflow_test
+      POSTGRES_USER: infoflow_test
+      POSTGRES_PASSWORD: infoflow_test_pw
+    ports:
+      - "127.0.0.1:${INFOFLOW_TEST_PG_PORT:-15432}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U infoflow_test -d infoflow_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+      start_period: 2s
+    profiles: ["deps", "fullstack", "agent-e2e"]
+
+  redis-test:
+    image: redis:7-alpine
+    command:
+      - redis-server
+      - --appendonly
+      - "no"
+      - --save
+      - ""
+      - --maxmemory
+      - 128mb
+      - --maxmemory-policy
+      - allkeys-lru
+      - --requirepass
+      - infoflow_test_redis_pw
+    ports:
+      - "127.0.0.1:${INFOFLOW_TEST_REDIS_PORT:-16379}:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=infoflow_test_redis_pw redis-cli ping | grep -q PONG"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    profiles: ["deps", "fullstack", "agent-e2e"]
+
+  backend-test:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+      args:
+        BUILD_EMBED_UI: "0"
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+      redis-test:
+        condition: service_healthy
+    networks:
+      default:
+        aliases:
+          - backend
+    environment:
+      INFOFLOW_ADDR: ":8080"
+      INFOFLOW_DATABASE_URL: "postgres://infoflow_test:infoflow_test_pw@postgres-test:5432/infoflow_test?sslmode=disable"
+      INFOFLOW_REDIS_URL: "redis://:infoflow_test_redis_pw@redis-test:6379/0"
+      INFOFLOW_READY_REQUIRE_REDIS: "true"
+      INFOFLOW_COOKIE_SECURE: "false"
+      INFOFLOW_SIGNING_SECRET: "test-signing-secret-0123456789abcdef0123456789abcdef"
+      INFOFLOW_CORS_ORIGINS: "http://127.0.0.1:${INFOFLOW_TEST_WEB_PORT:-13000},http://localhost:${INFOFLOW_TEST_WEB_PORT:-13000}"
+      INFOFLOW_ALLOW_REGISTRATION: "false"
+      INFOFLOW_SERVE_UI: "false"
+      INFOFLOW_AUTO_MIGRATE: "true"
+      INFOFLOW_RATE_LIMIT_PER_MIN: "5000"
+      INFOFLOW_UPLOAD_DIR: "/app/data/uploads"
+      INFOFLOW_BACKUP_DIR: "/app/data/backups"
+      INFOFLOW_REPORT_DIR: "/app/data/reports"
+      INFOFLOW_AGENT_RELEASES_DIR: "/app/data/agent-releases"
+      INFOFLOW_LOG_LEVEL: "info"
+    ports:
+      - "127.0.0.1:${INFOFLOW_TEST_API_PORT:-18080}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+    profiles: ["fullstack", "agent-e2e"]
+
+  frontend-test:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.frontend
+      args:
+        VITE_API_BASE_URL: ""
+    depends_on:
+      backend-test:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${INFOFLOW_TEST_WEB_PORT:-13000}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/ >/dev/null 2>&1 || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+      start_period: 3s
+    profiles: ["fullstack"]
