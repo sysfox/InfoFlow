@@ -23,6 +23,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/modules/page"
 	"github.com/infoflow/infoflow/backend/internal/modules/project"
 	"github.com/infoflow/infoflow/backend/internal/modules/search"
+	"github.com/infoflow/infoflow/backend/internal/modules/slicer"
 	"github.com/infoflow/infoflow/backend/internal/modules/system"
 	"github.com/infoflow/infoflow/backend/internal/modules/token"
 	"github.com/infoflow/infoflow/backend/internal/modules/workspace"
@@ -98,6 +99,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 	pageH := page.NewHandler(pool, broker).WithStorage(store)
 	attH := attachment.NewHandler(pool, store, cfg.SigningSecret, cfg.MaxUploadBytes())
 	searchH := search.NewHandler(pool)
+	slicerH := slicer.NewHandler(pool, cfg.SigningSecret)
 	nodeH := deps.Nodes
 	if nodeH == nil {
 		nodeH = node.NewHandler(pool, rdb, broker, node.Options{
@@ -337,6 +339,18 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			pr.Get("/workspaces/{wsId}/printers/{printerId}/timelapses/download", nodeH.DownloadPrinterTimelapse)
 			pr.Get("/workspaces/{wsId}/printers/{printerId}/camera/snapshot", nodeH.GetPrinterCameraSnapshot)
 			pr.Post("/workspaces/{wsId}/printers/{printerId}/camera/ticket", nodeH.CreatePrinterCameraTicket)
+
+			// Web 3D Slicer presets & optional external OrcaSlicer workers
+			pr.Get("/workspaces/{wsId}/slicer/presets", slicerH.ListPresets)
+			pr.Post("/workspaces/{wsId}/slicer/presets", slicerH.CreatePreset)
+			pr.Patch("/workspaces/{wsId}/slicer/presets/{presetId}", slicerH.UpdatePreset)
+			pr.Delete("/workspaces/{wsId}/slicer/presets/{presetId}", slicerH.DeletePreset)
+			pr.Get("/workspaces/{wsId}/slicer/workers", slicerH.ListWorkers)
+			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/slicer/workers", slicerH.CreateWorker)
+			pr.With(auth.RequireSessionOnly).Patch("/workspaces/{wsId}/slicer/workers/{workerId}", slicerH.UpdateWorker)
+			pr.With(auth.RequireSessionOnly).Delete("/workspaces/{wsId}/slicer/workers/{workerId}", slicerH.DeleteWorker)
+			pr.Post("/workspaces/{wsId}/slicer/workers/{workerId}/health", slicerH.CheckWorkerHealth)
+			pr.Post("/workspaces/{wsId}/slicer/workers/{workerId}/slice", slicerH.ProxyWorkerSlice)
 
 			// Admin Ops (strictly restricted to instance owners; mutations require interactive session)
 			pr.Route("/admin", func(adm chi.Router) {
