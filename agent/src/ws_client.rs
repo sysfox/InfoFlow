@@ -355,70 +355,53 @@ async fn handle_rpc(
             if !cur.allow_file_manage {
                 return RpcResponse::err("file management disabled on this node");
             }
-            match files::list_dir(req.payload) {
-                Ok(v) => RpcResponse::success(v),
-                Err(e) => RpcResponse::err(e),
-            }
+            let payload = req.payload;
+            run_blocking_rpc(move || files::list_dir(payload)).await
         }
         "file_read" => {
             if !cur.allow_file_manage {
                 return RpcResponse::err("file management disabled on this node");
             }
-            match files::read_file(req.payload) {
-                Ok(v) => RpcResponse::success(v),
-                Err(e) => RpcResponse::err(e),
-            }
+            let payload = req.payload;
+            run_blocking_rpc(move || files::read_file(payload)).await
         }
         "file_write" => {
             if !cur.allow_file_manage {
                 return RpcResponse::err("file management disabled on this node");
             }
-            match files::write_file(req.payload) {
-                Ok(v) => RpcResponse::success(v),
-                Err(e) => RpcResponse::err(e),
-            }
+            let payload = req.payload;
+            run_blocking_rpc(move || files::write_file(payload)).await
         }
         "file_mkdir" => {
             if !cur.allow_file_manage {
                 return RpcResponse::err("file management disabled on this node");
             }
-            match files::mkdir(req.payload) {
-                Ok(v) => RpcResponse::success(v),
-                Err(e) => RpcResponse::err(e),
-            }
+            let payload = req.payload;
+            run_blocking_rpc(move || files::mkdir(payload)).await
         }
         "file_rename" => {
             if !cur.allow_file_manage {
                 return RpcResponse::err("file management disabled on this node");
             }
-            match files::rename_path(req.payload) {
-                Ok(v) => RpcResponse::success(v),
-                Err(e) => RpcResponse::err(e),
-            }
+            let payload = req.payload;
+            run_blocking_rpc(move || files::rename_path(payload)).await
         }
         "file_delete" => {
             if !cur.allow_file_manage {
                 return RpcResponse::err("file management disabled on this node");
             }
-            match files::delete_path(req.payload) {
-                Ok(v) => RpcResponse::success(v),
-                Err(e) => RpcResponse::err(e),
-            }
+            let payload = req.payload;
+            run_blocking_rpc(move || files::delete_path(payload)).await
         }
-        "process_list" => match process::list_processes() {
-            Ok(v) => RpcResponse::success(v),
-            Err(e) => RpcResponse::err(e),
-        },
+        "process_list" => run_blocking_rpc(process::list_processes).await,
         "process_signal" => {
             if !cur.allow_remote_exec {
                 return RpcResponse::err("process signaling requires remote exec permission");
             }
-            match process::signal_process(req.payload) {
-                Ok(v) => RpcResponse::success(v),
-                Err(e) => RpcResponse::err(e),
-            }
+            let payload = req.payload;
+            run_blocking_rpc(move || process::signal_process(payload)).await
         }
-        "service_list" => match process::list_services() {
+        "service_list" => match process::list_services().await {
             Ok(v) => RpcResponse::success(v),
             Err(e) => RpcResponse::err(e),
         },
@@ -426,7 +409,7 @@ async fn handle_rpc(
             if !cur.allow_remote_exec {
                 return RpcResponse::err("service control requires remote exec permission");
             }
-            match process::control_service(req.payload) {
+            match process::control_service(req.payload).await {
                 Ok(v) => RpcResponse::success(v),
                 Err(e) => RpcResponse::err(e),
             }
@@ -480,6 +463,17 @@ async fn handle_rpc(
             }
         }
         other => RpcResponse::err(format!("unknown RPC operation: {}", other)),
+    }
+}
+
+async fn run_blocking_rpc<F>(f: F) -> RpcResponse
+where
+    F: FnOnce() -> Result<serde_json::Value, String> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(f).await {
+        Ok(Ok(v)) => RpcResponse::success(v),
+        Ok(Err(e)) => RpcResponse::err(e),
+        Err(e) => RpcResponse::err(format!("blocking task failed: {}", e)),
     }
 }
 

@@ -1,7 +1,11 @@
 use serde::Serialize;
 use serde_json::Value;
 use std::fs;
-use std::process::Command;
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::process::Command;
+
+const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Serialize)]
 pub struct ProcessInfo {
@@ -77,26 +81,30 @@ pub fn list_processes() -> Result<Value, String> {
     serde_json::to_value(list).map_err(|e| e.to_string())
 }
 
-#[cfg(unix)]
-pub fn signal_process(payload: Option<Value>) -> Result<Value, String> {
-    let pid = payload
-        .as_ref()
+pub(crate) fn parse_and_validate_pid(payload: Option<&Value>) -> Result<i32, String> {
+    let raw = payload
         .and_then(|v| v.get("pid"))
         .and_then(|v| v.as_i64())
-        .ok_or_else(|| "pid is required".to_string())? as i32;
-    let sig_name = payload
-        .as_ref()
-        .and_then(|v| v.get("signal"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("SIGTERM")
-        .to_uppercase();
-
+        .ok_or_else(|| "pid is required".to_string())?;
+    let pid = i32::try_from(raw).map_err(|_| format!("pid out of range: {}", raw))?;
     if pid <= 1 {
         return Err("refusing to signal PID <= 1".to_string());
     }
     if pid as u32 == std::process::id() {
         return Err("refusing to signal agent process itself".to_string());
     }
+    Ok(pid)
+}
+
+#[cfg(unix)]
+pub fn signal_process(payload: Option<Value>) -> Result<Value, String> {
+    let pid = parse_and_validate_pid(payload.as_ref())?;
+    let sig_name = payload
+        .as_ref()
+        .and_then(|v| v.get("signal"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("SIGTERM")
+        .to_uppercase();
 
     let sig = match sig_name.as_str() {
         "SIGTERM" | "TERM" => libc::SIGTERM,
@@ -114,25 +122,47 @@ pub fn signal_process(payload: Option<Value>) -> Result<Value, String> {
 }
 
 #[cfg(not(unix))]
-pub fn signal_process(_payload: Option<Value>) -> Result<Value, String> {
+pub fn signal_process(payload: Option<Value>) -> Result<Value, String> {
+    let _ = parse_and_validate_pid(payload.as_ref())?;
     Err("process signaling only supported on Unix/Linux".to_string())
 }
 
 pub fn is_valid_unit_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 128
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '_' | '.' | '-'))
+    if name.is_empty() || name.len() > 255 || name.contains("..") {
+        return false;
+    }
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphanumeric() || first == '_') {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '_' | '.' | '-'))
 }
 
-pub fn list_services() -> Result<Value, String> {
-    if !std::path::Path::new("/run/systemd/system").exists() {
+pub async fn list_services() -> Result<Value, String> {
+    if !tokio::fs::try_exists("/run/systemd/system")
+        .await
+        .unwrap_or(false)
+    {
         return Ok(serde_json::json!([]));
     }
-    let output = Command::new("systemctl")
-        .args(["list-units", "--type=service", "--all", "--no-pager", "--no-legend", "--plain"])
-        .output()
+    let mut cmd = Command::new("systemctl");
+    cmd.args([
+        "list-units",
+        "--type=service",
+        "--all",
+        "--no-pager",
+        "--no-legend",
+        "--plain",
+    ])
+    .stdin(Stdio::null())
+    .kill_on_drop(true);
+
+    let output = tokio::time::timeout(SYSTEMCTL_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| "systemctl list-units timed out".to_string())?
         .map_err(|e| format!("failed to run systemctl: {}", e))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
@@ -158,7 +188,7 @@ pub fn list_services() -> Result<Value, String> {
     serde_json::to_value(services).map_err(|e| e.to_string())
 }
 
-pub fn control_service(payload: Option<Value>) -> Result<Value, String> {
+pub async fn control_service(payload: Option<Value>) -> Result<Value, String> {
     let name = payload
         .as_ref()
         .and_then(|v| v.get("name"))
@@ -181,10 +211,16 @@ pub fn control_service(payload: Option<Value>) -> Result<Value, String> {
         return Err(format!("invalid service action: {}", action));
     }
 
-    let output = Command::new("systemctl")
-        .arg(&action)
+    let mut cmd = Command::new("systemctl");
+    cmd.arg(&action)
+        .arg("--")
         .arg(name)
-        .output()
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+
+    let output = tokio::time::timeout(SYSTEMCTL_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| "systemctl command timed out".to_string())?
         .map_err(|e| format!("failed to run systemctl: {}", e))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
@@ -200,7 +236,49 @@ mod tests {
     fn test_unit_name_validation() {
         assert!(is_valid_unit_name("nginx.service"));
         assert!(is_valid_unit_name("postgresql@16-main.service"));
+        assert!(is_valid_unit_name("_custom-unit.service"));
         assert!(!is_valid_unit_name("nginx; rm -rf /"));
         assert!(!is_valid_unit_name(""));
+        // Reject option injection & traversal payloads
+        assert!(!is_valid_unit_name("--now"));
+        assert!(!is_valid_unit_name("--all"));
+        assert!(!is_valid_unit_name("--force"));
+        assert!(!is_valid_unit_name("-H"));
+        assert!(!is_valid_unit_name("-f"));
+        assert!(!is_valid_unit_name(".."));
+        assert!(!is_valid_unit_name("."));
+        assert!(!is_valid_unit_name(".hidden.service"));
+        assert!(!is_valid_unit_name("foo..bar.service"));
+        assert!(!is_valid_unit_name(&"a".repeat(256)));
+    }
+
+    #[test]
+    fn test_pid_bounds_validation() {
+        assert!(parse_and_validate_pid(None).is_err());
+        assert!(parse_and_validate_pid(Some(&serde_json::json!({}))).is_err());
+        assert!(parse_and_validate_pid(Some(&serde_json::json!({ "pid": 0 }))).is_err());
+        assert!(parse_and_validate_pid(Some(&serde_json::json!({ "pid": 1 }))).is_err());
+        assert!(parse_and_validate_pid(Some(&serde_json::json!({ "pid": -5 }))).is_err());
+        assert!(
+            parse_and_validate_pid(Some(&serde_json::json!({ "pid": std::process::id() })))
+                .is_err()
+        );
+
+        // Out-of-range i64 values must NOT silently truncate to valid i32 PIDs
+        let truncated_to_two = (1i64 << 32) + 2;
+        assert!(
+            parse_and_validate_pid(Some(&serde_json::json!({ "pid": truncated_to_two }))).is_err()
+        );
+        assert!(
+            parse_and_validate_pid(Some(&serde_json::json!({ "pid": (i32::MAX as i64) + 1 })))
+                .is_err()
+        );
+        assert!(parse_and_validate_pid(Some(&serde_json::json!({ "pid": i64::MIN }))).is_err());
+
+        let valid_pid = if std::process::id() == 4242 { 4243 } else { 4242 };
+        assert_eq!(
+            parse_and_validate_pid(Some(&serde_json::json!({ "pid": valid_pid }))).unwrap(),
+            valid_pid
+        );
     }
 }
