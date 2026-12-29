@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { autoArrangePlate, computeLayOnFaceRotation } from "../../../src/features/slicer/engine/arrange";
+import {
+  computeAutoOrientFlatRotation,
+  computeWorldBounds,
+  eulerXYZToMatrix3,
+} from "../../../src/features/slicer/engine/transformMath";
 import { parse3mfToPreview, parseGcodeToPreview } from "../../../src/features/slicer/engine/gcodeParser";
 import { md5String } from "../../../src/features/slicer/engine/md5";
 import { parseMeshFile } from "../../../src/features/slicer/engine/meshLoader";
@@ -326,5 +331,95 @@ describe("arrange & lay-on-face", () => {
     expect(computeLayOnFaceRotation([0, 0, -1])).toEqual([0, 0, 0]);
     const rot = computeLayOnFaceRotation([0, 0, 1]);
     expect(Math.abs(rot[0])).toBeCloseTo(Math.PI, 4);
+  });
+
+  it("accumulates lay-on-face rotation onto an existing rotation", () => {
+    // Start with a 90-degree rotation around X: local +Y becomes world +Z, local +Z becomes world -Y.
+    const existing: [number, number, number] = [Math.PI / 2, 0, 0];
+    const m0 = eulerXYZToMatrix3(...existing);
+    // Pick local face normal (1, 0, 0) transformed into world space.
+    const worldNormal: [number, number, number] = [m0[0], m0[3], m0[6]];
+    const combined = computeLayOnFaceRotation(worldNormal, existing);
+    const m1 = eulerXYZToMatrix3(...combined);
+    // The same local face normal (1, 0, 0) must now point straight down (0, 0, -1).
+    expect(m1[0]).toBeCloseTo(0, 4);
+    expect(m1[3]).toBeCloseTo(0, 4);
+    expect(m1[6]).toBeCloseTo(-1, 4);
+  });
+
+  it("computes exact world bounds after 90° X/Y rotations with minZ grounded to 0", () => {
+    const tris = makeBoxTriangles(40, 20, 10, 0);
+    const baseBbox = {
+      min: [-20, -10, 0] as [number, number, number],
+      max: [20, 10, 10] as [number, number, number],
+      size: [40, 20, 10] as [number, number, number],
+    };
+
+    const rotX = computeWorldBounds({
+      triangles: tris,
+      bbox: baseBbox,
+      position: [15, -5, 0],
+      rotation: [Math.PI / 2, 0, 0],
+      scale: [1, 1, 1],
+      mirror: [false, false, false],
+    });
+    expect(rotX.size[0]).toBeCloseTo(40, 3);
+    expect(rotX.size[1]).toBeCloseTo(10, 3);
+    expect(rotX.size[2]).toBeCloseTo(20, 3);
+    expect(rotX.min[2]).toBeCloseTo(0, 4);
+
+    const rotY = computeWorldBounds({
+      triangles: tris,
+      bbox: baseBbox,
+      position: [0, 0, 0],
+      rotation: [0, Math.PI / 2, 0],
+      scale: [1, 1, 1],
+      mirror: [false, false, false],
+    });
+    expect(rotY.size[0]).toBeCloseTo(10, 3);
+    expect(rotY.size[1]).toBeCloseTo(20, 3);
+    expect(rotY.size[2]).toBeCloseTo(40, 3);
+    expect(rotY.min[2]).toBeCloseTo(0, 4);
+  });
+
+  it("auto-orients a tall upright plate flat onto the build bed", () => {
+    // Upright plate: 40 (X) × 4 (Y) × 60 (Z)
+    const tris = makeBoxTriangles(40, 4, 60, 0);
+    const norms = new Float32Array(tris.length);
+    const rot = computeAutoOrientFlatRotation(tris, norms);
+    const bounds = computeWorldBounds({
+      triangles: tris,
+      bbox: { min: [-20, -2, 0], max: [20, 2, 60], size: [40, 4, 60] },
+      position: [0, 0, 0],
+      rotation: rot,
+      scale: [1, 1, 1],
+      mirror: [false, false, false],
+    });
+    expect(bounds.size[2]).toBeCloseTo(4, 3);
+    expect(bounds.min[2]).toBeCloseTo(0, 4);
+  });
+
+  it("slices a 90°-rotated box with swapped bounding box and layer count matching new height", () => {
+    const printer = matchPrinterProfile("bambulab", "P1S");
+    const proc = JSON.parse(JSON.stringify(BUILTIN_PROCESS_PROFILES[3])); // 0.20mm layer height
+    const fil0 = { ...BUILTIN_FILAMENT_PROFILES[0], id: "s0" };
+    const tris = makeBoxTriangles(30, 10, 6, 0);
+    const rotatedObj: SerializedSceneObject = {
+      ...makeSceneObj("rot1", 1, tris, 0, 0, 0),
+      rotation: [Math.PI / 2, 0, 0], // height becomes 10mm (depth becomes 6mm)
+    };
+    const out = slicePlate({
+      plateIndex: 0,
+      objects: [rotatedObj],
+      printer,
+      filaments: [fil0],
+      process: proc,
+    });
+    const bbox = out.objectsMeta[0].bbox;
+    expect(bbox[2] - bbox[0]).toBeCloseTo(30, 1);
+    expect(bbox[3] - bbox[1]).toBeCloseTo(6, 1);
+    // 10mm height at 0.20mm layer height = ~50 layers (previously would have been ~30)
+    expect(out.stats.layerCount).toBeGreaterThanOrEqual(48);
+    expect(out.stats.layerCount).toBeLessThanOrEqual(52);
   });
 });

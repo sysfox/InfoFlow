@@ -64,6 +64,15 @@ function transformObjectToBedWorld(
   const sz = sz0 * (obj.mirror[2] ? -1 : 1);
   const m = eulerXYZToMatrix(obj.rotation[0], obj.rotation[1], obj.rotation[2]);
 
+  let localMinZ = Infinity;
+  let localMaxZ = -Infinity;
+  for (let i = 2; i < src.length; i += 3) {
+    const z = src[i];
+    if (z < localMinZ) localMinZ = z;
+    if (z > localMaxZ) localMaxZ = z;
+  }
+  const centerZ = Number.isFinite(localMinZ) && Number.isFinite(localMaxZ) ? (localMinZ + localMaxZ) * 0.5 : 0;
+
   let minX = Infinity;
   let minY = Infinity;
   let minZ = Infinity;
@@ -74,7 +83,7 @@ function transformObjectToBedWorld(
   for (let i = 0; i < src.length; i += 3) {
     const x = src[i] * sx;
     const y = src[i + 1] * sy;
-    const z = src[i + 2] * sz;
+    const z = (src[i + 2] - centerZ) * sz;
     const wx = m[0] * x + m[1] * y + m[2] * z;
     const wy = m[3] * x + m[4] * y + m[5] * z;
     const wz = m[6] * x + m[7] * y + m[8] * z;
