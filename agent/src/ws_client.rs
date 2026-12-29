@@ -16,35 +16,105 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::{mpsc, RwLock};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, watch, RwLock};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, error, info, warn};
 
+const BASE_BACKOFF_SECS: u64 = 1;
+const MAX_BACKOFF_SECS: u64 = 30;
+const REVOKED_BACKOFF_SECS: u64 = 60;
+const HEALTHY_SESSION_THRESHOLD: Duration = Duration::from_secs(15);
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const WS_PING_INTERVAL: Duration = Duration::from_secs(20);
+const WS_IDLE_READ_TIMEOUT: Duration = Duration::from_secs(70);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionOutcome {
+    CleanEnd,
+    DisconnectedAfterHealthy,
+    Error,
+    Revoked,
+}
+
+struct SessionReport {
+    result: Result<(), String>,
+    was_healthy: bool,
+}
+
+/// Computes `(sleep_secs, next_backoff_secs)` given the current backoff and session outcome.
+fn compute_reconnect_backoff(current_backoff: u64, outcome: SessionOutcome) -> (u64, u64) {
+    match outcome {
+        SessionOutcome::CleanEnd | SessionOutcome::DisconnectedAfterHealthy => {
+            (BASE_BACKOFF_SECS, BASE_BACKOFF_SECS)
+        }
+        SessionOutcome::Revoked => (REVOKED_BACKOFF_SECS, REVOKED_BACKOFF_SECS),
+        SessionOutcome::Error => {
+            let sleep = current_backoff.clamp(BASE_BACKOFF_SECS, MAX_BACKOFF_SECS);
+            let next = sleep.saturating_mul(2).min(MAX_BACKOFF_SECS);
+            (sleep, next)
+        }
+    }
+}
+
+fn add_backoff_jitter(base: Duration) -> Duration {
+    let r = uuid::Uuid::new_v4().as_bytes()[0] as u64; // 0..=255
+    let jitter_ms = (base.as_millis() as u64 * r) / 1024; // 0%..~25%
+    base + Duration::from_millis(jitter_ms)
+}
+
+fn parse_rpc_request(payload: Option<serde_json::Value>) -> Result<RpcRequest, RpcResponse> {
+    let Some(p) = payload else {
+        return Err(RpcResponse::err("missing RPC request payload"));
+    };
+    serde_json::from_value::<RpcRequest>(p)
+        .map_err(|e| RpcResponse::err(format!("invalid RPC request payload: {}", e)))
+}
+
 pub async fn run_agent_loop(initial_cfg: AgentConfig, config_path: PathBuf) {
     let local_policy = initial_cfg.clone();
     let cfg = Arc::new(RwLock::new(initial_cfg));
-    let mut backoff_secs = 1u64;
+    let mut backoff_secs = BASE_BACKOFF_SECS;
 
     loop {
         let snap_cfg = cfg.read().await.clone();
-        match connect_and_serve(cfg.clone(), &local_policy, &config_path, &snap_cfg).await {
+        let report = connect_and_serve(cfg.clone(), &local_policy, &config_path, &snap_cfg).await;
+        let outcome = match &report.result {
+            Ok(()) => SessionOutcome::CleanEnd,
+            Err(e) if e.contains("NODE_REVOKED") || e.contains("403") => SessionOutcome::Revoked,
+            Err(_) if report.was_healthy => SessionOutcome::DisconnectedAfterHealthy,
+            Err(_) => SessionOutcome::Error,
+        };
+        let (sleep_secs, next_backoff) = compute_reconnect_backoff(backoff_secs, outcome);
+        backoff_secs = next_backoff;
+        let sleep_dur = add_backoff_jitter(Duration::from_secs(sleep_secs));
+
+        match report.result {
             Ok(()) => {
-                info!("agent session ended normally; reconnecting soon");
-                backoff_secs = 1;
+                info!(
+                    retry_in_ms = sleep_dur.as_millis() as u64,
+                    "agent session ended normally; reconnecting soon"
+                );
             }
             Err(e) => {
-                warn!(error = %e, retry_in_sec = backoff_secs, "agent connection failed");
-                if e.contains("NODE_REVOKED") || e.contains("403") {
-                    error!("node credentials were revoked by master; stopping retry backoff longer");
-                    backoff_secs = 60;
+                if outcome == SessionOutcome::Revoked {
+                    error!(
+                        error = %e,
+                        retry_in_sec = sleep_secs,
+                        "node credentials were revoked by master; backing off"
+                    );
+                } else {
+                    warn!(
+                        error = %e,
+                        retry_in_sec = sleep_secs,
+                        "agent connection failed"
+                    );
                 }
             }
         }
-        tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
-        backoff_secs = (backoff_secs * 2).min(30);
+        tokio::time::sleep(sleep_dur).await;
     }
 }
 
@@ -53,35 +123,97 @@ async fn connect_and_serve(
     local_policy: &AgentConfig,
     config_path: &PathBuf,
     cfg: &AgentConfig,
-) -> Result<(), String> {
-    let ws_url = cfg.ws_url()?;
-    let mut req = ws_url
-        .as_str()
-        .into_client_request()
-        .map_err(|e| format!("invalid WS URL {}: {}", ws_url, e))?;
+) -> SessionReport {
+    let ws_url = match cfg.ws_url() {
+        Ok(u) => u,
+        Err(e) => {
+            return SessionReport {
+                result: Err(e),
+                was_healthy: false,
+            }
+        }
+    };
+    let mut req = match ws_url.as_str().into_client_request() {
+        Ok(r) => r,
+        Err(e) => {
+            return SessionReport {
+                result: Err(format!("invalid WS URL {}: {}", ws_url, e)),
+                was_healthy: false,
+            }
+        }
+    };
 
-    let auth_val = HeaderValue::from_str(&format!("Bearer {}", cfg.node_token))
-        .map_err(|e| format!("invalid auth header: {}", e))?;
-    let node_id_val = HeaderValue::from_str(&cfg.node_id)
-        .map_err(|e| format!("invalid node ID header: {}", e))?;
+    let auth_val = match HeaderValue::from_str(&format!("Bearer {}", cfg.node_token)) {
+        Ok(v) => v,
+        Err(e) => {
+            return SessionReport {
+                result: Err(format!("invalid auth header: {}", e)),
+                was_healthy: false,
+            }
+        }
+    };
+    let node_id_val = match HeaderValue::from_str(&cfg.node_id) {
+        Ok(v) => v,
+        Err(e) => {
+            return SessionReport {
+                result: Err(format!("invalid node ID header: {}", e)),
+                was_healthy: false,
+            }
+        }
+    };
     req.headers_mut().insert("Authorization", auth_val);
     req.headers_mut().insert("X-Node-ID", node_id_val);
 
     info!(url = %ws_url, node_id = %cfg.node_id, "connecting to InfoFlow master");
-    let (ws_stream, _resp) = tokio_tungstenite::connect_async(req)
-        .await
-        .map_err(|e| format!("WebSocket connect error: {}", e))?;
+    let (ws_stream, _resp) = match tokio::time::timeout(
+        WS_CONNECT_TIMEOUT,
+        tokio_tungstenite::connect_async(req),
+    )
+    .await
+    {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(e)) => {
+            return SessionReport {
+                result: Err(format!("WebSocket connect error: {}", e)),
+                was_healthy: false,
+            }
+        }
+        Err(_) => {
+            return SessionReport {
+                result: Err(format!(
+                    "WebSocket connect timed out after {}s",
+                    WS_CONNECT_TIMEOUT.as_secs()
+                )),
+                was_healthy: false,
+            }
+        }
+    };
+    let connected_at = Instant::now();
     info!("connected to master WebSocket");
 
     let (mut ws_write, mut ws_read) = ws_stream.split();
     let (out_tx, mut out_rx) = mpsc::channel::<Envelope>(128);
 
-    // Writer task
+    // Writer task with periodic WebSocket keepalive Ping frames
     let writer_handle = tokio::spawn(async move {
-        while let Some(env) = out_rx.recv().await {
-            if let Ok(text) = serde_json::to_string(&env) {
-                if ws_write.send(Message::Text(text.into())).await.is_err() {
-                    break;
+        let mut ping_ticker = tokio::time::interval(WS_PING_INTERVAL);
+        ping_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Skip immediate tick
+        ping_ticker.tick().await;
+        loop {
+            tokio::select! {
+                maybe_env = out_rx.recv() => {
+                    let Some(env) = maybe_env else { break; };
+                    if let Ok(text) = serde_json::to_string(&env) {
+                        if ws_write.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                _ = ping_ticker.tick() => {
+                    if ws_write.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    }
                 }
             }
         }
@@ -103,24 +235,41 @@ async fn connect_and_serve(
         tokio::spawn(async move { mr.run_loop().await })
     };
 
-    let telemetry_interval = cfg.telemetry_interval_sec.max(1);
+    let (telemetry_interval_tx, mut telemetry_interval_rx) =
+        watch::channel(cfg.telemetry_interval_sec.clamp(1, 3600));
     let tel_task = {
         let tx = out_tx.clone();
         tokio::spawn(async move {
             let mut collector = TelemetryCollector::new();
             // Short warmup so first delta CPU/net reading is meaningful
             tokio::time::sleep(Duration::from_millis(500)).await;
-            let mut ticker = tokio::time::interval(Duration::from_secs(telemetry_interval));
+            let mut current_sec = *telemetry_interval_rx.borrow_and_update();
+            let mut ticker = tokio::time::interval(Duration::from_secs(current_sec.max(1)));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                ticker.tick().await;
-                let snap = collector.collect();
-                let env = Envelope {
-                    msg_type: "telemetry".to_string(),
-                    id: None,
-                    payload: serde_json::to_value(snap).ok(),
-                };
-                if tx.send(env).await.is_err() {
-                    break;
+                tokio::select! {
+                    _ = ticker.tick() => {
+                        let snap = collector.collect();
+                        let env = Envelope {
+                            msg_type: "telemetry".to_string(),
+                            id: None,
+                            payload: serde_json::to_value(snap).ok(),
+                        };
+                        if tx.send(env).await.is_err() {
+                            break;
+                        }
+                    }
+                    changed = telemetry_interval_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        let next_sec = (*telemetry_interval_rx.borrow_and_update()).clamp(1, 3600);
+                        if next_sec != current_sec {
+                            current_sec = next_sec;
+                            ticker = tokio::time::interval(Duration::from_secs(current_sec));
+                            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                        }
+                    }
                 }
             }
         })
@@ -133,6 +282,7 @@ async fn connect_and_serve(
         tokio::spawn(async move {
             let check_sec = { c_lock.read().await.auto_update_check_sec.max(60) };
             let mut ticker = tokio::time::interval(Duration::from_secs(check_sec));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             // Skip immediate tick so startup stays instant
             ticker.tick().await;
             loop {
@@ -149,7 +299,16 @@ async fn connect_and_serve(
     };
 
     let result = loop {
-        match ws_read.next().await {
+        let next_msg = match tokio::time::timeout(WS_IDLE_READ_TIMEOUT, ws_read.next()).await {
+            Ok(m) => m,
+            Err(_) => {
+                break Err(format!(
+                    "WebSocket idle read timeout after {}s",
+                    WS_IDLE_READ_TIMEOUT.as_secs()
+                ));
+            }
+        };
+        match next_msg {
             Some(Ok(Message::Text(text))) => {
                 let Ok(env) = serde_json::from_str::<Envelope>(&text) else {
                     debug!("ignoring non-JSON WS message");
@@ -161,6 +320,10 @@ async fn connect_and_serve(
                             if let Ok(w) = serde_json::from_value::<WelcomePayload>(p) {
                                 let allow_terminal =
                                     apply_welcome_policy(&cfg_lock, local_policy, &w).await;
+                                if w.telemetry_interval_sec > 0 {
+                                    let _ = telemetry_interval_tx
+                                        .send(w.telemetry_interval_sec.clamp(1, 3600));
+                                }
                                 if !allow_terminal {
                                     pty_mgr.close_all().await;
                                 }
@@ -190,8 +353,8 @@ async fn connect_and_serve(
                     }
                     "request" => {
                         let req_id = env.id.clone().unwrap_or_default();
-                        if let Some(p) = env.payload {
-                            if let Ok(rpc_req) = serde_json::from_value::<RpcRequest>(p) {
+                        match parse_rpc_request(env.payload) {
+                            Ok(rpc_req) => {
                                 let tx = out_tx.clone();
                                 let c_lock = cfg_lock.clone();
                                 let c_path = config_path.clone();
@@ -204,6 +367,14 @@ async fn connect_and_serve(
                                     };
                                     let _ = tx.send(reply).await;
                                 });
+                            }
+                            Err(err_resp) => {
+                                let reply = Envelope {
+                                    msg_type: "response".to_string(),
+                                    id: Some(req_id),
+                                    payload: serde_json::to_value(err_resp).ok(),
+                                };
+                                let _ = out_tx.send(reply).await;
                             }
                         }
                     }
@@ -304,8 +475,8 @@ async fn connect_and_serve(
                     other => debug!(msg_type = other, "unhandled message from master"),
                 }
             }
-            Some(Ok(Message::Ping(_))) => {
-                // tokio-tungstenite automatically replies with Pong
+            Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {
+                // Keepalive traffic received; idle read deadline resets on next iteration.
             }
             Some(Ok(Message::Close(frame))) => {
                 let msg = frame
@@ -319,6 +490,7 @@ async fn connect_and_serve(
         }
     };
 
+    let was_healthy = connected_at.elapsed() >= HEALTHY_SESSION_THRESHOLD;
     tel_task.abort();
     mon_task.abort();
     update_task.abort();
@@ -326,7 +498,10 @@ async fn connect_and_serve(
     drop(out_tx);
     let _ = writer_handle.await;
 
-    result
+    SessionReport {
+        result,
+        was_healthy,
+    }
 }
 
 async fn handle_rpc(
@@ -439,14 +614,18 @@ async fn handle_rpc(
                 "reboot" => {
                     tokio::spawn(async {
                         tokio::time::sleep(Duration::from_millis(500)).await;
-                        let _ = Command::new("reboot").spawn().or_else(|_| Command::new("systemctl").arg("reboot").spawn());
+                        let _ = Command::new("reboot")
+                            .spawn()
+                            .or_else(|_| Command::new("systemctl").arg("reboot").spawn());
                     });
                     RpcResponse::success(json!({ "status": "rebooting" }))
                 }
                 "shutdown" => {
                     tokio::spawn(async {
                         tokio::time::sleep(Duration::from_millis(500)).await;
-                        let _ = Command::new("poweroff").spawn().or_else(|_| Command::new("systemctl").arg("poweroff").spawn());
+                        let _ = Command::new("poweroff")
+                            .spawn()
+                            .or_else(|_| Command::new("systemctl").arg("poweroff").spawn());
                     });
                     RpcResponse::success(json!({ "status": "shutting_down" }))
                 }
@@ -485,6 +664,9 @@ async fn apply_welcome_policy(
     // Local config.toml acts as an immutable capability ceiling:
     // Master can restrict further, never re-enable a locally disabled capability.
     let mut g = cfg_lock.write().await;
+    if w.telemetry_interval_sec > 0 {
+        g.telemetry_interval_sec = w.telemetry_interval_sec.clamp(1, 3600);
+    }
     g.auto_update = local_policy.auto_update && w.auto_update;
     g.allow_remote_exec = local_policy.allow_remote_exec && w.allow_remote_exec;
     g.allow_terminal = local_policy.allow_terminal && w.allow_terminal;
@@ -562,7 +744,8 @@ mod tests {
         let local_policy = test_config(false, true, false);
         let cfg_lock = RwLock::new(local_policy.clone());
 
-        // Master cannot re-enable locally disabled auto_update or allow_remote_exec.
+        // Master cannot re-enable locally disabled auto_update or allow_remote_exec,
+        // while welcome.telemetry_interval_sec is propagated.
         let term = apply_welcome_policy(
             &cfg_lock,
             &local_policy,
@@ -583,6 +766,7 @@ mod tests {
             assert!(!g.auto_update);
             assert!(!g.allow_remote_exec);
             assert!(g.allow_terminal);
+            assert_eq!(g.telemetry_interval_sec, 5);
         }
 
         // Master CAN restrict allow_terminal -> false, returning false so active PTYs are closed.
@@ -604,5 +788,50 @@ mod tests {
             assert!(!g.allow_remote_exec);
             assert!(!g.allow_terminal);
         }
+    }
+
+    #[test]
+    fn test_reconnect_backoff_clamping_and_reset() {
+        // Revoked must stay at 60s and never be clamped down to 30s.
+        let (sleep, next) = compute_reconnect_backoff(1, SessionOutcome::Revoked);
+        assert_eq!(sleep, 60);
+        assert_eq!(next, 60);
+        let (sleep2, next2) = compute_reconnect_backoff(next, SessionOutcome::Revoked);
+        assert_eq!(sleep2, 60);
+        assert_eq!(next2, 60);
+
+        // Clean session end sleeps 1s and resets next backoff to 1s (not 2s).
+        assert_eq!(
+            compute_reconnect_backoff(30, SessionOutcome::CleanEnd),
+            (1, 1)
+        );
+        // Healthy session ending with transient error resets backoff to 1s.
+        assert_eq!(
+            compute_reconnect_backoff(30, SessionOutcome::DisconnectedAfterHealthy),
+            (1, 1)
+        );
+
+        // Consecutive errors double up to 30s cap.
+        let mut cur = 1;
+        let expected_sleeps = [1, 2, 4, 8, 16, 30, 30];
+        for &exp in &expected_sleeps {
+            let (s, nxt) = compute_reconnect_backoff(cur, SessionOutcome::Error);
+            assert_eq!(s, exp);
+            cur = nxt;
+        }
+    }
+
+    #[test]
+    fn test_parse_rpc_request_returns_error_response_on_malformed() {
+        let missing = parse_rpc_request(None).unwrap_err();
+        assert!(!missing.ok);
+        assert!(missing.error.unwrap_or_default().contains("missing"));
+
+        let malformed = parse_rpc_request(Some(json!({ "wrong": 123 }))).unwrap_err();
+        assert!(!malformed.ok);
+        assert!(malformed.error.unwrap_or_default().contains("invalid"));
+
+        let valid = parse_rpc_request(Some(json!({ "op": "process_list" }))).unwrap();
+        assert_eq!(valid.op, "process_list");
     }
 }

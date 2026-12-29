@@ -56,37 +56,75 @@ impl AgentConfig {
 
     pub fn save_atomic(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("failed to create config dir {}: {}", parent.display(), e))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            if !parent.as_os_str().is_empty() {
+                let existed = parent.exists();
+                fs::create_dir_all(parent).map_err(|e| {
+                    format!("failed to create config dir {}: {}", parent.display(), e)
+                })?;
+                #[cfg(unix)]
+                if !existed {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).map_err(
+                        |e| format!("failed to chmod config dir {}: {}", parent.display(), e),
+                    )?;
+                }
+                #[cfg(not(unix))]
+                let _ = existed;
             }
         }
         let encoded = toml::to_string_pretty(self)
             .map_err(|e| format!("failed to encode config TOML: {}", e))?;
 
-        let tmp = PathBuf::from(format!("{}.tmp.{}", path.display(), std::process::id()));
+        let fname = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("config.toml");
+        let tmp_name = format!(".{}.tmp.{}", fname, uuid::Uuid::new_v4());
+        let tmp = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
+            _ => PathBuf::from(tmp_name),
+        };
+
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
         {
-            let mut file = fs::File::create(&tmp)
-                .map_err(|e| format!("failed to create temp config {}: {}", tmp.display(), e))?;
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = opts
+            .open(&tmp)
+            .map_err(|e| format!("failed to create temp config {}: {}", tmp.display(), e))?;
+
+        let write_res: Result<(), String> = (|| {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+                file.set_permissions(fs::Permissions::from_mode(0o600))
+                    .map_err(|e| format!("failed to chmod temp config: {}", e))?;
             }
             file.write_all(encoded.as_bytes())
                 .map_err(|e| format!("failed to write temp config: {}", e))?;
             file.sync_all()
                 .map_err(|e| format!("failed to sync temp config: {}", e))?;
+            Ok(())
+        })();
+        drop(file);
+
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
         }
-        fs::rename(&tmp, path)
-            .map_err(|e| format!("failed to replace config {}: {}", path.display(), e))?;
+
+        fs::rename(&tmp, path).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("failed to replace config {}: {}", path.display(), e)
+        })?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("failed to chmod config {}: {}", path.display(), e))?;
         }
         Ok(())
     }
@@ -105,6 +143,13 @@ impl AgentConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct RemoveOnDrop(PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
 
     #[test]
     fn test_ws_url_conversion() {
@@ -126,7 +171,7 @@ mod tests {
 
     #[test]
     fn test_config_roundtrip_no_auth_code() {
-        let dir = std::env::temp_dir().join(format!("infoflow-cfg-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("infoflow-cfg-test-{}", uuid::Uuid::new_v4()));
         let path = dir.join("config.toml");
         let cfg = AgentConfig {
             master_url: "http://master:8080".into(),
@@ -152,5 +197,28 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_save_atomic_bare_filename() {
+        let bare = PathBuf::from(format!(".infoflow-bare-test-{}.toml", uuid::Uuid::new_v4()));
+        assert_eq!(bare.parent(), Some(Path::new("")));
+        let _cleanup = RemoveOnDrop(bare.clone());
+
+        let cfg = AgentConfig {
+            master_url: "https://panel.example.com".into(),
+            node_id: "node-bare".into(),
+            node_token: "ifnd_bare_tok".into(),
+            telemetry_interval_sec: 5,
+            auto_update: false,
+            auto_update_check_sec: 3600,
+            allow_remote_exec: false,
+            allow_terminal: false,
+            allow_file_manage: false,
+        };
+        cfg.save_atomic(&bare).unwrap();
+        let loaded = AgentConfig::load(&bare).unwrap();
+        assert_eq!(loaded.node_id, "node-bare");
+        assert_eq!(loaded.telemetry_interval_sec, 5);
     }
 }

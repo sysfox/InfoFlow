@@ -2,6 +2,7 @@ use crate::config::AGENT_VERSION;
 use crate::protocol::{DiskMount, HostInfo, TelemetrySnapshot, TempReading};
 use chrono::Utc;
 use std::collections::HashSet;
+#[cfg(unix)]
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::path::Path;
@@ -337,6 +338,35 @@ fn read_disk_io_totals() -> DiskIOTotals {
     }
 }
 
+fn unescape_proc_mount_field(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 3 < bytes.len() {
+            let d1 = bytes[i + 1];
+            let d2 = bytes[i + 2];
+            let d3 = bytes[i + 3];
+            if (b'0'..=b'7').contains(&d1)
+                && (b'0'..=b'7').contains(&d2)
+                && (b'0'..=b'7').contains(&d3)
+            {
+                let val = ((d1 - b'0') as u16) * 64
+                    + ((d2 - b'0') as u16) * 8
+                    + ((d3 - b'0') as u16);
+                if val <= 255 {
+                    out.push(val as u8);
+                    i += 4;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
 fn read_disk_mounts() -> Vec<DiskMount> {
     let Ok(mounts) = fs::read_to_string("/proc/mounts") else {
         return Vec::new();
@@ -357,13 +387,13 @@ fn read_disk_mounts() -> Vec<DiskMount> {
         if cols.len() < 3 {
             continue;
         }
-        let dev = cols[0];
-        let mp = cols[1];
+        let dev = unescape_proc_mount_field(cols[0]);
+        let mp = unescape_proc_mount_field(cols[1]);
         let fstype = cols[2];
         if ignored_fs.contains(fstype) {
             continue;
         }
-        if !seen_mounts.insert(mp.to_string()) {
+        if !seen_mounts.insert(mp.clone()) {
             continue;
         }
         if mp.starts_with("/proc") || mp.starts_with("/sys") || mp.starts_with("/dev") {
@@ -373,13 +403,13 @@ fn read_disk_mounts() -> Vec<DiskMount> {
         if mp != "/" && !dev.starts_with("/dev/") && fstype != "overlay" {
             continue;
         }
-        if let Some((total, used, avail)) = statvfs_bytes(mp) {
+        if let Some((total, used, avail)) = statvfs_bytes(&mp) {
             if total == 0 {
                 continue;
             }
             out.push(DiskMount {
-                mount_point: mp.to_string(),
-                device: dev.to_string(),
+                mount_point: mp,
+                device: dev,
                 fs_type: fstype.to_string(),
                 total_bytes: total as i64,
                 used_bytes: used as i64,
@@ -412,7 +442,14 @@ fn statvfs_bytes(path: &str) -> Option<(u64, u64, u64)> {
     if rc != 0 {
         return None;
     }
-    let frsize = st.f_frsize as u64;
+    let frsize = if st.f_frsize > 0 {
+        st.f_frsize as u64
+    } else {
+        st.f_bsize as u64
+    };
+    if frsize == 0 {
+        return None;
+    }
     let total = (st.f_blocks as u64).saturating_mul(frsize);
     let free = (st.f_bfree as u64).saturating_mul(frsize);
     let avail = (st.f_bavail as u64).saturating_mul(frsize);
@@ -654,5 +691,18 @@ mod tests {
         let nt = parse_net_dev_str(sample);
         assert_eq!(nt.rx_bytes, 1000);
         assert_eq!(nt.tx_bytes, 2000);
+    }
+
+    #[test]
+    fn test_unescape_proc_mount_field() {
+        assert_eq!(unescape_proc_mount_field("/mnt/my\\040disk"), "/mnt/my disk");
+        assert_eq!(
+            unescape_proc_mount_field("/mnt/a\\011b\\012c\\134d"),
+            "/mnt/a\tb\nc\\d"
+        );
+        assert_eq!(unescape_proc_mount_field("/mnt/normal"), "/mnt/normal");
+        assert_eq!(unescape_proc_mount_field("/mnt/bad\\999seq"), "/mnt/bad\\999seq");
+        assert_eq!(unescape_proc_mount_field("/mnt/end\\"), "/mnt/end\\");
+        assert_eq!(unescape_proc_mount_field("/mnt/数据\\040盘"), "/mnt/数据 盘");
     }
 }
