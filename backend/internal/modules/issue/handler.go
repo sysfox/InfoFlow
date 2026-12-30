@@ -538,6 +538,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	h.afterIssueCreated(ctx, wsID, projID, issueID, principal.UserID, created.Identifier, title, req.Description, stateID, priority, req.AssigneeID)
 	httpx.WriteJSON(w, http.StatusCreated, created)
 }
 
@@ -885,6 +886,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	h.afterIssueUpdated(ctx, wsID, projID, issueID, principal.UserID, updated.Identifier, newTitle, curDesc, newDesc, curStateID, newStateID, curPriority, newPriority, curAssigneeID, newAssigneeID)
 	httpx.WriteJSON(w, http.StatusOK, updated)
 }
 
@@ -1284,6 +1286,8 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 		ProjectID:   &projID,
 		EntityID:    &issueID,
 	})
+
+	h.afterCommentCreated(ctx, wsID, projID, issueID, commentID, principal.UserID, body)
 
 	httpx.WriteJSON(w, http.StatusCreated, c)
 }
