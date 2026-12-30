@@ -19,10 +19,11 @@ import (
 )
 
 const (
-	maxRuleNameLen  = 160
-	maxRuleDescLen  = 1000
-	maxConditions   = 32
-	maxActions      = 16
+	maxRuleNameLen = 160
+	maxRuleDescLen = 1000
+	maxConditions  = 32
+	maxActions     = 16
+	maxListRules   = 500
 )
 
 var (
@@ -104,28 +105,28 @@ func validateConditions(raw json.RawMessage) (json.RawMessage, error) {
 	return json.RawMessage(b), nil
 }
 
-func validateActions(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
+func parseAndValidateActions(ctx context.Context, raw json.RawMessage) ([]Action, []byte, error) {
 	if len(raw) == 0 || strings.TrimSpace(string(raw)) == "null" {
-		return json.RawMessage(`[]`), nil
+		return []Action{}, []byte(`[]`), nil
 	}
 	var acts []Action
 	if err := json.Unmarshal(raw, &acts); err != nil {
-		return nil, httpx.BadRequest("INVALID_ACTIONS", "actions must be a JSON array")
+		return nil, nil, httpx.BadRequest("INVALID_ACTIONS", "actions must be a JSON array")
 	}
 	if len(acts) > maxActions {
-		return nil, httpx.BadRequest("INVALID_ACTIONS", "too many actions (max 16)")
+		return nil, nil, httpx.BadRequest("INVALID_ACTIONS", "too many actions (max 16)")
 	}
 	for i := range acts {
 		acts[i].Type = strings.TrimSpace(acts[i].Type)
 		if !validActionTypes[acts[i].Type] {
-			return nil, httpx.BadRequest("INVALID_ACTIONS", "unsupported action type: "+acts[i].Type)
+			return nil, nil, httpx.BadRequest("INVALID_ACTIONS", "unsupported action type: "+acts[i].Type)
 		}
 		switch acts[i].Type {
 		case "webhook":
 			rawURL := paramString(acts[i].Params, "url")
 			safeURL, err := validateWebhookURL(ctx, rawURL)
 			if err != nil {
-				return nil, httpx.BadRequest("WEBHOOK_BLOCKED", err.Error())
+				return nil, nil, httpx.BadRequest("WEBHOOK_BLOCKED", err.Error())
 			}
 			if acts[i].Params == nil {
 				acts[i].Params = map[string]any{}
@@ -134,37 +135,125 @@ func validateActions(ctx context.Context, raw json.RawMessage) (json.RawMessage,
 		case "set_priority":
 			p := strings.ToLower(paramString(acts[i].Params, "priority"))
 			if !validPriorities[p] {
-				return nil, httpx.BadRequest("INVALID_ACTIONS", "set_priority requires a valid priority")
+				return nil, nil, httpx.BadRequest("INVALID_ACTIONS", "set_priority requires a valid priority")
 			}
 		case "set_state":
 			if _, err := id.Parse(paramString(acts[i].Params, "state_id")); err != nil {
-				return nil, httpx.BadRequest("INVALID_ACTIONS", "set_state requires a valid state_id UUID")
+				return nil, nil, httpx.BadRequest("INVALID_ACTIONS", "set_state requires a valid state_id UUID")
 			}
 		case "add_label":
 			if _, err := id.Parse(paramString(acts[i].Params, "label_id")); err != nil {
-				return nil, httpx.BadRequest("INVALID_ACTIONS", "add_label requires a valid label_id UUID")
+				return nil, nil, httpx.BadRequest("INVALID_ACTIONS", "add_label requires a valid label_id UUID")
 			}
 		case "assign":
 			rawUser := paramString(acts[i].Params, "user_id")
 			if rawUser != "" && !strings.EqualFold(rawUser, "unassigned") {
 				if _, err := id.Parse(rawUser); err != nil {
-					return nil, httpx.BadRequest("INVALID_ACTIONS", "assign requires a valid user_id UUID or 'unassigned'")
+					return nil, nil, httpx.BadRequest("INVALID_ACTIONS", "assign requires a valid user_id UUID or 'unassigned'")
 				}
 			}
 		case "notify":
 			rawUser := paramString(acts[i].Params, "user_id")
 			if rawUser != "" {
 				if _, err := id.Parse(rawUser); err != nil {
-					return nil, httpx.BadRequest("INVALID_ACTIONS", "notify user_id must be a valid UUID")
+					return nil, nil, httpx.BadRequest("INVALID_ACTIONS", "notify user_id must be a valid UUID")
 				}
 			}
 		}
 	}
 	b, err := json.Marshal(acts)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return json.RawMessage(b), nil
+	return acts, b, nil
+}
+
+func (h *Handler) validateActionRefs(ctx context.Context, wsID uuid.UUID, projID *uuid.UUID, acts []Action) error {
+	for _, act := range acts {
+		switch act.Type {
+		case "set_state":
+			stateID, err := id.Parse(paramString(act.Params, "state_id"))
+			if err != nil {
+				return httpx.BadRequest("INVALID_ACTIONS", "set_state requires a valid state_id UUID")
+			}
+			var exists bool
+			if projID != nil {
+				err = h.db.QueryRow(ctx, `
+					SELECT EXISTS(SELECT 1 FROM states WHERE id = $1 AND project_id = $2)
+				`, stateID, *projID).Scan(&exists)
+			} else {
+				err = h.db.QueryRow(ctx, `
+					SELECT EXISTS(
+						SELECT 1 FROM states s
+						JOIN projects p ON p.id = s.project_id
+						WHERE s.id = $1 AND p.workspace_id = $2
+					)
+				`, stateID, wsID).Scan(&exists)
+			}
+			if err != nil {
+				return err
+			}
+			if !exists {
+				return httpx.BadRequest("INVALID_STATE", "state_id does not belong to this scope")
+			}
+		case "add_label":
+			labelID, err := id.Parse(paramString(act.Params, "label_id"))
+			if err != nil {
+				return httpx.BadRequest("INVALID_ACTIONS", "add_label requires a valid label_id UUID")
+			}
+			var exists bool
+			if projID != nil {
+				err = h.db.QueryRow(ctx, `
+					SELECT EXISTS(SELECT 1 FROM labels WHERE id = $1 AND project_id = $2)
+				`, labelID, *projID).Scan(&exists)
+			} else {
+				err = h.db.QueryRow(ctx, `
+					SELECT EXISTS(
+						SELECT 1 FROM labels l
+						JOIN projects p ON p.id = l.project_id
+						WHERE l.id = $1 AND p.workspace_id = $2
+					)
+				`, labelID, wsID).Scan(&exists)
+			}
+			if err != nil {
+				return err
+			}
+			if !exists {
+				return httpx.BadRequest("INVALID_LABEL", "label_id does not belong to this scope")
+			}
+		case "assign", "notify":
+			rawUser := paramString(act.Params, "user_id")
+			if rawUser == "" || (act.Type == "assign" && strings.EqualFold(rawUser, "unassigned")) {
+				continue
+			}
+			uid, err := id.Parse(rawUser)
+			if err != nil {
+				return httpx.BadRequest("INVALID_USER", act.Type+" requires a valid user_id UUID")
+			}
+			err = verifyTargetAccess(
+				ctx,
+				wsID,
+				projID,
+				uid,
+				func(c context.Context, wID, uID uuid.UUID) (bool, error) {
+					return isActiveWorkspaceMember(c, h.db, wID, uID)
+				},
+				func(c context.Context, wID, pID, uID uuid.UUID) (auth.ProjectAccess, error) {
+					return auth.GetProjectAccess(c, h.db, wID, pID, uID)
+				},
+			)
+			if err != nil {
+				if errors.Is(err, errInactiveOrNonMember) {
+					return httpx.BadRequest("INVALID_USER", act.Type+" user_id is not an active workspace member")
+				}
+				if errors.Is(err, errNoProjectAccess) {
+					return httpx.BadRequest("INVALID_USER", act.Type+" user_id does not have access to this project")
+				}
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (h *Handler) checkRuleAccess(ctx context.Context, wsID uuid.UUID, projID *uuid.UUID, userID uuid.UUID, requireAdmin bool) error {
@@ -249,6 +338,7 @@ func (h *Handler) ListRules(w http.ResponseWriter, r *http.Request) {
 		projFilter = &pid
 	}
 
+	limit, _ := httpx.ParsePagination(r, maxListRules, maxListRules)
 	rows, err := h.db.Query(r.Context(), `
 		SELECT id, workspace_id, project_id, name, description, trigger_event,
 		       conditions, actions, is_enabled, run_count, last_run_at, created_by, created_at, updated_at
@@ -256,7 +346,8 @@ func (h *Handler) ListRules(w http.ResponseWriter, r *http.Request) {
 		WHERE workspace_id = $1
 		  AND ($2::uuid IS NULL OR project_id = $2)
 		ORDER BY created_at DESC
-	`, wsID, projFilter)
+		LIMIT $3
+	`, wsID, projFilter, limit)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -342,8 +433,12 @@ func (h *Handler) CreateRule(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	acts, err := validateActions(r.Context(), req.Actions)
+	parsedActs, acts, err := parseAndValidateActions(r.Context(), req.Actions)
 	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if err := h.validateActionRefs(r.Context(), wsID, req.ProjectID, parsedActs); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -471,12 +566,16 @@ func (h *Handler) UpdateRule(w http.ResponseWriter, r *http.Request) {
 		rule.Conditions = conds
 	}
 	if len(req.Actions) > 0 {
-		acts, aErr := validateActions(r.Context(), req.Actions)
+		parsedActs, acts, aErr := parseAndValidateActions(r.Context(), req.Actions)
 		if aErr != nil {
 			httpx.WriteError(w, aErr)
 			return
 		}
-		rule.Actions = acts
+		if rErr := h.validateActionRefs(r.Context(), wsID, rule.ProjectID, parsedActs); rErr != nil {
+			httpx.WriteError(w, rErr)
+			return
+		}
+		rule.Actions = json.RawMessage(acts)
 	}
 	if req.IsEnabled != nil {
 		rule.IsEnabled = *req.IsEnabled

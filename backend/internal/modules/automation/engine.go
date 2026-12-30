@@ -12,10 +12,63 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/db"
+	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 )
+
+var (
+	errInactiveOrNonMember = errors.New("user is not an active workspace member")
+	errNoProjectAccess     = errors.New("user does not have access to project")
+)
+
+type activeMemberCheckFunc func(ctx context.Context, wsID, userID uuid.UUID) (bool, error)
+type projectAccessCheckFunc func(ctx context.Context, wsID, projID, userID uuid.UUID) (auth.ProjectAccess, error)
+
+func isActiveWorkspaceMember(ctx context.Context, mgr *db.Manager, wsID, userID uuid.UUID) (bool, error) {
+	var isMember bool
+	err := mgr.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM workspace_members wm
+			JOIN users u ON u.id = wm.user_id
+			WHERE wm.workspace_id = $1 AND wm.user_id = $2 AND u.is_active = TRUE
+		)
+	`, wsID, userID).Scan(&isMember)
+	return isMember, err
+}
+
+func verifyTargetAccess(
+	ctx context.Context,
+	wsID uuid.UUID,
+	projID *uuid.UUID,
+	userID uuid.UUID,
+	checkActive activeMemberCheckFunc,
+	checkProject projectAccessCheckFunc,
+) error {
+	ok, err := checkActive(ctx, wsID, userID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errInactiveOrNonMember
+	}
+	if projID != nil {
+		pa, err := checkProject(ctx, wsID, *projID, userID)
+		if err != nil {
+			var apiErr *httpx.APIError
+			if errors.As(err, &apiErr) && (apiErr.Status == http.StatusNotFound || apiErr.Status == http.StatusForbidden) {
+				return errNoProjectAccess
+			}
+			return err
+		}
+		if !pa.CanRead {
+			return errNoProjectAccess
+		}
+	}
+	return nil
+}
 
 const webhookTimeout = 8 * time.Second
 
@@ -125,14 +178,26 @@ func executeAction(ctx context.Context, mgr *db.Manager, broker *realtime.Broker
 			if err != nil {
 				return "", errors.New("invalid assignee user_id")
 			}
-			var isMember bool
-			if err := mgr.QueryRow(ctx, `
-				SELECT EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id = $1 AND user_id = $2)
-			`, ev.WorkspaceID, uid).Scan(&isMember); err != nil {
+			err = verifyTargetAccess(
+				ctx,
+				ev.WorkspaceID,
+				ev.ProjectID,
+				uid,
+				func(c context.Context, wsID, uID uuid.UUID) (bool, error) {
+					return isActiveWorkspaceMember(c, mgr, wsID, uID)
+				},
+				func(c context.Context, wsID, pID, uID uuid.UUID) (auth.ProjectAccess, error) {
+					return auth.GetProjectAccess(c, mgr, wsID, pID, uID)
+				},
+			)
+			if err != nil {
+				if errors.Is(err, errInactiveOrNonMember) {
+					return "", errors.New("assignee is not an active member of the workspace")
+				}
+				if errors.Is(err, errNoProjectAccess) {
+					return "", errors.New("assignee does not have access to the project")
+				}
 				return "", err
-			}
-			if !isMember {
-				return "", errors.New("assignee is not a member of the workspace")
 			}
 			assignee = &uid
 		}
@@ -269,12 +334,14 @@ func executeAction(ctx context.Context, mgr *db.Manager, broker *realtime.Broker
 			targetUserID = uid
 		} else if ev.IssueID != nil {
 			target := strings.ToLower(paramString(act.Params, "target"))
-			col := "assignee_id"
-			if target == "reporter" {
-				col = "reporter_id"
-			}
 			var found *uuid.UUID
-			if err := mgr.QueryRow(ctx, fmt.Sprintf(`SELECT %s FROM issues WHERE id = $1 AND workspace_id = $2`, col), *ev.IssueID, ev.WorkspaceID).Scan(&found); err != nil {
+			var err error
+			if target == "reporter" {
+				err = mgr.QueryRow(ctx, `SELECT reporter_id FROM issues WHERE id = $1 AND workspace_id = $2`, *ev.IssueID, ev.WorkspaceID).Scan(&found)
+			} else {
+				err = mgr.QueryRow(ctx, `SELECT assignee_id FROM issues WHERE id = $1 AND workspace_id = $2`, *ev.IssueID, ev.WorkspaceID).Scan(&found)
+			}
+			if err != nil {
 				return "", err
 			}
 			if found == nil {
@@ -285,14 +352,25 @@ func executeAction(ctx context.Context, mgr *db.Manager, broker *realtime.Broker
 			return "", errors.New("notify action requires user_id or issue_id")
 		}
 
-		var isMember bool
-		if err := mgr.QueryRow(ctx, `
-			SELECT EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id = $1 AND user_id = $2)
-		`, ev.WorkspaceID, targetUserID).Scan(&isMember); err != nil {
+		if err := verifyTargetAccess(
+			ctx,
+			ev.WorkspaceID,
+			ev.ProjectID,
+			targetUserID,
+			func(c context.Context, wsID, uID uuid.UUID) (bool, error) {
+				return isActiveWorkspaceMember(c, mgr, wsID, uID)
+			},
+			func(c context.Context, wsID, pID, uID uuid.UUID) (auth.ProjectAccess, error) {
+				return auth.GetProjectAccess(c, mgr, wsID, pID, uID)
+			},
+		); err != nil {
+			if errors.Is(err, errInactiveOrNonMember) {
+				return "", errors.New("notification recipient is not an active workspace member")
+			}
+			if errors.Is(err, errNoProjectAccess) {
+				return "", errors.New("notification recipient does not have access to the project")
+			}
 			return "", err
-		}
-		if !isMember {
-			return "", errors.New("notification recipient is not a workspace member")
 		}
 
 		title := paramString(act.Params, "title")
