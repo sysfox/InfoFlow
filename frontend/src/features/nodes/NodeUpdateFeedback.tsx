@@ -2,6 +2,7 @@ import { AlertCircle, ArrowUpCircle, CheckCircle2, Loader2, RefreshCw, X } from 
 import { useTranslation } from "react-i18next";
 import type {
   AgentOTAStatus,
+  AgentOTASyncProgress,
   FleetSummary,
   ManagedNode,
   NodeBatchUpdateItem,
@@ -9,7 +10,7 @@ import type {
 } from "../../types/api";
 import { Badge, Button, cn } from "../../components/ui";
 import { deriveFleetUpdateState, type SingleNodeUpdateFeedback } from "./useNodeUpdates";
-import { formatVersion, isUpdateInProgress } from "./utils";
+import { formatBytes, formatVersion, isUpdateInProgress } from "./utils";
 
 const PROGRESS_STEPS = [
   "dispatched",
@@ -101,49 +102,121 @@ export function NodeUpdateStatusBadge({
   return null;
 }
 
+const SYNC_IN_PROGRESS_ERR = "an agent release sync is already in progress";
+
+function SyncProgressBanner({ progress }: { progress: AgentOTASyncProgress }) {
+  const pct =
+    progress.total_bytes > 0
+      ? Math.min(100, Math.round((progress.downloaded_bytes / progress.total_bytes) * 100))
+      : 0;
+  const phaseLabel =
+    progress.phase === "fetching_manifest"
+      ? "Fetching manifest…"
+      : progress.phase === "importing"
+      ? "Importing…"
+      : progress.phase === "dispatching"
+      ? "Dispatching…"
+      : "Downloading…";
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="rounded-xl border border-accent-subtle bg-accent-subtle/40 px-3.5 py-2.5 text-12 space-y-1.5"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-primary shrink-0" aria-hidden="true" />
+          <span className="font-medium text-primary truncate">
+            {phaseLabel}
+            {progress.version ? ` ${formatVersion(progress.version)}` : ""}
+            {progress.current_file ? ` · ${progress.current_file}` : ""}
+          </span>
+        </div>
+        <div className="flex items-center gap-2 text-11 text-tertiary shrink-0 font-code">
+          {progress.total_assets > 0 && (
+            <span>
+              {progress.completed_assets}/{progress.total_assets}
+            </span>
+          )}
+          {progress.total_bytes > 0 && (
+            <span>
+              {formatBytes(progress.downloaded_bytes)} / {formatBytes(progress.total_bytes)} ({pct}%)
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-3">
+        <div
+          className={cn(
+            "h-full rounded-full bg-accent-primary transition-all duration-300",
+            progress.total_bytes <= 0 && "w-1/3 animate-pulse"
+          )}
+          style={progress.total_bytes > 0 ? { width: `${pct}%` } : undefined}
+        />
+      </div>
+    </div>
+  );
+}
+
 export function UpdateResultStrip({
   results,
   error,
+  syncProgress,
   onDismiss,
 }: {
   results: NodeBatchUpdateItem[];
   error?: string | null;
+  syncProgress?: AgentOTASyncProgress | null;
   onDismiss: () => void;
 }) {
   const { t } = useTranslation("nodes");
 
-  if (!error && results.length === 0) return null;
+  const visibleResults = results.filter(
+    (r) => !(r.status === "error" && r.error?.toLowerCase().includes(SYNC_IN_PROGRESS_ERR))
+  );
+  const isSyncErr = Boolean(error?.toLowerCase().includes(SYNC_IN_PROGRESS_ERR));
+  const visibleError = isSyncErr ? null : error;
+
+  if (syncProgress?.in_progress && visibleResults.length === 0 && !visibleError) {
+    return <SyncProgressBanner progress={syncProgress} />;
+  }
+
+  if (!visibleError && visibleResults.length === 0) return null;
 
   const hasFailures =
-    Boolean(error) ||
-    results.some((r) => r.status === "error" || r.status === "no_release");
+    Boolean(visibleError) ||
+    visibleResults.some((r) => r.status === "error" || r.status === "no_release");
 
-  if (error) {
+  if (visibleError) {
     return (
-      <div
-        role="alert"
-        className="rounded-xl border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary flex items-start justify-between gap-3"
-      >
-        <div className="flex items-start gap-2 min-w-0">
-          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
-          <span className="break-words">{error}</span>
-        </div>
-        <button
-          type="button"
-          onClick={onDismiss}
-          className="inline-flex items-center gap-1 text-11 text-danger-primary/80 hover:text-danger-primary shrink-0"
+      <div className="space-y-2">
+        {syncProgress?.in_progress && <SyncProgressBanner progress={syncProgress} />}
+        <div
+          role="alert"
+          className="rounded-xl border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary flex items-start justify-between gap-3"
         >
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
-          {t("update.dismiss")}
-        </button>
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <span className="break-words">{visibleError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={onDismiss}
+            className="inline-flex items-center gap-1 text-11 text-danger-primary/80 hover:text-danger-primary shrink-0"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("update.dismiss")}
+          </button>
+        </div>
       </div>
     );
   }
 
-  const dispatched = results.filter((r) => r.status === "dispatched").length;
-  const upToDate = results.filter((r) => r.status === "up_to_date").length;
-  const offline = results.filter((r) => r.status === "offline").length;
-  const failed = results.filter((r) => r.status === "error" || r.status === "no_release").length;
+  const dispatched = visibleResults.filter((r) => r.status === "dispatched").length;
+  const upToDate = visibleResults.filter((r) => r.status === "up_to_date").length;
+  const offline = visibleResults.filter((r) => r.status === "offline").length;
+  const failed = visibleResults.filter((r) => r.status === "error" || r.status === "no_release").length;
 
   const parts: string[] = [];
   if (dispatched > 0) parts.push(t("update.resultParts.dispatched", { count: dispatched }));
@@ -152,29 +225,31 @@ export function UpdateResultStrip({
   if (failed > 0) parts.push(t("update.resultParts.failed", { count: failed }));
 
   return (
-    <div
-      role={hasFailures ? "alert" : "status"}
-      aria-live={hasFailures ? undefined : "polite"}
-      className={cn(
-        "rounded-xl border p-3 space-y-2 text-12",
-        hasFailures ? "border-danger-subtle bg-danger-subtle/50" : "border-subtle bg-surface-1"
-      )}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className={cn("font-medium", hasFailures ? "text-danger-primary" : "text-primary")}>
-          {parts.join(" · ")}
-        </span>
-        <button
-          type="button"
-          onClick={onDismiss}
-          className="inline-flex items-center gap-1 text-11 text-tertiary hover:text-primary shrink-0"
-        >
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
-          {t("update.dismiss")}
-        </button>
-      </div>
-      <div className="flex flex-wrap gap-2">
-        {results.map((item) => {
+    <div className="space-y-2">
+      {syncProgress?.in_progress && <SyncProgressBanner progress={syncProgress} />}
+      <div
+        role={hasFailures ? "alert" : "status"}
+        aria-live={hasFailures ? undefined : "polite"}
+        className={cn(
+          "rounded-xl border p-3 space-y-2 text-12",
+          hasFailures ? "border-danger-subtle bg-danger-subtle/50" : "border-subtle bg-surface-1"
+        )}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className={cn("font-medium", hasFailures ? "text-danger-primary" : "text-primary")}>
+            {parts.join(" · ")}
+          </span>
+          <button
+            type="button"
+            onClick={onDismiss}
+            className="inline-flex items-center gap-1 text-11 text-tertiary hover:text-primary shrink-0"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("update.dismiss")}
+          </button>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {visibleResults.map((item) => {
           const variant =
             item.status === "dispatched"
               ? "info"
@@ -200,6 +275,7 @@ export function UpdateResultStrip({
             </div>
           );
         })}
+        </div>
       </div>
     </div>
   );

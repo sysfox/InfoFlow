@@ -78,6 +78,7 @@ export function NodeUpdateCenter({
     queryFn: () => nodesApi.getOTAStatus(wsId),
     enabled: isSystemAdmin,
     staleTime: 0,
+    refetchInterval: (q) => (q.state.data?.sync_progress?.in_progress ? 1000 : false),
   });
 
   useEffect(() => {
@@ -383,6 +384,7 @@ export function NodeUpdateCenter({
         <UpdateResultStrip
           results={fleetUpdate.results}
           error={fleetUpdate.error}
+          syncProgress={otaStatus?.sync_progress}
           onDismiss={fleetUpdate.dismiss}
         />
 

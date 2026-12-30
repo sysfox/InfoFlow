@@ -646,6 +646,19 @@ export interface AgentOTASyncResult {
   dispatched?: AgentAutoDispatchResult[];
 }
 
+export interface AgentOTASyncProgress {
+  in_progress: boolean;
+  version?: string;
+  phase?: "fetching_manifest" | "downloading" | "importing" | "dispatching" | string;
+  current_file?: string;
+  current_key?: string;
+  completed_assets: number;
+  total_assets: number;
+  downloaded_bytes: number;
+  total_bytes: number;
+  started_at?: string | null;
+}
+
 export interface AgentOTAStatus {
   server_version: string;
   settings: AgentOTASettings;
@@ -655,6 +668,7 @@ export interface AgentOTAStatus {
   last_synced_at?: string | null;
   last_sync_version?: string;
   last_sync_result?: AgentOTASyncResult | null;
+  sync_progress?: AgentOTASyncProgress | null;
 }
 
 export interface NodeTask {
