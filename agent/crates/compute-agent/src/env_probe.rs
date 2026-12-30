@@ -703,12 +703,19 @@ pub fn parse_windows_uninstall_conda_roots(reg_output: &str) -> Vec<PathBuf> {
             continue;
         }
         let candidate = if path_str.to_ascii_lowercase().ends_with(".exe") {
-            Path::new(path_str).parent().map(Path::to_path_buf)
+            path_str
+                .rfind(|c| c == '\\' || c == '/')
+                .filter(|&idx| idx > 0)
+                .map(|idx| PathBuf::from(&path_str[..idx]))
         } else {
             Some(PathBuf::from(path_str))
         };
         if let Some(dir) = candidate {
-            let key = normalize_path_key(&dir.to_string_lossy());
+            let key = dir
+                .to_string_lossy()
+                .replace('\\', "/")
+                .trim_end_matches('/')
+                .to_ascii_lowercase();
             if !key.is_empty() && seen.insert(key) {
                 out.push(dir);
             }
@@ -1840,53 +1847,108 @@ HKEY_CURRENT_USER\Software\Python\Astral\CPython3.11.15\InstallPath
 
     #[test]
     fn excludes_managed_data_root_and_normalizes_path_dedup() {
-        let root = Path::new(r"D:\ComputeData");
-        assert!(is_inside_managed_data_root(
-            Path::new(r"d:/computedata/envs/conda/team-env"),
-            Some(root)
-        ));
-        assert!(is_inside_managed_data_root(
-            Path::new(r"D:\ComputeData\task\2026-12-30\exp\conda-env"),
-            Some(root)
-        ));
-        assert!(!is_inside_managed_data_root(
-            Path::new(r"D:\software\miniconda\envs\recon-gpu"),
-            Some(root)
-        ));
+        #[cfg(windows)]
+        {
+            let root = Path::new(r"D:\ComputeData");
+            assert!(is_inside_managed_data_root(
+                Path::new(r"d:/computedata/envs/conda/team-env"),
+                Some(root)
+            ));
+            assert!(is_inside_managed_data_root(
+                Path::new(r"D:\ComputeData\task\2026-12-30\exp\conda-env"),
+                Some(root)
+            ));
+            assert!(!is_inside_managed_data_root(
+                Path::new(r"D:\software\miniconda\envs\recon-gpu"),
+                Some(root)
+            ));
 
-        let mut envs = Vec::new();
-        let mut seen_paths = HashSet::new();
-        let mut seen_ids = HashSet::new();
-        push_unique_env(
-            &mut envs,
-            &mut seen_paths,
-            &mut seen_ids,
-            ComputeEnvPreset {
-                id: "conda:rl".to_string(),
-                kind: "conda".to_string(),
-                name: "Conda (rl)".to_string(),
-                version: "3.11".to_string(),
-                path: r"D:\software\miniconda\envs\rl\python.exe".to_string(),
-                read_only: true,
-                is_default: false,
-                managed: false,
-            },
-        );
-        push_unique_env(
-            &mut envs,
-            &mut seen_paths,
-            &mut seen_ids,
-            ComputeEnvPreset {
-                id: "conda:rl2".to_string(),
-                kind: "conda".to_string(),
-                name: "Conda (rl2)".to_string(),
-                version: "3.11".to_string(),
-                path: "d:/software/miniconda/envs/rl/python.exe".to_string(),
-                read_only: true,
-                is_default: false,
-                managed: false,
-            },
-        );
-        assert_eq!(envs.len(), 1);
+            let mut envs = Vec::new();
+            let mut seen_paths = HashSet::new();
+            let mut seen_ids = HashSet::new();
+            push_unique_env(
+                &mut envs,
+                &mut seen_paths,
+                &mut seen_ids,
+                ComputeEnvPreset {
+                    id: "conda:rl".to_string(),
+                    kind: "conda".to_string(),
+                    name: "Conda (rl)".to_string(),
+                    version: "3.11".to_string(),
+                    path: r"D:\software\miniconda\envs\rl\python.exe".to_string(),
+                    read_only: true,
+                    is_default: false,
+                    managed: false,
+                },
+            );
+            push_unique_env(
+                &mut envs,
+                &mut seen_paths,
+                &mut seen_ids,
+                ComputeEnvPreset {
+                    id: "conda:rl2".to_string(),
+                    kind: "conda".to_string(),
+                    name: "Conda (rl2)".to_string(),
+                    version: "3.11".to_string(),
+                    path: "d:/software/miniconda/envs/rl/python.exe".to_string(),
+                    read_only: true,
+                    is_default: false,
+                    managed: false,
+                },
+            );
+            assert_eq!(envs.len(), 1);
+        }
+
+        #[cfg(not(windows))]
+        {
+            let root = Path::new("/data/compute");
+            assert!(is_inside_managed_data_root(
+                Path::new("/data/compute/envs/conda/team-env"),
+                Some(root)
+            ));
+            assert!(is_inside_managed_data_root(
+                Path::new("/data/compute/task/2026-12-30/exp/conda-env"),
+                Some(root)
+            ));
+            assert!(!is_inside_managed_data_root(
+                Path::new("/opt/miniconda/envs/recon-gpu"),
+                Some(root)
+            ));
+
+            let mut envs = Vec::new();
+            let mut seen_paths = HashSet::new();
+            let mut seen_ids = HashSet::new();
+            push_unique_env(
+                &mut envs,
+                &mut seen_paths,
+                &mut seen_ids,
+                ComputeEnvPreset {
+                    id: "conda:rl".to_string(),
+                    kind: "conda".to_string(),
+                    name: "Conda (rl)".to_string(),
+                    version: "3.11".to_string(),
+                    path: "/opt/miniconda/envs/rl/bin/python".to_string(),
+                    read_only: true,
+                    is_default: false,
+                    managed: false,
+                },
+            );
+            push_unique_env(
+                &mut envs,
+                &mut seen_paths,
+                &mut seen_ids,
+                ComputeEnvPreset {
+                    id: "conda:rl2".to_string(),
+                    kind: "conda".to_string(),
+                    name: "Conda (rl2)".to_string(),
+                    version: "3.11".to_string(),
+                    path: "/opt/miniconda/envs/rl/bin/python/".to_string(),
+                    read_only: true,
+                    is_default: false,
+                    managed: false,
+                },
+            );
+            assert_eq!(envs.len(), 1);
+        }
     }
 }
