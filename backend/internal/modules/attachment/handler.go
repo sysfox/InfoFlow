@@ -388,6 +388,12 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sniff := sniffBuf[:sniffLen]
+	sniffedMIME := ""
+	if len(sniff) > 0 {
+		if mt, _, err := mime.ParseMediaType(http.DetectContentType(sniff)); err == nil && mt != "" {
+			sniffedMIME = strings.ToLower(strings.TrimSpace(mt))
+		}
+	}
 	contentType := detectContentType(header.Header.Get("Content-Type"), sniff)
 	category := storage.ClassifyAttachment(contentType, ext)
 	attID := id.New()
@@ -427,6 +433,13 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 			}
 			httpx.WriteError(w, putErr)
 			return
+		}
+		if h.svc.ModerationEnabled() && (category == storage.CategoryImages || storage.IsSafeInlineImage(sniffedMIME)) {
+			if _, modErr := h.svc.ModerateImage(r.Context(), ref); modErr != nil {
+				_ = h.svc.DeleteObject(r.Context(), ref)
+				httpx.WriteError(w, modErr)
+				return
+			}
 		}
 		storedRef = ref
 		storageKey = ref.Key

@@ -13,12 +13,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
+	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/infoflow/infoflow/backend/internal/db"
 )
 
 const (
@@ -86,6 +87,8 @@ type Handler struct {
 	sessions          *auth.SessionStore
 	cookieCfg         auth.CookieConfig
 	allowRegistration bool
+	svc               storage.Service
+	signingSecret     string
 }
 
 // NewHandler constructs an auth module Handler.
@@ -99,12 +102,28 @@ func NewHandler(db *db.Manager, redis *redisx.Client, sessions *auth.SessionStor
 	}
 }
 
+// WithStorageService attaches the unified storage.Service and registers the "avatars" UsageProvider.
+func (h *Handler) WithStorageService(svc storage.Service) *Handler {
+	h.svc = svc
+	if svc != nil {
+		svc.RegisterUsageProvider(avatarUsageProvider{db: h.db})
+	}
+	return h
+}
+
+// WithSigningSecret sets the HMAC signing secret used for local avatar URLs.
+func (h *Handler) WithSigningSecret(secret string) *Handler {
+	h.signingSecret = secret
+	return h
+}
+
 // User is the public representation of an InfoFlow user account.
 type User struct {
 	ID            uuid.UUID `json:"id"`
 	Email         string    `json:"email"`
 	Name          string    `json:"name"`
 	AvatarColor   string    `json:"avatar_color"`
+	AvatarURL     string    `json:"avatar_url"`
 	IsActive      bool      `json:"is_active"`
 	IsSystemAdmin bool      `json:"is_system_admin"`
 	CreatedAt     time.Time `json:"created_at"`
@@ -254,19 +273,30 @@ func (h *Handler) Setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var user User
+	var (
+		user      User
+		avBackend string
+		avBucket  string
+		avKey     string
+		avCT      string
+	)
 	err = tx.QueryRow(ctx, `
 		INSERT INTO users (id, email, name, password_hash, avatar_color, is_system_admin)
 		VALUES ($1, $2, $3, $4, $5, TRUE)
-		RETURNING id, email, name, avatar_color, is_active, is_system_admin, created_at, updated_at
+		RETURNING id, email, name, avatar_color, is_active, is_system_admin,
+		          avatar_storage_backend, avatar_storage_bucket, avatar_storage_key, avatar_content_type,
+		          created_at, updated_at
 	`, id.New(), email, name, passwordHash, avatarColor).Scan(
 		&user.ID, &user.Email, &user.Name, &user.AvatarColor,
-		&user.IsActive, &user.IsSystemAdmin, &user.CreatedAt, &user.UpdatedAt,
+		&user.IsActive, &user.IsSystemAdmin,
+		&avBackend, &avBucket, &avKey, &avCT,
+		&user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
 		httpx.WriteError(w, mapUniqueError(err))
 		return
 	}
+	user.AvatarURL = storage.ResolveAvatarURL(ctx, h.svc, h.signingSecret, user.ID, avBackend, avBucket, avKey, avCT)
 
 	var ws Workspace
 	err = tx.QueryRow(ctx, `
@@ -402,19 +432,30 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var user User
+	var (
+		user      User
+		avBackend string
+		avBucket  string
+		avKey     string
+		avCT      string
+	)
 	err = tx.QueryRow(ctx, `
 		INSERT INTO users (id, email, name, password_hash, avatar_color)
 		VALUES ($1, $2, $3, $4, $5)
-		RETURNING id, email, name, avatar_color, is_active, is_system_admin, created_at, updated_at
+		RETURNING id, email, name, avatar_color, is_active, is_system_admin,
+		          avatar_storage_backend, avatar_storage_bucket, avatar_storage_key, avatar_content_type,
+		          created_at, updated_at
 	`, id.New(), email, name, passwordHash, randomAvatarColor()).Scan(
 		&user.ID, &user.Email, &user.Name, &user.AvatarColor,
-		&user.IsActive, &user.IsSystemAdmin, &user.CreatedAt, &user.UpdatedAt,
+		&user.IsActive, &user.IsSystemAdmin,
+		&avBackend, &avBucket, &avKey, &avCT,
+		&user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
 		httpx.WriteError(w, mapUniqueError(err))
 		return
 	}
+	user.AvatarURL = storage.ResolveAvatarURL(ctx, h.svc, h.signingSecret, user.ID, avBackend, avBucket, avKey, avCT)
 
 	if err := tx.Commit(ctx); err != nil {
 		httpx.WriteError(w, err)
@@ -454,15 +495,25 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var user User
-	var passwordHash string
+	var (
+		user         User
+		passwordHash string
+		avBackend    string
+		avBucket     string
+		avKey        string
+		avCT         string
+	)
 	err := h.db.QueryRow(r.Context(), `
-		SELECT id, email, name, password_hash, avatar_color, is_active, is_system_admin, created_at, updated_at
+		SELECT id, email, name, password_hash, avatar_color, is_active, is_system_admin,
+		       avatar_storage_backend, avatar_storage_bucket, avatar_storage_key, avatar_content_type,
+		       created_at, updated_at
 		FROM users
 		WHERE LOWER(email) = $1
 	`, email).Scan(
 		&user.ID, &user.Email, &user.Name, &passwordHash,
-		&user.AvatarColor, &user.IsActive, &user.IsSystemAdmin, &user.CreatedAt, &user.UpdatedAt,
+		&user.AvatarColor, &user.IsActive, &user.IsSystemAdmin,
+		&avBackend, &avBucket, &avKey, &avCT,
+		&user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -483,6 +534,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Unauthorized("account is disabled"))
 		return
 	}
+	user.AvatarURL = storage.ResolveAvatarURL(r.Context(), h.svc, h.signingSecret, user.ID, avBackend, avBucket, avKey, avCT)
 
 	rawToken, _, err := h.sessions.Create(r.Context(), user.ID, user.Email, user.Name)
 	if err != nil {
@@ -522,14 +574,24 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var user User
+	var (
+		user      User
+		avBackend string
+		avBucket  string
+		avKey     string
+		avCT      string
+	)
 	err := h.db.QueryRow(r.Context(), `
-		SELECT id, email, name, avatar_color, is_active, is_system_admin, created_at, updated_at
+		SELECT id, email, name, avatar_color, is_active, is_system_admin,
+		       avatar_storage_backend, avatar_storage_bucket, avatar_storage_key, avatar_content_type,
+		       created_at, updated_at
 		FROM users
 		WHERE id = $1
 	`, p.UserID).Scan(
 		&user.ID, &user.Email, &user.Name, &user.AvatarColor,
-		&user.IsActive, &user.IsSystemAdmin, &user.CreatedAt, &user.UpdatedAt,
+		&user.IsActive, &user.IsSystemAdmin,
+		&avBackend, &avBucket, &avKey, &avCT,
+		&user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -543,6 +605,7 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Unauthorized("account is disabled"))
 		return
 	}
+	user.AvatarURL = storage.ResolveAvatarURL(r.Context(), h.svc, h.signingSecret, user.ID, avBackend, avBucket, avKey, avCT)
 	httpx.WriteJSON(w, http.StatusOK, user)
 }
 
@@ -584,17 +647,27 @@ func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 		avatarColor = &c
 	}
 
-	var user User
+	var (
+		user      User
+		avBackend string
+		avBucket  string
+		avKey     string
+		avCT      string
+	)
 	err := h.db.QueryRow(r.Context(), `
 		UPDATE users
 		SET name = COALESCE($2, name),
 		    avatar_color = COALESCE($3, avatar_color),
 		    updated_at = NOW()
 		WHERE id = $1 AND is_active = TRUE
-		RETURNING id, email, name, avatar_color, is_active, is_system_admin, created_at, updated_at
+		RETURNING id, email, name, avatar_color, is_active, is_system_admin,
+		          avatar_storage_backend, avatar_storage_bucket, avatar_storage_key, avatar_content_type,
+		          created_at, updated_at
 	`, p.UserID, name, avatarColor).Scan(
 		&user.ID, &user.Email, &user.Name, &user.AvatarColor,
-		&user.IsActive, &user.IsSystemAdmin, &user.CreatedAt, &user.UpdatedAt,
+		&user.IsActive, &user.IsSystemAdmin,
+		&avBackend, &avBucket, &avKey, &avCT,
+		&user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -604,6 +677,7 @@ func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	user.AvatarURL = storage.ResolveAvatarURL(r.Context(), h.svc, h.signingSecret, user.ID, avBackend, avBucket, avKey, avCT)
 	httpx.WriteJSON(w, http.StatusOK, user)
 }
 

@@ -19,15 +19,18 @@ import (
 
 type mockStorageService struct {
 	storage.Service
-	mode     string
-	writeS3  bool
-	settings storage.PublicSettings
-	usage    map[string]int64
-	saveErr  error
-	savedIn  *storage.SettingsInput
-	testRes  *storage.TestResult
-	testErr  error
-	testIn   *storage.SettingsInput
+	mode       string
+	writeS3    bool
+	settings   storage.PublicSettings
+	usage      map[string]int64
+	saveErr    error
+	savedIn    *storage.SettingsInput
+	testRes    *storage.TestResult
+	testErr    error
+	testIn     *storage.SettingsInput
+	testModRes *storage.ModerationTestResult
+	testModErr error
+	testModIn  *storage.SettingsInput
 }
 
 func (m *mockStorageService) Mode() string                            { return m.mode }
@@ -47,6 +50,10 @@ func (m *mockStorageService) SaveSettings(_ context.Context, input storage.Setti
 func (m *mockStorageService) TestConnection(_ context.Context, candidate storage.SettingsInput) (*storage.TestResult, error) {
 	m.testIn = &candidate
 	return m.testRes, m.testErr
+}
+func (m *mockStorageService) TestModeration(_ context.Context, candidate *storage.SettingsInput) (*storage.ModerationTestResult, error) {
+	m.testModIn = candidate
+	return m.testModRes, m.testModErr
 }
 
 func TestAdminStorageGetAndUpdateSettings(t *testing.T) {
@@ -178,4 +185,56 @@ func TestMigrationRunnerStateTransitions(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("timed out waiting for migration runner completion")
+}
+
+func TestAdminStorageTestModeration(t *testing.T) {
+	svc := &mockStorageService{
+		mode:    storage.BackendS3,
+		writeS3: true,
+		testModRes: &storage.ModerationTestResult{
+			OK:        true,
+			Result:    0,
+			Label:     "Normal",
+			Score:     0,
+			LatencyMS: 37,
+		},
+	}
+	h := NewHandler(nil, nil, nil, nil).WithStorage(svc, nil, true)
+
+	// Candidate payload passed through and response shape preserved.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/storage/test-moderation", bytes.NewBufferString(`{"moderation_biz_type":"avatar-prod"}`))
+	rec := httptest.NewRecorder()
+	h.TestModeration(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"label":"Normal"`) {
+		t.Fatalf("POST /test-moderation = %d (%s)", rec.Code, rec.Body.String())
+	}
+	if svc.testModIn == nil || svc.testModIn.ModerationBizType == nil || *svc.testModIn.ModerationBizType != "avatar-prod" {
+		t.Fatalf("expected candidate moderation_biz_type=avatar-prod, got %+v", svc.testModIn)
+	}
+
+	// Empty body works cleanly.
+	recEmpty := httptest.NewRecorder()
+	h.TestModeration(recEmpty, httptest.NewRequest(http.MethodPost, "/api/v1/admin/storage/test-moderation", nil))
+	if recEmpty.Code != http.StatusOK {
+		t.Fatalf("empty POST /test-moderation = %d (%s)", recEmpty.Code, recEmpty.Body.String())
+	}
+
+	// PAT rejected via RequireSessionOnly.
+	r := chi.NewRouter()
+	r.With(auth.RequireSessionOnly).Post("/api/v1/admin/storage/test-moderation", h.TestModeration)
+	patReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/storage/test-moderation", nil)
+	patReq = patReq.WithContext(auth.ContextWithPrincipal(patReq.Context(), auth.Principal{UserID: uuid.New(), AuthKind: auth.AuthPAT}))
+	patRec := httptest.NewRecorder()
+	r.ServeHTTP(patRec, patReq)
+	if patRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for PAT on test-moderation, got %d", patRec.Code)
+	}
+
+	// Nil storage returns 503.
+	hNil := NewHandler(nil, nil, nil, nil)
+	nilRec := httptest.NewRecorder()
+	hNil.TestModeration(nilRec, httptest.NewRequest(http.MethodPost, "/api/v1/admin/storage/test-moderation", nil))
+	if nilRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when storage nil, got %d", nilRec.Code)
+	}
 }

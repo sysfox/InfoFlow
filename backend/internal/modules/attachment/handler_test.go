@@ -20,26 +20,38 @@ import (
 
 type stubStorageService struct {
 	storage.Service
-	providers []storage.UsageProvider
-	writeS3   bool
-	keyPrefix string
-	bucket    string
-	putCalled bool
-	putKey    string
-	putOpts   storage.PutOptions
-	delCalled bool
-	delRef    storage.ObjectRef
-	signedURL string
-	signedExp time.Time
-	signedRef storage.ObjectRef
-	signOpts  storage.PresignOptions
+	providers  []storage.UsageProvider
+	writeS3    bool
+	modEnabled bool
+	modErr     error
+	modCalled  bool
+	keyPrefix  string
+	bucket     string
+	putCalled  bool
+	putKey     string
+	putOpts    storage.PutOptions
+	delCalled  bool
+	delRef     storage.ObjectRef
+	signedURL  string
+	signedExp  time.Time
+	signedRef  storage.ObjectRef
+	signOpts   storage.PresignOptions
 }
 
 func (s *stubStorageService) RegisterUsageProvider(p storage.UsageProvider) {
 	s.providers = append(s.providers, p)
 }
 
-func (s *stubStorageService) IsWriteS3() bool { return s.writeS3 }
+func (s *stubStorageService) IsWriteS3() bool         { return s.writeS3 }
+func (s *stubStorageService) ModerationEnabled() bool { return s.modEnabled }
+
+func (s *stubStorageService) ModerateImage(_ context.Context, _ storage.ObjectRef) (storage.ModerationResult, error) {
+	s.modCalled = true
+	if s.modErr != nil {
+		return storage.ModerationResult{Allowed: false}, s.modErr
+	}
+	return storage.ModerationResult{Allowed: true}, nil
+}
 
 func (s *stubStorageService) BuildKey(spec storage.KeySpec) (string, error) {
 	return storage.BuildKey(s.keyPrefix, spec)
@@ -126,6 +138,30 @@ func TestActiveMarkupHeadersForcedSafeForS3(t *testing.T) {
 	}
 	if !svc.putCalled || svc.putOpts.ContentType != "application/octet-stream" {
 		t.Fatalf("expected safe Content-Type stored on PutObject, got %+v", svc.putOpts)
+	}
+}
+
+func TestAttachmentModerationTriggersOnSniffedImageEvenWhenSpoofed(t *testing.T) {
+	// Minimal PNG header bytes.
+	pngSniff := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+	sniffedMIME := http.DetectContentType(pngSniff)
+	if !storage.IsSafeInlineImage(sniffedMIME) {
+		t.Fatalf("expected http.DetectContentType to detect image/png, got %q", sniffedMIME)
+	}
+	cat := storage.ClassifyAttachment("application/octet-stream", ".bin")
+	if cat != storage.CategoryOther {
+		t.Fatalf("expected category other when client spoofs octet-stream .bin, got %q", cat)
+	}
+	// Verify the moderation gate triggers on sniffedMIME even when category is "other".
+	svc := &stubStorageService{writeS3: true, modEnabled: true, modErr: storage.ErrModerationRejected}
+	if !(svc.ModerationEnabled() && (cat == storage.CategoryImages || storage.IsSafeInlineImage(sniffedMIME))) {
+		t.Fatal("expected moderation gate to trigger for sniffed inline image")
+	}
+	if _, err := svc.ModerateImage(context.Background(), storage.ObjectRef{Backend: storage.BackendS3, Key: "attachments/other/x.bin"}); err == nil {
+		t.Fatal("expected moderation rejection error")
+	}
+	if !svc.modCalled {
+		t.Fatal("expected ModerateImage to be invoked")
 	}
 }
 

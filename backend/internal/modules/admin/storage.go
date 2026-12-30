@@ -263,6 +263,26 @@ func (h *Handler) TestStorageConnection(w http.ResponseWriter, r *http.Request) 
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
+// TestModeration runs a live Tencent Cloud CI image moderation probe using the
+// candidate (or currently saved) COS configuration.
+func (h *Handler) TestModeration(w http.ResponseWriter, r *http.Request) {
+	if h.storage == nil {
+		httpx.WriteError(w, httpx.ServiceUnavailable("storage service unavailable"))
+		return
+	}
+	var input storage.SettingsInput
+	if err := decodeOptionalJSON(r, &input); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	res, err := h.storage.TestModeration(r.Context(), &input)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
 // StartStorageMigration starts a bounded background migration of local attachments into S3/COS.
 func (h *Handler) StartStorageMigration(w http.ResponseWriter, r *http.Request) {
 	if h.storage == nil {

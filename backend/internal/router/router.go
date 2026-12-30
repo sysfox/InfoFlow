@@ -98,14 +98,14 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 		WithMaxUploadBytes(cfg.MaxUploadBytes())
 
 	sysH := system.NewHandler(pool, rdb, cfg.AllowRegistration, cfg.ServeUI, cfg.ReadyRequireRedis)
-	authH := authmod.NewHandler(pool, rdb, sessions, cookieCfg, cfg.AllowRegistration)
+	authH := authmod.NewHandler(pool, rdb, sessions, cookieCfg, cfg.AllowRegistration).WithStorageService(deps.Storage).WithSigningSecret(cfg.SigningSecret)
 	tokenH := token.NewHandler(pool)
-	wsH := workspace.NewHandler(pool, rdb, sessions, cookieCfg, broker).WithStorage(store).WithStorageService(deps.Storage)
-	projH := project.NewHandler(pool, rdb, broker).WithStorage(store).WithStorageService(deps.Storage)
-	issueH := issue.NewHandler(pool, broker).WithRedis(rdb).WithStorage(store).WithStorageService(deps.Storage)
+	wsH := workspace.NewHandler(pool, rdb, sessions, cookieCfg, broker).WithStorage(store).WithStorageService(deps.Storage).WithSigningSecret(cfg.SigningSecret)
+	projH := project.NewHandler(pool, rdb, broker).WithStorage(store).WithStorageService(deps.Storage).WithSigningSecret(cfg.SigningSecret)
+	issueH := issue.NewHandler(pool, broker).WithRedis(rdb).WithStorage(store).WithStorageService(deps.Storage).WithSigningSecret(cfg.SigningSecret)
 	cycleH := cycle.NewHandler(pool, broker)
-	modH := module.NewHandler(pool, broker)
-	pageH := page.NewHandler(pool, broker).WithStorage(store).WithStorageService(deps.Storage)
+	modH := module.NewHandler(pool, broker).WithStorageService(deps.Storage).WithSigningSecret(cfg.SigningSecret)
+	pageH := page.NewHandler(pool, broker).WithStorage(store).WithStorageService(deps.Storage).WithSigningSecret(cfg.SigningSecret)
 	attH := attachment.NewHandler(pool, store, cfg.SigningSecret, cfg.MaxUploadBytes()).WithStorageService(deps.Storage)
 	searchH := search.NewHandler(pool)
 	slicerH := slicer.NewHandler(pool, cfg.SigningSecret)
@@ -133,6 +133,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			computeH.WithStorage(deps.Storage)
 		}
 	}
+	computeH.WithSigningSecret(cfg.SigningSecret)
 	slicerH.WithCompute(nodeH.Hub(), computeH.Transfers())
 
 	// Health checks
@@ -151,6 +152,9 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 		// Public invite preview & dual-mode accept
 		api.Get("/invites/{token}", wsH.PreviewInvite)
 		api.With(authenticator.OptionalAuth).Post("/invites/{token}/accept", wsH.AcceptInvite)
+
+		// Public avatar endpoint (requires valid non-expired HMAC signature bound to current avatar_storage_key)
+		api.Get("/users/{userId}/avatar", authH.ServeAvatar)
 
 		// Attachment download supports signed URLs or authenticated cookie/Bearer
 		api.With(authenticator.OptionalAuth).Get("/workspaces/{wsId}/attachments/{attachmentId}", attH.Download)
@@ -189,6 +193,8 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			pr.Group(func(so chi.Router) {
 				so.Use(auth.RequireSessionOnly)
 				so.Patch("/auth/me", authH.UpdateMe)
+				so.Post("/auth/me/avatar", authH.UploadAvatar)
+				so.Delete("/auth/me/avatar", authH.DeleteAvatar)
 				so.Post("/auth/password", authH.ChangePassword)
 
 				so.Get("/tokens", tokenH.List)
@@ -456,6 +462,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 				adm.Get("/storage/settings", adminH.GetStorageSettings)
 				adm.With(auth.RequireSessionOnly).Patch("/storage/settings", adminH.UpdateStorageSettings)
 				adm.With(auth.RequireSessionOnly).Post("/storage/test", adminH.TestStorageConnection)
+				adm.With(auth.RequireSessionOnly).Post("/storage/test-moderation", adminH.TestModeration)
 				adm.With(auth.RequireSessionOnly).Post("/storage/migrate-local", adminH.StartStorageMigration)
 				adm.Get("/storage/migrate-local", adminH.GetStorageMigrationStatus)
 			})
