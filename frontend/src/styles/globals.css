@@ -74,6 +74,12 @@
     padding-block: 0;
   }
 
+  select option,
+  select optgroup {
+    background-color: var(--bg-surface-1);
+    color: var(--txt-primary);
+  }
+
   select.appearance-none {
     -webkit-appearance: none;
     -moz-appearance: none;
