@@ -39,8 +39,9 @@ pub fn parse_pasv_addr(resp: &str) -> Result<SocketAddr> {
 /// Shares a single `Arc<rustls::ClientConfig>` (with session memory cache enabled) between
 /// control and passive data connections to satisfy Bambu's TLS session-resumption requirement.
 ///
-/// On A1 `01.09.00.00`, `LIST /` contains full `.gcode.3mf` archives while `LIST /cache`
-/// contains only `1_*.gcode.bbl` metadata files.
+/// On A1 `01.09.00.00` (`220 BBL-P003 FTP Server`, `FEAT` returns `502 no-features`),
+/// `LIST /` holds `.gcode.3mf` print archives (66 entries observed) while `LIST /cache`
+/// holds mixed `.gcode.bbl`, `.gcode`, `.3mf`/`.stl.3mf`, and `.bbl` entries (72 entries observed).
 pub struct BambuFtpsClient {
     ip: IpAddr,
     port: u16,
