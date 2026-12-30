@@ -6,6 +6,28 @@ InfoFlow 的所有重要变更均记录于此文件。
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-30
+
+### Added
+- **远程算力节点全局最大并发配置（全栈）**：
+  - **Rust Agent**：新增 `compute.config_update` RPC 处理远程更新 `global_max_concurrency`。
+  - **Go 后端**：暴露远程算力节点 `global_max_concurrency` 配置接口。
+  - **前端**：统一远程节点 `global_max_concurrency` 配置控件。
+- **MCP 算力上传与外部工具接入指南**：
+  - **MCP**：支持 base64 zip 上传与预签名输入包上传 URL。
+  - **前端**：设置页新增外部工具 MCP 配置指南并包含 zip 上传工具说明。
+- **OTA Agent 发布包实时同步进度**：后端暴露实时同步下载进度，前端节点页直接展示下载进度以替代冲突报错。
+
+### Fixed
+- **算力任务崩溃诊断与目录安全**：
+  - **Rust Agent**：保留崩溃退出码与 Python 日志，并校验保护 `output_subdir`。
+  - **Go 后端 / MCP**：拒绝保留的 `output_subdir` 目录名。
+- **频道默认 slug 兼容非 ASCII 名称**：创建频道时若未指定 `slug`，默认使用频道 UUID 而非对名称做 ASCII slug 归一化。
+
+### Tests
+- **Compute Agent**：修复 `handle_archive_artifacts_emits_progress_and_ack` 测试中本地 mock HTTP 服务端未完整读取请求体即关闭连接导致的偶发失败。
+- **E2E**：授权码改为硬删除后，更新 E2E 断言期望 `INVALID_AUTH_CODE`。
+
 ## [0.6.0] - 2026-12-30
 
 ### Added
