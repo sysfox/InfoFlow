@@ -6,7 +6,16 @@ use std::collections::HashSet;
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const SLOW_SAMPLE_INTERVAL: Duration = Duration::from_secs(3);
+
+fn should_refresh_slow(last_slow_at: Option<Instant>, now: Instant) -> bool {
+    match last_slow_at {
+        Some(prev) => now.saturating_duration_since(prev) >= SLOW_SAMPLE_INTERVAL,
+        None => true,
+    }
+}
 
 #[derive(Default, Clone, Copy)]
 struct CpuTimes {
@@ -31,6 +40,15 @@ pub struct TelemetryCollector {
     prev_net: Option<NetTotals>,
     prev_disk_io: Option<DiskIOTotals>,
     prev_at: Option<Instant>,
+    last_slow_at: Option<Instant>,
+    cached_disks: Vec<DiskMount>,
+    cached_disk_total: i64,
+    cached_disk_used: i64,
+    cached_disk_percent: f64,
+    cached_tcp_conns: i32,
+    cached_udp_conns: i32,
+    cached_process_count: i32,
+    cached_temps: Vec<TempReading>,
 }
 
 impl TelemetryCollector {
@@ -40,6 +58,15 @@ impl TelemetryCollector {
             prev_net: None,
             prev_disk_io: None,
             prev_at: None,
+            last_slow_at: None,
+            cached_disks: Vec::new(),
+            cached_disk_total: 0,
+            cached_disk_used: 0,
+            cached_disk_percent: 0.0,
+            cached_tcp_conns: 0,
+            cached_udp_conns: 0,
+            cached_process_count: 0,
+            cached_temps: Vec::new(),
         };
         c.prev_cpu = read_cpu_times();
         c.prev_net = Some(read_net_totals());
@@ -99,14 +126,23 @@ impl TelemetryCollector {
         };
         self.prev_disk_io = Some(cur_dio);
 
-        let disks = read_disk_mounts();
-        let (disk_total_bytes, disk_used_bytes) = aggregate_disks(&disks);
-        let disk_percent = pct(disk_used_bytes as u64, disk_total_bytes as u64);
-
-        let tcp_conns = count_proc_net_lines("/proc/net/tcp") + count_proc_net_lines("/proc/net/tcp6");
-        let udp_conns = count_proc_net_lines("/proc/net/udp") + count_proc_net_lines("/proc/net/udp6");
-        let process_count = count_processes();
-        let temps = read_temperatures();
+        // Slow path: refresh mounts, socket tables, process count, and thermal zones every 3s
+        // so 5Hz telemetry reads only lightweight procfs counters.
+        if should_refresh_slow(self.last_slow_at, now) {
+            let disks = read_disk_mounts();
+            let (disk_total_bytes, disk_used_bytes) = aggregate_disks(&disks);
+            self.cached_disk_percent = round2(pct(disk_used_bytes as u64, disk_total_bytes as u64));
+            self.cached_disk_total = disk_total_bytes;
+            self.cached_disk_used = disk_used_bytes;
+            self.cached_disks = disks;
+            self.cached_tcp_conns =
+                count_proc_net_lines("/proc/net/tcp") + count_proc_net_lines("/proc/net/tcp6");
+            self.cached_udp_conns =
+                count_proc_net_lines("/proc/net/udp") + count_proc_net_lines("/proc/net/udp6");
+            self.cached_process_count = count_processes();
+            self.cached_temps = read_temperatures();
+            self.last_slow_at = Some(now);
+        }
 
         TelemetrySnapshot {
             ts: Utc::now(),
@@ -117,10 +153,10 @@ impl TelemetryCollector {
             swap_used_bytes: swap_used as i64,
             swap_total_bytes: swap_total as i64,
             swap_percent: round2(swap_percent),
-            disk_used_bytes,
-            disk_total_bytes,
-            disk_percent: round2(disk_percent),
-            disks,
+            disk_used_bytes: self.cached_disk_used,
+            disk_total_bytes: self.cached_disk_total,
+            disk_percent: self.cached_disk_percent,
+            disks: self.cached_disks.clone(),
             load1,
             load5,
             load15,
@@ -130,11 +166,11 @@ impl TelemetryCollector {
             net_total_out: cur_net.tx_bytes as i64,
             disk_read_speed,
             disk_write_speed,
-            tcp_conns,
-            udp_conns,
-            process_count,
+            tcp_conns: self.cached_tcp_conns,
+            udp_conns: self.cached_udp_conns,
+            process_count: self.cached_process_count,
             uptime_sec,
-            temps,
+            temps: self.cached_temps.clone(),
         }
     }
 }
@@ -704,5 +740,14 @@ mod tests {
         assert_eq!(unescape_proc_mount_field("/mnt/bad\\999seq"), "/mnt/bad\\999seq");
         assert_eq!(unescape_proc_mount_field("/mnt/end\\"), "/mnt/end\\");
         assert_eq!(unescape_proc_mount_field("/mnt/数据\\040盘"), "/mnt/数据 盘");
+    }
+
+    #[test]
+    fn test_should_refresh_slow_cache_interval() {
+        let base = Instant::now();
+        assert!(should_refresh_slow(None, base));
+        assert!(!should_refresh_slow(Some(base), base + Duration::from_millis(200)));
+        assert!(!should_refresh_slow(Some(base), base + Duration::from_millis(2999)));
+        assert!(should_refresh_slow(Some(base), base + Duration::from_secs(3)));
     }
 }

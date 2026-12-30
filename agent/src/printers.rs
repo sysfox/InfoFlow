@@ -96,6 +96,44 @@ impl Drop for StagedFile {
     }
 }
 
+struct LivePrinterTask {
+    fingerprint: String,
+    handle: JoinHandle<()>,
+}
+
+const PRINTER_LIVE_MIN_INTERVAL: Duration = Duration::from_millis(200);
+const FF_LIVE_BASE_INTERVAL: Duration = Duration::from_millis(250);
+const FF_LIVE_MAX_INTERVAL: Duration = Duration::from_secs(5);
+const FF_LIVE_RPC_TIMEOUT: Duration = Duration::from_secs(2);
+const FF_OFFLINE_THRESHOLD: u32 = 3;
+
+fn printer_state_wire_name(state: &printer_kit::PrinterState) -> String {
+    match state {
+        printer_kit::PrinterState::Idle => "idle".to_string(),
+        printer_kit::PrinterState::Preparing => "preparing".to_string(),
+        printer_kit::PrinterState::Printing => "printing".to_string(),
+        printer_kit::PrinterState::Paused => "paused".to_string(),
+        printer_kit::PrinterState::Finished => "finished".to_string(),
+        printer_kit::PrinterState::Cancelled => "cancelled".to_string(),
+        printer_kit::PrinterState::Error => "error".to_string(),
+        printer_kit::PrinterState::Offline => "offline".to_string(),
+        printer_kit::PrinterState::Unknown(s) => s.to_ascii_lowercase(),
+    }
+}
+
+fn next_ff_backoff(current_err_streak: u32, elapsed: Duration, failed: bool) -> Duration {
+    if failed {
+        let shift = current_err_streak.min(4);
+        let ms = 500u64.saturating_mul(1u64 << shift).min(FF_LIVE_MAX_INTERVAL.as_millis() as u64);
+        return Duration::from_millis(ms);
+    }
+    if elapsed >= Duration::from_millis(200) {
+        let scaled = Duration::from_millis(((elapsed.as_millis() as f64) * 1.5) as u64);
+        return scaled.clamp(FF_LIVE_BASE_INTERVAL, FF_LIVE_MAX_INTERVAL);
+    }
+    FF_LIVE_BASE_INTERVAL
+}
+
 /// Manages active LAN printer sessions, staged uploads/downloads, HMS decoding, and camera streams.
 pub struct PrinterHub {
     out_tx: mpsc::Sender<Envelope>,
@@ -103,6 +141,7 @@ pub struct PrinterHub {
     uploads: Mutex<HashMap<String, StagedFile>>,
     downloads: Mutex<HashMap<String, StagedFile>>,
     cameras: Mutex<HashMap<String, JoinHandle<()>>>,
+    live_tasks: Mutex<HashMap<String, LivePrinterTask>>,
     hms_catalog: RwLock<HmsCatalog>,
 }
 
@@ -115,12 +154,18 @@ impl PrinterHub {
             uploads: Mutex::new(HashMap::new()),
             downloads: Mutex::new(HashMap::new()),
             cameras: Mutex::new(HashMap::new()),
+            live_tasks: Mutex::new(HashMap::new()),
             hms_catalog: RwLock::new(HmsCatalog::new()),
         }
     }
 
     /// Gracefully tear down all active printer sessions, camera tasks, and staged temp files.
     pub async fn close_all(&self) {
+        let live: Vec<LivePrinterTask> =
+            self.live_tasks.lock().await.drain().map(|(_, t)| t).collect();
+        for t in live {
+            t.handle.abort();
+        }
         let cams: Vec<JoinHandle<()>> = self.cameras.lock().await.drain().map(|(_, h)| h).collect();
         for h in cams {
             h.abort();
@@ -132,6 +177,223 @@ impl PrinterHub {
         }
         self.uploads.lock().await.clear();
         self.downloads.lock().await.clear();
+    }
+
+    /// Reconciles active live printer status push tasks against the master's desired target list.
+    /// Existing tasks whose fingerprint matches stay alive uninterrupted.
+    pub async fn set_live_targets_json(self: &Arc<Self>, raw_targets: Vec<Value>) {
+        let mut desired: HashMap<String, PrinterTarget> = HashMap::new();
+        for raw in raw_targets {
+            match serde_json::from_value::<PrinterTarget>(raw) {
+                Ok(t) => {
+                    if !t.printer_id.trim().is_empty() {
+                        desired.insert(t.printer_id.clone(), t);
+                    }
+                }
+                Err(e) => {
+                    warn!(error = %e, "ignoring invalid printer_live_targets entry");
+                }
+            }
+        }
+
+        let mut tasks = self.live_tasks.lock().await;
+        // Abort tasks no longer requested or whose target fingerprint changed.
+        let remove_ids: Vec<String> = tasks
+            .iter()
+            .filter(|(id, task)| match desired.get(*id) {
+                Some(tgt) => tgt.fingerprint() != task.fingerprint,
+                None => true,
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in remove_ids {
+            if let Some(old) = tasks.remove(&id) {
+                old.handle.abort();
+            }
+        }
+
+        for (id, tgt) in desired {
+            if tasks.contains_key(&id) {
+                continue;
+            }
+            let fp = tgt.fingerprint();
+            let hub = self.clone();
+            let handle = tokio::spawn(async move {
+                hub.run_live_printer_loop(tgt).await;
+            });
+            tasks.insert(id, LivePrinterTask { fingerprint: fp, handle });
+        }
+    }
+
+    async fn emit_printer_status(
+        &self,
+        printer_id: &str,
+        online: bool,
+        state: &str,
+        status: Option<Value>,
+        hms_decoded: Vec<HmsDecodedAlert>,
+    ) {
+        let hms_val = hms_decoded
+            .into_iter()
+            .filter_map(|h| serde_json::to_value(h).ok())
+            .collect::<Vec<_>>();
+        let payload = agent_common::protocol::PrinterStatusPushPayload {
+            printer_id: printer_id.to_string(),
+            online,
+            state: state.to_string(),
+            status,
+            hms_decoded: hms_val,
+            ts: chrono::Utc::now(),
+        };
+        let env = Envelope {
+            msg_type: "printer_status".to_string(),
+            id: None,
+            payload: serde_json::to_value(payload).ok(),
+        };
+        // Non-blocking send: drop stale telemetry frame if outbound WS queue is congested.
+        let _ = self.out_tx.try_send(env);
+    }
+
+    async fn run_live_printer_loop(self: Arc<Self>, target: PrinterTarget) {
+        let mut err_streak: u32 = 0;
+        let mut reported_offline = false;
+        let mut last_emit = Instant::now() - PRINTER_LIVE_MIN_INTERVAL;
+
+        loop {
+            let session = match self.get_or_create_session(&target).await {
+                Ok(s) => s,
+                Err(e) => {
+                    err_streak = err_streak.saturating_add(1);
+                    debug!(printer_id = %target.printer_id, error = %e, "live printer session init failed");
+                    if err_streak >= FF_OFFLINE_THRESHOLD && !reported_offline {
+                        reported_offline = true;
+                        self.emit_printer_status(&target.printer_id, false, "offline", None, vec![])
+                            .await;
+                    }
+                    tokio::time::sleep(next_ff_backoff(err_streak, Duration::ZERO, true)).await;
+                    continue;
+                }
+            };
+
+            match &session.printer {
+                UnifiedPrinter::BambuLab(bl) => {
+                    if let Err(e) = bl.connect().await {
+                        err_streak = err_streak.saturating_add(1);
+                        debug!(printer_id = %target.printer_id, error = %e, "bambu live connect failed");
+                        if err_streak >= FF_OFFLINE_THRESHOLD && !reported_offline {
+                            reported_offline = true;
+                            self.emit_printer_status(
+                                &target.printer_id,
+                                false,
+                                "offline",
+                                None,
+                                vec![],
+                            )
+                            .await;
+                        }
+                        tokio::time::sleep(next_ff_backoff(err_streak, Duration::ZERO, true)).await;
+                        continue;
+                    }
+                    err_streak = 0;
+                    reported_offline = false;
+
+                    let mut rx = bl.mqtt().subscribe_state();
+                    // Emit current state immediately if populated.
+                    loop {
+                        let state = bl.mqtt().current_state().await;
+                        let has_data = state.print.gcode_state.is_some()
+                            || state.print.nozzle_temper.is_some()
+                            || state.print.bed_temper.is_some();
+                        if has_data {
+                            let elapsed = last_emit.elapsed();
+                            if elapsed < PRINTER_LIVE_MIN_INTERVAL {
+                                tokio::time::sleep(PRINTER_LIVE_MIN_INTERVAL - elapsed).await;
+                            }
+                            let latest = bl.mqtt().current_state().await;
+                            let unified = latest.to_unified();
+                            let state_str = printer_state_wire_name(&unified.state);
+                            let cat = self.hms_catalog.read().await;
+                            let hms_decoded: Vec<HmsDecodedAlert> = latest
+                                .print
+                                .hms
+                                .iter()
+                                .map(|h| cat.decode(h.attr, h.code))
+                                .collect();
+                            drop(cat);
+                            last_emit = Instant::now();
+                            self.emit_printer_status(
+                                &target.printer_id,
+                                state_str != "offline",
+                                &state_str,
+                                serde_json::to_value(&unified).ok(),
+                                hms_decoded,
+                            )
+                            .await;
+                        }
+
+                        if rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                    // Watch channel dropped (session replaced/disconnected); pause briefly before re-subscribing.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                UnifiedPrinter::FlashForge(ff) => {
+                    let started = Instant::now();
+                    match tokio::time::timeout(FF_LIVE_RPC_TIMEOUT, ff.status()).await {
+                        Ok(Ok(status)) => {
+                            err_streak = 0;
+                            reported_offline = false;
+                            let state_str = printer_state_wire_name(&status.state);
+                            self.emit_printer_status(
+                                &target.printer_id,
+                                state_str != "offline",
+                                &state_str,
+                                serde_json::to_value(&status).ok(),
+                                vec![],
+                            )
+                            .await;
+                            let sleep_dur = next_ff_backoff(0, started.elapsed(), false);
+                            tokio::time::sleep(sleep_dur).await;
+                        }
+                        Ok(Err(e)) => {
+                            err_streak = err_streak.saturating_add(1);
+                            debug!(printer_id = %target.printer_id, error = %e, "flashforge live poll failed");
+                            if err_streak >= FF_OFFLINE_THRESHOLD && !reported_offline {
+                                reported_offline = true;
+                                self.emit_printer_status(
+                                    &target.printer_id,
+                                    false,
+                                    "offline",
+                                    None,
+                                    vec![],
+                                )
+                                .await;
+                            }
+                            tokio::time::sleep(next_ff_backoff(err_streak, started.elapsed(), true))
+                                .await;
+                        }
+                        Err(_) => {
+                            err_streak = err_streak.saturating_add(1);
+                            debug!(printer_id = %target.printer_id, "flashforge live poll timed out");
+                            if err_streak >= FF_OFFLINE_THRESHOLD && !reported_offline {
+                                reported_offline = true;
+                                self.emit_printer_status(
+                                    &target.printer_id,
+                                    false,
+                                    "offline",
+                                    None,
+                                    vec![],
+                                )
+                                .await;
+                            }
+                            tokio::time::sleep(next_ff_backoff(err_streak, started.elapsed(), true))
+                                .await;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Dispatch a `printer_*` RPC operation.
@@ -1975,5 +2237,15 @@ mod tests {
         assert_eq!(sanitize_filename("../../evil/benchy.3mf"), "benchy.3mf");
         assert_eq!(sanitize_filename("C:\\tmp\\a.gcode"), "a.gcode");
         assert_eq!(sanitize_filename(".."), "file.bin");
+    }
+
+    #[test]
+    fn flashforge_live_backoff_adapts() {
+        assert_eq!(next_ff_backoff(0, Duration::from_millis(40), false), Duration::from_millis(250));
+        assert_eq!(next_ff_backoff(0, Duration::from_millis(400), false), Duration::from_millis(600));
+        assert_eq!(next_ff_backoff(0, Duration::from_secs(10), false), Duration::from_secs(5));
+        assert_eq!(next_ff_backoff(1, Duration::ZERO, true), Duration::from_secs(1));
+        assert_eq!(next_ff_backoff(2, Duration::ZERO, true), Duration::from_secs(2));
+        assert_eq!(next_ff_backoff(5, Duration::ZERO, true), Duration::from_secs(5));
     }
 }

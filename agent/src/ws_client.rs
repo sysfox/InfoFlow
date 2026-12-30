@@ -7,7 +7,7 @@ use crate::process;
 use crate::protocol::{
     CameraClosePayload, CameraOpenPayload, ConfigSyncPayload, Envelope, ExecRequestPayload,
     MonitorSpec, PtyClosePayload, PtyInputPayload, PtyOpenPayload, PtyResizePayload, RpcRequest,
-    RpcResponse, UpdateCommandPayload, WelcomePayload,
+    RpcResponse, TelemetryControlPayload, UpdateCommandPayload, WelcomePayload,
 };
 use crate::pty::PtyManager;
 use crate::telemetry::{collect_host_info, TelemetryCollector};
@@ -225,16 +225,18 @@ pub async fn connect_and_serve(
         tokio::spawn(async move { mr.run_loop().await })
     };
 
-    let (telemetry_interval_tx, mut telemetry_interval_rx) =
-        watch::channel(cfg.telemetry_interval_sec.clamp(1, 3600));
+    let initial_interval_ms = agent_common::protocol::clamp_telemetry_interval_ms(
+        cfg.telemetry_interval_sec.clamp(1, 3600).saturating_mul(1000),
+    );
+    let (telemetry_interval_tx, mut telemetry_interval_rx) = watch::channel(initial_interval_ms);
     let tel_task = {
         let tx = out_tx.clone();
         tokio::spawn(async move {
             let mut collector = TelemetryCollector::new();
             // Short warmup so first delta CPU/net reading is meaningful
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            let mut current_sec = *telemetry_interval_rx.borrow_and_update();
-            let mut ticker = tokio::time::interval(Duration::from_secs(current_sec.max(1)));
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let mut current_ms = *telemetry_interval_rx.borrow_and_update();
+            let mut ticker = tokio::time::interval(Duration::from_millis(current_ms));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
@@ -253,10 +255,12 @@ pub async fn connect_and_serve(
                         if changed.is_err() {
                             break;
                         }
-                        let next_sec = (*telemetry_interval_rx.borrow_and_update()).clamp(1, 3600);
-                        if next_sec != current_sec {
-                            current_sec = next_sec;
-                            ticker = tokio::time::interval(Duration::from_secs(current_sec));
+                        let next_ms = agent_common::protocol::clamp_telemetry_interval_ms(
+                            *telemetry_interval_rx.borrow_and_update(),
+                        );
+                        if next_ms != current_ms {
+                            current_ms = next_ms;
+                            ticker = tokio::time::interval(Duration::from_millis(current_ms));
                             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                         }
                     }
@@ -310,14 +314,35 @@ pub async fn connect_and_serve(
                             if let Ok(w) = serde_json::from_value::<WelcomePayload>(p) {
                                 let allow_terminal =
                                     apply_welcome_policy(&cfg_lock, local_policy, &w).await;
-                                if w.telemetry_interval_sec > 0 {
-                                    let _ = telemetry_interval_tx
-                                        .send(w.telemetry_interval_sec.clamp(1, 3600));
+                                if let Some(ms) = w.telemetry_interval_ms.filter(|&v| v > 0) {
+                                    let _ = telemetry_interval_tx.send(
+                                        agent_common::protocol::clamp_telemetry_interval_ms(ms),
+                                    );
+                                } else if w.telemetry_interval_sec > 0 {
+                                    let _ = telemetry_interval_tx.send(
+                                        agent_common::protocol::clamp_telemetry_interval_ms(
+                                            w.telemetry_interval_sec.clamp(1, 3600).saturating_mul(1000),
+                                        ),
+                                    );
                                 }
                                 if !allow_terminal {
                                     pty_mgr.close_all().await;
                                 }
                                 monitor_runner.sync(w.monitors).await;
+                            }
+                        }
+                    }
+                    "telemetry_control" => {
+                        if let Some(p) = env.payload {
+                            if let Ok(ctrl) = serde_json::from_value::<TelemetryControlPayload>(p) {
+                                if let Some(ms) = ctrl.telemetry_interval_ms.filter(|&v| v > 0) {
+                                    let clamped =
+                                        agent_common::protocol::clamp_telemetry_interval_ms(ms);
+                                    let _ = telemetry_interval_tx.send(clamped);
+                                }
+                                if let Some(raw_targets) = ctrl.printer_live_targets {
+                                    printer_hub.set_live_targets_json(raw_targets).await;
+                                }
                             }
                         }
                     }
@@ -784,6 +809,7 @@ mod tests {
             &WelcomePayload {
                 node_id: "node-1".into(),
                 telemetry_interval_sec: 5,
+                telemetry_interval_ms: None,
                 auto_update: true,
                 allow_remote_exec: true,
                 allow_terminal: true,

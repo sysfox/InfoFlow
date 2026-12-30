@@ -12,10 +12,20 @@ pub struct Envelope {
     pub payload: Option<Value>,
 }
 
+pub const MIN_TELEMETRY_INTERVAL_MS: u64 = 200;
+pub const DEFAULT_TELEMETRY_INTERVAL_MS: u64 = 2000;
+pub const MAX_TELEMETRY_INTERVAL_MS: u64 = 3_600_000;
+
+pub fn clamp_telemetry_interval_ms(ms: u64) -> u64 {
+    ms.clamp(MIN_TELEMETRY_INTERVAL_MS, MAX_TELEMETRY_INTERVAL_MS)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WelcomePayload {
     pub node_id: String,
     pub telemetry_interval_sec: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_interval_ms: Option<u64>,
     #[serde(default = "default_true")]
     pub auto_update: bool,
     #[serde(default = "default_true")]
@@ -26,6 +36,26 @@ pub struct WelcomePayload {
     pub allow_file_manage: bool,
     #[serde(default)]
     pub monitors: Vec<MonitorSpec>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TelemetryControlPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_interval_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub printer_live_targets: Option<Vec<Value>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrinterStatusPushPayload {
+    pub printer_id: String,
+    pub online: bool,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hms_decoded: Vec<Value>,
+    pub ts: DateTime<Utc>,
 }
 
 fn default_true() -> bool {

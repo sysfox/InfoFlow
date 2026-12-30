@@ -6,8 +6,9 @@ pub use agent_common::protocol::{
     ComputeCapabilities, ComputeConfigReport, ComputeEnvPreset, ConfigSyncPayload, DiskMount,
     Envelope, ExecRequestPayload, ExecResultPayload, GpuMetric, HostInfo, MonitorResultPayload,
     MonitorSpec, PtyClosePayload, PtyExitPayload, PtyInputPayload, PtyOpenPayload,
-    PtyOutputPayload, PtyResizePayload, RpcRequest, RpcResponse, SharedDataDir, TempReading,
-    UpdateCommandPayload, UpdateStatusPayload, WelcomePayload,
+    PtyOutputPayload, PtyResizePayload, RpcRequest, RpcResponse, SharedDataDir,
+    TelemetryControlPayload, TempReading, UpdateCommandPayload, UpdateStatusPayload,
+    WelcomePayload, PrinterStatusPushPayload,
 };
 
 /// Gateway telemetry snapshot (kept without `gpus` so `agent/src/telemetry.rs` stays unchanged).

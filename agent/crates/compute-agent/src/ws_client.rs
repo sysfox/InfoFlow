@@ -5,7 +5,10 @@ use crate::files;
 use crate::gc::{self, GcPolicy};
 use crate::telemetry::{self, ComputeTelemetryCollector};
 use crate::updater;
-use agent_common::protocol::{Envelope, RpcRequest, RpcResponse, UpdateCommandPayload};
+use agent_common::protocol::{
+    clamp_telemetry_interval_ms, Envelope, RpcRequest, RpcResponse, TelemetryControlPayload,
+    UpdateCommandPayload,
+};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
@@ -390,20 +393,32 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
         })
         .await;
 
-    let (interval_tx, mut interval_rx) = watch::channel(cfg.telemetry_interval_sec.clamp(1, 3600));
+    let initial_ms = clamp_telemetry_interval_ms(
+        cfg.telemetry_interval_sec.clamp(1, 3600).saturating_mul(1000),
+    );
+    let (interval_tx, mut interval_rx) = watch::channel(initial_ms);
+    let gpu_sampler = crate::gpu::GpuSampler::new();
+    let gpu_sampler_cleanup = gpu_sampler.clone();
     let tel_task = {
         let rt_c = rt.clone();
         let tx = out_tx.clone();
+        let collector = Arc::new(std::sync::Mutex::new(
+            ComputeTelemetryCollector::with_gpu_sampler(data_root.clone(), gpu_sampler),
+        ));
         tokio::spawn(async move {
-            let mut cur_sec = *interval_rx.borrow_and_update();
-            let mut ticker = tokio::time::interval(Duration::from_secs(cur_sec.max(1)));
+            let mut cur_ms = *interval_rx.borrow_and_update();
+            let mut ticker = tokio::time::interval(Duration::from_millis(cur_ms));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
                     _ = ticker.tick() => {
                         let root = rt_c.cfg.read().await.data_root_path();
+                        let col = collector.clone();
+                        let iv = cur_ms;
                         let snap = tokio::task::spawn_blocking(move || {
-                            ComputeTelemetryCollector::new(root).collect()
+                            let mut g = col.lock().unwrap_or_else(|e| e.into_inner());
+                            g.set_data_root(root);
+                            g.collect_with_interval(iv)
                         })
                         .await;
                         if let Ok(s) = snap {
@@ -424,11 +439,17 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
                         if changed.is_err() {
                             break;
                         }
-                        let next = (*interval_rx.borrow_and_update()).clamp(1, 3600);
-                        if next != cur_sec {
-                            cur_sec = next;
-                            ticker = tokio::time::interval(Duration::from_secs(cur_sec));
+                        let next_ms = clamp_telemetry_interval_ms(*interval_rx.borrow_and_update());
+                        if next_ms != cur_ms {
+                            cur_ms = next_ms;
+                            ticker = tokio::time::interval(Duration::from_millis(cur_ms));
                             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                            let col = collector.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let g = col.lock().unwrap_or_else(|e| e.into_inner());
+                                g.gpu_sampler().set_interval_ms(next_ms);
+                            })
+                            .await;
                         }
                     }
                 }
@@ -501,8 +522,21 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
                 match env.msg_type.as_str() {
                     "welcome" => {
                         if let Some(p) = env.payload {
-                            if let Some(sec) = p.get("telemetry_interval_sec").and_then(|v| v.as_u64()) {
-                                let _ = interval_tx.send(sec.clamp(1, 3600));
+                            if let Some(ms) = p.get("telemetry_interval_ms").and_then(|v| v.as_u64()).filter(|&v| v > 0) {
+                                let _ = interval_tx.send(clamp_telemetry_interval_ms(ms));
+                            } else if let Some(sec) = p.get("telemetry_interval_sec").and_then(|v| v.as_u64()).filter(|&v| v > 0) {
+                                let _ = interval_tx.send(clamp_telemetry_interval_ms(
+                                    sec.clamp(1, 3600).saturating_mul(1000),
+                                ));
+                            }
+                        }
+                    }
+                    "telemetry_control" => {
+                        if let Some(p) = env.payload {
+                            if let Ok(ctrl) = serde_json::from_value::<TelemetryControlPayload>(p) {
+                                if let Some(ms) = ctrl.telemetry_interval_ms.filter(|&v| v > 0) {
+                                    let _ = interval_tx.send(clamp_telemetry_interval_ms(ms));
+                                }
                             }
                         }
                     }
@@ -642,6 +676,7 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
     tel_task.abort();
     gc_task.abort();
     update_task.abort();
+    let _ = tokio::task::spawn_blocking(move || gpu_sampler_cleanup.stop()).await;
     drop(out_tx);
     let _ = tokio::time::timeout(Duration::from_secs(2), &mut writer).await;
     result

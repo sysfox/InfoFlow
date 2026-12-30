@@ -1,5 +1,228 @@
 use agent_common::protocol::GpuMetric;
-use std::process::Command;
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+const GPU_STREAM_THRESHOLD_MS: u64 = 1000;
+const GPU_STREAM_BACKOFF: Duration = Duration::from_secs(5);
+const GPU_QUERY_ARGS: &[&str] = &[
+    "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw",
+    "--format=csv,noheader,nounits",
+];
+
+#[derive(Default)]
+struct GpuSamplerState {
+    latest: Vec<GpuMetric>,
+    running: bool,
+    active_interval_ms: u64,
+    last_sample_at: Option<Instant>,
+    backoff_until: Option<Instant>,
+    child: Option<Arc<Mutex<Child>>>,
+    reader: Option<JoinHandle<()>>,
+}
+
+/// Manages GPU telemetry sampling:
+/// - In fast mode (`<= 1000ms`), keeps a single persistent `nvidia-smi --loop-ms=<ms>` child
+///   alive so 5Hz sampling avoids spawning a new process on every tick.
+/// - In slow mode (`> 1000ms`), stops the stream process and falls back to one-shot probes.
+#[derive(Clone, Default)]
+pub struct GpuSampler {
+    inner: Arc<Mutex<GpuSamplerState>>,
+}
+
+impl GpuSampler {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_interval_ms(&self, interval_ms: u64) {
+        let clamped = interval_ms.clamp(200, 3_600_000);
+        if clamped > GPU_STREAM_THRESHOLD_MS {
+            self.stop();
+            return;
+        }
+        let now = Instant::now();
+        let needs_restart = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(until) = g.backoff_until {
+                if now < until {
+                    return;
+                }
+            }
+            if !g.running {
+                true
+            } else {
+                let prev = g.active_interval_ms;
+                prev == 0 || prev.abs_diff(clamped) > (prev.max(clamped) / 5)
+            }
+        };
+        if needs_restart {
+            self.stop();
+            self.start_stream(clamped);
+        }
+    }
+
+    fn start_stream(&self, interval_ms: u64) {
+        let mut cmd = Command::new("nvidia-smi");
+        cmd.args(GPU_QUERY_ARGS)
+            .arg(format!("--loop-ms={}", interval_ms))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(_) => {
+                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                g.running = false;
+                g.active_interval_ms = 0;
+                g.backoff_until = Some(Instant::now() + GPU_STREAM_BACKOFF);
+                return;
+            }
+        };
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.running = false;
+            g.backoff_until = Some(Instant::now() + GPU_STREAM_BACKOFF);
+            return;
+        };
+
+        let child_arc = Arc::new(Mutex::new(child));
+        let inner_weak = Arc::downgrade(&self.inner);
+        let reader = std::thread::Builder::new()
+            .name("nvidia-smi-stream".to_string())
+            .spawn(move || {
+                let mut buf_reader = BufReader::new(stdout);
+                let mut line = String::new();
+                let mut batch: Vec<GpuMetric> = Vec::new();
+                loop {
+                    line.clear();
+                    match buf_reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let parsed = parse_nvidia_smi_csv(&line);
+                            if parsed.is_empty() {
+                                continue;
+                            }
+                            let Some(inner) = inner_weak.upgrade() else {
+                                break;
+                            };
+                            for metric in parsed {
+                                // Flush previous frame whenever index wraps or repeats.
+                                let should_flush = !batch.is_empty()
+                                    && (metric.index <= batch.last().map(|m| m.index).unwrap_or(-1)
+                                        || batch.iter().any(|m| m.index == metric.index));
+                                if should_flush {
+                                    let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
+                                    g.latest = std::mem::take(&mut batch);
+                                    g.last_sample_at = Some(Instant::now());
+                                }
+                                batch.push(metric);
+                            }
+                            // For single-GPU hosts (index 0 only), publish immediately without waiting
+                            // for the next tick's wrap-around.
+                            if batch.len() == 1 && batch[0].index == 0 {
+                                let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
+                                let known_multi = g.latest.len() > 1;
+                                if !known_multi {
+                                    g.latest = batch.clone();
+                                    g.last_sample_at = Some(Instant::now());
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(inner) = inner_weak.upgrade() {
+                    let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if !batch.is_empty() {
+                        g.latest = batch;
+                        g.last_sample_at = Some(Instant::now());
+                    }
+                    g.running = false;
+                    g.active_interval_ms = 0;
+                    g.child = None;
+                    g.backoff_until = Some(Instant::now() + GPU_STREAM_BACKOFF);
+                }
+            })
+            .ok();
+
+        if reader.is_none() {
+            if let Ok(mut c) = child_arc.lock() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.running = false;
+            g.backoff_until = Some(Instant::now() + GPU_STREAM_BACKOFF);
+            return;
+        }
+
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.running = true;
+        g.active_interval_ms = interval_ms;
+        g.backoff_until = None;
+        g.child = Some(child_arc);
+        g.reader = reader;
+    }
+
+    /// Returns the latest GPU metrics without spawning a process when streaming is active.
+    pub fn sample(&self, interval_ms: u64) -> Vec<GpuMetric> {
+        self.set_interval_ms(interval_ms);
+        let (is_streaming, cached, last_at, in_backoff) = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                g.running,
+                g.latest.clone(),
+                g.last_sample_at,
+                g.backoff_until.map(|u| Instant::now() < u).unwrap_or(false),
+            )
+        };
+        if is_streaming {
+            return cached;
+        }
+        // In slow mode (or stream fallback), avoid probing more often than every 2s.
+        let stale = last_at
+            .map(|t| t.elapsed() >= Duration::from_secs(2))
+            .unwrap_or(true);
+        if !stale || (interval_ms <= GPU_STREAM_THRESHOLD_MS && in_backoff && !cached.is_empty()) {
+            return cached;
+        }
+        let fresh = probe_nvidia_gpus();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !fresh.is_empty() || g.latest.is_empty() {
+            g.latest = fresh.clone();
+        }
+        g.last_sample_at = Some(Instant::now());
+        g.latest.clone()
+    }
+
+    pub fn stop(&self) {
+        let (child, reader) = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.running = false;
+            g.active_interval_ms = 0;
+            (g.child.take(), g.reader.take())
+        };
+        if let Some(c_arc) = child {
+            if let Ok(mut c) = c_arc.lock() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+        if let Some(jh) = reader {
+            let _ = jh.join();
+        }
+    }
+}
 
 pub fn parse_nvidia_smi_csv(csv: &str) -> Vec<GpuMetric> {
     let mut out = Vec::new();
@@ -205,5 +428,14 @@ mod tests {
         assert!(parse_nvidia_smi_csv("").is_empty());
         assert!(parse_nvidia_smi_csv("nvidia-smi: command not found\n").is_empty());
         assert!(parse_nvidia_smi_csv("bad,row\n").is_empty());
+    }
+
+    #[test]
+    fn gpu_sampler_stops_cleanly_in_slow_mode() {
+        let sampler = GpuSampler::new();
+        sampler.set_interval_ms(2000);
+        let g = sampler.inner.lock().unwrap();
+        assert!(!g.running);
+        assert!(g.child.is_none());
     }
 }

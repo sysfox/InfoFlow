@@ -199,6 +199,7 @@ async fn ws_handshake_headers_hello_telemetry_and_clean_close() {
                 payload: serde_json::to_value(WelcomePayload {
                     node_id: "node-ws-hello".to_string(),
                     telemetry_interval_sec: 1,
+                    telemetry_interval_ms: None,
                     auto_update: true,
                     allow_remote_exec: true,
                     allow_terminal: true,
@@ -323,6 +324,7 @@ async fn ws_rpc_roundtrip_files_process_services_and_monitors() {
                 payload: serde_json::to_value(WelcomePayload {
                     node_id: "node-ws-rpc".to_string(),
                     telemetry_interval_sec: 1,
+                    telemetry_interval_ms: None,
                     auto_update: true,
                     allow_remote_exec: true,
                     allow_terminal: true,
@@ -582,6 +584,7 @@ async fn ws_local_capability_ceiling_enforced_against_permissive_master() {
                 payload: serde_json::to_value(WelcomePayload {
                     node_id: "node-ceiling".to_string(),
                     telemetry_interval_sec: 1,
+                    telemetry_interval_ms: None,
                     auto_update: true,
                     allow_remote_exec: true,
                     allow_terminal: true,
@@ -823,6 +826,7 @@ async fn ws_master_config_sync_can_restrict_below_local_ceiling() {
                 payload: serde_json::to_value(WelcomePayload {
                     node_id: "node-restrict".to_string(),
                     telemetry_interval_sec: 1,
+                    telemetry_interval_ms: None,
                     auto_update: true,
                     allow_remote_exec: true,
                     allow_terminal: true,

@@ -6,7 +6,9 @@ use chrono::Utc;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const DISK_CACHE_TTL: Duration = Duration::from_secs(3);
 
 fn process_started_at() -> Instant {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -260,16 +262,41 @@ pub fn collect_host_info(data_root: &Path) -> HostInfo {
 
 pub struct ComputeTelemetryCollector {
     data_root: std::path::PathBuf,
+    gpu_sampler: gpu::GpuSampler,
+    cached_disk: (u64, u64),
+    last_disk_at: Option<Instant>,
 }
 
 impl ComputeTelemetryCollector {
     pub fn new(data_root: std::path::PathBuf) -> Self {
         let _ = process_started_at();
-        Self { data_root }
+        Self {
+            data_root,
+            gpu_sampler: gpu::GpuSampler::new(),
+            cached_disk: (0, 0),
+            last_disk_at: None,
+        }
+    }
+
+    pub fn with_gpu_sampler(data_root: std::path::PathBuf, gpu_sampler: gpu::GpuSampler) -> Self {
+        let _ = process_started_at();
+        Self {
+            data_root,
+            gpu_sampler,
+            cached_disk: (0, 0),
+            last_disk_at: None,
+        }
     }
 
     pub fn set_data_root(&mut self, data_root: std::path::PathBuf) {
-        self.data_root = data_root;
+        if self.data_root != data_root {
+            self.data_root = data_root;
+            self.last_disk_at = None;
+        }
+    }
+
+    pub fn gpu_sampler(&self) -> gpu::GpuSampler {
+        self.gpu_sampler.clone()
     }
 
     pub fn collect(&self) -> TelemetrySnapshot {
@@ -278,7 +305,41 @@ impl ComputeTelemetryCollector {
         let (disk_avail, disk_total) = disk_space(&self.data_root);
         let disk_used = disk_total.saturating_sub(disk_avail);
         let disk_percent = pct(disk_used, disk_total);
-        let gpus = gpu::probe_nvidia_gpus();
+        let gpus = self.gpu_sampler.sample(2000);
+        self.build_snapshot(mem_total, mem_used, mem_percent, disk_avail, disk_total, disk_used, disk_percent, gpus)
+    }
+
+    pub fn collect_with_interval(&mut self, interval_ms: u64) -> TelemetrySnapshot {
+        let (mem_total, mem_used) = read_memory();
+        let mem_percent = pct(mem_used, mem_total);
+        let now = Instant::now();
+        let refresh_disk = self
+            .last_disk_at
+            .map(|t| now.saturating_duration_since(t) >= DISK_CACHE_TTL)
+            .unwrap_or(true);
+        if refresh_disk {
+            self.cached_disk = disk_space(&self.data_root);
+            self.last_disk_at = Some(now);
+        }
+        let (disk_avail, disk_total) = self.cached_disk;
+        let disk_used = disk_total.saturating_sub(disk_avail);
+        let disk_percent = pct(disk_used, disk_total);
+        let gpus = self.gpu_sampler.sample(interval_ms);
+        self.build_snapshot(mem_total, mem_used, mem_percent, disk_avail, disk_total, disk_used, disk_percent, gpus)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_snapshot(
+        &self,
+        mem_total: u64,
+        mem_used: u64,
+        mem_percent: f64,
+        disk_avail: u64,
+        disk_total: u64,
+        disk_used: u64,
+        disk_percent: f64,
+        gpus: Vec<agent_common::protocol::GpuMetric>,
+    ) -> TelemetrySnapshot {
         let disks = if disk_total > 0 {
             vec![DiskMount {
                 mount_point: self.data_root.to_string_lossy().into_owned(),
