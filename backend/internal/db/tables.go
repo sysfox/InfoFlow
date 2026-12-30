@@ -106,6 +106,8 @@ var ApplicationTables = append(
 	TableSpec{Name: "node_monitor_results"},
 	TableSpec{Name: "backup_records"},
 	TableSpec{Name: "system_reports"},
+	TableSpec{Name: "system_logs"},
+	TableSpec{Name: "report_schedule_settings"},
 	TableSpec{Name: "agent_ota_settings"},
 	TableSpec{Name: "storage_settings"},
 	TableSpec{Name: "ai_settings"},

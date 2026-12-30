@@ -580,3 +580,70 @@ func TestMigration0022WorkspaceProjectLogoSchema(t *testing.T) {
 		}
 	}
 }
+
+func TestMigration0023SystemLogsAndReportsSchema(t *testing.T) {
+	migrations, err := LoadMigrations()
+	if err != nil {
+		t.Fatalf("LoadMigrations failed: %v", err)
+	}
+	var m0023 *Migration
+	for i := range migrations {
+		if migrations[i].Version == "0023_system_logs_and_reports" {
+			m0023 = &migrations[i]
+			break
+		}
+	}
+	if m0023 == nil {
+		t.Fatal("expected embedded migration 0023_system_logs_and_reports")
+	}
+
+	requiredUp := []string{
+		"CREATE TABLE IF NOT EXISTS system_logs",
+		"idx_system_logs_created",
+		"idx_system_logs_level_created",
+		"idx_system_logs_category_created",
+		"idx_system_logs_request_id",
+		"ALTER TABLE system_reports",
+		"period_type",
+		"period_key",
+		"idx_system_reports_period_key_unique",
+		"CREATE TABLE IF NOT EXISTS report_schedule_settings",
+		"INSERT INTO report_schedule_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING",
+	}
+	for _, needle := range requiredUp {
+		if !strings.Contains(m0023.UpSQL, needle) {
+			t.Errorf("0023_system_logs_and_reports.up.sql missing %q", needle)
+		}
+	}
+
+	requiredDown := []string{
+		"DROP TABLE IF EXISTS report_schedule_settings",
+		"DROP INDEX IF EXISTS idx_system_reports_period_key_unique",
+		"DROP COLUMN IF EXISTS period_key",
+		"DROP TABLE IF EXISTS system_logs",
+	}
+	for _, needle := range requiredDown {
+		if !strings.Contains(m0023.DownSQL, needle) {
+			t.Errorf("0023_system_logs_and_reports.down.sql missing %q", needle)
+		}
+	}
+
+	for _, spec := range BusinessTables {
+		if spec.Name == "system_logs" || spec.Name == "report_schedule_settings" {
+			t.Fatalf("%s must NOT be in BusinessTables", spec.Name)
+		}
+	}
+	foundLogs := false
+	foundSched := false
+	for _, spec := range ApplicationTables {
+		if spec.Name == "system_logs" {
+			foundLogs = true
+		}
+		if spec.Name == "report_schedule_settings" {
+			foundSched = true
+		}
+	}
+	if !foundLogs || !foundSched {
+		t.Fatalf("ApplicationTables missing system_logs=%v report_schedule_settings=%v", foundLogs, foundSched)
+	}
+}
