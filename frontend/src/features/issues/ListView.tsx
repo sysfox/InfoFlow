@@ -249,7 +249,7 @@ export function ListView({
                             )}
                           </div>
 
-                          <div className="w-6 flex justify-end shrink-0">
+                          <div className="w-6 flex items-center justify-end shrink-0">
                             {issue.assignee ? (
                               <Avatar
                                 name={issue.assignee.name}

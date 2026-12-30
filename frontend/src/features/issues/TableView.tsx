@@ -1,6 +1,6 @@
 import { useMemo, useState, type UIEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowDown, ArrowUp, ChevronsUpDown, GitBranch } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronsUpDown, GitBranch } from "lucide-react";
 import { Avatar, EmptyState, cn } from "../../components/ui";
 import {
   LabelChip,
@@ -290,7 +290,7 @@ export function TableView({
                   }}
                 >
                   {canWrite ? (
-                    <div className="flex w-full min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap">
+                    <div className="relative flex w-full min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap">
                       <span className="shrink-0 flex items-center">
                         <StateGroupIcon group={stateGroup} color={dotColor} />
                       </span>
@@ -300,7 +300,7 @@ export function TableView({
                         onChange={(e) =>
                           onQuickUpdateIssue(issue.id, { state_id: e.target.value })
                         }
-                        className="h-7 min-w-0 flex-1 max-w-full truncate bg-transparent text-12 text-primary outline-none cursor-pointer rounded hover:bg-layer-2 pl-0.5 pr-1 whitespace-nowrap"
+                        className="h-7 min-w-0 flex-1 max-w-full appearance-none truncate bg-transparent py-0 pl-0.5 pr-5 text-12 leading-normal text-primary outline-none cursor-pointer rounded hover:bg-layer-2 whitespace-nowrap"
                       >
                         {sortedStates.map((s) => (
                           <option key={s.id} value={s.id}>
@@ -308,6 +308,10 @@ export function TableView({
                           </option>
                         ))}
                       </select>
+                      <ChevronDown
+                        className="pointer-events-none absolute right-1 h-3.5 w-3.5 shrink-0 text-icon-tertiary"
+                        aria-hidden="true"
+                      />
                     </div>
                   ) : (
                     <div className="flex h-7 min-w-0 items-center gap-1.5 px-1 text-12 text-secondary overflow-hidden whitespace-nowrap">
@@ -326,7 +330,7 @@ export function TableView({
                   }}
                 >
                   {canWrite ? (
-                    <div className="flex w-full min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap">
+                    <div className="relative flex w-full min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap">
                       <span className="shrink-0 flex items-center">
                         <PriorityIcon priority={issue.priority} />
                       </span>
@@ -338,7 +342,7 @@ export function TableView({
                             priority: e.target.value as IssuePriority,
                           })
                         }
-                        className="h-7 min-w-0 flex-1 max-w-full truncate bg-transparent text-12 text-primary outline-none cursor-pointer rounded hover:bg-layer-2 pl-0.5 pr-1 whitespace-nowrap"
+                        className="h-7 min-w-0 flex-1 max-w-full appearance-none truncate bg-transparent py-0 pl-0.5 pr-5 text-12 leading-normal text-primary outline-none cursor-pointer rounded hover:bg-layer-2 whitespace-nowrap"
                       >
                         {PRIORITY_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
@@ -346,6 +350,10 @@ export function TableView({
                           </option>
                         ))}
                       </select>
+                      <ChevronDown
+                        className="pointer-events-none absolute right-1 h-3.5 w-3.5 shrink-0 text-icon-tertiary"
+                        aria-hidden="true"
+                      />
                     </div>
                   ) : (
                     <div className="flex h-7 min-w-0 items-center gap-1.5 px-1 text-12 text-secondary overflow-hidden whitespace-nowrap">
