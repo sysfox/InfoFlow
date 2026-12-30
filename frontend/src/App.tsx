@@ -44,6 +44,27 @@ const WhiteboardsPage = lazy(() =>
 const PublicPageView = lazy(() =>
   import("./features/page-ext/PublicPageView").then((m) => ({ default: m.PublicPageView }))
 );
+const InitiativesPage = lazy(() =>
+  import("./features/planning/InitiativesPage").then((m) => ({ default: m.InitiativesPage }))
+);
+const ProjectPlanningPage = lazy(() =>
+  import("./features/planning/ProjectPlanningPage").then((m) => ({ default: m.ProjectPlanningPage }))
+);
+const PlannerPage = lazy(() =>
+  import("./features/planner/PlannerPage").then((m) => ({ default: m.PlannerPage }))
+);
+const InsightsPage = lazy(() =>
+  import("./features/insights/InsightsPage").then((m) => ({ default: m.InsightsPage }))
+);
+const ChannelsPage = lazy(() =>
+  import("./features/channels/ChannelsPage").then((m) => ({ default: m.ChannelsPage }))
+);
+const CheckinsPage = lazy(() =>
+  import("./features/checkins/CheckinsPage").then((m) => ({ default: m.CheckinsPage }))
+);
+const AutomationsPage = lazy(() =>
+  import("./features/automations/AutomationsPage").then((m) => ({ default: m.AutomationsPage }))
+);
 
 function FullPageLoader() {
   const { t } = useTranslation("common");
@@ -249,6 +270,46 @@ export function App() {
             </Suspense>
           }
         />
+        <Route
+          path="planning"
+          element={
+            <Suspense fallback={<PageSkeleton variant="default" />}>
+              <InitiativesPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="planner"
+          element={
+            <Suspense fallback={<PageSkeleton variant="default" />}>
+              <PlannerPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="channels"
+          element={
+            <Suspense fallback={<PageSkeleton variant="split" />}>
+              <ChannelsPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="checkins"
+          element={
+            <Suspense fallback={<PageSkeleton variant="default" />}>
+              <CheckinsPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="automations"
+          element={
+            <Suspense fallback={<PageSkeleton variant="default" />}>
+              <AutomationsPage />
+            </Suspense>
+          }
+        />
         <Route path="settings" element={<WorkspaceSettingsPage />} />
         <Route path="projects/:projId">
           <Route index element={<Navigate to="issues" replace />} />
@@ -263,6 +324,22 @@ export function App() {
           />
           <Route path="cycles" element={<CyclesPage />} />
           <Route path="modules" element={<ModulesPage />} />
+          <Route
+            path="planning"
+            element={
+              <Suspense fallback={<PageSkeleton variant="default" />}>
+                <ProjectPlanningPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="insights"
+            element={
+              <Suspense fallback={<PageSkeleton variant="default" />}>
+                <InsightsPage />
+              </Suspense>
+            }
+          />
           <Route path="pages" element={<PagesPage />} />
           <Route
             path="whiteboards"

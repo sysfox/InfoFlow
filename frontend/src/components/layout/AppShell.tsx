@@ -3,6 +3,8 @@ import { Link, NavLink, Outlet, useLocation, useNavigate, useParams } from "reac
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
+  BarChart3,
+  CalendarClock,
   Check,
   CheckSquare,
   ChevronRight,
@@ -19,6 +21,7 @@ import {
   LayoutGrid,
   LogOut,
   Menu,
+  MessageSquare,
   Monitor,
   Moon,
   Palette,
@@ -31,9 +34,11 @@ import {
   Server,
   Settings,
   Sun,
+  Target,
   UserCog,
   Users,
   X,
+  Zap,
 } from "lucide-react";
 import { api, ApiError } from "../../api/client";
 import { useAuth } from "../../hooks/useAuth";
@@ -394,6 +399,8 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
           { to: `/w/${wsId}/projects/${projId}/intake`, label: t("nav.intake"), icon: Inbox },
           { to: `/w/${wsId}/projects/${projId}/cycles`, label: t("nav.cycles"), icon: Contrast },
           { to: `/w/${wsId}/projects/${projId}/modules`, label: t("nav.modules"), icon: Layers },
+          { to: `/w/${wsId}/projects/${projId}/planning`, label: t("nav.planning"), icon: Target },
+          { to: `/w/${wsId}/projects/${projId}/insights`, label: t("nav.insights"), icon: BarChart3 },
           { to: `/w/${wsId}/projects/${projId}/pages`, label: t("nav.pages"), icon: FileText },
           { to: `/w/${wsId}/projects/${projId}/whiteboards`, label: t("nav.whiteboards"), icon: LayoutGrid },
           { to: `/w/${wsId}/projects/${projId}/settings`, label: t("nav.settings"), icon: Settings },
@@ -604,6 +611,41 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                     touch={isMobileDrawer}
                     icon={<LayoutGrid className="h-4 w-4" />}
                     label={t("nav.whiteboards")}
+                  />
+                  <SidebarLink
+                    to={`/w/${wsId}/planning`}
+                    collapsed={isCollapsed}
+                    touch={isMobileDrawer}
+                    icon={<Target className="h-4 w-4" />}
+                    label={t("nav.planning")}
+                  />
+                  <SidebarLink
+                    to={`/w/${wsId}/planner`}
+                    collapsed={isCollapsed}
+                    touch={isMobileDrawer}
+                    icon={<CalendarClock className="h-4 w-4" />}
+                    label={t("nav.planner")}
+                  />
+                  <SidebarLink
+                    to={`/w/${wsId}/channels`}
+                    collapsed={isCollapsed}
+                    touch={isMobileDrawer}
+                    icon={<MessageSquare className="h-4 w-4" />}
+                    label={t("nav.channels")}
+                  />
+                  <SidebarLink
+                    to={`/w/${wsId}/checkins`}
+                    collapsed={isCollapsed}
+                    touch={isMobileDrawer}
+                    icon={<CheckSquare className="h-4 w-4" />}
+                    label={t("nav.checkins")}
+                  />
+                  <SidebarLink
+                    to={`/w/${wsId}/automations`}
+                    collapsed={isCollapsed}
+                    touch={isMobileDrawer}
+                    icon={<Zap className="h-4 w-4" />}
+                    label={t("nav.automations")}
                   />
                   <SidebarLink
                     to={`/w/${wsId}/slicer`}
