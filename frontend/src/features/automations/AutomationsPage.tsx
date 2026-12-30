@@ -10,6 +10,7 @@ import {
   EmptyState,
   Input,
   Modal,
+  Select,
   SkeletonRow,
 } from "../../components/ui";
 import { formatRelativeTime } from "../../i18n/format";
@@ -276,18 +277,18 @@ export function AutomationsPage() {
             <label htmlFor="automation-trigger" className="text-12 font-medium text-secondary">
               {t("triggerLabel")}
             </label>
-            <select
+            <Select
               id="automation-trigger"
               value={trigger}
               onChange={(e) => setTrigger(e.target.value as AutomationTrigger)}
-              className="h-8 w-full rounded-md border border-subtle bg-canvas px-2.5 text-13 text-primary focus:outline-none focus:ring-1 focus:ring-accent-primary"
+              className="h-8 w-full bg-canvas text-13"
             >
               {TRIGGERS.map((tr) => (
                 <option key={tr} value={tr}>
                   {t(`triggers.${tr}`)}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
 
           <div className="space-y-2">
@@ -318,7 +319,7 @@ export function AutomationsPage() {
                   placeholder={t("fieldPlaceholder")}
                   className="w-28"
                 />
-                <select
+                <Select
                   value={c.op}
                   aria-label={t("conditionOpLabel")}
                   onChange={(e) =>
@@ -328,12 +329,12 @@ export function AutomationsPage() {
                       )
                     )
                   }
-                  className="h-8 shrink-0 whitespace-nowrap rounded-md border border-subtle bg-canvas px-2 text-12 text-primary outline-none focus:border-accent-strong"
+                  className="h-8 shrink-0 bg-canvas"
                 >
                   <option value="eq">{t("conditionOps.eq")}</option>
                   <option value="neq">{t("conditionOps.neq")}</option>
                   <option value="in">{t("conditionOps.in")}</option>
-                </select>
+                </Select>
                 <Input
                   value={c.value}
                   aria-label={t("valuePlaceholder")}
@@ -377,7 +378,7 @@ export function AutomationsPage() {
             </div>
             {actions.map((a, idx) => (
               <div key={idx} className="flex items-center gap-1.5">
-                <select
+                <Select
                   value={a.type}
                   aria-label={t("actionTypeLabel")}
                   onChange={(e) =>
@@ -387,14 +388,14 @@ export function AutomationsPage() {
                       )
                     )
                   }
-                  className="h-8 shrink-0 whitespace-nowrap rounded-md border border-subtle bg-canvas px-2 text-12 text-primary outline-none focus:border-accent-strong"
+                  className="h-8 shrink-0 bg-canvas"
                 >
                   {ACTION_TYPES.map((at) => (
                     <option key={at} value={at}>
                       {t(`actionTypes.${at}`)}
                     </option>
                   ))}
-                </select>
+                </Select>
                 <Input
                   value={a.paramKey}
                   aria-label={t("paramKeyPlaceholder")}

@@ -61,7 +61,7 @@ describe("AutomationsPage", () => {
     await user.click(screen.getByRole("button", { name: "New rule" }));
     const dialog = await screen.findByRole("dialog", { name: "Create rule" });
     expect(within(dialog).getByLabelText("Trigger")).toBeInTheDocument();
-    expect(within(dialog).getByLabelText("Action type")).toHaveClass("whitespace-nowrap", "h-8");
+    expect(within(dialog).getByLabelText("Action type").parentElement).toHaveClass("h-8");
 
     await user.click(within(dialog).getByRole("button", { name: "Add condition" }));
     const opSelect = within(dialog).getByLabelText("Operator");
