@@ -62,6 +62,7 @@ import {
   PageVersionsDrawer,
   SlashMarkdownEditor,
 } from "../page-ext";
+import { AiAssistActions } from "../ai-assist";
 
 const ATTACHMENT_IMG_PATH_RE = /^\/api\/v1\/workspaces\/([^/?#]+)\/attachments\/([^/?#]+)$/;
 
@@ -1076,6 +1077,17 @@ export function PagesPage() {
                 className="hidden"
                 onChange={(e) => void handleImageUpload(e)}
               />
+
+              {wsId && (
+                <AiAssistActions
+                  wsId={wsId}
+                  mode="page"
+                  pageId={selectedPage.id}
+                  title={draftTitle}
+                  content={draftContent}
+                  hideWhenDisabled
+                />
+              )}
 
               {canWrite && (
                 <Button

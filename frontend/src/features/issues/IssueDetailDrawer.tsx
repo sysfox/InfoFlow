@@ -79,6 +79,12 @@ import {
   IssueRelationsPanel,
   IssueWatchButton,
 } from "./components";
+import { IssueTimeLogsPanel } from "../planner";
+import { IssueCustomFieldsPanel } from "../custom-fields";
+import { IssueGitLinksPanel } from "../git-links";
+import { IssueEntityLinksPanel } from "../entity-links";
+import { CommentReactionsBar } from "../channels";
+import { AiAssistActions } from "../ai-assist";
 import {
   issueQueryKeys,
   type AttachmentSummary,
@@ -1088,6 +1094,58 @@ export function IssueDetailDrawer({
                 />
               </div>
 
+              {/* Custom Fields Section */}
+              <div className="border-t border-subtle pt-5">
+                <IssueCustomFieldsPanel
+                  workspaceId={wsId}
+                  projectId={projId}
+                  issueId={issue.id}
+                  readOnly={!canWrite}
+                />
+              </div>
+
+              {/* Time Logs Section */}
+              <div className="border-t border-subtle pt-5">
+                <IssueTimeLogsPanel
+                  workspaceId={wsId}
+                  projectId={projId}
+                  issueId={issue.id}
+                  canWrite={canWrite}
+                />
+              </div>
+
+              {/* Linked Infrastructure Entities Section */}
+              <div className="border-t border-subtle pt-5">
+                <IssueEntityLinksPanel
+                  wsId={wsId}
+                  projId={projId}
+                  issueId={issue.id}
+                  canWrite={canWrite}
+                />
+              </div>
+
+              {/* Git Links Section */}
+              <div className="border-t border-subtle pt-5">
+                <IssueGitLinksPanel
+                  workspaceId={wsId}
+                  projectId={projId}
+                  issueId={issue.id}
+                  readOnly={!canWrite}
+                />
+              </div>
+
+              {/* Optional AI Actions */}
+              <div className="flex items-center justify-end">
+                <AiAssistActions
+                  wsId={wsId}
+                  mode="actions"
+                  projectId={projId}
+                  issueId={issue.id}
+                  text={issue.description ?? ""}
+                  hideWhenDisabled
+                />
+              </div>
+
               {/* Attachments Section */}
               <section
                 className="space-y-2.5 border-t border-subtle pt-5"
@@ -1344,6 +1402,15 @@ export function IssueDetailDrawer({
                                   </ReactMarkdown>
                                 </div>
                               )}
+                              <div className="mt-2 pl-7">
+                                <CommentReactionsBar
+                                  workspaceId={wsId}
+                                  projectId={projId}
+                                  issueId={issue.id}
+                                  commentId={comment.id}
+                                  readOnly={!canWrite}
+                                />
+                              </div>
                             </div>
                           );
                         })}
