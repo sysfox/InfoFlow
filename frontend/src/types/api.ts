@@ -339,6 +339,7 @@ export interface ComputeCapabilities {
   has_desktop?: boolean;
   disk_free_bytes?: number;
   agent_platform?: string;
+  s3_transfer?: boolean;
 }
 
 export interface ComputeConfig {
@@ -797,6 +798,93 @@ export interface RemoteService {
   active_state: string;
   sub_state: string;
   description: string;
+}
+
+// --- Global Object Storage (COS / S3 + EdgeOne) ---
+
+export type StorageProvider = "cos" | "s3";
+export type CdnAuthMode = "edgeone_type_a" | "edgeone_type_d" | "presigned_s3";
+export type StorageEffectiveMode = "local" | "s3";
+
+export interface StoragePublicSettings {
+  enabled: boolean;
+  provider: StorageProvider;
+  endpoint: string;
+  region: string;
+  bucket: string;
+  key_prefix: string;
+  force_path_style: boolean;
+  access_key_id_masked: string;
+  access_key_id_configured: boolean;
+  secret_access_key_masked: string;
+  secret_access_key_configured: boolean;
+  cdn_base_url: string;
+  cdn_auth_mode: CdnAuthMode;
+  cdn_auth_key_masked: string;
+  cdn_auth_key_configured: boolean;
+  cdn_auth_param: string;
+  cdn_ts_param: string;
+  cdn_url_ttl_sec: number;
+  upload_url_ttl_sec: number;
+  output_archive_enabled: boolean;
+  output_max_archive_mb: number;
+  output_max_archive_files: number;
+  retention_days: number;
+  updated_by?: string | null;
+  updated_at?: string | null;
+}
+
+export interface StorageSettingsInput {
+  enabled?: boolean;
+  provider?: StorageProvider;
+  endpoint?: string;
+  region?: string;
+  bucket?: string;
+  key_prefix?: string;
+  force_path_style?: boolean;
+  access_key_id?: string;
+  secret_access_key?: string;
+  clear_access_key?: boolean;
+  clear_secret_key?: boolean;
+  cdn_base_url?: string;
+  cdn_auth_mode?: CdnAuthMode;
+  cdn_auth_key?: string;
+  clear_cdn_auth_key?: boolean;
+  cdn_auth_param?: string;
+  cdn_ts_param?: string;
+  cdn_url_ttl_sec?: number;
+  upload_url_ttl_sec?: number;
+  output_archive_enabled?: boolean;
+  output_max_archive_mb?: number;
+  output_max_archive_files?: number;
+  retention_days?: number;
+  force?: boolean;
+}
+
+export interface StorageSettingsResponse {
+  settings: StoragePublicSettings;
+  effective_mode: StorageEffectiveMode;
+  signing_secret_persistent: boolean;
+  usage: Record<string, number>;
+}
+
+export interface StorageTestResult {
+  ok: boolean;
+  bucket_reachable: boolean;
+  put_head_delete_ok: boolean;
+  edgeone_sample_url?: string;
+  latency_ms: number;
+  error?: string;
+}
+
+export interface StorageMigrationStatus {
+  started?: boolean;
+  status: "idle" | "running" | "completed" | "failed" | string;
+  total: number;
+  migrated: number;
+  skipped: number;
+  failed: number;
+  errors?: string[];
 }
 
 declare global {

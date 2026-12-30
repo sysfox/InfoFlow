@@ -3,6 +3,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
+  HardDrive,
   Key,
   Link2,
   Palette,
@@ -11,6 +12,7 @@ import {
   Users,
 } from "lucide-react";
 import { api, ApiError } from "../../api/client";
+import { useAuth } from "../../hooks/useAuth";
 import type { Workspace } from "../../types/api";
 import { Badge, EmptyState, PageSkeleton } from "../../components/ui";
 import { SettingsLayout, type SettingsNavItem } from "./SettingsComponents";
@@ -21,6 +23,7 @@ import { InvitesSection } from "./workspace/InvitesSection";
 import { ProfileSection } from "./workspace/ProfileSection";
 import { TokensSection } from "./workspace/TokensSection";
 import { AppearanceSection } from "./workspace/AppearanceSection";
+import { StorageSection } from "./workspace/StorageSection";
 
 export type WorkspaceSettingsTab =
   | "general"
@@ -28,7 +31,8 @@ export type WorkspaceSettingsTab =
   | "invites"
   | "profile"
   | "tokens"
-  | "appearance";
+  | "appearance"
+  | "storage";
 
 const VALID_TABS: readonly WorkspaceSettingsTab[] = [
   "general",
@@ -37,6 +41,7 @@ const VALID_TABS: readonly WorkspaceSettingsTab[] = [
   "profile",
   "tokens",
   "appearance",
+  "storage",
 ];
 
 const ACCOUNT_TABS: readonly WorkspaceSettingsTab[] = ["profile", "tokens", "appearance"];
@@ -49,6 +54,8 @@ export function WorkspaceSettingsPage() {
   const { t } = useTranslation(["settings", "common"]);
   const { wsId } = useParams<{ wsId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { user } = useAuth();
+  const isSystemAdmin = user?.is_system_admin === true;
 
   const workspaceQuery = useQuery({
     queryKey: ["workspace", wsId],
@@ -62,7 +69,8 @@ export function WorkspaceSettingsPage() {
 
   const tabParam = searchParams.get("tab");
   const defaultTab: WorkspaceSettingsTab = isGuest ? "profile" : "general";
-  const activeTab: WorkspaceSettingsTab = isValidTab(tabParam) ? tabParam : defaultTab;
+  const activeTab: WorkspaceSettingsTab =
+    isValidTab(tabParam) && (tabParam !== "storage" || isSystemAdmin) ? tabParam : defaultTab;
 
   const setActiveTab = (next: WorkspaceSettingsTab) => {
     const params = new URLSearchParams(searchParams);
@@ -114,8 +122,16 @@ export function WorkspaceSettingsPage() {
         group: t("settings:workspace.groups.account"),
       }
     );
+    if (isSystemAdmin) {
+      items.push({
+        id: "storage",
+        label: t("settings:workspace.tabs.storage"),
+        icon: <HardDrive className="h-4 w-4" />,
+        group: t("settings:workspace.groups.instance"),
+      });
+    }
     return items;
-  }, [t, isManager]);
+  }, [t, isManager, isSystemAdmin]);
 
   if (workspaceQuery.isLoading) {
     return (
@@ -165,6 +181,7 @@ export function WorkspaceSettingsPage() {
       {activeTab === "profile" && <ProfileSection />}
       {activeTab === "tokens" && <TokensSection />}
       {activeTab === "appearance" && <AppearanceSection />}
+      {activeTab === "storage" && isSystemAdmin && <StorageSection />}
     </SettingsLayout>
   );
 }

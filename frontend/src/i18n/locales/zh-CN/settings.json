@@ -62,7 +62,8 @@
     "loadErrorFallback": "未找到该工作区，或你没有访问权限。",
     "groups": {
       "workspace": "工作区",
-      "account": "账户"
+      "account": "账户",
+      "instance": "实例"
     },
     "tabs": {
       "general": "常规",
@@ -70,7 +71,8 @@
       "invites": "邀请链接",
       "profile": "个人资料与安全",
       "tokens": "API 令牌",
-      "appearance": "外观"
+      "appearance": "外观",
+      "storage": "对象存储"
     }
   },
   "project": {
@@ -432,5 +434,89 @@
     "deleteModalTitle": "删除标签",
     "deleteModalDescBefore": "确定要删除标签 ",
     "deleteModalDescAfter": " 吗？删除后该标签会从所有关联的工作项上自动移除。"
+  },
+  "storage": {
+    "loadFailed": "加载存储配置失败。",
+    "saveFailed": "保存存储配置失败。",
+    "saved": "存储配置已保存。",
+    "testFailed": "连接测试失败。",
+    "migrateFailed": "启动迁移失败。",
+    "signingSecretWarningTitle": "签名密钥未固定",
+    "signingSecretWarning": "未固定配置 INFOFLOW_SIGNING_SECRET，重启后将无法解密已保存的存储凭证。",
+    "statusTitle": "存储状态",
+    "modeLabel": "当前生效模式",
+    "modeS3": "S3 / COS",
+    "modeLocal": "本地磁盘",
+    "readFallbackBadge": "保留只读回退",
+    "usage": {
+      "attachments_local": "本地附件",
+      "attachments_s3": "S3 附件",
+      "compute_bundles_s3": "S3 代码包",
+      "compute_outputs_s3": "已归档任务"
+    },
+    "cardTitle": "对象存储（COS / S3）",
+    "instanceBadge": "全局实例",
+    "enabledLabel": "新写入启用 S3 / COS",
+    "providerLabel": "服务商",
+    "providerCos": "腾讯云 COS",
+    "providerS3": "通用 S3",
+    "endpointLabel": "Endpoint",
+    "endpointPlaceholder": "https://cos.ap-guangzhou.myqcloud.com",
+    "regionLabel": "Region",
+    "regionPlaceholder": "ap-guangzhou",
+    "bucketLabel": "Bucket",
+    "bucketPlaceholder": "my-bucket-1250000000",
+    "keyPrefixLabel": "Key 前缀",
+    "keyPrefixPlaceholder": "prod",
+    "forcePathStyleLabel": "强制 Path-Style 访问",
+    "accessKeyLabel": "Access Key ID",
+    "secretKeyLabel": "Secret Access Key",
+    "keepSavedPlaceholder": "留空保持已保存值",
+    "clearSecret": "清除已保存",
+    "undoClear": "保留原值",
+    "markedForClear": "保存时将清除",
+    "cdnTitle": "EdgeOne 与签名链接",
+    "cdnBaseUrlLabel": "CDN 域名",
+    "cdnBaseUrlPlaceholder": "https://cdn.example.com",
+    "cdnAuthModeLabel": "URL 鉴权模式",
+    "cdnAuthModes": {
+      "edgeone_type_a": "EdgeOne Type A",
+      "edgeone_type_d": "EdgeOne Type D",
+      "presigned_s3": "S3 预签名 GET"
+    },
+    "cdnAuthKeyLabel": "CDN 鉴权密钥",
+    "cdnAuthParamLabel": "签名参数名",
+    "cdnTsParamLabel": "时间戳参数名",
+    "cdnUrlTtlLabel": "下载 URL 有效期（秒）",
+    "uploadUrlTtlLabel": "上传 URL 有效期（秒）",
+    "archiveTitle": "算力归档与保留策略",
+    "outputArchiveEnabledLabel": "自动归档任务产物至 S3",
+    "outputMaxArchiveMbLabel": "单任务归档上限（MB）",
+    "outputMaxArchiveFilesLabel": "单任务文件数上限",
+    "retentionDaysLabel": "保留天数（0 = 永久）",
+    "testButton": "测试连接",
+    "saveButton": "保存并热切换",
+    "testOk": "连接成功（{{latency}} ms）",
+    "testBucket": "Bucket 可达",
+    "testPutHeadDelete": "读写删校验通过",
+    "testSampleUrl": "签名链接样例",
+    "forceTitle": "确认变更存储凭证或桶",
+    "forceDesc": "当前仍存在引用现有桶或凭证的 S3 对象，强制变更可能导致历史对象暂时无法读取。",
+    "forceConfirm": "强制保存",
+    "migrateTitle": "迁移本地附件到 COS",
+    "migrateDryRun": "仅预检",
+    "migrateDeleteLocal": "校验后删除本地文件",
+    "migrateStart": "开始迁移",
+    "migrateStatus": "状态",
+    "migrateStats": "总计 {{total}} · 已迁移 {{migrated}} · 跳过 {{skipped}} · 失败 {{failed}}",
+    "migrateStatuses": {
+      "idle": "空闲",
+      "running": "迁移中",
+      "completed": "已完成",
+      "failed": "失败"
+    },
+    "helpToggle": "COS CORS 与生命周期配置示例",
+    "corsTitle": "CORS（放行前端域名 PUT/GET/HEAD，暴露 ETag）",
+    "lifecycleTitle": "生命周期规则：未完成分片上传 1 天后自动清理"
   }
 }

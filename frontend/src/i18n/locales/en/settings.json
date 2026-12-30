@@ -62,7 +62,8 @@
     "loadErrorFallback": "This workspace was not found, or you do not have access.",
     "groups": {
       "workspace": "Workspace",
-      "account": "Account"
+      "account": "Account",
+      "instance": "Instance"
     },
     "tabs": {
       "general": "General",
@@ -70,7 +71,8 @@
       "invites": "Invites",
       "profile": "Profile & security",
       "tokens": "API tokens",
-      "appearance": "Appearance"
+      "appearance": "Appearance",
+      "storage": "Object storage"
     }
   },
   "project": {
@@ -432,5 +434,89 @@
     "deleteModalTitle": "Delete label",
     "deleteModalDescBefore": "Are you sure you want to delete label ",
     "deleteModalDescAfter": "? It will be automatically removed from all associated issues."
+  },
+  "storage": {
+    "loadFailed": "Failed to load storage settings.",
+    "saveFailed": "Failed to save storage settings.",
+    "saved": "Storage settings saved.",
+    "testFailed": "Connection test failed.",
+    "migrateFailed": "Migration failed to start.",
+    "signingSecretWarningTitle": "Ephemeral signing secret",
+    "signingSecretWarning": "INFOFLOW_SIGNING_SECRET is not pinned. Saved credentials cannot be decrypted after restart.",
+    "statusTitle": "Storage status",
+    "modeLabel": "Effective mode",
+    "modeS3": "S3 / COS",
+    "modeLocal": "Local disk",
+    "readFallbackBadge": "Read fallback active",
+    "usage": {
+      "attachments_local": "Local attachments",
+      "attachments_s3": "S3 attachments",
+      "compute_bundles_s3": "S3 bundles",
+      "compute_outputs_s3": "Archived jobs"
+    },
+    "cardTitle": "Object storage (COS / S3)",
+    "instanceBadge": "Global instance",
+    "enabledLabel": "Enable S3 / COS for new writes",
+    "providerLabel": "Provider",
+    "providerCos": "Tencent COS",
+    "providerS3": "Generic S3",
+    "endpointLabel": "Endpoint",
+    "endpointPlaceholder": "https://cos.ap-guangzhou.myqcloud.com",
+    "regionLabel": "Region",
+    "regionPlaceholder": "ap-guangzhou",
+    "bucketLabel": "Bucket",
+    "bucketPlaceholder": "my-bucket-1250000000",
+    "keyPrefixLabel": "Key prefix",
+    "keyPrefixPlaceholder": "prod",
+    "forcePathStyleLabel": "Force path-style addressing",
+    "accessKeyLabel": "Access Key ID",
+    "secretKeyLabel": "Secret Access Key",
+    "keepSavedPlaceholder": "Leave blank to keep saved",
+    "clearSecret": "Clear saved",
+    "undoClear": "Keep saved",
+    "markedForClear": "Will be cleared on save",
+    "cdnTitle": "EdgeOne & signed URLs",
+    "cdnBaseUrlLabel": "CDN base URL",
+    "cdnBaseUrlPlaceholder": "https://cdn.example.com",
+    "cdnAuthModeLabel": "URL auth mode",
+    "cdnAuthModes": {
+      "edgeone_type_a": "EdgeOne Type A",
+      "edgeone_type_d": "EdgeOne Type D",
+      "presigned_s3": "Presigned S3 GET"
+    },
+    "cdnAuthKeyLabel": "CDN auth key",
+    "cdnAuthParamLabel": "Sign param",
+    "cdnTsParamLabel": "Timestamp param",
+    "cdnUrlTtlLabel": "Download URL TTL (sec)",
+    "uploadUrlTtlLabel": "Upload URL TTL (sec)",
+    "archiveTitle": "Compute archiving & retention",
+    "outputArchiveEnabledLabel": "Auto-archive job outputs to S3",
+    "outputMaxArchiveMbLabel": "Max archive size (MB)",
+    "outputMaxArchiveFilesLabel": "Max archive files",
+    "retentionDaysLabel": "Retention days (0 = forever)",
+    "testButton": "Test connection",
+    "saveButton": "Save & hot-switch",
+    "testOk": "Connection succeeded ({{latency}} ms)",
+    "testBucket": "Bucket reachable",
+    "testPutHeadDelete": "Put/Head/Delete OK",
+    "testSampleUrl": "Sample signed URL",
+    "forceTitle": "Confirm storage credential/bucket change",
+    "forceDesc": "Existing S3 objects reference the current bucket or credentials. Forcing this change may break reads for historical objects until restored.",
+    "forceConfirm": "Force save",
+    "migrateTitle": "Migrate local attachments",
+    "migrateDryRun": "Dry run",
+    "migrateDeleteLocal": "Delete local files after verify",
+    "migrateStart": "Start migration",
+    "migrateStatus": "Status",
+    "migrateStats": "Total {{total}} · Migrated {{migrated}} · Skipped {{skipped}} · Failed {{failed}}",
+    "migrateStatuses": {
+      "idle": "Idle",
+      "running": "Running",
+      "completed": "Completed",
+      "failed": "Failed"
+    },
+    "helpToggle": "COS CORS & lifecycle snippet",
+    "corsTitle": "CORS (allow frontend origin PUT/GET/HEAD, expose ETag)",
+    "lifecycleTitle": "Lifecycle rule: abort incomplete multipart uploads after 1 day"
   }
 }
