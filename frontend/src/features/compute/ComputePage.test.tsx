@@ -1034,6 +1034,7 @@ describe("Compute Center", () => {
     expect(screen.getByText(/\/data\/task\/\d{4}-\d{2}-\d{2}\/ppo-iso-<uuid>/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "3.12" }));
     await user.type(screen.getByLabelText(/Conda packages/i), "numpy torch");
+    await user.type(screen.getByLabelText(/Pip packages/i), "torch genesis-world==1.4.5");
     await user.click(screen.getByLabelText(/Replace torch with GPU version/i));
     await user.click(screen.getByRole("button", { name: "cu124" }));
     await user.type(screen.getByLabelText("Command"), "python train.py");
@@ -1044,6 +1045,7 @@ describe("Compute Center", () => {
       expect(submitBody?.conda_env_mode).toBe("per_task");
       expect(submitBody?.conda_python_version).toBe("3.12");
       expect(submitBody?.conda_packages).toEqual(["numpy", "torch"]);
+      expect(submitBody?.conda_pip_packages).toEqual(["torch", "genesis-world==1.4.5"]);
       expect(submitBody?.conda_torch_gpu).toBe("cu124");
     });
   });

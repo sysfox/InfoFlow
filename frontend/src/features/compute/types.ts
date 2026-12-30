@@ -180,6 +180,7 @@ export interface LocalQueueEntry {
   conda_env_mode?: "existing" | "per_task" | string;
   conda_python_version?: string;
   conda_packages?: string[];
+  conda_pip_packages?: string[];
   conda_torch_gpu?: string;
   status: ComputeJobStatus | string;
   priority: number;
@@ -226,6 +227,7 @@ export interface JobDTO {
   conda_env_mode?: "existing" | "per_task" | string;
   conda_python_version?: string;
   conda_packages?: string[];
+  conda_pip_packages?: string[];
   conda_torch_gpu?: string;
   status: ComputeJobStatus | string;
   priority: number;
@@ -258,6 +260,7 @@ export interface SubmitJobRequest {
   conda_env_mode?: "existing" | "per_task";
   conda_python_version?: string;
   conda_packages?: string[];
+  conda_pip_packages?: string[];
   conda_torch_gpu?: string;
   priority?: number;
   timeout_sec?: number;

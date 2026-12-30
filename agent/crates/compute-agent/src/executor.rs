@@ -75,6 +75,8 @@ pub struct JobDispatchPayload {
     #[serde(default)]
     pub conda_packages: Vec<String>,
     #[serde(default)]
+    pub conda_pip_packages: Vec<String>,
+    #[serde(default)]
     pub conda_torch_gpu: String,
     #[serde(default = "default_true")]
     pub allow_task_conda_env: bool,
@@ -448,6 +450,10 @@ impl JobExecutor {
                 Ok(v) => v,
                 Err(e) => return self.emit_failed_ack(out_tx, &job.job_id, &e).await,
             };
+            let pip_pkgs = match conda_ops::validate_package_specs(&job.conda_pip_packages) {
+                Ok(v) => v,
+                Err(e) => return self.emit_failed_ack(out_tx, &job.job_id, &e).await,
+            };
             let torch_gpu = match conda_ops::validate_torch_gpu_tag(&job.conda_torch_gpu) {
                 Ok(v) => v,
                 Err(e) => return self.emit_failed_ack(out_tx, &job.job_id, &e).await,
@@ -521,7 +527,7 @@ impl JobExecutor {
                 &prefix,
                 &py_ver,
                 &conda_pkgs,
-                &[],
+                &pip_pkgs,
                 req_opt,
                 &torch_gpu,
                 |stage, pct, msg, chunk| {
@@ -1481,6 +1487,7 @@ mod tests {
                     conda_env_mode: String::new(),
                     conda_python_version: String::new(),
                     conda_packages: Vec::new(),
+                    conda_pip_packages: Vec::new(),
                     conda_torch_gpu: String::new(),
                     allow_task_conda_env: true,
                 },

@@ -37,6 +37,7 @@ export interface SubmitJobPrefill {
   condaEnvMode?: "existing" | "per_task";
   condaPythonVersion?: string;
   condaPackages?: string[];
+  condaPipPackages?: string[];
   condaTorchGpu?: string;
   timeoutSec?: number;
 }
@@ -107,6 +108,7 @@ export function SubmitJobModal({
   const [condaEnvMode, setCondaEnvMode] = useState<"existing" | "per_task">("existing");
   const [condaPythonVersion, setCondaPythonVersion] = useState("3.11");
   const [condaPackages, setCondaPackages] = useState("");
+  const [condaPipPackages, setCondaPipPackages] = useState("");
   const [condaTorchGpuEnabled, setCondaTorchGpuEnabled] = useState(false);
   const [condaTorchCudaTag, setCondaTorchCudaTag] = useState<string>("auto");
   const [condaModalOpen, setCondaModalOpen] = useState(false);
@@ -164,6 +166,7 @@ export function SubmitJobModal({
     setCondaEnvMode(prefill?.condaEnvMode === "per_task" ? "per_task" : "existing");
     setCondaPythonVersion(prefill?.condaPythonVersion || "3.11");
     setCondaPackages((prefill?.condaPackages ?? []).join(" "));
+    setCondaPipPackages((prefill?.condaPipPackages ?? []).join(" "));
     if (prefill?.condaTorchGpu) {
       setCondaTorchGpuEnabled(true);
       setCondaTorchCudaTag(prefill.condaTorchGpu);
@@ -407,6 +410,10 @@ export function SubmitJobModal({
         .split(/[\s,]+/)
         .map((s) => s.trim())
         .filter(Boolean);
+      const parsedCondaPipPkgs = condaPipPackages
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
 
       return computeApi.submitJob(wsId, nodeId, {
         name: trimmedName,
@@ -417,6 +424,10 @@ export function SubmitJobModal({
           condaEnvMode === "per_task" ? condaPythonVersion.trim() || "3.11" : undefined,
         conda_packages:
           condaEnvMode === "per_task" && parsedCondaPkgs.length > 0 ? parsedCondaPkgs : undefined,
+        conda_pip_packages:
+          condaEnvMode === "per_task" && parsedCondaPipPkgs.length > 0
+            ? parsedCondaPipPkgs
+            : undefined,
         conda_torch_gpu:
           condaEnvMode === "per_task" && condaTorchGpuEnabled ? condaTorchCudaTag : undefined,
         auto_install_requirements: autoInstallAllowed ? autoInstall : false,
@@ -778,13 +789,40 @@ export function SubmitJobModal({
                   className="h-7 w-20 rounded-md border border-subtle bg-surface-1 px-2 text-11 font-code text-primary outline-none focus:border-accent-strong"
                 />
               </div>
-              <Input
-                id="compute-submit-conda-pkgs"
-                label={t("conda.condaPackages")}
-                placeholder="numpy pytorch"
-                value={condaPackages}
-                onChange={(e) => setCondaPackages(e.target.value)}
-              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="compute-submit-conda-pkgs"
+                    className="block text-12 font-medium text-secondary"
+                  >
+                    {t("conda.condaPackages")}
+                  </label>
+                  <textarea
+                    id="compute-submit-conda-pkgs"
+                    rows={2}
+                    placeholder="numpy pytorch"
+                    value={condaPackages}
+                    onChange={(e) => setCondaPackages(e.target.value)}
+                    className="w-full rounded-md border border-subtle bg-surface-1 px-2.5 py-1.5 text-12 font-code text-primary outline-none transition-colors focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle resize-y"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="compute-submit-conda-pip-pkgs"
+                    className="block text-12 font-medium text-secondary"
+                  >
+                    {t("conda.pipPackages")}
+                  </label>
+                  <textarea
+                    id="compute-submit-conda-pip-pkgs"
+                    rows={2}
+                    placeholder="gymnasium tqdm"
+                    value={condaPipPackages}
+                    onChange={(e) => setCondaPipPackages(e.target.value)}
+                    className="w-full rounded-md border border-subtle bg-surface-1 px-2.5 py-1.5 text-12 font-code text-primary outline-none transition-colors focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle resize-y"
+                  />
+                </div>
+              </div>
               <div className="space-y-1.5">
                 <label className="inline-flex flex-wrap items-center gap-2 text-12 text-primary cursor-pointer">
                   <input

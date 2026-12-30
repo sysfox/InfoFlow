@@ -208,6 +208,7 @@ type dispatchedJob struct {
 	condaEnvMode            string
 	condaPythonVersion      string
 	condaPackages           []string
+	condaPipPackages        []string
 	condaTorchGPU           string
 	timeoutSec              int
 	isolateStorage          bool
@@ -367,19 +368,19 @@ func (h *Handler) TryDispatchNode(ctx context.Context, nodeID uuid.UUID) error {
 	dispatched := make([]dispatchedJob, 0, len(selected))
 	for _, c := range selected {
 		var dj dispatchedJob
-		var envRaw, condaPkgsRaw []byte
+		var envRaw, condaPkgsRaw, condaPipPkgsRaw []byte
 		uErr := tx.QueryRow(ctx, `
 			UPDATE compute_jobs
 			SET status = 'preparing', started_at = COALESCE(started_at, NOW()), updated_at = NOW()
 			WHERE id = $1 AND node_id = $2 AND status = 'queued'
 			RETURNING id, workspace_id, submitted_by, name, command, env_preset,
 			          auto_install_requirements, extra_env, bundle_id,
-			          working_subdir, output_subdir, task_dir, conda_env_mode, conda_python_version, conda_packages, conda_torch_gpu,
+			          working_subdir, output_subdir, task_dir, conda_env_mode, conda_python_version, conda_packages, conda_pip_packages, conda_torch_gpu,
 			          timeout_sec
 		`, c.ID, nodeID).Scan(
 			&dj.id, &dj.workspaceID, &dj.submittedBy, &dj.name, &dj.command, &dj.envPreset,
 			&dj.autoInstallRequirements, &envRaw, &dj.bundleID,
-			&dj.workingSubdir, &dj.outputSubdir, &dj.taskDir, &dj.condaEnvMode, &dj.condaPythonVersion, &condaPkgsRaw, &dj.condaTorchGPU,
+			&dj.workingSubdir, &dj.outputSubdir, &dj.taskDir, &dj.condaEnvMode, &dj.condaPythonVersion, &condaPkgsRaw, &condaPipPkgsRaw, &dj.condaTorchGPU,
 			&dj.timeoutSec,
 		)
 		if errors.Is(uErr, pgx.ErrNoRows) {
@@ -396,6 +397,9 @@ func (h *Handler) TryDispatchNode(ctx context.Context, nodeID uuid.UUID) error {
 		}
 		if len(condaPkgsRaw) > 0 {
 			_ = json.Unmarshal(condaPkgsRaw, &dj.condaPackages)
+		}
+		if len(condaPipPkgsRaw) > 0 {
+			_ = json.Unmarshal(condaPipPkgsRaw, &dj.condaPipPackages)
 		}
 		if dj.bundleID != nil {
 			_ = tx.QueryRow(ctx, `
@@ -443,6 +447,7 @@ func (h *Handler) TryDispatchNode(ctx context.Context, nodeID uuid.UUID) error {
 			"conda_env_mode":            dj.condaEnvMode,
 			"conda_python_version":      dj.condaPythonVersion,
 			"conda_packages":            dj.condaPackages,
+			"conda_pip_packages":        dj.condaPipPackages,
 			"conda_torch_gpu":           dj.condaTorchGPU,
 			"allow_task_conda_env":      dj.allowTaskCondaEnv,
 			"timeout_sec":               dj.timeoutSec,

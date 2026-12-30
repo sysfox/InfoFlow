@@ -80,6 +80,7 @@ type SubmitJobRequest struct {
 	CondaEnvMode            string            `json:"conda_env_mode,omitempty"`
 	CondaPythonVersion      string            `json:"conda_python_version,omitempty"`
 	CondaPackages           []string          `json:"conda_packages,omitempty"`
+	CondaPipPackages        []string          `json:"conda_pip_packages,omitempty"`
 	CondaTorchGPU           string            `json:"conda_torch_gpu,omitempty"`
 	Priority                int               `json:"priority"`
 	TimeoutSec              *int              `json:"timeout_sec"`
@@ -97,6 +98,7 @@ type validatedJobSubmission struct {
 	CondaEnvMode            string
 	CondaPythonVersion      string
 	CondaPackages           []string
+	CondaPipPackages        []string
 	CondaTorchGPU           string
 	Priority                int
 	TimeoutSec              int
@@ -303,6 +305,7 @@ func validateJobSubmission(req SubmitJobRequest) (validatedJobSubmission, error)
 	}
 	var condaPyVer string
 	var condaPkgs []string
+	var condaPipPkgs []string
 	var condaTorchGPU string
 	if condaMode == "per_task" {
 		condaPyVer, err = validatePythonVersion(req.CondaPythonVersion)
@@ -313,12 +316,17 @@ func validateJobSubmission(req SubmitJobRequest) (validatedJobSubmission, error)
 		if err != nil {
 			return validatedJobSubmission{}, err
 		}
+		condaPipPkgs, err = validatePackageSpecs(req.CondaPipPackages)
+		if err != nil {
+			return validatedJobSubmission{}, err
+		}
 		condaTorchGPU, err = validateTorchGPUTag(req.CondaTorchGPU)
 		if err != nil {
 			return validatedJobSubmission{}, err
 		}
 	} else {
 		condaPkgs = []string{}
+		condaPipPkgs = []string{}
 	}
 
 	return validatedJobSubmission{
@@ -333,6 +341,7 @@ func validateJobSubmission(req SubmitJobRequest) (validatedJobSubmission, error)
 		CondaEnvMode:            condaMode,
 		CondaPythonVersion:      condaPyVer,
 		CondaPackages:           condaPkgs,
+		CondaPipPackages:        condaPipPkgs,
 		CondaTorchGPU:           condaTorchGPU,
 		Priority:                req.Priority,
 		TimeoutSec:              timeoutSec,
@@ -343,7 +352,7 @@ const jobSelectCols = `
 	j.id, j.workspace_id, j.node_id, n.name, j.submitted_by, COALESCE(u.name, ''),
 	j.source, j.name, j.command, j.env_preset, j.auto_install_requirements,
 	j.extra_env, j.bundle_id, j.working_subdir, j.output_subdir,
-	j.task_dir, j.conda_env_mode, j.conda_python_version, j.conda_packages, j.conda_torch_gpu,
+	j.task_dir, j.conda_env_mode, j.conda_python_version, j.conda_packages, j.conda_pip_packages, j.conda_torch_gpu,
 	j.status, j.priority, j.timeout_sec, j.exit_code, j.error_message,
 	j.log_tail, j.artifacts_purged, j.artifacts_summary,
 	j.gpu_peak_util, j.gpu_peak_mem_mb,
@@ -355,13 +364,13 @@ const insertJobSQL = `
 		INSERT INTO compute_jobs (
 			id, workspace_id, node_id, submitted_by, source, name, command,
 			env_preset, auto_install_requirements, extra_env, bundle_id,
-			working_subdir, output_subdir, task_dir, conda_env_mode, conda_python_version, conda_packages, conda_torch_gpu,
+			working_subdir, output_subdir, task_dir, conda_env_mode, conda_python_version, conda_packages, conda_pip_packages, conda_torch_gpu,
 			status, priority, timeout_sec
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7,
 			$8, $9, $10::jsonb, $11,
-			$12, $13, $14, $15, $16, $17::jsonb, $18,
-			'queued', $19, $20
+			$12, $13, $14, $15, $16, $17::jsonb, $18::jsonb, $19,
+			'queued', $20, $21
 		)
 		RETURNING *
 	)
@@ -412,12 +421,12 @@ const updateJobPrioritySQL = `
 
 func scanJobDTO(row interface{ Scan(dest ...any) error }) (JobDTO, error) {
 	var dto JobDTO
-	var envRaw, condaPkgsRaw, summaryRaw []byte
+	var envRaw, condaPkgsRaw, condaPipPkgsRaw, summaryRaw []byte
 	err := row.Scan(
 		&dto.ID, &dto.WorkspaceID, &dto.NodeID, &dto.NodeName, &dto.SubmittedBy, &dto.SubmitterName,
 		&dto.Source, &dto.Name, &dto.Command, &dto.EnvPreset, &dto.AutoInstallRequirements,
 		&envRaw, &dto.BundleID, &dto.WorkingSubdir, &dto.OutputSubdir,
-		&dto.TaskDir, &dto.CondaEnvMode, &dto.CondaPythonVersion, &condaPkgsRaw, &dto.CondaTorchGPU,
+		&dto.TaskDir, &dto.CondaEnvMode, &dto.CondaPythonVersion, &condaPkgsRaw, &condaPipPkgsRaw, &dto.CondaTorchGPU,
 		&dto.Status, &dto.Priority, &dto.TimeoutSec, &dto.ExitCode, &dto.ErrorMessage,
 		&dto.LogTail, &dto.ArtifactsPurged, &summaryRaw,
 		&dto.GPUPeakUtil, &dto.GPUPeakMemMB,
@@ -434,6 +443,9 @@ func scanJobDTO(row interface{ Scan(dest ...any) error }) (JobDTO, error) {
 	}
 	if len(condaPkgsRaw) > 0 {
 		_ = json.Unmarshal(condaPkgsRaw, &dto.CondaPackages)
+	}
+	if len(condaPipPkgsRaw) > 0 {
+		_ = json.Unmarshal(condaPipPkgsRaw, &dto.CondaPipPackages)
 	}
 	if len(summaryRaw) > 0 {
 		_ = json.Unmarshal(summaryRaw, &dto.ArtifactsSummary)
@@ -456,6 +468,7 @@ func redactJobForViewer(dto JobDTO, viewerUserID uuid.UUID, isAdmin bool) JobDTO
 		dto.TaskDir = ""
 		dto.CondaPythonVersion = ""
 		dto.CondaPackages = nil
+		dto.CondaPipPackages = nil
 		dto.CondaTorchGPU = ""
 		dto.ErrorMessage = ""
 		dto.LogTail = ""
@@ -596,13 +609,17 @@ func (h *Handler) CreateJob(ctx context.Context, wsID, nodeID, userID uuid.UUID,
 	if err != nil {
 		return JobDTO{}, err
 	}
+	pipPkgsJSON, err := json.Marshal(valid.CondaPipPackages)
+	if err != nil {
+		return JobDTO{}, err
+	}
 
 	jobID := id.New()
 	taskDir := BuildTaskDir(time.Now().UTC(), valid.Name, jobID)
 	dto, err := scanJobDTO(h.db.QueryRow(ctx, insertJobSQL,
 		jobID, wsID, nodeID, userID, normalizeJobSource(source), valid.Name, valid.Command,
 		valid.EnvPreset, valid.AutoInstallRequirements, envJSON, valid.BundleID,
-		valid.WorkingSubdir, valid.OutputSubdir, taskDir, valid.CondaEnvMode, valid.CondaPythonVersion, pkgsJSON, valid.CondaTorchGPU,
+		valid.WorkingSubdir, valid.OutputSubdir, taskDir, valid.CondaEnvMode, valid.CondaPythonVersion, pkgsJSON, pipPkgsJSON, valid.CondaTorchGPU,
 		valid.Priority, valid.TimeoutSec,
 	))
 	if err != nil {

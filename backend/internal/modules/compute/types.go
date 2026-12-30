@@ -124,6 +124,7 @@ type QueueJobRow struct {
 	CondaEnvMode            string
 	CondaPythonVersion      string
 	CondaPackages           []string
+	CondaPipPackages        []string
 	CondaTorchGPU           string
 	Status                  string
 	Priority                int
@@ -165,6 +166,7 @@ type LocalQueueEntry struct {
 	CondaEnvMode            string            `json:"conda_env_mode,omitempty"`
 	CondaPythonVersion      string            `json:"conda_python_version,omitempty"`
 	CondaPackages           []string          `json:"conda_packages,omitempty"`
+	CondaPipPackages        []string          `json:"conda_pip_packages,omitempty"`
 	CondaTorchGPU           string            `json:"conda_torch_gpu,omitempty"`
 	Status                  string            `json:"status"`
 	Priority                int               `json:"priority"`
@@ -197,6 +199,7 @@ func BuildQueueEntry(row QueueJobRow, viewerWSID, viewerUserID uuid.UUID, isAdmi
 	condaEnvMode := row.CondaEnvMode
 	condaPyVer := row.CondaPythonVersion
 	condaPkgs := row.CondaPackages
+	condaPipPkgs := row.CondaPipPackages
 	condaTorchGPU := row.CondaTorchGPU
 	autoInstall := row.AutoInstallRequirements
 
@@ -209,6 +212,7 @@ func BuildQueueEntry(row QueueJobRow, viewerWSID, viewerUserID uuid.UUID, isAdmi
 		taskDir = ""
 		condaPyVer = ""
 		condaPkgs = nil
+		condaPipPkgs = nil
 		condaTorchGPU = ""
 		autoInstall = false
 	} else {
@@ -225,6 +229,11 @@ func BuildQueueEntry(row QueueJobRow, viewerWSID, viewerUserID uuid.UUID, isAdmi
 			cp := make([]string, len(condaPkgs))
 			copy(cp, condaPkgs)
 			condaPkgs = cp
+		}
+		if condaPipPkgs != nil {
+			cp := make([]string, len(condaPipPkgs))
+			copy(cp, condaPipPkgs)
+			condaPipPkgs = cp
 		}
 	}
 
@@ -248,6 +257,7 @@ func BuildQueueEntry(row QueueJobRow, viewerWSID, viewerUserID uuid.UUID, isAdmi
 		CondaEnvMode:            condaEnvMode,
 		CondaPythonVersion:      condaPyVer,
 		CondaPackages:           condaPkgs,
+		CondaPipPackages:        condaPipPkgs,
 		CondaTorchGPU:           condaTorchGPU,
 		Status:                  row.Status,
 		Priority:                row.Priority,
@@ -295,6 +305,7 @@ type JobDTO struct {
 	CondaEnvMode            string            `json:"conda_env_mode,omitempty"`
 	CondaPythonVersion      string            `json:"conda_python_version,omitempty"`
 	CondaPackages           []string          `json:"conda_packages,omitempty"`
+	CondaPipPackages        []string          `json:"conda_pip_packages,omitempty"`
 	CondaTorchGPU           string            `json:"conda_torch_gpu,omitempty"`
 	Status                  string            `json:"status"`
 	Priority                int               `json:"priority"`

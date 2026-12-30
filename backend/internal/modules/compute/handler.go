@@ -658,7 +658,7 @@ func (h *Handler) queryNodeQueueRows(ctx context.Context, nodeID uuid.UUID) ([]Q
 		SELECT j.id, j.workspace_id, j.node_id, j.submitted_by, COALESCE(u.name, ''),
 		       j.source, j.name, j.command, j.env_preset, j.auto_install_requirements,
 		       j.extra_env, j.bundle_id, j.working_subdir, j.output_subdir,
-		       j.task_dir, j.conda_env_mode, j.conda_python_version, j.conda_packages, j.conda_torch_gpu,
+		       j.task_dir, j.conda_env_mode, j.conda_python_version, j.conda_packages, j.conda_pip_packages, j.conda_torch_gpu,
 		       j.status, j.priority, j.timeout_sec, j.queued_at, j.started_at, j.created_at
 		FROM compute_jobs j
 		LEFT JOIN users u ON u.id = j.submitted_by
@@ -684,18 +684,21 @@ func (h *Handler) queryNodeQueueRows(ctx context.Context, nodeID uuid.UUID) ([]Q
 	list := make([]QueueJobRow, 0)
 	for rows.Next() {
 		var row QueueJobRow
-		var envRaw, condaPkgsRaw []byte
+		var envRaw, condaPkgsRaw, condaPipPkgsRaw []byte
 		if scanErr := rows.Scan(
 			&row.ID, &row.WorkspaceID, &row.NodeID, &row.SubmittedBy, &row.SubmitterName,
 			&row.Source, &row.Name, &row.Command, &row.EnvPreset, &row.AutoInstallRequirements,
 			&envRaw, &row.BundleID, &row.WorkingSubdir, &row.OutputSubdir,
-			&row.TaskDir, &row.CondaEnvMode, &row.CondaPythonVersion, &condaPkgsRaw, &row.CondaTorchGPU,
+			&row.TaskDir, &row.CondaEnvMode, &row.CondaPythonVersion, &condaPkgsRaw, &condaPipPkgsRaw, &row.CondaTorchGPU,
 			&row.Status, &row.Priority, &row.TimeoutSec, &row.QueuedAt, &row.StartedAt, &row.CreatedAt,
 		); scanErr != nil {
 			return nil, scanErr
 		}
 		if len(condaPkgsRaw) > 0 {
 			_ = json.Unmarshal(condaPkgsRaw, &row.CondaPackages)
+		}
+		if len(condaPipPkgsRaw) > 0 {
+			_ = json.Unmarshal(condaPipPkgsRaw, &row.CondaPipPackages)
 		}
 		if len(envRaw) > 0 {
 			_ = json.Unmarshal(envRaw, &row.ExtraEnv)

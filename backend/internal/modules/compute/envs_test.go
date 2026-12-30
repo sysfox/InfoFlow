@@ -57,9 +57,19 @@ func TestValidateJobSubmissionPerTaskConda(t *testing.T) {
 		CondaEnvMode:       "per_task",
 		CondaPythonVersion: "3.12",
 		CondaPackages:      []string{"numpy>=1.26", "pytorch"},
+		CondaPipPackages:   []string{"torch", "genesis-world==1.4.5"},
 		CondaTorchGPU:      "auto",
 	}); err != nil {
 		t.Fatalf("expected valid per_task submission with auto GPU torch, got %v", err)
+	}
+
+	if err := h.ValidateJobSubmission(SubmitJobRequest{
+		Name:             "bad-pip-pkg",
+		Command:          "python train.py",
+		CondaEnvMode:     "per_task",
+		CondaPipPackages: []string{"--extra-index-url=http://evil"},
+	}); err == nil {
+		t.Fatal("expected error for option-injection conda_pip_packages spec")
 	}
 
 	if err := h.ValidateJobSubmission(SubmitJobRequest{
