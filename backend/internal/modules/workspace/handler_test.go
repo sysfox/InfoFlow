@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
+	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -129,5 +131,78 @@ func TestAcceptInviteRateLimitAndPasswordCap(t *testing.T) {
 	h.AcceptInvite(rec, req)
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 on rate-limited AcceptInvite, got %d", rec.Code)
+	}
+}
+
+type mockCleanupStorage struct {
+	storage.Service
+	readable    bool
+	delObjects  []storage.ObjectRef
+	delPrefixes []storage.ObjectRef
+	failFirst   bool
+	failedOnce  bool
+}
+
+func (m *mockCleanupStorage) HasReadableS3() bool { return m.readable }
+func (m *mockCleanupStorage) DeleteObject(_ context.Context, ref storage.ObjectRef) error {
+	if m.failFirst && !m.failedOnce {
+		m.failedOnce = true
+		return errors.New("transient s3 error")
+	}
+	m.delObjects = append(m.delObjects, ref)
+	return nil
+}
+func (m *mockCleanupStorage) DeletePrefix(_ context.Context, ref storage.ObjectRef) (int, error) {
+	m.delPrefixes = append(m.delPrefixes, ref)
+	return 1, nil
+}
+
+func TestBuildWorkspaceFallbackPrefixesExactNoWildcards(t *testing.T) {
+	wsID := uuid.New()
+	prefixes := buildWorkspaceFallbackPrefixes("prod/infoflow", "my-bkt", wsID)
+	want := []string{
+		"prod/infoflow/attachments/images/" + wsID.String() + "/",
+		"prod/infoflow/attachments/docs/" + wsID.String() + "/",
+		"prod/infoflow/attachments/models/" + wsID.String() + "/",
+		"prod/infoflow/attachments/archives/" + wsID.String() + "/",
+		"prod/infoflow/attachments/other/" + wsID.String() + "/",
+		"prod/infoflow/compute/bundles/" + wsID.String() + "/",
+		"prod/infoflow/compute/outputs/" + wsID.String() + "/",
+	}
+	if len(prefixes) != len(want) {
+		t.Fatalf("got %d prefixes, want %d: %+v", len(prefixes), len(want), prefixes)
+	}
+	for i, w := range want {
+		if prefixes[i].Key != w || prefixes[i].Bucket != "my-bkt" || prefixes[i].Backend != storage.BackendS3 {
+			t.Fatalf("prefix[%d] = %+v, want key=%q bucket=my-bkt", i, prefixes[i], w)
+		}
+		if strings.Contains(prefixes[i].Key, "*") {
+			t.Fatalf("prefix must not contain wildcards: %q", prefixes[i].Key)
+		}
+	}
+}
+
+func TestCleanupWorkspaceS3RetriesAndDeduplicates(t *testing.T) {
+	wsID := uuid.New()
+	svc := &mockCleanupStorage{readable: true, failFirst: true}
+	ref := storage.ObjectRef{Backend: storage.BackendS3, Bucket: "bkt", Key: "attachments/images/" + wsID.String() + "/2026/12/a.png"}
+	pref := storage.ObjectRef{Backend: storage.BackendS3, Bucket: "bkt", Key: "compute/outputs/" + wsID.String() + "/"}
+
+	cleanupWorkspaceS3(context.Background(), svc, wsID, []storage.ObjectRef{ref, ref}, []storage.ObjectRef{pref, pref})
+	if len(svc.delObjects) != 1 || svc.delObjects[0] != ref {
+		t.Fatalf("expected 1 deduplicated DeleteObject after retry, got %+v", svc.delObjects)
+	}
+	if len(svc.delPrefixes) != 1 || svc.delPrefixes[0] != pref {
+		t.Fatalf("expected 1 deduplicated DeletePrefix, got %+v", svc.delPrefixes)
+	}
+
+	// Non-retryable ErrBucketMismatch must fail on first attempt.
+	attempts := 0
+	err := retryStorageOp(context.Background(), func() error {
+		attempts++
+		return storage.ErrBucketMismatch
+	})
+	if !errors.Is(err, storage.ErrBucketMismatch) || attempts != 1 {
+		t.Fatalf("expected immediate stop on ErrBucketMismatch, attempts=%d err=%v", attempts, err)
 	}
 }

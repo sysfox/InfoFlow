@@ -33,6 +33,7 @@ const (
 type Handler struct {
 	db             *db.Manager
 	store          storage.ObjectStore
+	svc            storage.Service
 	signingSecret  string
 	maxUploadBytes int64
 }
@@ -49,17 +50,48 @@ func NewHandler(db *db.Manager, store storage.ObjectStore, signingSecret string,
 	}
 }
 
+// WithStorageService attaches the unified storage.Service (S3/COS + EdgeOne + local fallback)
+// and registers the "attachments" S3 UsageProvider when svc is non-nil.
+func (h *Handler) WithStorageService(svc storage.Service) *Handler {
+	h.svc = svc
+	if svc != nil {
+		svc.RegisterUsageProvider(attachmentUsageProvider{db: h.db})
+	}
+	return h
+}
+
+type attachmentUsageProvider struct {
+	db *db.Manager
+}
+
+func (p attachmentUsageProvider) Name() string { return "attachments" }
+
+func (p attachmentUsageProvider) CountS3Objects(ctx context.Context, bucket string) (int64, error) {
+	if p.db == nil {
+		return 0, nil
+	}
+	var count int64
+	err := p.db.QueryRow(ctx, `
+		SELECT COUNT(*) FROM attachments
+		WHERE storage_backend = 's3' AND ($1 = '' OR storage_bucket = $1)
+	`, bucket).Scan(&count)
+	return count, err
+}
+
 type Attachment struct {
-	ID          uuid.UUID  `json:"id"`
-	WorkspaceID uuid.UUID  `json:"workspace_id"`
-	ProjectID   *uuid.UUID `json:"project_id"`
-	IssueID     *uuid.UUID `json:"issue_id"`
-	PageID      *uuid.UUID `json:"page_id"`
-	Filename    string     `json:"filename"`
-	ContentType string     `json:"content_type"`
-	SizeBytes   int64      `json:"size_bytes"`
-	UploadedBy  uuid.UUID  `json:"uploaded_by"`
-	CreatedAt   time.Time  `json:"created_at"`
+	ID              uuid.UUID  `json:"id"`
+	WorkspaceID     uuid.UUID  `json:"workspace_id"`
+	ProjectID       *uuid.UUID `json:"project_id"`
+	IssueID         *uuid.UUID `json:"issue_id"`
+	PageID          *uuid.UUID `json:"page_id"`
+	Filename        string     `json:"filename"`
+	ContentType     string     `json:"content_type"`
+	SizeBytes       int64      `json:"size_bytes"`
+	StorageBackend  string     `json:"storage_backend,omitempty"`
+	StorageCategory string     `json:"storage_category,omitempty"`
+	StorageBucket   string     `json:"storage_bucket,omitempty"`
+	UploadedBy      uuid.UUID  `json:"uploaded_by"`
+	CreatedAt       time.Time  `json:"created_at"`
 }
 
 type attachmentRow struct {
@@ -99,23 +131,6 @@ func sanitizeFilename(name string) string {
 		cleaned = string(runes[:255])
 	}
 	return cleaned
-}
-
-func sanitizedExt(filename string) string {
-	ext := strings.ToLower(filepath.Ext(filename))
-	if ext == "" || !strings.HasPrefix(ext, ".") {
-		return ""
-	}
-	body := ext[1:]
-	if len(body) == 0 || len(body) > 16 {
-		return ""
-	}
-	for _, r := range body {
-		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')) {
-			return ""
-		}
-	}
-	return "." + body
 }
 
 func isSafeInlineImage(mediaType string) bool {
@@ -163,18 +178,25 @@ func (h *Handler) fetchAttachment(ctx context.Context, wsID, attID uuid.UUID) (a
 	var row attachmentRow
 	err := h.db.QueryRow(ctx, `
 		SELECT id, workspace_id, project_id, issue_id, page_id,
-		       filename, content_type, size_bytes, storage_key, uploaded_by, created_at
+		       filename, content_type, size_bytes, storage_key,
+		       storage_backend, storage_category, storage_bucket,
+		       uploaded_by, created_at
 		FROM attachments
 		WHERE id = $1 AND workspace_id = $2
 	`, attID, wsID).Scan(
 		&row.ID, &row.WorkspaceID, &row.ProjectID, &row.IssueID, &row.PageID,
-		&row.Filename, &row.ContentType, &row.SizeBytes, &row.StorageKey, &row.UploadedBy, &row.CreatedAt,
+		&row.Filename, &row.ContentType, &row.SizeBytes, &row.StorageKey,
+		&row.StorageBackend, &row.StorageCategory, &row.StorageBucket,
+		&row.UploadedBy, &row.CreatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return attachmentRow{}, httpx.NotFound("attachment not found")
 		}
 		return attachmentRow{}, err
+	}
+	if row.StorageBackend == "" {
+		row.StorageBackend = storage.BackendLocal
 	}
 	return row, nil
 }
@@ -357,7 +379,7 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 
 	filename := sanitizeFilename(header.Filename)
-	storageKey := id.New().String() + sanitizedExt(filename)
+	ext := storage.SanitizedExt(filename)
 
 	sniffBuf := make([]byte, 512)
 	sniffLen, readErr := io.ReadFull(file, sniffBuf)
@@ -367,30 +389,108 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 	sniff := sniffBuf[:sniffLen]
 	contentType := detectContentType(header.Header.Get("Content-Type"), sniff)
+	category := storage.ClassifyAttachment(contentType, ext)
+	attID := id.New()
+	bodyReader := io.MultiReader(bytes.NewReader(sniff), file)
 
-	sizeBytes, err := h.store.Put(r.Context(), storageKey, io.MultiReader(bytes.NewReader(sniff), file), h.maxUploadBytes)
-	if err != nil {
-		if strings.Contains(err.Error(), "exceeds maximum allowed size") {
-			httpx.WriteError(w, httpx.NewError(http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE",
-				fmt.Sprintf("file exceeds maximum allowed size of %d bytes", h.maxUploadBytes)))
+	var (
+		storageKey     string
+		storageBackend = storage.BackendLocal
+		storageBucket  string
+		sizeBytes      int64
+		storedRef      storage.ObjectRef
+	)
+	if h.svc != nil && h.svc.IsWriteS3() {
+		key, buildErr := h.svc.BuildKey(storage.KeySpec{
+			Domain:    storage.DomainAttachments,
+			Kind:      category,
+			ScopeID:   wsID.String(),
+			CreatedAt: time.Now().UTC(),
+			ObjectID:  attID.String(),
+			Ext:       ext,
+		})
+		if buildErr != nil {
+			httpx.WriteError(w, buildErr)
 			return
 		}
-		httpx.WriteError(w, err)
-		return
+		safeCT, safeCD := storage.SafeAttachmentHeaders(contentType, ext, filename)
+		ref, n, putErr := h.svc.PutObject(r.Context(), key, bodyReader, storage.PutOptions{
+			ContentType:        safeCT,
+			ContentDisposition: safeCD,
+			MaxBytes:           h.maxUploadBytes,
+		})
+		if putErr != nil {
+			if strings.Contains(putErr.Error(), "exceeds maximum allowed size") {
+				httpx.WriteError(w, httpx.NewError(http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE",
+					fmt.Sprintf("file exceeds maximum allowed size of %d bytes", h.maxUploadBytes)))
+				return
+			}
+			httpx.WriteError(w, putErr)
+			return
+		}
+		storedRef = ref
+		storageKey = ref.Key
+		storageBackend = ref.Backend
+		storageBucket = ref.Bucket
+		sizeBytes = n
+	} else {
+		storageKey = id.New().String() + ext
+		var putErr error
+		if h.store != nil {
+			sizeBytes, putErr = h.store.Put(r.Context(), storageKey, bodyReader, h.maxUploadBytes)
+			storedRef = storage.ObjectRef{Backend: storage.BackendLocal, Key: storageKey}
+		} else if h.svc != nil {
+			var ref storage.ObjectRef
+			ref, sizeBytes, putErr = h.svc.PutObject(r.Context(), storageKey, bodyReader, storage.PutOptions{
+				MaxBytes: h.maxUploadBytes,
+			})
+			storedRef = ref
+			storageBackend = ref.Backend
+			storageBucket = ref.Bucket
+			if ref.Key != "" {
+				storageKey = ref.Key
+			}
+		} else {
+			httpx.WriteError(w, storage.ErrNotConfigured)
+			return
+		}
+		if putErr != nil {
+			if strings.Contains(putErr.Error(), "exceeds maximum allowed size") {
+				httpx.WriteError(w, httpx.NewError(http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE",
+					fmt.Sprintf("file exceeds maximum allowed size of %d bytes", h.maxUploadBytes)))
+				return
+			}
+			httpx.WriteError(w, putErr)
+			return
+		}
 	}
 
-	attID := id.New()
 	var created Attachment
 	err = h.db.QueryRow(r.Context(), `
-		INSERT INTO attachments (id, workspace_id, project_id, issue_id, page_id, filename, content_type, size_bytes, storage_key, uploaded_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		RETURNING id, workspace_id, project_id, issue_id, page_id, filename, content_type, size_bytes, uploaded_by, created_at
-	`, attID, wsID, effectiveProjectID, issueID, pageID, filename, contentType, sizeBytes, storageKey, principal.UserID).Scan(
+		INSERT INTO attachments (
+			id, workspace_id, project_id, issue_id, page_id,
+			filename, content_type, size_bytes, storage_key,
+			storage_backend, storage_category, storage_bucket, uploaded_by
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		RETURNING id, workspace_id, project_id, issue_id, page_id,
+		          filename, content_type, size_bytes,
+		          storage_backend, storage_category, storage_bucket,
+		          uploaded_by, created_at
+	`, attID, wsID, effectiveProjectID, issueID, pageID, filename, contentType, sizeBytes, storageKey, storageBackend, category, storageBucket, principal.UserID).Scan(
 		&created.ID, &created.WorkspaceID, &created.ProjectID, &created.IssueID, &created.PageID,
-		&created.Filename, &created.ContentType, &created.SizeBytes, &created.UploadedBy, &created.CreatedAt,
+		&created.Filename, &created.ContentType, &created.SizeBytes,
+		&created.StorageBackend, &created.StorageCategory, &created.StorageBucket,
+		&created.UploadedBy, &created.CreatedAt,
 	)
 	if err != nil {
-		_ = h.store.Delete(r.Context(), storageKey)
+		if storedRef.Backend == storage.BackendS3 && h.svc != nil {
+			_ = h.svc.DeleteObject(r.Context(), storedRef)
+		} else if h.store != nil {
+			_ = h.store.Delete(r.Context(), storageKey)
+		} else if h.svc != nil {
+			_ = h.svc.DeleteObject(r.Context(), storedRef)
+		}
 		httpx.WriteError(w, err)
 		return
 	}
@@ -418,6 +518,32 @@ func (h *Handler) Sign(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.checkReadAccess(r.Context(), wsID, att.ProjectID, principal.UserID); err != nil {
 		httpx.WriteError(w, err)
+		return
+	}
+
+	if att.StorageBackend == storage.BackendS3 {
+		if h.svc == nil {
+			httpx.WriteError(w, storage.ErrNotConfigured)
+			return
+		}
+		safeCT, safeCD := storage.SafeAttachmentHeaders(att.ContentType, storage.SanitizedExt(att.Filename), att.Filename)
+		signedURL, expiresAt, err := h.svc.SignDownloadURL(r.Context(), storage.ObjectRef{
+			Backend: att.StorageBackend,
+			Bucket:  att.StorageBucket,
+			Key:     att.StorageKey,
+		}, storage.PresignOptions{
+			ContentType:        safeCT,
+			ContentDisposition: safeCD,
+		})
+		if err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"url":        signedURL,
+			"exp":        expiresAt.Unix(),
+			"expires_at": expiresAt.UTC().Format(time.RFC3339),
+		})
 		return
 	}
 
@@ -469,9 +595,41 @@ func (h *Handler) Download(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	rc, err := h.store.Open(r.Context(), att.StorageKey)
+	if att.StorageBackend == storage.BackendS3 {
+		if h.svc == nil {
+			httpx.WriteError(w, storage.ErrNotConfigured)
+			return
+		}
+		safeCT, safeCD := storage.SafeAttachmentHeaders(att.ContentType, storage.SanitizedExt(att.Filename), att.Filename)
+		signedURL, _, err := h.svc.SignDownloadURL(r.Context(), storage.ObjectRef{
+			Backend: att.StorageBackend,
+			Bucket:  att.StorageBucket,
+			Key:     att.StorageKey,
+		}, storage.PresignOptions{
+			ContentType:        safeCT,
+			ContentDisposition: safeCD,
+		})
+		if err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "private, no-store")
+		http.Redirect(w, r, signedURL, http.StatusFound)
+		return
+	}
+
+	var rc io.ReadCloser
+	if h.store != nil {
+		rc, err = h.store.Open(r.Context(), att.StorageKey)
+	} else if h.svc != nil {
+		rc, err = h.svc.OpenObject(r.Context(), storage.ObjectRef{Backend: storage.BackendLocal, Key: att.StorageKey})
+	} else {
+		httpx.WriteError(w, storage.ErrNotConfigured)
+		return
+	}
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, storage.ErrObjectNotFound) {
 			httpx.WriteError(w, httpx.NotFound("attachment file not found"))
 			return
 		}
@@ -558,8 +716,18 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.store.Delete(r.Context(), att.StorageKey); err != nil {
-		slog.Warn("failed to remove attachment object from storage", "attachment_id", attID, "storage_key", att.StorageKey, "err", err)
+	if h.svc != nil && (att.StorageBackend == storage.BackendS3 || h.store == nil) {
+		if err := h.svc.DeleteObject(r.Context(), storage.ObjectRef{
+			Backend: att.StorageBackend,
+			Bucket:  att.StorageBucket,
+			Key:     att.StorageKey,
+		}); err != nil {
+			slog.Warn("failed to remove attachment object from storage", "attachment_id", attID, "storage_backend", att.StorageBackend, "storage_key", att.StorageKey, "err", err)
+		}
+	} else if h.store != nil {
+		if err := h.store.Delete(r.Context(), att.StorageKey); err != nil {
+			slog.Warn("failed to remove attachment object from storage", "attachment_id", attID, "storage_key", att.StorageKey, "err", err)
+		}
 	}
 
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": attID})

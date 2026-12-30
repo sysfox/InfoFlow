@@ -49,6 +49,7 @@ type Handler struct {
 	redis  *redisx.Client
 	broker *realtime.Broker
 	store  storage.ObjectStore
+	svc    storage.Service
 }
 
 func NewHandler(db *db.Manager, broker *realtime.Broker) *Handler {
@@ -62,6 +63,11 @@ func (h *Handler) WithRedis(rdb *redisx.Client) *Handler {
 
 func (h *Handler) WithStorage(store storage.ObjectStore) *Handler {
 	h.store = store
+	return h
+}
+
+func (h *Handler) WithStorageService(svc storage.Service) *Handler {
+	h.svc = svc
 	return h
 }
 
@@ -86,9 +92,29 @@ func deleteStoredKeys(ctx context.Context, store storage.ObjectStore, keys []str
 	if store == nil || len(keys) == 0 {
 		return
 	}
+	refs := make([]storage.ObjectRef, 0, len(keys))
 	for _, key := range keys {
-		if err := store.Delete(ctx, key); err != nil {
-			slog.Warn("failed to remove orphaned attachment object", "storage_key", key, "err", err)
+		refs = append(refs, storage.ObjectRef{Backend: storage.BackendLocal, Key: key})
+	}
+	deleteStoredRefs(ctx, store, nil, refs)
+}
+
+func deleteStoredRefs(ctx context.Context, store storage.ObjectStore, svc storage.Service, refs []storage.ObjectRef) {
+	if (store == nil && svc == nil) || len(refs) == 0 {
+		return
+	}
+	for _, ref := range refs {
+		if ref.Backend == "" {
+			ref.Backend = storage.BackendLocal
+		}
+		var err error
+		if svc != nil && (ref.Backend == storage.BackendS3 || store == nil) {
+			err = svc.DeleteObject(ctx, ref)
+		} else if store != nil && ref.Backend == storage.BackendLocal {
+			err = store.Delete(ctx, ref.Key)
+		}
+		if err != nil {
+			slog.Warn("failed to remove orphaned attachment object", "storage_backend", ref.Backend, "storage_key", ref.Key, "err", err)
 		}
 	}
 }
@@ -893,21 +919,21 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	attRows, err := tx.Query(ctx, `
 		DELETE FROM attachments
 		WHERE workspace_id = $1 AND issue_id = $2 AND page_id IS NULL
-		RETURNING storage_key
+		RETURNING storage_backend, storage_bucket, storage_key
 	`, wsID, issueID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	var storageKeys []string
+	var storageRefs []storage.ObjectRef
 	for attRows.Next() {
-		var key string
-		if scanErr := attRows.Scan(&key); scanErr != nil {
+		var ref storage.ObjectRef
+		if scanErr := attRows.Scan(&ref.Backend, &ref.Bucket, &ref.Key); scanErr != nil {
 			attRows.Close()
 			httpx.WriteError(w, scanErr)
 			return
 		}
-		storageKeys = append(storageKeys, key)
+		storageRefs = append(storageRefs, ref)
 	}
 	if err := attRows.Err(); err != nil {
 		attRows.Close()
@@ -929,7 +955,7 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	deleteStoredKeys(ctx, h.store, storageKeys)
+	deleteStoredRefs(ctx, h.store, h.svc, storageRefs)
 	h.invalidateProjectMetaCache(ctx, projID)
 	h.broker.Publish(ctx, realtime.Event{
 		Type:        "issue.deleted",

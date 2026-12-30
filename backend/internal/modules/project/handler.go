@@ -33,6 +33,7 @@ type Handler struct {
 	redis  *redisx.Client
 	broker *realtime.Broker
 	store  storage.ObjectStore
+	svc    storage.Service
 }
 
 func NewHandler(db *db.Manager, redis *redisx.Client, broker *realtime.Broker) *Handler {
@@ -45,6 +46,11 @@ func NewHandler(db *db.Manager, redis *redisx.Client, broker *realtime.Broker) *
 
 func (h *Handler) WithStorage(store storage.ObjectStore) *Handler {
 	h.store = store
+	return h
+}
+
+func (h *Handler) WithStorageService(svc storage.Service) *Handler {
+	h.svc = svc
 	return h
 }
 
@@ -598,24 +604,24 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
 
-	// Collect attachment storage keys before cascade deletion so files can be removed post-commit.
+	// Collect attachment storage refs before cascade deletion so files can be removed post-commit.
 	attRows, err := tx.Query(r.Context(), `
-		SELECT storage_key FROM attachments
+		SELECT storage_backend, storage_bucket, storage_key FROM attachments
 		WHERE workspace_id = $1 AND project_id = $2
 	`, wsID, projID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	var storageKeys []string
+	var storageRefs []storage.ObjectRef
 	for attRows.Next() {
-		var key string
-		if scanErr := attRows.Scan(&key); scanErr != nil {
+		var ref storage.ObjectRef
+		if scanErr := attRows.Scan(&ref.Backend, &ref.Bucket, &ref.Key); scanErr != nil {
 			attRows.Close()
 			httpx.WriteError(w, scanErr)
 			return
 		}
-		storageKeys = append(storageKeys, key)
+		storageRefs = append(storageRefs, ref)
 	}
 	if err := attRows.Err(); err != nil {
 		attRows.Close()
@@ -643,10 +649,19 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.store != nil {
-		for _, key := range storageKeys {
-			if delErr := h.store.Delete(r.Context(), key); delErr != nil {
-				slog.Warn("failed to remove project attachment object", "project_id", projID, "storage_key", key, "err", delErr)
+	if h.store != nil || h.svc != nil {
+		for _, ref := range storageRefs {
+			if ref.Backend == "" {
+				ref.Backend = storage.BackendLocal
+			}
+			var delErr error
+			if h.svc != nil && (ref.Backend == storage.BackendS3 || h.store == nil) {
+				delErr = h.svc.DeleteObject(r.Context(), ref)
+			} else if h.store != nil && ref.Backend == storage.BackendLocal {
+				delErr = h.store.Delete(r.Context(), ref.Key)
+			}
+			if delErr != nil {
+				slog.Warn("failed to remove project attachment object", "project_id", projID, "storage_backend", ref.Backend, "storage_key", ref.Key, "err", delErr)
 			}
 		}
 	}

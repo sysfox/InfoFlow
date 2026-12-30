@@ -41,6 +41,7 @@ type Handler struct {
 	cookieCfg auth.CookieConfig
 	broker    *realtime.Broker
 	store     storage.ObjectStore
+	svc       storage.Service
 }
 
 func NewHandler(db *db.Manager, redis *redisx.Client, sessions *auth.SessionStore, cookieCfg auth.CookieConfig, broker *realtime.Broker) *Handler {
@@ -56,6 +57,117 @@ func NewHandler(db *db.Manager, redis *redisx.Client, sessions *auth.SessionStor
 func (h *Handler) WithStorage(store storage.ObjectStore) *Handler {
 	h.store = store
 	return h
+}
+
+func (h *Handler) WithStorageService(svc storage.Service) *Handler {
+	h.svc = svc
+	return h
+}
+
+const (
+	wsCleanupTimeout    = 2 * time.Minute
+	wsCleanupMaxRetries = 3
+)
+
+var workspaceAttachmentCategories = []string{
+	storage.CategoryImages,
+	storage.CategoryDocs,
+	storage.CategoryModels,
+	storage.CategoryArchives,
+	storage.CategoryOther,
+}
+
+func buildWorkspaceFallbackPrefixes(keyPrefix, bucket string, wsID uuid.UUID) []storage.ObjectRef {
+	ws := wsID.String()
+	prefixes := make([]storage.ObjectRef, 0, len(workspaceAttachmentCategories)+2)
+	for _, cat := range workspaceAttachmentCategories {
+		if p, err := storage.BuildPrefix(keyPrefix, storage.DomainAttachments, cat, ws); err == nil {
+			prefixes = append(prefixes, storage.ObjectRef{
+				Backend: storage.BackendS3,
+				Bucket:  bucket,
+				Key:     p,
+			})
+		}
+	}
+	if p, err := storage.BuildPrefix(keyPrefix, storage.DomainCompute, "bundles", ws); err == nil {
+		prefixes = append(prefixes, storage.ObjectRef{
+			Backend: storage.BackendS3,
+			Bucket:  bucket,
+			Key:     p,
+		})
+	}
+	if p, err := storage.BuildPrefix(keyPrefix, storage.DomainCompute, "outputs", ws); err == nil {
+		prefixes = append(prefixes, storage.ObjectRef{
+			Backend: storage.BackendS3,
+			Bucket:  bucket,
+			Key:     p,
+		})
+	}
+	return prefixes
+}
+
+func dedupeObjectRefs(refs []storage.ObjectRef) []storage.ObjectRef {
+	seen := make(map[string]struct{}, len(refs))
+	out := make([]storage.ObjectRef, 0, len(refs))
+	for _, ref := range refs {
+		if ref.Key == "" {
+			continue
+		}
+		k := ref.Backend + "\x00" + ref.Bucket + "\x00" + ref.Key
+		if _, exists := seen[k]; exists {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, ref)
+	}
+	return out
+}
+
+func retryStorageOp(ctx context.Context, op func() error) error {
+	var err error
+	backoff := 200 * time.Millisecond
+	for attempt := 1; attempt <= wsCleanupMaxRetries; attempt++ {
+		err = op()
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, storage.ErrNotConfigured) || errors.Is(err, storage.ErrBucketMismatch) || errors.Is(err, storage.ErrInvalidKey) {
+			return err
+		}
+		if attempt == wsCleanupMaxRetries || ctx.Err() != nil {
+			return err
+		}
+		t := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return err
+		case <-t.C:
+		}
+		backoff *= 2
+	}
+	return err
+}
+
+func cleanupWorkspaceS3(ctx context.Context, svc storage.Service, wsID uuid.UUID, refs, prefixes []storage.ObjectRef) {
+	if svc == nil || !svc.HasReadableS3() {
+		return
+	}
+	for _, ref := range dedupeObjectRefs(refs) {
+		if err := retryStorageOp(ctx, func() error {
+			return svc.DeleteObject(ctx, ref)
+		}); err != nil {
+			slog.Warn("failed to remove workspace S3 object", "workspace_id", wsID, "storage_key", ref.Key, "err", err)
+		}
+	}
+	for _, prefix := range dedupeObjectRefs(prefixes) {
+		if err := retryStorageOp(ctx, func() error {
+			_, dErr := svc.DeletePrefix(ctx, prefix)
+			return dErr
+		}); err != nil {
+			slog.Warn("failed to remove workspace S3 prefix", "workspace_id", wsID, "storage_prefix", prefix.Key, "err", err)
+		}
+	}
 }
 
 type Workspace struct {
@@ -389,23 +501,28 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
 
-	// Collect attachment storage keys before cascade deletion so files are cleaned up post-commit.
+	// Collect attachment storage refs before cascade deletion so files are cleaned up post-commit.
 	attRows, err := tx.Query(r.Context(), `
-		SELECT storage_key FROM attachments WHERE workspace_id = $1
+		SELECT storage_backend, storage_bucket, storage_key FROM attachments WHERE workspace_id = $1
 	`, wsID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	var storageKeys []string
+	var localKeys []string
+	var s3Refs []storage.ObjectRef
 	for attRows.Next() {
-		var key string
-		if scanErr := attRows.Scan(&key); scanErr != nil {
+		var ref storage.ObjectRef
+		if scanErr := attRows.Scan(&ref.Backend, &ref.Bucket, &ref.Key); scanErr != nil {
 			attRows.Close()
 			httpx.WriteError(w, scanErr)
 			return
 		}
-		storageKeys = append(storageKeys, key)
+		if ref.Backend == storage.BackendS3 {
+			s3Refs = append(s3Refs, ref)
+		} else {
+			localKeys = append(localKeys, ref.Key)
+		}
 	}
 	if err := attRows.Err(); err != nil {
 		attRows.Close()
@@ -413,6 +530,62 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	attRows.Close()
+
+	// Collect S3 compute bundles and output prefixes before cascade deletion.
+	bundleRows, err := tx.Query(r.Context(), `
+		SELECT storage_backend, storage_bucket, storage_key
+		FROM compute_bundles
+		WHERE workspace_id = $1 AND storage_backend = 's3' AND storage_key <> ''
+	`, wsID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	for bundleRows.Next() {
+		var ref storage.ObjectRef
+		if scanErr := bundleRows.Scan(&ref.Backend, &ref.Bucket, &ref.Key); scanErr != nil {
+			bundleRows.Close()
+			httpx.WriteError(w, scanErr)
+			return
+		}
+		s3Refs = append(s3Refs, ref)
+	}
+	if err := bundleRows.Err(); err != nil {
+		bundleRows.Close()
+		httpx.WriteError(w, err)
+		return
+	}
+	bundleRows.Close()
+
+	var s3Prefixes []storage.ObjectRef
+	jobRows, err := tx.Query(r.Context(), `
+		SELECT artifacts_storage_bucket, artifacts_storage_prefix
+		FROM compute_jobs
+		WHERE workspace_id = $1 AND artifacts_storage_backend = 's3' AND artifacts_storage_prefix <> ''
+	`, wsID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	for jobRows.Next() {
+		var bucket, prefix string
+		if scanErr := jobRows.Scan(&bucket, &prefix); scanErr != nil {
+			jobRows.Close()
+			httpx.WriteError(w, scanErr)
+			return
+		}
+		s3Prefixes = append(s3Prefixes, storage.ObjectRef{
+			Backend: storage.BackendS3,
+			Bucket:  bucket,
+			Key:     prefix,
+		})
+	}
+	if err := jobRows.Err(); err != nil {
+		jobRows.Close()
+		httpx.WriteError(w, err)
+		return
+	}
+	jobRows.Close()
 
 	// Delete issues before workspace so issues.state_id ON DELETE RESTRICT cannot trip during cascade.
 	if _, err := tx.Exec(r.Context(), "DELETE FROM issues WHERE workspace_id = $1", wsID); err != nil {
@@ -433,12 +606,31 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.store != nil {
-		for _, key := range storageKeys {
-			if delErr := h.store.Delete(r.Context(), key); delErr != nil {
+	if h.store != nil || h.svc != nil {
+		for _, key := range localKeys {
+			var delErr error
+			if h.store != nil {
+				delErr = h.store.Delete(r.Context(), key)
+			} else if h.svc != nil {
+				delErr = h.svc.DeleteObject(r.Context(), storage.ObjectRef{Backend: storage.BackendLocal, Key: key})
+			}
+			if delErr != nil {
 				slog.Warn("failed to remove workspace attachment object", "workspace_id", wsID, "storage_key", key, "err", delErr)
 			}
 		}
+	}
+
+	if h.svc != nil && h.svc.HasReadableS3() {
+		fallbacks := buildWorkspaceFallbackPrefixes(h.svc.CurrentSettings().KeyPrefix, h.svc.CurrentBucket(), wsID)
+		allPrefixes := append(s3Prefixes, fallbacks...)
+		svc := h.svc
+		refsCopy := append([]storage.ObjectRef(nil), s3Refs...)
+		prefixesCopy := append([]storage.ObjectRef(nil), allPrefixes...)
+		go func() {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), wsCleanupTimeout)
+			defer cancel()
+			cleanupWorkspaceS3(cleanupCtx, svc, wsID, refsCopy, prefixesCopy)
+		}()
 	}
 
 	h.broker.Publish(r.Context(), realtime.Event{
