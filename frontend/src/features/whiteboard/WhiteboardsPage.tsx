@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, LayoutGrid, Plus, Trash2 } from "lucide-react";
 import { formatRelativeTime } from "../../i18n/format";
-import { Button, EmptyState, Input, Modal, SkeletonCard, Spinner } from "../../components/ui";
+import { Button, ConfirmDeleteModal, EmptyState, Input, Modal, SkeletonCard, Spinner } from "../../components/ui";
 import {
   createWhiteboard,
   deleteWhiteboard,
@@ -41,6 +41,8 @@ export function WhiteboardsPage({
   const [createOpen, setCreateOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const listQuery = useQuery({
     queryKey: whiteboardKeys.list(wsId, projectId, pageId),
@@ -84,11 +86,15 @@ export function WhiteboardsPage({
   const deleteMutation = useMutation({
     mutationFn: (boardId: string) => deleteWhiteboard(wsId, boardId),
     onSuccess: (_, boardId) => {
+      setDeleteTarget(null);
+      setDeleteError(null);
       setErrorMsg(null);
       if (activeBoardId === boardId) setActiveBoardId(null);
       void queryClient.invalidateQueries({ queryKey: whiteboardKeys.all(wsId) });
     },
-    onError: () => setErrorMsg(t("errors.saveFailed")),
+    onError: () => {
+      setDeleteError(t("errors.saveFailed"));
+    },
   });
 
   const handleCreate = (e: FormEvent) => {
@@ -233,7 +239,10 @@ export function WhiteboardsPage({
                     size="icon"
                     className="h-6 w-6 opacity-0 transition-opacity group-hover:opacity-100"
                     aria-label={tCommon("actions.delete")}
-                    onClick={() => deleteMutation.mutate(board.id)}
+                    onClick={() => {
+                      setDeleteError(null);
+                      setDeleteTarget({ id: board.id, title: board.title });
+                    }}
                   >
                     <Trash2 className="h-3.5 w-3.5 text-danger-primary" />
                   </Button>
@@ -263,6 +272,21 @@ export function WhiteboardsPage({
           </div>
         </form>
       </Modal>
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (deleteTarget) deleteMutation.mutate(deleteTarget.id);
+        }}
+        title={tCommon("actions.delete")}
+        resourceType={tCommon("confirmDeleteModal.resourceTypes.whiteboard")}
+        resourceName={deleteTarget?.title}
+        description={deleteTarget?.title ?? ""}
+        expectedValue={deleteTarget?.title}
+        confirmText={tCommon("actions.delete")}
+        loading={deleteMutation.isPending}
+        error={deleteError ?? undefined}
+      />
     </div>
   );
 }

@@ -10,7 +10,7 @@ import {
 import { PrinterCameraPanel } from "./PrinterCameraPanel";
 import { RangeSlider, ToggleChip, ToggleSwitch } from "./PrinterControls";
 import type { HmsDecodedAlert, ManagedPrinter, PrinterCameraInfo, PrinterStatus } from "./types";
-import { Badge, Button, cn, Input } from "../../components/ui";
+import { Badge, Button, cn, ConfirmDeleteModal, Input } from "../../components/ui";
 
 interface PrinterOverviewTabProps {
   wsId: string;
@@ -39,7 +39,7 @@ export function PrinterOverviewTab({
   canManage,
   onCommand,
 }: PrinterOverviewTabProps) {
-  const { t } = useTranslation("printers");
+  const { t } = useTranslation(["printers", "common"]);
   const isBambu = printer.brand === "bambulab";
   const disabled = !canManage || !printer.node_connected;
 
@@ -58,6 +58,7 @@ export function PrinterOverviewTab({
   const [speedLevelOverride, setSpeedLevelOverride] = useState<number | null>(null);
   const [circulationMode, setCirculationMode] = useState<"internal" | "external" | null>(null);
   const [clearFanOn, setClearFanOn] = useState<boolean | null>(null);
+  const [cancelJobOpen, setCancelJobOpen] = useState(false);
 
   useEffect(() => {
     setFanPartDraft(null);
@@ -145,11 +146,7 @@ export function PrinterOverviewTab({
                 size="sm"
                 variant="danger"
                 disabled={disabled}
-                onClick={() => {
-                  if (window.confirm(t("overview.confirmCancel"))) {
-                    void onCommand("cancel");
-                  }
-                }}
+                onClick={() => setCancelJobOpen(true)}
               >
                 <Square className="h-3.5 w-3.5" />
                 {t("overview.cancel")}
@@ -589,6 +586,22 @@ export function PrinterOverviewTab({
           )}
         </div>
       </div>
+
+      <ConfirmDeleteModal
+        open={cancelJobOpen}
+        onClose={() => setCancelJobOpen(false)}
+        onConfirm={() => {
+          setCancelJobOpen(false);
+          void onCommand("cancel");
+        }}
+        title={t("overview.cancel")}
+        resourceType={t("common:confirmDeleteModal.resourceTypes.job")}
+        resourceName={status?.current_file || printer.name}
+        description={t("overview.confirmCancel")}
+        severity="warning"
+        requireAck
+        confirmText={t("overview.cancel")}
+      />
     </div>
   );
 }

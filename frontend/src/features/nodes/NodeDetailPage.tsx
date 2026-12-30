@@ -37,7 +37,7 @@ import { useSingleNodeUpdate } from "./useNodeUpdates";
 import { EntityLinkedIssuesSection } from "../entity-links";
 import { formatBytes, formatSpeed, formatTimeAgo, formatUptime, formatVersion, isReleaseCompatibleWithNode, isUpdateInProgress, normalizeReleaseOs, usageBarColor } from "./utils";
 import type { ManagedNode, NodeRelease, NodeTaskRun, NodeWorkspaceBinding, RemoteFileEntry, RemoteProcess, RemoteService, Workspace } from "../../types/api";
-import { Badge, Button, cn, Input, Modal, PageSkeleton, Spinner } from "../../components/ui";
+import { Badge, Button, cn, ConfirmDeleteModal, Input, Modal, PageSkeleton, Spinner } from "../../components/ui";
 
 type DetailTab = "overview" | "terminal" | "exec" | "files" | "processes" | "printers";
 
@@ -59,7 +59,7 @@ function errorMessage(err: unknown, fallback: string): string {
 }
 
 export function NodeDetailPage() {
-  const { t } = useTranslation("nodes");
+  const { t } = useTranslation(["nodes", "common"]);
   const { user } = useAuth();
   const stageLabel = useUpdateStageLabel();
   const { wsId = "", nodeId = "" } = useParams<{ wsId: string; nodeId: string }>();
@@ -74,6 +74,9 @@ export function NodeDetailPage() {
   const [pushModalOpen, setPushModalOpen] = useState(false);
   const [pushModalError, setPushModalError] = useState("");
   const [uninstallModalOpen, setUninstallModalOpen] = useState(false);
+  const [deleteNodeOpen, setDeleteNodeOpen] = useState(false);
+  const [deleteNodeError, setDeleteNodeError] = useState("");
+  const [rebootOpen, setRebootOpen] = useState(false);
 
   const workspaceQuery = useQuery({
     queryKey: ["workspace", wsId],
@@ -162,10 +165,11 @@ export function NodeDetailPage() {
   const deleteMutation = useMutation({
     mutationFn: () => nodesApi.deleteNode(wsId, nodeId),
     onSuccess: () => {
+      setDeleteNodeOpen(false);
       void queryClient.invalidateQueries({ queryKey: ["nodes", wsId] });
       navigate(`/w/${wsId}/nodes`, { replace: true });
     },
-    onError: (e: Error) => setFeedback(t("detail.deleteError", { message: e.message })),
+    onError: (e: Error) => setDeleteNodeError(e.message),
   });
 
   const node = nodeQuery.data;
@@ -317,9 +321,7 @@ export function NodeDetailPage() {
                   size="sm"
                   variant="ghost"
                   disabled={node.status !== "online"}
-                  onClick={() => {
-                    if (window.confirm(t("detail.confirmReboot", { name: node.name }))) powerMutation.mutate("reboot");
-                  }}
+                  onClick={() => setRebootOpen(true)}
                 >
                   <Power className="h-3.5 w-3.5" />
                   {t("detail.reboot")}
@@ -338,7 +340,8 @@ export function NodeDetailPage() {
               size="sm"
               variant="danger"
               onClick={() => {
-                if (window.confirm(t("detail.confirmDelete", { name: node.name }))) deleteMutation.mutate();
+                setDeleteNodeError("");
+                setDeleteNodeOpen(true);
               }}
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -580,9 +583,8 @@ export function NodeDetailPage() {
               <Button
                 variant="danger"
                 onClick={() => {
-                  if (window.confirm(t("detail.confirmDelete", { name: node.name }))) {
-                    deleteMutation.mutate();
-                  }
+                  setDeleteNodeError("");
+                  setDeleteNodeOpen(true);
                 }}
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -602,6 +604,41 @@ export function NodeDetailPage() {
             compact
           />
         </Modal>
+      )}
+
+      {canManage && (
+        <>
+          <ConfirmDeleteModal
+            open={deleteNodeOpen}
+            onClose={() => setDeleteNodeOpen(false)}
+            onConfirm={() => deleteMutation.mutate()}
+            title={t("detail.delete")}
+            resourceType={t("common:confirmDeleteModal.resourceTypes.node")}
+            resourceName={node.name}
+            description={t("detail.confirmDelete", { name: node.name })}
+            expectedValue={node.name}
+            requireAck
+            confirmText={t("detail.delete")}
+            loading={deleteMutation.isPending}
+            error={deleteNodeError}
+          />
+          <ConfirmDeleteModal
+            open={rebootOpen}
+            onClose={() => setRebootOpen(false)}
+            onConfirm={() => {
+              setRebootOpen(false);
+              powerMutation.mutate("reboot");
+            }}
+            title={t("detail.reboot")}
+            resourceType={t("common:confirmDeleteModal.resourceTypes.node")}
+            resourceName={node.name}
+            description={t("detail.confirmReboot", { name: node.name })}
+            expectedValue={node.name}
+            severity="warning"
+            requireAck
+            confirmText={t("detail.reboot")}
+          />
+        </>
       )}
 
       {isSystemAdmin && (
@@ -693,10 +730,11 @@ interface BindingFormState {
 }
 
 function NodeBindingsPanel({ wsId, nodeId }: { wsId: string; nodeId: string }) {
-  const { t } = useTranslation("nodes");
+  const { t } = useTranslation(["nodes", "common"]);
   const qc = useQueryClient();
   const [form, setForm] = useState<BindingFormState | null>(null);
   const [actionError, setActionError] = useState("");
+  const [removeBindingTarget, setRemoveBindingTarget] = useState<{ workspaceId: string; label: string } | null>(null);
 
   const bindingsQuery = useQuery({
     queryKey: ["node-bindings", wsId, nodeId],
@@ -735,6 +773,7 @@ function NodeBindingsPanel({ wsId, nodeId }: { wsId: string; nodeId: string }) {
   const deleteMut = useMutation({
     mutationFn: (targetWsId: string) => nodesApi.deleteBinding(wsId, nodeId, targetWsId),
     onSuccess: () => {
+      setRemoveBindingTarget(null);
       setActionError("");
       void qc.invalidateQueries({ queryKey: ["node-bindings", wsId, nodeId] });
     },
@@ -874,9 +913,8 @@ function NodeBindingsPanel({ wsId, nodeId }: { wsId: string; nodeId: string }) {
                         size="xs"
                         variant="ghost"
                         onClick={() => {
-                          if (window.confirm(t("detail.bindings.confirmRemove", { name: wsLabel }))) {
-                            deleteMut.mutate(b.workspace_id);
-                          }
+                          setActionError("");
+                          setRemoveBindingTarget({ workspaceId: b.workspace_id, label: wsLabel });
                         }}
                       >
                         {t("detail.bindings.remove")}
@@ -1042,6 +1080,22 @@ function NodeBindingsPanel({ wsId, nodeId }: { wsId: string; nodeId: string }) {
           </div>
         )}
       </Modal>
+
+      <ConfirmDeleteModal
+        open={Boolean(removeBindingTarget)}
+        onClose={() => setRemoveBindingTarget(null)}
+        onConfirm={() => {
+          if (removeBindingTarget) deleteMut.mutate(removeBindingTarget.workspaceId);
+        }}
+        title={t("detail.bindings.remove")}
+        resourceType={t("common:confirmDeleteModal.resourceTypes.binding")}
+        resourceName={removeBindingTarget?.label}
+        description={t("detail.bindings.confirmRemove", { name: removeBindingTarget?.label ?? "" })}
+        expectedValue={removeBindingTarget?.label}
+        confirmText={t("detail.bindings.remove")}
+        loading={deleteMut.isPending}
+        error={actionError}
+      />
     </div>
   );
 }
@@ -1251,13 +1305,14 @@ function ExecPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; d
 }
 
 function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; disabled: boolean }) {
-  const { t } = useTranslation("nodes");
+  const { t } = useTranslation(["nodes", "common"]);
   const [currentPath, setCurrentPath] = useState("/");
   const [pathInput, setPathInput] = useState("/");
   const [editing, setEditing] = useState<{ path: string; content: string } | null>(null);
   const [mkdirName, setMkdirName] = useState("");
   const [mkdirOpen, setMkdirOpen] = useState(false);
   const [msg, setMsg] = useState("");
+  const [deleteFileTarget, setDeleteFileTarget] = useState<RemoteFileEntry | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const listQuery = useQuery({
@@ -1429,9 +1484,7 @@ function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; 
                   )}
                   <button
                     type="button"
-                    onClick={() => {
-                      if (window.confirm(t("files.confirmDelete", { path: entry.path }))) delMut.mutate(entry.path);
-                    }}
+                    onClick={() => setDeleteFileTarget(entry)}
                     className="inline-flex items-center gap-1 rounded px-2 py-1.5 sm:py-1 text-11 text-danger-primary hover:bg-danger-subtle"
                   >
                     <Trash2 className="h-3 w-3" />
@@ -1480,13 +1533,32 @@ function FilesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; 
       >
         <Input id="mkdir-name" label={t("files.folderNameLabel")} value={mkdirName} onChange={(e) => setMkdirName(e.target.value)} autoFocus />
       </Modal>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteFileTarget)}
+        onClose={() => setDeleteFileTarget(null)}
+        onConfirm={() => {
+          if (deleteFileTarget) {
+            delMut.mutate(deleteFileTarget.path);
+            setDeleteFileTarget(null);
+          }
+        }}
+        title={t("common:actions.delete")}
+        resourceType={t("common:confirmDeleteModal.resourceTypes.file")}
+        resourceName={deleteFileTarget?.path}
+        description={t("files.confirmDelete", { path: deleteFileTarget?.path ?? "" })}
+        expectedValue={deleteFileTarget?.name || deleteFileTarget?.path}
+        confirmText={t("common:actions.delete")}
+        loading={delMut.isPending}
+      />
     </div>
   );
 }
 
 function ProcessesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: string; disabled: boolean }) {
-  const { t } = useTranslation("nodes");
+  const { t } = useTranslation(["nodes", "common"]);
   const [filter, setFilter] = useState("");
+  const [killTarget, setKillTarget] = useState<RemoteProcess | null>(null);
   const procsQuery = useQuery({
     queryKey: ["node-procs", wsId, nodeId],
     queryFn: () => nodesApi.listProcesses(wsId, nodeId),
@@ -1566,7 +1638,7 @@ function ProcessesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: stri
                       <button type="button" onClick={() => sigMut.mutate({ pid: p.pid, signal: "SIGTERM" })} className="rounded px-2 py-1 sm:px-1.5 sm:py-0.5 text-10 text-warning-primary hover:bg-warning-subtle">
                         TERM
                       </button>
-                      <button type="button" onClick={() => window.confirm(t("processes.confirmKill", { pid: p.pid })) && sigMut.mutate({ pid: p.pid, signal: "SIGKILL" })} className="rounded px-2 py-1 sm:px-1.5 sm:py-0.5 text-10 text-danger-primary hover:bg-danger-subtle">
+                      <button type="button" onClick={() => setKillTarget(p)} className="rounded px-2 py-1 sm:px-1.5 sm:py-0.5 text-10 text-danger-primary hover:bg-danger-subtle">
                         KILL
                       </button>
                     </>
@@ -1614,6 +1686,25 @@ function ProcessesPanel({ wsId, nodeId, disabled }: { wsId: string; nodeId: stri
           </table>
         </div>
       )}
+
+      <ConfirmDeleteModal
+        open={Boolean(killTarget)}
+        onClose={() => setKillTarget(null)}
+        onConfirm={() => {
+          if (killTarget) {
+            sigMut.mutate({ pid: killTarget.pid, signal: "SIGKILL" });
+            setKillTarget(null);
+          }
+        }}
+        title="SIGKILL"
+        resourceType={t("common:confirmDeleteModal.resourceTypes.process")}
+        resourceName={killTarget ? `${killTarget.name} (PID ${killTarget.pid})` : undefined}
+        description={t("processes.confirmKill", { pid: killTarget?.pid ?? 0 })}
+        expectedValue={killTarget ? String(killTarget.pid) : undefined}
+        severity="warning"
+        confirmText="SIGKILL"
+        loading={sigMut.isPending}
+      />
     </div>
   );
 }

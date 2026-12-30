@@ -277,6 +277,10 @@ describe("WhiteboardsPage", () => {
     await screen.findByText("Sprint Board");
 
     await user.click(screen.getByRole("button", { name: "Delete" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Failed to save whiteboard");
+    const confirmInput = await screen.findByRole("textbox");
+    await user.type(confirmInput, "Sprint Board");
+    const confirmButtons = screen.getAllByRole("button", { name: "Delete" });
+    await user.click(confirmButtons[confirmButtons.length - 1]);
+    expect((await screen.findAllByRole("alert"))[0]).toHaveTextContent("Failed to save whiteboard");
   });
 });

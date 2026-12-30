@@ -22,7 +22,7 @@ const ALLOWED_LOGO_MIMES = new Set([
 ]);
 
 export function GeneralSection({ workspace }: { workspace: Workspace }) {
-  const { t } = useTranslation("settings");
+  const { t } = useTranslation(["settings", "common"]);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -374,6 +374,8 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
         onClose={() => setDeleteOpen(false)}
         onConfirm={() => deleteMutation.mutate()}
         title={t("wsGeneral.deleteModalTitle")}
+        resourceType={t("common:confirmDeleteModal.resourceTypes.workspace")}
+        resourceName={workspace.name}
         description={
           <>
             {t("wsGeneral.deleteModalDescBefore")}
@@ -383,6 +385,7 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
         }
         expectedValue={workspace.name}
         expectedLabel={t("wsGeneral.deleteExpectedLabel", { name: workspace.name })}
+        requireAck
         confirmText={t("wsGeneral.deleteConfirmText")}
         loading={deleteMutation.isPending}
         error={deleteError}

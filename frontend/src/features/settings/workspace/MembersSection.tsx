@@ -352,6 +352,17 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
             ? t("settings:wsMembers.leaveModalTitle")
             : t("settings:wsMembers.removeModalTitle")
         }
+        resourceType={
+          targetMember?.user_id === user?.id
+            ? t("common:confirmDeleteModal.resourceTypes.workspace")
+            : t("common:confirmDeleteModal.resourceTypes.member")
+        }
+        resourceName={
+          targetMember?.user_id === user?.id ? workspace.name : targetMember?.name
+        }
+        expectedValue={
+          targetMember?.user_id === user?.id ? workspace.name : targetMember?.name
+        }
         description={
           targetMember?.user_id === user?.id ? (
             <>

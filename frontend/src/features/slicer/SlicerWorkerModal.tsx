@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Activity, Cpu, Download, Trash2 } from "lucide-react";
-import { Badge, Button, Input, Modal } from "../../components/ui";
+import { Badge, Button, ConfirmDeleteModal, Input, Modal } from "../../components/ui";
 import { slicerApi } from "./api";
 import type { ComputeSlicerNodeDTO, SlicerWorkerDTO } from "./engine/types";
 
@@ -19,7 +19,7 @@ interface SlicerWorkerModalProps {
 }
 
 export function SlicerWorkerModal(props: SlicerWorkerModalProps) {
-  const { t } = useTranslation("slicer");
+  const { t } = useTranslation(["slicer", "common"]);
   const queryClient = useQueryClient();
 
   const [name, setName] = useState("");
@@ -29,6 +29,8 @@ export function SlicerWorkerModal(props: SlicerWorkerModalProps) {
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
   const [installingId, setInstallingId] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<SlicerWorkerDTO | null>(null);
+  const [deleteError, setDeleteError] = useState("");
 
   const createMutation = useMutation({
     mutationFn: () =>
@@ -53,9 +55,11 @@ export function SlicerWorkerModal(props: SlicerWorkerModalProps) {
   const deleteMutation = useMutation({
     mutationFn: (workerId: string) => slicerApi.deleteWorker(props.wsId, workerId),
     onSuccess: () => {
+      setDeleteTarget(null);
+      setDeleteError("");
       void queryClient.invalidateQueries({ queryKey: ["slicer-workers", props.wsId] });
     },
-    onError: (e: Error) => setError(e.message),
+    onError: (e: Error) => setDeleteError(e.message),
   });
 
   const checkHealth = async (w: SlicerWorkerDTO) => {
@@ -224,7 +228,15 @@ export function SlicerWorkerModal(props: SlicerWorkerModalProps) {
                     {t("workers.testHealth")}
                   </Button>
                   {props.canManage && (
-                    <Button size="sm" variant="danger" onClick={() => deleteMutation.mutate(w.id)}>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      aria-label={t("common:actions.delete")}
+                      onClick={() => {
+                        setDeleteError("");
+                        setDeleteTarget(w);
+                      }}
+                    >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
                   )}
@@ -292,6 +304,22 @@ export function SlicerWorkerModal(props: SlicerWorkerModalProps) {
         {feedback && <p className="text-12 text-success-primary">{feedback}</p>}
         {error && <p className="text-12 text-danger-primary">{error}</p>}
       </div>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (deleteTarget) deleteMutation.mutate(deleteTarget.id);
+        }}
+        title={t("common:actions.delete")}
+        resourceType={t("common:confirmDeleteModal.resourceTypes.worker")}
+        resourceName={deleteTarget?.name}
+        description={deleteTarget?.endpoint_url ?? ""}
+        expectedValue={deleteTarget?.name}
+        confirmText={t("common:actions.delete")}
+        loading={deleteMutation.isPending}
+        error={deleteError}
+      />
     </Modal>
   );
 }

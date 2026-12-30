@@ -297,6 +297,26 @@
       "resultSummary": "找到 {{issues}} 个任务 · {{pages}} 篇文档"
     }
   },
+  "confirmDeleteModal": {
+    "typeToConfirm": "请输入 \"{{value}}\" 以确认操作",
+    "mismatch": "输入内容不匹配。",
+    "matched": "已匹配。",
+    "acknowledge": "我已了解此操作不可撤销。",
+    "resourceTypes": {
+      "workspace": "工作区",
+      "project": "项目",
+      "member": "成员",
+      "node": "节点",
+      "printer": "打印机",
+      "binding": "工作区绑定",
+      "file": "文件",
+      "process": "进程",
+      "job": "打印任务",
+      "worker": "切片节点",
+      "alertRoute": "告警路由",
+      "whiteboard": "白板"
+    }
+  },
   "computeToast": {
     "title": "计算任务已结束",
     "view": "查看",

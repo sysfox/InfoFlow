@@ -157,6 +157,10 @@ describe("AlertRoutesPanel", () => {
     expect(await screen.findByText("Toggle failed")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Delete" }));
+    const confirmInput = await screen.findByRole("textbox");
+    await user.type(confirmInput, SAMPLE_ROUTE.name);
+    const confirmButtons = screen.getAllByRole("button", { name: "Delete" });
+    await user.click(confirmButtons[confirmButtons.length - 1]);
     expect(await screen.findByText("Delete failed")).toBeInTheDocument();
   });
 });

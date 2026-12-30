@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertCircle,
@@ -13,9 +13,11 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { Button, cn, Input, Modal, ProjectIcon } from "../../components/ui";
+import { Button, cn, ConfirmDeleteModal, Input, ProjectIcon, type ConfirmDeleteModalProps } from "../../components/ui";
 import type { StateGroup } from "../../types/api";
 import { copyToClipboard } from "./constants";
+
+export { ConfirmDeleteModal, type ConfirmDeleteModalProps };
 
 export interface SettingsNavItem<T extends string = string> {
   id: T;
@@ -473,91 +475,5 @@ export function CopyableSecretBanner({
         </Button>
       </div>
     </div>
-  );
-}
-
-export function ConfirmDeleteModal({
-  open,
-  onClose,
-  onConfirm,
-  title,
-  description,
-  confirmText,
-  confirmLabel,
-  expectedValue,
-  expectedLabel,
-  loading = false,
-  error,
-}: {
-  open: boolean;
-  onClose: () => void;
-  onConfirm: () => void;
-  title: string;
-  description: ReactNode;
-  confirmText?: string;
-  confirmLabel?: string;
-  expectedValue?: string;
-  expectedLabel?: string;
-  loading?: boolean;
-  error?: string;
-}) {
-  const { t } = useTranslation("settings");
-  const [typed, setTyped] = useState("");
-  const target = expectedValue ?? "";
-  const needsTyping = Boolean(target);
-  const canConfirm = !needsTyping || typed.trim() === target;
-
-  useEffect(() => {
-    setTyped("");
-  }, [open, expectedValue]);
-
-  const handleClose = () => {
-    setTyped("");
-    onClose();
-  };
-
-  return (
-    <Modal
-      open={open}
-      onClose={handleClose}
-      title={title}
-      size="sm"
-      footer={
-        <>
-          <Button variant="ghost" onClick={handleClose} disabled={loading}>
-            {t("common.cancel")}
-          </Button>
-          <Button
-            variant="danger"
-            loading={loading}
-            disabled={!canConfirm}
-            onClick={onConfirm}
-          >
-            {confirmText ?? confirmLabel ?? t("common.confirmDelete")}
-          </Button>
-        </>
-      }
-    >
-      <div className="space-y-4">
-        <div className="text-13 text-secondary leading-relaxed">{description}</div>
-        {needsTyping && (
-          <Input
-            id="confirm-delete-input"
-            label={expectedLabel ?? t("common.expectedConfirmLabel", { value: target })}
-            placeholder={target}
-            value={typed}
-            autoFocus
-            onChange={(e) => setTyped(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && canConfirm && !loading) {
-                e.preventDefault();
-                onConfirm();
-              }
-            }}
-          />
-        )}
-        {error && <SettingsNotice variant="danger">{error}</SettingsNotice>}
-      </div>
-    </Modal>
   );
 }

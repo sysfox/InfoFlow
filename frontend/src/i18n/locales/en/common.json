@@ -297,6 +297,26 @@
       "resultSummary": "{{issues}} issues · {{pages}} pages"
     }
   },
+  "confirmDeleteModal": {
+    "typeToConfirm": "Type \"{{value}}\" to confirm",
+    "mismatch": "Input does not match.",
+    "matched": "Confirmed.",
+    "acknowledge": "I understand this action cannot be undone.",
+    "resourceTypes": {
+      "workspace": "Workspace",
+      "project": "Project",
+      "member": "Member",
+      "node": "Node",
+      "printer": "Printer",
+      "binding": "Binding",
+      "file": "File",
+      "process": "Process",
+      "job": "Print job",
+      "worker": "Slicer worker",
+      "alertRoute": "Alert route",
+      "whiteboard": "Whiteboard"
+    }
+  },
   "computeToast": {
     "title": "Compute job finished",
     "view": "View",

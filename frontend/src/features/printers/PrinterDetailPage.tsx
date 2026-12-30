@@ -29,7 +29,7 @@ import { PrinterAdvancedTab } from "./PrinterAdvancedTab";
 import { PrinterCloudPanel } from "./PrinterCloudPanel";
 import { EntityLinkedIssuesSection } from "../entity-links";
 import type { ManagedNode, Workspace } from "../../types/api";
-import { Badge, Button, cn, PageSkeleton } from "../../components/ui";
+import { Badge, Button, cn, ConfirmDeleteModal, PageSkeleton } from "../../components/ui";
 
 type DetailTab = "overview" | "motion" | "material" | "files" | "advanced" | "cloud";
 
@@ -47,7 +47,7 @@ function isValidDetailTab(value: string | null): value is DetailTab {
 }
 
 export function PrinterDetailPage() {
-  const { t } = useTranslation("printers");
+  const { t } = useTranslation(["printers", "common"]);
   const { wsId = "", printerId = "" } = useParams<{ wsId: string; printerId: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -56,6 +56,8 @@ export function PrinterDetailPage() {
   const tabParam = searchParams.get("tab");
   const rawTab: DetailTab = isValidDetailTab(tabParam) ? tabParam : "overview";
   const [feedback, setFeedback] = useState("");
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
 
   const setTab = (next: DetailTab) => {
     const params = new URLSearchParams(searchParams);
@@ -108,10 +110,11 @@ export function PrinterDetailPage() {
   const deleteMutation = useMutation({
     mutationFn: () => printersApi.remove(wsId, printerId),
     onSuccess: () => {
+      setDeleteOpen(false);
       void queryClient.invalidateQueries({ queryKey: ["printers", wsId] });
       navigate(`/w/${wsId}/printers`, { replace: true });
     },
-    onError: (e: Error) => setFeedback(e.message),
+    onError: (e: Error) => setDeleteError(e.message),
   });
 
   async function runCommand(action: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown> | void> {
@@ -262,9 +265,8 @@ export function PrinterDetailPage() {
                 size="sm"
                 variant="danger"
                 onClick={() => {
-                  if (window.confirm(t("detail.confirmDelete", { name: printer.name }))) {
-                    deleteMutation.mutate();
-                  }
+                  setDeleteError("");
+                  setDeleteOpen(true);
                 }}
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -375,6 +377,21 @@ export function PrinterDetailPage() {
         />
       )}
       </div>
+
+      <ConfirmDeleteModal
+        open={deleteOpen}
+        onClose={() => setDeleteOpen(false)}
+        onConfirm={() => deleteMutation.mutate()}
+        title={t("detail.delete")}
+        resourceType={t("common:confirmDeleteModal.resourceTypes.printer")}
+        resourceName={printer.name}
+        description={t("detail.confirmDelete", { name: printer.name })}
+        expectedValue={printer.name}
+        requireAck
+        confirmText={t("detail.delete")}
+        loading={deleteMutation.isPending}
+        error={deleteError}
+      />
     </div>
   );
 }

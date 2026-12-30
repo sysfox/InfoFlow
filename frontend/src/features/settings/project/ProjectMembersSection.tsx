@@ -405,6 +405,9 @@ export function ProjectMembersSection({
           if (removeTarget) removeMutation.mutate(removeTarget.user_id);
         }}
         title={t("settings:projMembers.removeModalTitle")}
+        resourceType={t("common:confirmDeleteModal.resourceTypes.member")}
+        resourceName={removeTarget?.name}
+        expectedValue={removeTarget?.name}
         description={
           <>
             {t("settings:projMembers.removeModalDescBefore")}

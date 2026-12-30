@@ -37,7 +37,7 @@ export function ProjectGeneralSection({
   workspaceId: string;
   project: ProjectDetail;
 }) {
-  const { t } = useTranslation("settings");
+  const { t } = useTranslation(["settings", "common"]);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -511,6 +511,8 @@ export function ProjectGeneralSection({
         onClose={() => setDeleteOpen(false)}
         onConfirm={() => deleteMutation.mutate()}
         title={t("projGeneral.deleteModalTitle")}
+        resourceType={t("common:confirmDeleteModal.resourceTypes.project")}
+        resourceName={`${project.name} (${project.identifier})`}
         description={
           <>
             {t("projGeneral.deleteModalDescBefore")}
@@ -521,6 +523,7 @@ export function ProjectGeneralSection({
         }
         expectedValue={project.name}
         expectedLabel={t("projGeneral.deleteExpectedLabel", { name: project.name })}
+        requireAck
         confirmText={t("projGeneral.deleteConfirmText")}
         loading={deleteMutation.isPending}
         error={deleteError}

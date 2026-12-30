@@ -1,9 +1,11 @@
 import { useId, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { BellRing, Pencil, Plus, Trash2 } from "lucide-react";
 import {
   Badge,
   Button,
+  ConfirmDeleteModal,
   EmptyState,
   Input,
   Modal,
@@ -111,6 +113,7 @@ export function AlertRoutesPanel({
   className,
 }: AlertRoutesPanelProps) {
   const t = useAlertRoutesT();
+  const { t: tCommon } = useTranslation("common");
   const idPrefix = useId();
   const queryClient = useQueryClient();
 
@@ -118,6 +121,8 @@ export function AlertRoutesPanel({
   const [editing, setEditing] = useState<AlertRoute | null>(null);
   const [form, setForm] = useState<FormState>(DEFAULT_FORM);
   const [formError, setFormError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AlertRoute | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const queryKey = alertRouteKeys.list(wsId, projId);
@@ -174,13 +179,16 @@ export function AlertRoutesPanel({
   const deleteMutation = useMutation({
     mutationFn: (routeId: string) => deleteAlertRoute(wsId, projId, routeId),
     onSuccess: (_res, routeId) => {
+      setDeleteTarget(null);
+      setDeleteError(null);
       setActionError(null);
       queryClient.setQueryData<AlertRoute[]>(queryKey, (prev) =>
         prev ? prev.filter((item) => item.id !== routeId) : []
       );
     },
     onError: (err) => {
-      setActionError(err instanceof Error ? err.message : t("saveError"));
+      const msg = err instanceof Error ? err.message : t("saveError");
+      setDeleteError(msg);
     },
   });
 
@@ -335,7 +343,10 @@ export function AlertRoutesPanel({
                     size="icon"
                     aria-label={t("delete")}
                     disabled={deleteMutation.isPending}
-                    onClick={() => deleteMutation.mutate(rt.id)}
+                    onClick={() => {
+                      setDeleteError(null);
+                      setDeleteTarget(rt);
+                    }}
                     className="text-icon-tertiary hover:text-danger-primary"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -580,6 +591,22 @@ export function AlertRoutesPanel({
           {formError && <p className="text-12 text-danger-primary">{formError}</p>}
         </form>
       </Modal>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (deleteTarget) deleteMutation.mutate(deleteTarget.id);
+        }}
+        title={t("delete")}
+        resourceType={tCommon("confirmDeleteModal.resourceTypes.alertRoute")}
+        resourceName={deleteTarget?.name}
+        description={deleteTarget?.name ?? ""}
+        expectedValue={deleteTarget?.name}
+        confirmText={t("delete")}
+        loading={deleteMutation.isPending}
+        error={deleteError ?? undefined}
+      />
     </section>
   );
 }

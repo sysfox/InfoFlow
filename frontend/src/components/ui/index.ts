@@ -4,6 +4,7 @@ export { Input, type InputProps } from "./Input";
 export { Select, type SelectProps } from "./Select";
 export { Badge, type BadgeProps, type BadgeVariant, type BadgeSize } from "./Badge";
 export { Modal, type ModalProps } from "./Modal";
+export { ConfirmDeleteModal, type ConfirmDeleteModalProps } from "./ConfirmDeleteModal";
 export {
   Drawer,
   type DrawerProps,

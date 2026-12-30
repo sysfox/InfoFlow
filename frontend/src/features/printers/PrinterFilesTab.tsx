@@ -6,7 +6,7 @@ import { printersApi } from "./api";
 import { DEFAULT_PRINT_OPTIONS } from "./constants";
 import { OptionSwitchRow } from "./PrinterControls";
 import type { AmsMapping2Entry, ManagedPrinter, PrinterFileEntry, PrintOptions, ThreeMfMetadata } from "./types";
-import { Button, cn, Input, Modal, Spinner } from "../../components/ui";
+import { Button, cn, ConfirmDeleteModal, Input, Modal, Spinner } from "../../components/ui";
 
 interface PrinterFilesTabProps {
   wsId: string;
@@ -31,6 +31,9 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
 
   const [thumbModal, setThumbModal] = useState<{ name: string; src: string } | null>(null);
   const [printTarget, setPrintTarget] = useState<PrinterFileEntry | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<PrinterFileEntry | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const thumbUrlRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
 
@@ -145,13 +148,18 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
     }
   }
 
-  async function handleDelete(entry: PrinterFileEntry) {
-    if (!window.confirm(t("printers:files.confirmDelete", { name: entry.name }))) return;
+  async function confirmDeleteFile() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError("");
     try {
-      await printersApi.deleteFile(wsId, printer.id, entry.path || entry.name);
+      await printersApi.deleteFile(wsId, printer.id, deleteTarget.path || deleteTarget.name);
       void queryClient.invalidateQueries({ queryKey: ["printer-files", wsId, printer.id, dir] });
+      setDeleteTarget(null);
     } catch (e) {
-      onFeedback(e instanceof Error ? e.message : String(e));
+      setDeleteError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -337,7 +345,15 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
                     </>
                   )}
                   {canManage && isBambu && (
-                    <Button size="sm" variant="danger" disabled={disabled} onClick={() => void handleDelete(f)}>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      disabled={disabled}
+                      onClick={() => {
+                        setDeleteError("");
+                        setDeleteTarget(f);
+                      }}
+                    >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
                   )}
@@ -402,6 +418,20 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
           <Input label={t("printers:files.materialMappingLabel")} value={mappingStr} onChange={(e) => setMappingStr(e.target.value)} />
         </div>
       </Modal>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={() => void confirmDeleteFile()}
+        title={t("printers:files.deleteFile")}
+        resourceType={t("common:confirmDeleteModal.resourceTypes.file")}
+        resourceName={deleteTarget?.name}
+        description={t("printers:files.confirmDelete", { name: deleteTarget?.name ?? "" })}
+        expectedValue={deleteTarget?.name}
+        confirmText={t("printers:files.deleteFile")}
+        loading={deleting}
+        error={deleteError}
+      />
     </div>
   );
 }
