@@ -3,6 +3,7 @@ package myissues
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -179,6 +180,19 @@ func derefString(p *string) string {
 		return ""
 	}
 	return *p
+}
+
+func hasProjectReadAccess(wsRole string, isPrivate bool, projRole *string) bool {
+	switch wsRole {
+	case auth.RoleOwner, auth.RoleAdmin:
+		return true
+	case auth.RoleMember:
+		return !isPrivate || projRole != nil
+	case auth.RoleGuest:
+		return projRole != nil
+	default:
+		return false
+	}
 }
 
 func mapToSlice(m map[uuid.UUID]struct{}) []uuid.UUID {
@@ -626,13 +640,29 @@ func (h *Handler) BulkMutate(w http.ResponseWriter, r *http.Request) {
 		changedFields["state_id"] = *req.StateID
 	}
 	if req.AssigneeID.Set && req.AssigneeID.Value != nil {
-		var exists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = $1 AND user_id = $2)`, wsID, *req.AssigneeID.Value).Scan(&exists); err != nil {
+		var (
+			wsRole    string
+			isPrivate bool
+			projRole  *string
+		)
+		err := tx.QueryRow(ctx, `
+			SELECT wm.role, p.is_private, pm.role
+			FROM workspace_members wm
+			JOIN users u ON u.id = wm.user_id
+			JOIN projects p ON p.id = $3 AND p.workspace_id = $1
+			LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id
+			WHERE wm.workspace_id = $1 AND wm.user_id = $2 AND u.is_active = TRUE
+		`, wsID, *req.AssigneeID.Value, projID).Scan(&wsRole, &isPrivate, &projRole)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				httpx.WriteError(w, httpx.BadRequest("INVALID_ASSIGNEE", "assignee is not an active member with access to this project"))
+				return
+			}
 			httpx.WriteError(w, err)
 			return
 		}
-		if !exists {
-			httpx.WriteError(w, httpx.BadRequest("INVALID_ASSIGNEE", "assignee is not a member of this workspace"))
+		if !hasProjectReadAccess(wsRole, isPrivate, projRole) {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_ASSIGNEE", "assignee is not an active member with access to this project"))
 			return
 		}
 		changedFields["assignee_id"] = *req.AssigneeID.Value
