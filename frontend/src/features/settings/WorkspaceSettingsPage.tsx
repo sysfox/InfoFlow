@@ -8,6 +8,7 @@ import {
   Link2,
   Palette,
   Settings,
+  Sparkles,
   UserCog,
   Users,
 } from "lucide-react";
@@ -24,6 +25,7 @@ import { ProfileSection } from "./workspace/ProfileSection";
 import { TokensSection } from "./workspace/TokensSection";
 import { AppearanceSection } from "./workspace/AppearanceSection";
 import { StorageSection } from "./workspace/StorageSection";
+import { AiSettingsPanel } from "../ai-assist";
 
 export type WorkspaceSettingsTab =
   | "general"
@@ -32,7 +34,8 @@ export type WorkspaceSettingsTab =
   | "profile"
   | "tokens"
   | "appearance"
-  | "storage";
+  | "storage"
+  | "ai";
 
 const VALID_TABS: readonly WorkspaceSettingsTab[] = [
   "general",
@@ -42,6 +45,7 @@ const VALID_TABS: readonly WorkspaceSettingsTab[] = [
   "tokens",
   "appearance",
   "storage",
+  "ai",
 ];
 
 const ACCOUNT_TABS: readonly WorkspaceSettingsTab[] = ["profile", "tokens", "appearance"];
@@ -52,6 +56,7 @@ function isValidTab(value: string | null): value is WorkspaceSettingsTab {
 
 export function WorkspaceSettingsPage() {
   const { t } = useTranslation(["settings", "common"]);
+  const { t: tAi } = useTranslation("aiAssist" as never);
   const { wsId } = useParams<{ wsId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
@@ -70,7 +75,10 @@ export function WorkspaceSettingsPage() {
   const tabParam = searchParams.get("tab");
   const defaultTab: WorkspaceSettingsTab = isGuest ? "profile" : "general";
   const activeTab: WorkspaceSettingsTab =
-    isValidTab(tabParam) && (tabParam !== "storage" || isSystemAdmin) ? tabParam : defaultTab;
+    isValidTab(tabParam) &&
+    ((tabParam !== "storage" && tabParam !== "ai") || isSystemAdmin)
+      ? tabParam
+      : defaultTab;
 
   const setActiveTab = (next: WorkspaceSettingsTab) => {
     const params = new URLSearchParams(searchParams);
@@ -123,15 +131,23 @@ export function WorkspaceSettingsPage() {
       }
     );
     if (isSystemAdmin) {
-      items.push({
-        id: "storage",
-        label: t("settings:workspace.tabs.storage"),
-        icon: <HardDrive className="h-4 w-4" />,
-        group: t("settings:workspace.groups.instance"),
-      });
+      items.push(
+        {
+          id: "storage",
+          label: t("settings:workspace.tabs.storage"),
+          icon: <HardDrive className="h-4 w-4" />,
+          group: t("settings:workspace.groups.instance"),
+        },
+        {
+          id: "ai",
+          label: (tAi as (k: string) => string)("settingsTitle"),
+          icon: <Sparkles className="h-4 w-4" />,
+          group: t("settings:workspace.groups.instance"),
+        }
+      );
     }
     return items;
-  }, [t, isManager, isSystemAdmin]);
+  }, [t, tAi, isManager, isSystemAdmin]);
 
   if (workspaceQuery.isLoading) {
     return (
@@ -182,6 +198,7 @@ export function WorkspaceSettingsPage() {
       {activeTab === "tokens" && <TokensSection />}
       {activeTab === "appearance" && <AppearanceSection />}
       {activeTab === "storage" && isSystemAdmin && <StorageSection />}
+      {activeTab === "ai" && isSystemAdmin && <AiSettingsPanel />}
     </SettingsLayout>
   );
 }
