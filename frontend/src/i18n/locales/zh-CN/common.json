@@ -213,6 +213,7 @@
       "namePlaceholder": "核心平台",
       "identifierLabel": "项目标识",
       "identifierPlaceholder": "INF",
+      "identifierInvalid": "项目标识长度需为 1–64 个字符，且不能包含控制字符或斜杠。",
       "validationError": "项目名称和标识不能为空。",
       "failed": "创建项目失败"
     },

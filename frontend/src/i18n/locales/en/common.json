@@ -213,6 +213,7 @@
       "namePlaceholder": "Core Platform",
       "identifierLabel": "Identifier",
       "identifierPlaceholder": "INF",
+      "identifierInvalid": "Identifier must be 1–64 characters without control characters or slashes.",
       "validationError": "Project name and identifier are required.",
       "failed": "Failed to create project"
     },
