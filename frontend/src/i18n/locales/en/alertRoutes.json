@@ -1,0 +1,48 @@
+{
+  "title": "Alert Routing Rules",
+  "create": "New Rule",
+  "edit": "Edit Rule",
+  "delete": "Delete",
+  "save": "Save",
+  "cancel": "Cancel",
+  "empty": "No alert routing rules",
+  "loadError": "Failed to load routing rules",
+  "saveError": "Failed to save rule",
+  "name": "Name",
+  "namePlaceholder": "e.g. Critical node alerts",
+  "nameRequired": "Name is required",
+  "sourceType": "Source",
+  "priority": "Default Priority",
+  "cooldown": "Cooldown (s)",
+  "autoCreateIssue": "Auto-create issue",
+  "modeIssue": "Auto Issue",
+  "modeIntake": "Triage Intake",
+  "severityFilter": "Severities",
+  "severityAll": "All severities",
+  "defaultState": "Default State",
+  "defaultAssignee": "Default Assignee",
+  "nodes": "Nodes",
+  "nodesAll": "All nodes",
+  "noneOption": "Project default",
+  "enabled": "Enabled",
+  "disabled": "Disabled",
+  "cooldownSuffix": "{{sec}}s",
+  "sources": {
+    "node_alert": "Node Alert",
+    "printer_fail": "Printer Failure",
+    "compute_fail": "Compute Failure",
+    "any": "Any Source"
+  },
+  "priorities": {
+    "urgent": "Urgent",
+    "high": "High",
+    "medium": "Medium",
+    "low": "Low",
+    "none": "None"
+  },
+  "severities": {
+    "info": "Info",
+    "warning": "Warning",
+    "critical": "Critical"
+  }
+}

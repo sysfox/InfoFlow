@@ -27,6 +27,7 @@ import { PrinterMaterialTab } from "./PrinterMaterialTab";
 import { PrinterFilesTab } from "./PrinterFilesTab";
 import { PrinterAdvancedTab } from "./PrinterAdvancedTab";
 import { PrinterCloudPanel } from "./PrinterCloudPanel";
+import { EntityLinkedIssuesSection } from "../entity-links";
 import type { ManagedNode, Workspace } from "../../types/api";
 import { Badge, Button, cn, PageSkeleton } from "../../components/ui";
 
@@ -318,17 +319,29 @@ export function PrinterDetailPage() {
 
       <div key={tab} className="if-tab-enter">
       {tab === "overview" && (
-        <PrinterOverviewTab
-          wsId={wsId}
-          printer={printer}
-          status={liveStatus}
-          cameraInfo={cameraInfo}
-          hmsDecoded={hmsDecoded}
-          canManage={canManage}
-          onCommand={async (a, p) => {
-            await runCommand(a, p);
-          }}
-        />
+        <div className="space-y-4">
+          <PrinterOverviewTab
+            wsId={wsId}
+            printer={printer}
+            status={liveStatus}
+            cameraInfo={cameraInfo}
+            hmsDecoded={hmsDecoded}
+            canManage={canManage}
+            onCommand={async (a, p) => {
+              await runCommand(a, p);
+            }}
+          />
+          <div className="rounded-xl border border-subtle bg-surface-1 p-4">
+            <EntityLinkedIssuesSection
+              wsId={wsId}
+              entityType="printer"
+              entityId={printerId}
+              onOpenIssue={(projId, issueId) =>
+                navigate(`/w/${wsId}/projects/${projId}/issues?issue=${issueId}`)
+              }
+            />
+          </div>
+        </div>
       )}
       {tab === "motion" && <PrinterMotionTab printer={printer} canManage={canManage} onCommand={runCommand} />}
       {tab === "material" && (

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Check, Copy, Lock, RotateCw, Square, X } from "lucide-react";
@@ -9,6 +10,7 @@ import { MetricChart } from "../nodes/MetricChart";
 import { formatTimeAgo } from "../nodes/utils";
 import { ArtifactBrowser } from "./ArtifactBrowser";
 import { computeApi } from "./api";
+import { EntityLinkedIssuesSection } from "../entity-links";
 import {
   archiveStatusBadgeVariant,
   formatDurationSec,
@@ -44,6 +46,7 @@ export function JobDetailDrawer({
   onRerun,
 }: JobDetailDrawerProps) {
   const { t } = useTranslation("compute");
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
 
   const [tab, setTab] = useState<DrawerTab>("logs");
@@ -588,6 +591,18 @@ export function JobDetailDrawer({
                       />
                     </div>
                   )}
+                </div>
+
+                <div className="shrink-0 max-h-48 overflow-y-auto border-t border-subtle px-5 py-3">
+                  <EntityLinkedIssuesSection
+                    wsId={wsId}
+                    entityType="compute_job"
+                    entityId={job.id}
+                    onOpenIssue={(projId, issueId) => {
+                      onClose();
+                      navigate(`/w/${wsId}/projects/${projId}/issues?issue=${issueId}`);
+                    }}
+                  />
                 </div>
               </>
             )}

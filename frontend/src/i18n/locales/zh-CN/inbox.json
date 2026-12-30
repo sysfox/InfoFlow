@@ -1,0 +1,44 @@
+{
+  "title": "收件箱",
+  "bellAria": "通知",
+  "unreadCount": "{{count}} 条未读",
+  "markAllRead": "全部已读",
+  "markRead": "标为已读",
+  "markUnread": "标为未读",
+  "archive": "归档",
+  "unarchive": "取消归档",
+  "snooze": "稍后提醒",
+  "unsnooze": "取消稍后提醒",
+  "snooze1h": "1 小时后",
+  "snoozeTomorrow": "明天",
+  "snoozeNextWeek": "下周",
+  "viewAll": "查看全部",
+  "filters": {
+    "all": "全部",
+    "unread": "未读",
+    "archived": "已归档",
+    "snoozed": "已推迟"
+  },
+  "kinds": {
+    "all": "全部类型",
+    "mention": "提及",
+    "assigned": "指派",
+    "comment": "评论",
+    "reply": "回复",
+    "state_changed": "状态变更",
+    "intake_new": "新反馈",
+    "intake_updated": "反馈更新",
+    "watcher": "关注",
+    "system": "系统"
+  },
+  "empty": {
+    "all": "暂无通知",
+    "unread": "已全部处理",
+    "archived": "暂无已归档通知",
+    "snoozed": "暂无已推迟通知"
+  },
+  "errors": {
+    "loadFailed": "加载通知失败",
+    "updateFailed": "更新通知失败"
+  }
+}

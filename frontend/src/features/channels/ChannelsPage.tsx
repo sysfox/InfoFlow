@@ -1,0 +1,612 @@
+import { useMemo, useState } from "react";
+import { useParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Archive,
+  Hash,
+  Lock,
+  MessageSquare,
+  Pin,
+  Plus,
+  Send,
+  SmilePlus,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
+  Avatar,
+  Badge,
+  Button,
+  EmptyState,
+  Input,
+  Modal,
+  SkeletonRow,
+  cn,
+} from "../../components/ui";
+import { formatRelativeTime } from "../../i18n/format";
+import {
+  channelKeys,
+  createChannel,
+  createMessage,
+  deleteChannel,
+  deleteMessage,
+  fetchChannels,
+  fetchMessages,
+  setMessagePin,
+  toggleMessageReaction,
+  updateChannel,
+  updateMessage,
+  useChannelsT,
+} from "./api";
+import type { ChannelMessage } from "./types";
+
+const QUICK_EMOJIS = ["👍", "❤️", "🎉", "👀", "🚀"];
+
+export function ChannelsPage() {
+  const { wsId } = useParams<{ wsId: string }>();
+  const t = useChannelsT();
+  const queryClient = useQueryClient();
+
+  const [showArchived, setShowArchived] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [pinnedOnly, setPinnedOnly] = useState(false);
+  const [threadParent, setThreadParent] = useState<ChannelMessage | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [isPrivate, setIsPrivate] = useState(false);
+
+  const [composer, setComposer] = useState("");
+  const [replyComposer, setReplyComposer] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingBody, setEditingBody] = useState("");
+  const [emojiMenuId, setEmojiMenuId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const channelsQuery = useQuery({
+    queryKey: channelKeys.list(wsId ?? "", showArchived),
+    queryFn: () => fetchChannels(wsId!, showArchived),
+    enabled: Boolean(wsId),
+  });
+
+  const channels = channelsQuery.data ?? [];
+  const activeChannel = useMemo(
+    () => channels.find((c) => c.id === selectedId) ?? channels[0] ?? null,
+    [channels, selectedId]
+  );
+
+  const messagesQuery = useQuery({
+    queryKey: channelKeys.messages(wsId ?? "", activeChannel?.id ?? "", pinnedOnly),
+    queryFn: () => fetchMessages(wsId!, activeChannel!.id, { pinnedOnly }),
+    enabled: Boolean(wsId && activeChannel),
+  });
+
+  const threadQuery = useQuery({
+    queryKey: channelKeys.thread(wsId ?? "", activeChannel?.id ?? "", threadParent?.id ?? ""),
+    queryFn: () => fetchMessages(wsId!, activeChannel!.id, { parentId: threadParent!.id }),
+    enabled: Boolean(wsId && activeChannel && threadParent),
+  });
+
+  const invalidateChannels = () => {
+    if (wsId) void queryClient.invalidateQueries({ queryKey: channelKeys.all(wsId) });
+  };
+
+  const createChannelMut = useMutation({
+    mutationFn: () =>
+      createChannel(wsId!, {
+        name: name.trim(),
+        description: description.trim(),
+        is_private: isPrivate,
+      }),
+    onSuccess: (created) => {
+      setErrorMsg(null);
+      setCreateOpen(false);
+      setName("");
+      setDescription("");
+      setIsPrivate(false);
+      setSelectedId(created.id);
+      invalidateChannels();
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
+  });
+
+  const archiveMut = useMutation({
+    mutationFn: ({ id, archived }: { id: string; archived: boolean }) =>
+      updateChannel(wsId!, id, { is_archived: archived }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      invalidateChannels();
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
+  });
+
+  const deleteChannelMut = useMutation({
+    mutationFn: (id: string) => deleteChannel(wsId!, id),
+    onSuccess: () => {
+      setErrorMsg(null);
+      setSelectedId(null);
+      invalidateChannels();
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
+  });
+
+  const sendMut = useMutation({
+    mutationFn: (payload: { parent_id?: string | null; body: string }) =>
+      createMessage(wsId!, activeChannel!.id, payload),
+    onSuccess: (_, vars) => {
+      setErrorMsg(null);
+      if (vars.parent_id) {
+        setReplyComposer("");
+      } else {
+        setComposer("");
+      }
+      invalidateChannels();
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
+  });
+
+  const editMut = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: string }) =>
+      updateMessage(wsId!, activeChannel!.id, id, { body }),
+    onSuccess: () => {
+      setEditingId(null);
+      setEditingBody("");
+      invalidateChannels();
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
+  });
+
+  const deleteMsgMut = useMutation({
+    mutationFn: (id: string) => deleteMessage(wsId!, activeChannel!.id, id),
+    onSuccess: (_, id) => {
+      if (threadParent?.id === id) setThreadParent(null);
+      invalidateChannels();
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
+  });
+
+  const pinMut = useMutation({
+    mutationFn: ({ id, isPinned }: { id: string; isPinned: boolean }) =>
+      setMessagePin(wsId!, activeChannel!.id, id, isPinned),
+    onSuccess: () => invalidateChannels(),
+    onError: () => setErrorMsg(t("errors.saveFailed")),
+  });
+
+  const reactMut = useMutation({
+    mutationFn: ({ id, emoji }: { id: string; emoji: string }) =>
+      toggleMessageReaction(wsId!, activeChannel!.id, id, emoji),
+    onSuccess: () => {
+      setEmojiMenuId(null);
+      invalidateChannels();
+    },
+  });
+
+  if (!wsId) return null;
+
+  const messages = messagesQuery.data?.data ?? [];
+  const replies = threadQuery.data?.data ?? [];
+
+  const renderMessage = (msg: ChannelMessage, isReply = false) => {
+    const isEditing = editingId === msg.id;
+    return (
+      <div
+        key={msg.id}
+        className={cn(
+          "group rounded-lg border border-transparent p-2.5 transition-colors hover:border-subtle hover:bg-layer-1",
+          msg.is_pinned && !isReply && "border-warning-primary/30 bg-warning-subtle/40"
+        )}
+      >
+        <div className="flex items-start gap-2.5">
+          <Avatar
+            name={msg.author?.name ?? "?"}
+            color={msg.author?.avatar_color}
+            size="sm"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-13 font-medium text-primary">
+                {msg.author?.name ?? "Unknown"}
+              </span>
+              <span className="text-11 text-tertiary">
+                {formatRelativeTime(msg.created_at)}
+              </span>
+              {msg.edited_at && <span className="text-11 text-tertiary">{t("edited")}</span>}
+              {msg.is_pinned && !isReply && (
+                <Badge variant="warning" size="sm">
+                  <Pin className="mr-1 h-2.5 w-2.5" />
+                  {t("pinned")}
+                </Badge>
+              )}
+            </div>
+
+            {isEditing ? (
+              <div className="mt-1.5 flex flex-col gap-1.5">
+                <textarea
+                  value={editingBody}
+                  onChange={(e) => setEditingBody(e.target.value)}
+                  rows={2}
+                  className="w-full rounded-md border border-subtle bg-surface-1 px-2.5 py-1.5 text-13 text-primary focus:outline-none focus:ring-1 focus:ring-accent-primary"
+                />
+                <div className="flex gap-1.5">
+                  <Button
+                    size="sm"
+                    disabled={!editingBody.trim()}
+                    loading={editMut.isPending}
+                    onClick={() => editMut.mutate({ id: msg.id, body: editingBody.trim() })}
+                  >
+                    {t("save")}
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setEditingId(null)}>
+                    {t("cancel")}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <p className="mt-1 whitespace-pre-wrap break-words text-13 text-primary">
+                {msg.body}
+              </p>
+            )}
+
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              {(msg.reactions ?? []).map((r) => (
+                <button
+                  key={r.emoji}
+                  type="button"
+                  onClick={() => reactMut.mutate({ id: msg.id, emoji: r.emoji })}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-11",
+                    r.reacted_by_me
+                      ? "border-accent-primary bg-accent-subtle text-accent-primary"
+                      : "border-subtle bg-surface-1 text-secondary hover:bg-layer-2"
+                  )}
+                >
+                  <span>{r.emoji}</span>
+                  <span>{r.count}</span>
+                </button>
+              ))}
+
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label={t("addReaction")}
+                  onClick={() => setEmojiMenuId((cur) => (cur === msg.id ? null : msg.id))}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-tertiary opacity-0 transition-opacity hover:bg-layer-2 hover:text-primary group-hover:opacity-100"
+                >
+                  <SmilePlus className="h-3.5 w-3.5" />
+                </button>
+                {emojiMenuId === msg.id && (
+                  <div className="absolute left-0 bottom-7 z-20 flex items-center gap-0.5 rounded-lg border border-subtle bg-surface-1 p-1 shadow-md">
+                    {QUICK_EMOJIS.map((em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() => reactMut.mutate({ id: msg.id, emoji: em })}
+                        className="rounded px-1.5 py-0.5 text-13 hover:bg-layer-2"
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {!isReply && (
+                <button
+                  type="button"
+                  onClick={() => setThreadParent(msg)}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-11 text-tertiary hover:bg-layer-2 hover:text-primary"
+                >
+                  <MessageSquare className="h-3 w-3" />
+                  <span>
+                    {msg.reply_count > 0
+                      ? t("repliesCount", { count: msg.reply_count })
+                      : t("reply")}
+                  </span>
+                </button>
+              )}
+
+              <div className="ml-auto flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                {!isReply && (
+                  <button
+                    type="button"
+                    aria-label={msg.is_pinned ? t("unpin") : t("pin")}
+                    onClick={() => pinMut.mutate({ id: msg.id, isPinned: !msg.is_pinned })}
+                    className="rounded p-1 text-tertiary hover:bg-layer-2 hover:text-primary"
+                  >
+                    <Pin className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingId(msg.id);
+                    setEditingBody(msg.body);
+                  }}
+                  className="rounded px-1.5 py-0.5 text-11 text-tertiary hover:bg-layer-2 hover:text-primary"
+                >
+                  {t("edit")}
+                </button>
+                <button
+                  type="button"
+                  aria-label={t("delete")}
+                  onClick={() => deleteMsgMut.mutate(msg.id)}
+                  className="rounded p-1 text-tertiary hover:bg-danger-subtle hover:text-danger-primary"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="flex h-full w-full overflow-hidden">
+      <aside className="flex w-60 shrink-0 flex-col border-r border-subtle bg-surface-1">
+        <div className="flex items-center justify-between border-b border-subtle px-3 py-2.5">
+          <h1 className="text-14 font-semibold text-primary">{t("title")}</h1>
+          <Button size="sm" variant="ghost" onClick={() => setCreateOpen(true)} aria-label={t("newChannel")}>
+            <Plus className="h-4 w-4" />
+          </Button>
+        </div>
+        <div className="flex-1 overflow-y-auto p-2">
+          {channelsQuery.isLoading ? (
+            <div className="space-y-1.5">
+              <SkeletonRow />
+              <SkeletonRow />
+            </div>
+          ) : channels.length === 0 ? (
+            <p className="px-2 py-4 text-center text-12 text-tertiary">{t("noChannels")}</p>
+          ) : (
+            <div className="space-y-0.5">
+              {channels.map((ch) => (
+                <button
+                  key={ch.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedId(ch.id);
+                    setThreadParent(null);
+                  }}
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-13 transition-colors",
+                    activeChannel?.id === ch.id
+                      ? "bg-accent-subtle font-medium text-accent-primary"
+                      : "text-secondary hover:bg-layer-1 hover:text-primary"
+                  )}
+                >
+                  {ch.is_private ? (
+                    <Lock className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <Hash className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span className="truncate">{ch.name}</span>
+                  {ch.is_archived && (
+                    <Archive className="ml-auto h-3 w-3 shrink-0 text-tertiary" />
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="border-t border-subtle p-2">
+          <label className="flex cursor-pointer items-center gap-2 px-1 text-12 text-secondary">
+            <input
+              type="checkbox"
+              checked={showArchived}
+              onChange={(e) => setShowArchived(e.target.checked)}
+              className="rounded border-subtle"
+            />
+            {t("showArchived")}
+          </label>
+        </div>
+      </aside>
+
+      <main className="flex min-w-0 flex-1 flex-col bg-canvas">
+        {!activeChannel ? (
+          <div className="flex flex-1 items-center justify-center">
+            <EmptyState icon={<Hash className="h-6 w-6" />} title={t("selectChannel")} />
+          </div>
+        ) : (
+          <>
+            <header className="flex flex-wrap items-center justify-between gap-2 border-b border-subtle bg-surface-1 px-4 py-2.5">
+              <div className="flex min-w-0 items-center gap-2">
+                {activeChannel.is_private ? (
+                  <Lock className="h-4 w-4 shrink-0 text-secondary" />
+                ) : (
+                  <Hash className="h-4 w-4 shrink-0 text-secondary" />
+                )}
+                <h2 className="truncate text-14 font-semibold text-primary">
+                  {activeChannel.name}
+                </h2>
+                {activeChannel.description && (
+                  <span className="truncate text-12 text-tertiary">
+                    {activeChannel.description}
+                  </span>
+                )}
+                {activeChannel.is_archived && (
+                  <Badge variant="neutral" size="sm">
+                    {t("archived")}
+                  </Badge>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant={pinnedOnly ? "secondary" : "ghost"}
+                  onClick={() => setPinnedOnly((v) => !v)}
+                >
+                  <Pin className="h-3.5 w-3.5" />
+                  <span>{t("pinnedOnly")}</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    archiveMut.mutate({ id: activeChannel.id, archived: !activeChannel.is_archived })
+                  }
+                >
+                  <Archive className="h-3.5 w-3.5" />
+                  <span>{activeChannel.is_archived ? t("unarchive") : t("archive")}</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => deleteChannelMut.mutate(activeChannel.id)}
+                  aria-label={t("deleteChannel")}
+                >
+                  <Trash2 className="h-3.5 w-3.5 text-danger-primary" />
+                </Button>
+              </div>
+            </header>
+
+            {errorMsg && (
+              <div className="mx-4 mt-2 rounded-md border border-danger-primary/30 bg-danger-subtle px-3 py-1.5 text-12 text-danger-primary">
+                {errorMsg}
+              </div>
+            )}
+
+            <div className="flex-1 space-y-1 overflow-y-auto p-4">
+              {messagesQuery.isLoading ? (
+                <div className="space-y-2">
+                  <SkeletonRow />
+                  <SkeletonRow />
+                </div>
+              ) : messages.length === 0 ? (
+                <EmptyState icon={<MessageSquare className="h-5 w-5" />} title={t("noMessages")} />
+              ) : (
+                messages.map((m) => renderMessage(m))
+              )}
+            </div>
+
+            {!activeChannel.is_archived && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!composer.trim()) return;
+                  sendMut.mutate({ body: composer.trim() });
+                }}
+                className="border-t border-subtle bg-surface-1 p-3"
+              >
+                <div className="flex items-end gap-2">
+                  <textarea
+                    value={composer}
+                    onChange={(e) => setComposer(e.target.value)}
+                    placeholder={t("messagePlaceholder")}
+                    rows={2}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        if (composer.trim()) sendMut.mutate({ body: composer.trim() });
+                      }
+                    }}
+                    className="flex-1 resize-none rounded-md border border-subtle bg-canvas px-3 py-2 text-13 text-primary focus:outline-none focus:ring-1 focus:ring-accent-primary"
+                  />
+                  <Button type="submit" disabled={!composer.trim()} loading={sendMut.isPending}>
+                    <Send className="h-3.5 w-3.5" />
+                    <span>{t("send")}</span>
+                  </Button>
+                </div>
+              </form>
+            )}
+          </>
+        )}
+      </main>
+
+      {threadParent && activeChannel && (
+        <aside className="flex w-80 shrink-0 flex-col border-l border-subtle bg-surface-1">
+          <div className="flex items-center justify-between border-b border-subtle px-3 py-2.5">
+            <h3 className="text-13 font-semibold text-primary">{t("thread")}</h3>
+            <button
+              type="button"
+              onClick={() => setThreadParent(null)}
+              className="rounded p-1 text-tertiary hover:bg-layer-2 hover:text-primary"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="flex-1 space-y-2 overflow-y-auto p-3">
+            {renderMessage(threadParent, true)}
+            <div className="border-t border-subtle pt-2">
+              {threadQuery.isLoading ? (
+                <SkeletonRow />
+              ) : (
+                replies.map((r) => renderMessage(r, true))
+              )}
+            </div>
+          </div>
+          {!activeChannel.is_archived && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!replyComposer.trim()) return;
+                sendMut.mutate({ parent_id: threadParent.id, body: replyComposer.trim() });
+              }}
+              className="border-t border-subtle p-2.5"
+            >
+              <div className="flex gap-1.5">
+                <Input
+                  value={replyComposer}
+                  onChange={(e) => setReplyComposer(e.target.value)}
+                  placeholder={t("replyPlaceholder")}
+                  className="flex-1"
+                />
+                <Button type="submit" size="sm" disabled={!replyComposer.trim()} loading={sendMut.isPending}>
+                  {t("send")}
+                </Button>
+              </div>
+            </form>
+          )}
+        </aside>
+      )}
+
+      <Modal open={createOpen} onClose={() => setCreateOpen(false)} title={t("createChannel")}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!name.trim()) return;
+            createChannelMut.mutate();
+          }}
+          className="space-y-3"
+        >
+          <div className="space-y-1">
+            <label className="text-12 font-medium text-secondary">{t("nameLabel")}</label>
+            <Input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={t("namePlaceholder")}
+              required
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-12 font-medium text-secondary">{t("descriptionLabel")}</label>
+            <Input
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder={t("descriptionPlaceholder")}
+            />
+          </div>
+          <label className="flex items-center gap-2 text-13 text-secondary">
+            <input
+              type="checkbox"
+              checked={isPrivate}
+              onChange={(e) => setIsPrivate(e.target.checked)}
+              className="rounded border-subtle"
+            />
+            {t("privateLabel")}
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="ghost" onClick={() => setCreateOpen(false)}>
+              {t("cancel")}
+            </Button>
+            <Button type="submit" disabled={!name.trim()} loading={createChannelMut.isPending}>
+              {t("createChannel")}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+}

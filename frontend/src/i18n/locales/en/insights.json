@@ -1,0 +1,37 @@
+{
+  "title": "Insights",
+  "kpis": {
+    "totalIssues": "Total issues",
+    "overdue": "Overdue",
+    "blocked": "Blocked",
+    "avgCycleDays": "Avg cycle time (d)",
+    "avgLeadDays": "Avg lead time (d)"
+  },
+  "charts": {
+    "stateDistribution": "State distribution",
+    "priorityDistribution": "Priority distribution",
+    "cfd": "Cumulative flow (30d)",
+    "noData": "No data yet"
+  },
+  "burndown": {
+    "title": "Cycle burndown",
+    "selectCycle": "Cycle",
+    "captureSnapshot": "Snapshot",
+    "ideal": "Ideal",
+    "actual": "Remaining",
+    "empty": "No snapshots recorded"
+  },
+  "velocity": {
+    "title": "Cycle velocity",
+    "completed": "Completed",
+    "planned": "Planned",
+    "empty": "No completed cycles"
+  },
+  "rollover": {
+    "title": "Rollover unfinished issues",
+    "button": "Rollover",
+    "targetCycle": "Target cycle",
+    "submit": "Move issues",
+    "done": "Moved {{count}} issues"
+  }
+}

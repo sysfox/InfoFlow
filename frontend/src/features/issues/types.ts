@@ -16,7 +16,7 @@ import type {
   WorkspaceRole,
 } from "../../types/api";
 
-export type IssueViewMode = "board" | "list" | "table";
+export type IssueViewMode = "board" | "list" | "table" | "timeline" | "calendar" | "gallery";
 
 export interface ProjectAccessSummary {
   workspace_role: WorkspaceRole;

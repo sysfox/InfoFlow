@@ -1,0 +1,57 @@
+{
+  "title": "Automations",
+  "newRule": "New rule",
+  "createRule": "Create rule",
+  "empty": "No automation rules yet",
+  "nameLabel": "Name",
+  "namePlaceholder": "Auto-assign urgent bugs",
+  "descriptionLabel": "Description",
+  "triggerLabel": "Trigger",
+  "conditionsLabel": "Conditions",
+  "addCondition": "Add condition",
+  "actionsLabel": "Actions",
+  "addAction": "Add action",
+  "fieldPlaceholder": "priority",
+  "valuePlaceholder": "urgent",
+  "paramKeyPlaceholder": "param key",
+  "paramValuePlaceholder": "param value",
+  "enabled": "Enabled",
+  "disabled": "Disabled",
+  "toggle": "Toggle",
+  "testRun": "Dry run",
+  "testResult": "Dry-run result",
+  "matched": "Matched",
+  "notMatched": "Did not match",
+  "logs": "Logs",
+  "noLogs": "No execution logs yet",
+  "runsCount": "{{count}} runs",
+  "cancel": "Cancel",
+  "delete": "Delete",
+  "close": "Close",
+  "triggers": {
+    "issue.created": "Issue created",
+    "issue.updated": "Issue updated",
+    "issue.state_changed": "State changed",
+    "issue.assigned": "Issue assigned",
+    "issue.commented": "Issue commented",
+    "intake.created": "Intake created",
+    "cycle.completed": "Cycle completed",
+    "schedule": "Schedule"
+  },
+  "actionTypes": {
+    "assign": "Assign user",
+    "set_state": "Set state",
+    "set_priority": "Set priority",
+    "add_label": "Add label",
+    "notify": "Notify",
+    "webhook": "Webhook"
+  },
+  "logStatuses": {
+    "succeeded": "Succeeded",
+    "skipped": "Skipped",
+    "failed": "Failed"
+  },
+  "errors": {
+    "saveFailed": "Operation failed"
+  }
+}

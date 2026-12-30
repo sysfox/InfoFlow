@@ -1,0 +1,41 @@
+{
+  "title": "Planner",
+  "tabs": {
+    "planner": "My Planner",
+    "workload": "Team Workload"
+  },
+  "blocks": {
+    "new": "Add block",
+    "empty": "No blocks scheduled",
+    "title": "Title",
+    "date": "Date",
+    "start": "Start time",
+    "end": "End time",
+    "color": "Color",
+    "note": "Note",
+    "prevWeek": "Previous week",
+    "nextWeek": "Next week",
+    "today": "Today"
+  },
+  "workload": {
+    "title": "Team Workload",
+    "empty": "No workload data",
+    "assigned": "Assigned",
+    "started": "In progress",
+    "completed": "Completed",
+    "logged": "Logged",
+    "estimate": "Estimate"
+  },
+  "timeLogs": {
+    "title": "Time logs",
+    "empty": "No time logged yet",
+    "add": "Log time",
+    "minutes": "Minutes",
+    "date": "Date",
+    "note": "Note",
+    "billable": "Billable",
+    "total": "Total: {{value}}",
+    "hoursShort": "{{h}}h {{m}}m",
+    "minutesShort": "{{m}}m"
+  }
+}

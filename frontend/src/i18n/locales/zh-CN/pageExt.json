@@ -1,0 +1,77 @@
+{
+  "editor": {
+    "placeholder": "编写 Markdown，输入 / 插入块...",
+    "slashTitle": "命令",
+    "toc": "目录",
+    "tocEmpty": "暂无标题",
+    "createIssueFromSelection": "转为任务",
+    "commands": {
+      "h1": "一级标题",
+      "h2": "二级标题",
+      "h3": "三级标题",
+      "callout": "提示框",
+      "checklist": "检查清单",
+      "table": "表格",
+      "code": "代码块",
+      "mermaid": "Mermaid 图表",
+      "issueRef": "引用任务",
+      "pageLink": "页面双链",
+      "toggle": "折叠区块"
+    }
+  },
+  "links": {
+    "title": "链接",
+    "outgoing": "出链",
+    "backlinks": "反向链接",
+    "emptyOutgoing": "暂无出链",
+    "emptyBacklinks": "暂无反向链接"
+  },
+  "comments": {
+    "title": "评论",
+    "placeholder": "添加评论...",
+    "replyPlaceholder": "回复...",
+    "reply": "回复",
+    "resolve": "解决",
+    "reopen": "重开",
+    "resolved": "已解决",
+    "showResolved": "显示已解决",
+    "empty": "暂无评论",
+    "delete": "删除"
+  },
+  "reactions": {
+    "add": "添加回应"
+  },
+  "versions": {
+    "title": "历史版本",
+    "saveSnapshot": "保存快照",
+    "restore": "恢复",
+    "diff": "变更",
+    "empty": "暂无快照",
+    "versionLabel": "v{{num}}"
+  },
+  "templates": {
+    "title": "模板",
+    "create": "新建模板",
+    "use": "使用",
+    "delete": "删除",
+    "namePlaceholder": "模板名称",
+    "categoryPlaceholder": "分类",
+    "titleTemplatePlaceholder": "标题（支持 {{date}}、{{author}}）",
+    "contentTemplatePlaceholder": "Markdown 模板内容...",
+    "empty": "暂无模板"
+  },
+  "shares": {
+    "title": "分享页面",
+    "create": "创建链接",
+    "tokenOnce": "请立即复制此链接，之后不再显示。",
+    "expiresAt": "过期时间",
+    "revoke": "撤销",
+    "empty": "暂无分享链接",
+    "publicUnavailable": "该分享页面不可用",
+    "publicReadOnly": "只读"
+  },
+  "errors": {
+    "loadFailed": "加载失败",
+    "actionFailed": "操作失败"
+  }
+}

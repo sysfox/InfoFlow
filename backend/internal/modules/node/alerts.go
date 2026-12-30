@@ -21,6 +21,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/modules/alertroute"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -247,6 +248,23 @@ func (h *Handler) fireAlertEvent(ctx context.Context, wsID uuid.UUID, rl NodeAle
 		return
 	}
 	h.publishEvent(ctx, wsID, "node.alert", nodeID)
+
+	go func() {
+		routeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, rErr := alertroute.RouteEvent(routeCtx, h.db, h.broker, alertroute.AlertEvent{
+			WorkspaceID: wsID,
+			SourceType:  "node_alert",
+			Severity:    severity,
+			NodeID:      &nodeID,
+			EntityType:  "alert_event",
+			EntityID:    &evID,
+			Title:       rl.Name,
+			Description: msg,
+		}); rErr != nil {
+			slog.Warn("alert route dispatch failed", "event_id", evID, "err", rErr)
+		}
+	}()
 
 	if strings.TrimSpace(rl.WebhookURL) != "" {
 		go h.dispatchAlertWebhook(rl.WebhookURL, map[string]any{

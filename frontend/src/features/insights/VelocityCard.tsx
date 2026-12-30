@@ -1,0 +1,114 @@
+import { useQuery } from "@tanstack/react-query";
+import { BarChart3 } from "lucide-react";
+import { EmptyState, Spinner } from "../../components/ui";
+import { fetchCycleVelocity, insightsKeys, useInsightsT } from "./api";
+
+export interface VelocityCardProps {
+  workspaceId: string;
+  projectId: string;
+}
+
+const W = 520;
+const H = 180;
+const PAD = { left: 36, right: 12, top: 16, bottom: 32 };
+
+export function VelocityCard({ workspaceId, projectId }: VelocityCardProps) {
+  const t = useInsightsT();
+  const { data: items = [], isLoading } = useQuery({
+    queryKey: insightsKeys.velocity(workspaceId, projectId),
+    queryFn: () => fetchCycleVelocity(workspaceId, projectId),
+    enabled: Boolean(workspaceId && projectId),
+  });
+
+  const maxVal = Math.max(1, ...items.map((v) => Math.max(v.total_issues, v.completed_issues)));
+  const innerW = W - PAD.left - PAD.right;
+  const innerH = H - PAD.top - PAD.bottom;
+  const groupW = items.length > 0 ? innerW / items.length : innerW;
+  const barW = Math.min(20, Math.max(6, groupW * 0.32));
+
+  return (
+    <div className="rounded-lg border border-subtle bg-surface-1 p-4 space-y-3">
+      <div className="flex items-center gap-2">
+        <BarChart3 className="h-4 w-4 text-tertiary" />
+        <h3 className="text-sm font-semibold text-primary">{t("velocity.title")}</h3>
+      </div>
+
+      {isLoading ? (
+        <div className="flex justify-center py-8">
+          <Spinner />
+        </div>
+      ) : items.length === 0 ? (
+        <EmptyState icon={<BarChart3 className="h-5 w-5" />} title={t("velocity.empty")} />
+      ) : (
+        <div className="space-y-2">
+          <svg viewBox={`0 0 ${W} ${H}`} className="w-full overflow-visible">
+            <line
+              x1={PAD.left}
+              y1={PAD.top + innerH}
+              x2={PAD.left + innerW}
+              y2={PAD.top + innerH}
+              stroke="var(--border-subtle)"
+            />
+            <text
+              x={PAD.left - 6}
+              y={PAD.top + 4}
+              textAnchor="end"
+              fontSize={10}
+              fill="var(--txt-tertiary)"
+            >
+              {maxVal}
+            </text>
+            {items.map((item, i) => {
+              const cx = PAD.left + groupW * i + groupW / 2;
+              const plannedH = (item.total_issues / maxVal) * innerH;
+              const doneH = (item.completed_issues / maxVal) * innerH;
+              return (
+                <g key={item.cycle_id}>
+                  <rect
+                    x={cx - barW - 1}
+                    y={PAD.top + innerH - plannedH}
+                    width={barW}
+                    height={plannedH}
+                    rx={2}
+                    fill="var(--bg-layer-2)"
+                  >
+                    <title>{`${item.name} (${t("velocity.planned")}): ${item.total_issues}`}</title>
+                  </rect>
+                  <rect
+                    x={cx + 1}
+                    y={PAD.top + innerH - doneH}
+                    width={barW}
+                    height={doneH}
+                    rx={2}
+                    fill="var(--bg-success-primary)"
+                  >
+                    <title>{`${item.name} (${t("velocity.completed")}): ${item.completed_issues}`}</title>
+                  </rect>
+                  <text
+                    x={cx}
+                    y={H - 10}
+                    textAnchor="middle"
+                    fontSize={10}
+                    fill="var(--txt-tertiary)"
+                  >
+                    {item.name.slice(0, 10)}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+          <div className="flex items-center gap-4 text-xs text-secondary">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-sm bg-layer-2" />
+              {t("velocity.planned")}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-sm bg-success-primary" />
+              {t("velocity.completed")}
+            </span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

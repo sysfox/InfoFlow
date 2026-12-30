@@ -1,0 +1,36 @@
+{
+  "title": "Linked Infrastructure",
+  "reverseTitle": "Linked Issues",
+  "addLink": "Link Entity",
+  "entityType": "Type",
+  "entityId": "Entity ID",
+  "entityIdPlaceholder": "UUID",
+  "label": "Label",
+  "labelPlaceholder": "Optional label",
+  "link": "Link",
+  "cancel": "Cancel",
+  "unlink": "Unlink",
+  "empty": "No linked entities",
+  "emptyReverse": "No linked issues",
+  "deleted": "Deleted",
+  "loadError": "Failed to load links",
+  "invalidId": "Enter a valid UUID",
+  "saveError": "Failed to create link",
+  "deleteError": "Failed to remove link",
+  "types": {
+    "node": "Node",
+    "printer": "Printer",
+    "compute_job": "Compute Job",
+    "compute_bundle": "Compute Bundle",
+    "page": "Page",
+    "alert_event": "Alert Event",
+    "task_run": "Task Run"
+  },
+  "priorities": {
+    "urgent": "Urgent",
+    "high": "High",
+    "medium": "Medium",
+    "low": "Low",
+    "none": "None"
+  }
+}

@@ -1,10 +1,11 @@
 import { lazy, Suspense, useState, type ReactNode } from "react";
-import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { FolderKanban } from "lucide-react";
 import { api } from "./api/client";
 import { useAuth } from "./hooks/useAuth";
+import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import type { Workspace } from "./types/api";
 import { AppShell } from "./components/layout/AppShell";
 import { Button, EmptyState, PageSkeleton, Spinner } from "./components/ui";
@@ -24,6 +25,45 @@ const SlicerPage = lazy(() =>
 );
 const ComputePage = lazy(() =>
   import("./features/compute/ComputePage").then((m) => ({ default: m.ComputePage }))
+);
+const InboxPage = lazy(() =>
+  import("./features/inbox/InboxPage").then((m) => ({ default: m.InboxPage }))
+);
+const IntakePage = lazy(() =>
+  import("./features/intake/IntakePage").then((m) => ({ default: m.IntakePage }))
+);
+const IntakePublicFormPage = lazy(() =>
+  import("./features/intake/IntakePublicFormPage").then((m) => ({ default: m.IntakePublicFormPage }))
+);
+const MyIssuesPage = lazy(() =>
+  import("./features/my-issues/MyIssuesPage").then((m) => ({ default: m.MyIssuesPage }))
+);
+const WhiteboardsPage = lazy(() =>
+  import("./features/whiteboard/WhiteboardsPage").then((m) => ({ default: m.WhiteboardsPage }))
+);
+const PublicPageView = lazy(() =>
+  import("./features/page-ext/PublicPageView").then((m) => ({ default: m.PublicPageView }))
+);
+const InitiativesPage = lazy(() =>
+  import("./features/planning/InitiativesPage").then((m) => ({ default: m.InitiativesPage }))
+);
+const ProjectPlanningPage = lazy(() =>
+  import("./features/planning/ProjectPlanningPage").then((m) => ({ default: m.ProjectPlanningPage }))
+);
+const PlannerPage = lazy(() =>
+  import("./features/planner/PlannerPage").then((m) => ({ default: m.PlannerPage }))
+);
+const InsightsPage = lazy(() =>
+  import("./features/insights/InsightsPage").then((m) => ({ default: m.InsightsPage }))
+);
+const ChannelsPage = lazy(() =>
+  import("./features/channels/ChannelsPage").then((m) => ({ default: m.ChannelsPage }))
+);
+const CheckinsPage = lazy(() =>
+  import("./features/checkins/CheckinsPage").then((m) => ({ default: m.CheckinsPage }))
+);
+const AutomationsPage = lazy(() =>
+  import("./features/automations/AutomationsPage").then((m) => ({ default: m.AutomationsPage }))
 );
 
 function FullPageLoader() {
@@ -123,7 +163,17 @@ function HomeRedirect() {
 
 function WorkspaceShell() {
   const { wsId, projId } = useParams<{ wsId: string; projId?: string }>();
+  const navigate = useNavigate();
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+
+  useKeyboardShortcuts(
+    [
+      { keys: "g i", handler: () => wsId && navigate(`/w/${wsId}/inbox`) },
+      { keys: "g m", handler: () => wsId && navigate(`/w/${wsId}/my-issues`) },
+      { keys: "g w", handler: () => wsId && navigate(`/w/${wsId}/whiteboards`) },
+    ],
+    { enabled: Boolean(wsId) }
+  );
 
   return (
     <>
@@ -147,6 +197,22 @@ export function App() {
       <Route path="/login" element={<LoginPage />} />
       <Route path="/register" element={<RegisterPage />} />
       <Route path="/invite/:token" element={<InviteAcceptPage />} />
+      <Route
+        path="/intake/:token"
+        element={
+          <Suspense fallback={<FullPageLoader />}>
+            <IntakePublicFormPage />
+          </Suspense>
+        }
+      />
+      <Route
+        path="/public/pages/:token"
+        element={
+          <Suspense fallback={<FullPageLoader />}>
+            <PublicPageView />
+          </Suspense>
+        }
+      />
 
       <Route path="/" element={<HomeRedirect />} />
 
@@ -180,13 +246,109 @@ export function App() {
           }
         />
         <Route path="pages" element={<PagesPage />} />
+        <Route
+          path="inbox"
+          element={
+            <Suspense fallback={<PageSkeleton variant="default" />}>
+              <InboxPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="my-issues"
+          element={
+            <Suspense fallback={<PageSkeleton variant="default" />}>
+              <MyIssuesPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="whiteboards"
+          element={
+            <Suspense fallback={<PageSkeleton variant="default" />}>
+              <WhiteboardsPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="planning"
+          element={
+            <Suspense fallback={<PageSkeleton variant="default" />}>
+              <InitiativesPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="planner"
+          element={
+            <Suspense fallback={<PageSkeleton variant="default" />}>
+              <PlannerPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="channels"
+          element={
+            <Suspense fallback={<PageSkeleton variant="split" />}>
+              <ChannelsPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="checkins"
+          element={
+            <Suspense fallback={<PageSkeleton variant="default" />}>
+              <CheckinsPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="automations"
+          element={
+            <Suspense fallback={<PageSkeleton variant="default" />}>
+              <AutomationsPage />
+            </Suspense>
+          }
+        />
         <Route path="settings" element={<WorkspaceSettingsPage />} />
         <Route path="projects/:projId">
           <Route index element={<Navigate to="issues" replace />} />
           <Route path="issues" element={<ProjectIssuesPage />} />
+          <Route
+            path="intake"
+            element={
+              <Suspense fallback={<PageSkeleton variant="default" />}>
+                <IntakePage />
+              </Suspense>
+            }
+          />
           <Route path="cycles" element={<CyclesPage />} />
           <Route path="modules" element={<ModulesPage />} />
+          <Route
+            path="planning"
+            element={
+              <Suspense fallback={<PageSkeleton variant="default" />}>
+                <ProjectPlanningPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="insights"
+            element={
+              <Suspense fallback={<PageSkeleton variant="default" />}>
+                <InsightsPage />
+              </Suspense>
+            }
+          />
           <Route path="pages" element={<PagesPage />} />
+          <Route
+            path="whiteboards"
+            element={
+              <Suspense fallback={<PageSkeleton variant="default" />}>
+                <WhiteboardsPage />
+              </Suspense>
+            }
+          />
           <Route path="settings" element={<ProjectSettingsPage />} />
         </Route>
       </Route>

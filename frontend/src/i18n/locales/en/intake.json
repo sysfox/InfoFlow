@@ -1,0 +1,65 @@
+{
+  "title": "Intake",
+  "newIntake": "New item",
+  "manageForms": "Forms",
+  "statuses": {
+    "pending": "Pending",
+    "accepted": "Accepted",
+    "declined": "Declined",
+    "duplicate": "Duplicate",
+    "snoozed": "Snoozed"
+  },
+  "sources": {
+    "manual": "Manual",
+    "form": "Form",
+    "webhook": "Webhook",
+    "node_alert": "Node alert",
+    "printer_fail": "Printer alert",
+    "compute_fail": "Compute alert"
+  },
+  "actions": {
+    "accept": "Accept",
+    "decline": "Decline",
+    "duplicate": "Duplicate",
+    "snooze": "Snooze",
+    "reopen": "Reopen",
+    "copyLink": "Copy link"
+  },
+  "fields": {
+    "title": "Title",
+    "titlePlaceholder": "Short summary",
+    "description": "Description",
+    "descriptionPlaceholder": "Details or steps to reproduce",
+    "priority": "Priority",
+    "reporterName": "Your name",
+    "reporterEmail": "Email",
+    "duplicateIssueId": "Target issue ID",
+    "snoozeUntil": "Snooze until"
+  },
+  "forms": {
+    "title": "Intake forms",
+    "create": "Create form",
+    "name": "Form name",
+    "namePlaceholder": "Bug reports",
+    "description": "Description",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "enable": "Enable",
+    "disable": "Disable",
+    "empty": "No intake forms",
+    "tokenOnce": "Public link",
+    "rotate": "Rotate link"
+  },
+  "public": {
+    "submit": "Submit",
+    "submitted": "Submitted",
+    "submitAnother": "Submit another",
+    "unavailable": "This intake form is unavailable"
+  },
+  "empty": "No intake items",
+  "errors": {
+    "loadFailed": "Failed to load intake queue",
+    "actionFailed": "Action failed",
+    "requiredTitle": "Title is required"
+  }
+}

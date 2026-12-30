@@ -1,0 +1,44 @@
+{
+  "title": "Inbox",
+  "bellAria": "Notifications",
+  "unreadCount": "{{count}} unread",
+  "markAllRead": "Mark all read",
+  "markRead": "Mark read",
+  "markUnread": "Mark unread",
+  "archive": "Archive",
+  "unarchive": "Unarchive",
+  "snooze": "Snooze",
+  "unsnooze": "Unsnooze",
+  "snooze1h": "1 hour",
+  "snoozeTomorrow": "Tomorrow",
+  "snoozeNextWeek": "Next week",
+  "viewAll": "View all",
+  "filters": {
+    "all": "All",
+    "unread": "Unread",
+    "archived": "Archived",
+    "snoozed": "Snoozed"
+  },
+  "kinds": {
+    "all": "All types",
+    "mention": "Mention",
+    "assigned": "Assigned",
+    "comment": "Comment",
+    "reply": "Reply",
+    "state_changed": "State",
+    "intake_new": "Intake",
+    "intake_updated": "Intake update",
+    "watcher": "Watching",
+    "system": "System"
+  },
+  "empty": {
+    "all": "No notifications",
+    "unread": "All caught up",
+    "archived": "No archived notifications",
+    "snoozed": "No snoozed notifications"
+  },
+  "errors": {
+    "loadFailed": "Failed to load notifications",
+    "updateFailed": "Failed to update notification"
+  }
+}

@@ -37,7 +37,7 @@ type toolDefinition struct {
 }
 
 func toolDefinitions() []toolDefinition {
-	return []toolDefinition{
+	defs := []toolDefinition{
 		{
 			Name:        "list_compute_nodes",
 			Description: "List compute nodes accessible to the caller in a workspace with GPU metrics, environment presets, and queue depth.",
@@ -189,6 +189,7 @@ func toolDefinitions() []toolDefinition {
 			},
 		},
 	}
+	return append(defs, collabToolDefinitions()...)
 }
 
 func decodeStrictJSON(raw json.RawMessage, dst any) error {
@@ -430,6 +431,9 @@ func (h *Handler) auditMCPDenied(ctx context.Context, wsID uuid.UUID, nodeID *uu
 }
 
 func (h *Handler) callTool(ctx context.Context, p auth.Principal, sourceIP, toolName string, rawArgs json.RawMessage) (any, error) {
+	if res, handled, err := h.dispatchCollabTool(ctx, p, toolName, rawArgs); handled {
+		return res, err
+	}
 	if h.svc == nil {
 		return nil, httpx.NewError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "compute service is unavailable")
 	}

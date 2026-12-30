@@ -1,0 +1,40 @@
+{
+  "title": "我的任务",
+  "scopes": {
+    "assigned": "指派给我",
+    "created": "我创建的",
+    "subscribed": "我关注的",
+    "all": "全部"
+  },
+  "filters": {
+    "searchPlaceholder": "搜索任务...",
+    "allStates": "全部状态",
+    "allPriorities": "全部优先级",
+    "allProjects": "全部项目",
+    "overdueOnly": "仅逾期"
+  },
+  "views": {
+    "title": "视图",
+    "save": "保存视图",
+    "createTitle": "保存视图",
+    "namePlaceholder": "视图名称",
+    "viewType": "布局",
+    "shared": "共享到工作区",
+    "favorite": "收藏",
+    "unfavorite": "取消收藏",
+    "delete": "删除视图",
+    "types": {
+      "board": "看板",
+      "list": "列表",
+      "table": "表格",
+      "timeline": "时间线",
+      "calendar": "日历",
+      "gallery": "画廊"
+    }
+  },
+  "empty": "暂无任务",
+  "errors": {
+    "loadFailed": "加载任务失败",
+    "saveViewFailed": "保存视图失败"
+  }
+}
