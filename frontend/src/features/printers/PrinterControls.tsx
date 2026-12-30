@@ -50,7 +50,7 @@ export function ToggleSwitch({
         className={cn(
           "pointer-events-none inline-block rounded-full bg-surface-1 shadow-raised-100 transition-transform duration-150",
           isSm ? "h-3.5 w-3.5" : "h-4 w-4",
-          checked ? (isSm ? "translate-x-[18px]" : "translate-x-[18px]") : "translate-x-[2px]"
+          checked ? (isSm ? "translate-x-[18px]" : "translate-x-[20px]") : "translate-x-[2px]"
         )}
       />
     </button>

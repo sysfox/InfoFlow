@@ -21,7 +21,7 @@ function resolveImageSrc(src?: string | null): string | null {
   if (!src) return null;
   const trimmed = src.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith("/")) {
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
     return buildApiUrl(trimmed);
   }
   if (/^https?:\/\//i.test(trimmed)) {

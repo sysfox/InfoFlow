@@ -18,6 +18,7 @@ import { ApiError } from "../../api/client";
 import {
   Badge,
   Button,
+  ConfirmDeleteModal,
   EmptyState,
   Input,
   Modal,
@@ -593,32 +594,21 @@ export function SystemReportsPage() {
       </Modal>
 
       {/* Delete Confirmation Modal */}
-      <Modal
+      <ConfirmDeleteModal
         open={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
         title={t("reports.deleteModal.title")}
-        size="sm"
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setDeleteTarget(null)}>
-              {t("common.cancel")}
-            </Button>
-            <Button
-              variant="danger"
-              loading={deleteMutation.isPending}
-              onClick={() => deleteTarget && deleteMutation.mutate(deleteTarget.id)}
-            >
-              {t("reports.deleteModal.confirm")}
-            </Button>
-          </>
-        }
-      >
-        <p className="text-13 text-secondary">
-          {t("reports.deleteModal.description", {
-            title: deleteTarget?.title || deleteTarget?.id.slice(0, 8) || "",
-          })}
-        </p>
-      </Modal>
+        description={t("reports.deleteModal.description", {
+          title: deleteTarget?.title || deleteTarget?.id.slice(0, 8) || "",
+        })}
+        confirmLabel={t("reports.deleteModal.confirm")}
+        expectedValue={deleteTarget?.title || deleteTarget?.id.slice(0, 8) || ""}
+        resourceName={deleteTarget?.title || deleteTarget?.id.slice(0, 8) || ""}
+        loading={deleteMutation.isPending}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (deleteTarget) deleteMutation.mutate(deleteTarget.id);
+        }}
+      />
     </div>
   );
 }

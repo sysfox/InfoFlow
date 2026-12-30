@@ -31,8 +31,8 @@ describe("ProjectLogo", () => {
     expect(screen.getByText("核心")).toBeInTheDocument();
   });
 
-  it("rejects unsafe non-http(s) logo urls", () => {
-    render(
+  it("rejects unsafe non-http(s) and protocol-relative logo urls", () => {
+    const { rerender } = render(
       <ProjectLogo
         name="Bad Logo"
         identifier="BAD"
@@ -42,5 +42,16 @@ describe("ProjectLogo", () => {
     );
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
     expect(screen.getByText("BA")).toBeInTheDocument();
+
+    rerender(
+      <ProjectLogo
+        name="Protocol Relative"
+        identifier="PR"
+        icon=""
+        logoUrl="//evil.example.com/logo.png"
+      />
+    );
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+    expect(screen.getByText("PR")).toBeInTheDocument();
   });
 });

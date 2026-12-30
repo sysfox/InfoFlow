@@ -282,9 +282,11 @@ describe("SystemReportsPage", () => {
     await user.click(screen.getByRole("button", { name: "Generate" }));
     await waitFor(() => expect(generated).toBe(true));
 
-    // Delete report via confirmation modal
+    // Delete report via typed confirmation modal
     await user.click(screen.getAllByRole("button", { name: "Delete" })[0]);
     expect(await screen.findByText(/Permanently delete/)).toBeInTheDocument();
+    const confirmInput = screen.getByPlaceholderText(SAMPLE_REPORT.title);
+    await user.type(confirmInput, SAMPLE_REPORT.title);
     await user.click(screen.getByRole("button", { name: "Delete report" }));
     await waitFor(() => expect(deleted).toBe(true));
   });
