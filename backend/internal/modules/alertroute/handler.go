@@ -299,12 +299,27 @@ func (h *Handler) validateRefs(ctx context.Context, wsID, projID uuid.UUID, node
 	if assigneeID != nil {
 		var exists bool
 		if err := h.db.QueryRow(ctx, `
-			SELECT EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = $1 AND user_id = $2)
+			SELECT EXISTS (
+				SELECT 1 FROM workspace_members wm
+				JOIN users u ON u.id = wm.user_id
+				WHERE wm.workspace_id = $1 AND wm.user_id = $2 AND u.is_active = TRUE
+			)
 		`, wsID, *assigneeID).Scan(&exists); err != nil {
 			return err
 		}
 		if !exists {
-			return httpx.BadRequest("INVALID_ASSIGNEE", "default_assignee_id is not a member of this workspace")
+			return httpx.BadRequest("INVALID_ASSIGNEE", "default_assignee_id is not an active member of this workspace")
+		}
+		pa, err := auth.GetProjectAccess(ctx, h.db, wsID, projID, *assigneeID)
+		if err != nil {
+			var apiErr *httpx.APIError
+			if errors.As(err, &apiErr) && (apiErr.Status == http.StatusNotFound || apiErr.Status == http.StatusForbidden) {
+				return httpx.BadRequest("INVALID_ASSIGNEE", "default_assignee_id does not have access to this project")
+			}
+			return err
+		}
+		if !pa.CanRead {
+			return httpx.BadRequest("INVALID_ASSIGNEE", "default_assignee_id does not have access to this project")
 		}
 	}
 	return nil
@@ -816,8 +831,46 @@ func RouteEvent(ctx context.Context, mgr *db.Manager, broker *realtime.Broker, e
 		return nil, err
 	}
 
-	now := time.Now().UTC()
+	return routeEventWith(
+		ctx,
+		routes,
+		evt,
+		defaultCooldowns,
+		time.Now().UTC(),
+		func(c context.Context, rt AlertRoute, e AlertEvent) (uuid.UUID, error) {
+			return createIssueForRoute(c, mgr, broker, rt, e)
+		},
+		func(c context.Context, rt AlertRoute, e AlertEvent, meta json.RawMessage) (uuid.UUID, error) {
+			item, sErr := intake.Submit(c, mgr, broker, intake.SubmitInput{
+				WorkspaceID: e.WorkspaceID,
+				ProjectID:   rt.ProjectID,
+				Source:      sourceType,
+				Title:       e.Title,
+				Description: e.Description,
+				Priority:    rt.DefaultPriority,
+				ReporterID:  e.ActorID,
+				Metadata:    meta,
+			})
+			if sErr != nil {
+				return uuid.Nil, sErr
+			}
+			return item.ID, nil
+		},
+	)
+}
+
+func routeEventWith(
+	ctx context.Context,
+	routes []AlertRoute,
+	evt AlertEvent,
+	cooldowns *cooldownTracker,
+	now time.Time,
+	createIssue func(ctx context.Context, rt AlertRoute, evt AlertEvent) (uuid.UUID, error),
+	submitIntake func(ctx context.Context, rt AlertRoute, evt AlertEvent, meta json.RawMessage) (uuid.UUID, error),
+) ([]RouteResult, error) {
+	sourceType := strings.TrimSpace(evt.SourceType)
 	results := make([]RouteResult, 0, len(routes))
+	var errs []error
 	for _, rt := range routes {
 		if !matchesSeverity(rt.SeverityFilter, evt.Severity) || !matchesNode(rt.NodeIDs, evt.NodeID) {
 			continue
@@ -832,7 +885,7 @@ func RouteEvent(ctx context.Context, mgr *db.Manager, broker *realtime.Broker, e
 			entKey = evt.EntityID.String()
 		}
 		cdKey := fmt.Sprintf("%s:%s:%s:%s", rt.ID, sourceType, nodeKey, entKey)
-		if !defaultCooldowns.allow(cdKey, time.Duration(rt.CooldownSec)*time.Second, now) {
+		if cooldowns != nil && !cooldowns.allow(cdKey, time.Duration(rt.CooldownSec)*time.Second, now) {
 			results = append(results, RouteResult{
 				RouteID:   rt.ID,
 				ProjectID: rt.ProjectID,
@@ -842,9 +895,10 @@ func RouteEvent(ctx context.Context, mgr *db.Manager, broker *realtime.Broker, e
 		}
 
 		if rt.AutoCreateIssue {
-			issueID, cErr := createIssueForRoute(ctx, mgr, broker, rt, evt)
+			issueID, cErr := createIssue(ctx, rt, evt)
 			if cErr != nil {
-				return results, cErr
+				errs = append(errs, fmt.Errorf("route %s: %w", rt.ID, cErr))
+				continue
 			}
 			results = append(results, RouteResult{
 				RouteID:   rt.ID,
@@ -859,25 +913,17 @@ func RouteEvent(ctx context.Context, mgr *db.Manager, broker *realtime.Broker, e
 		if len(meta) == 0 || !json.Valid(meta) {
 			meta = json.RawMessage(`{}`)
 		}
-		item, sErr := intake.Submit(ctx, mgr, broker, intake.SubmitInput{
-			WorkspaceID: evt.WorkspaceID,
-			ProjectID:   rt.ProjectID,
-			Source:      sourceType,
-			Title:       evt.Title,
-			Description: evt.Description,
-			Priority:    rt.DefaultPriority,
-			ReporterID:  evt.ActorID,
-			Metadata:    meta,
-		})
+		intakeID, sErr := submitIntake(ctx, rt, evt, meta)
 		if sErr != nil {
-			return results, sErr
+			errs = append(errs, fmt.Errorf("route %s: %w", rt.ID, sErr))
+			continue
 		}
 		results = append(results, RouteResult{
 			RouteID:   rt.ID,
 			ProjectID: rt.ProjectID,
 			Action:    "intake_created",
-			IntakeID:  &item.ID,
+			IntakeID:  &intakeID,
 		})
 	}
-	return results, nil
+	return results, errors.Join(errs...)
 }
