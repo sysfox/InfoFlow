@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -20,11 +21,69 @@ import (
 )
 
 const (
-	maxInputChars   = 32000
-	maxModelLen     = 200
-	maxActionItems  = 20
-	maxProjectDays  = 30
+	maxInputChars           = 32000
+	maxModelLen             = 200
+	maxActionItems          = 20
+	maxProjectDays          = 30
+	maxRateLimitEntries     = 4096
+	assistUserLimitPerMin   = 20
+	assistWorkspaceLimitMin = 60
 )
+
+type rateWindow struct {
+	count   int
+	resetAt time.Time
+}
+
+// fixedWindowLimiter is a bounded in-memory rate limiter (Redis-absent safe).
+type fixedWindowLimiter struct {
+	mu      sync.Mutex
+	maxKeys int
+	entries map[string]rateWindow
+}
+
+func newFixedWindowLimiter(maxKeys int) *fixedWindowLimiter {
+	if maxKeys <= 0 {
+		maxKeys = maxRateLimitEntries
+	}
+	return &fixedWindowLimiter{
+		maxKeys: maxKeys,
+		entries: make(map[string]rateWindow),
+	}
+}
+
+func (l *fixedWindowLimiter) allow(key string, limit int, window time.Duration, now time.Time) bool {
+	if limit <= 0 || window <= 0 {
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	cur, ok := l.entries[key]
+	if !ok || !now.Before(cur.resetAt) {
+		if !ok && len(l.entries) >= l.maxKeys {
+			for k, v := range l.entries {
+				if !now.Before(v.resetAt) {
+					delete(l.entries, k)
+				}
+			}
+			if len(l.entries) >= l.maxKeys {
+				for k := range l.entries {
+					delete(l.entries, k)
+					break
+				}
+			}
+		}
+		l.entries[key] = rateWindow{count: 1, resetAt: now.Add(window)}
+		return true
+	}
+	if cur.count >= limit {
+		return false
+	}
+	cur.count++
+	l.entries[key] = cur
+	return true
+}
 
 var validProviders = map[string]bool{
 	"openai_compatible": true,
@@ -48,6 +107,8 @@ type Handler struct {
 	broker           *realtime.Broker
 	signingSecret    string
 	allowLocalOllama bool
+	limiter          *fixedWindowLimiter
+	limiterOnce      sync.Once
 }
 
 // NewHandler creates a new aiassist Handler.
@@ -57,7 +118,35 @@ func NewHandler(db *db.Manager, broker *realtime.Broker, opts Options) *Handler 
 		broker:           broker,
 		signingSecret:    opts.SigningSecret,
 		allowLocalOllama: opts.AllowLocalOllama,
+		limiter:          newFixedWindowLimiter(maxRateLimitEntries),
 	}
+}
+
+func (h *Handler) rateLimiter() *fixedWindowLimiter {
+	h.limiterOnce.Do(func() {
+		if h.limiter == nil {
+			h.limiter = newFixedWindowLimiter(maxRateLimitEntries)
+		}
+	})
+	return h.limiter
+}
+
+func (h *Handler) checkAssistRateLimit(w http.ResponseWriter, wsID, userID uuid.UUID) bool {
+	lim := h.rateLimiter()
+	now := time.Now().UTC()
+	userKey := "u:" + wsID.String() + ":" + userID.String()
+	if !lim.allow(userKey, assistUserLimitPerMin, time.Minute, now) {
+		w.Header().Set("Retry-After", "60")
+		httpx.WriteError(w, httpx.TooManyRequests("ai assistant rate limit exceeded, please retry shortly"))
+		return false
+	}
+	wsKey := "w:" + wsID.String()
+	if !lim.allow(wsKey, assistWorkspaceLimitMin, time.Minute, now) {
+		w.Header().Set("Retry-After", "60")
+		httpx.WriteError(w, httpx.TooManyRequests("workspace ai assistant rate limit exceeded, please retry shortly"))
+		return false
+	}
+	return true
 }
 
 // RegisterRoutes mounts workspace AI assist routes and admin AI settings routes.
@@ -576,6 +665,9 @@ func (h *Handler) SummarizePage(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "guests cannot invoke AI assist"))
 		return
 	}
+	if !h.checkAssistRateLimit(w, wsID, principal.UserID) {
+		return
+	}
 
 	ctx := r.Context()
 	cfg, err := h.resolveActiveConfig(ctx, "page")
@@ -627,7 +719,7 @@ func (h *Handler) SummarizePage(w http.ResponseWriter, r *http.Request) {
 		h.allowLocalOllama,
 	)
 	if err != nil {
-		httpx.WriteError(w, httpx.ServiceUnavailable("ai provider request failed: "+err.Error()))
+		httpx.WriteError(w, httpx.ServiceUnavailable(publicProviderErrorMessage(err)))
 		return
 	}
 
@@ -658,6 +750,9 @@ func (h *Handler) ExtractActions(w http.ResponseWriter, r *http.Request) {
 	}
 	if wsRole == auth.RoleGuest {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "guests cannot invoke AI assist"))
+		return
+	}
+	if !h.checkAssistRateLimit(w, wsID, principal.UserID) {
 		return
 	}
 
@@ -731,7 +826,7 @@ func (h *Handler) ExtractActions(w http.ResponseWriter, r *http.Request) {
 		h.allowLocalOllama,
 	)
 	if err != nil {
-		httpx.WriteError(w, httpx.ServiceUnavailable("ai provider request failed: "+err.Error()))
+		httpx.WriteError(w, httpx.ServiceUnavailable(publicProviderErrorMessage(err)))
 		return
 	}
 
@@ -777,6 +872,9 @@ func (h *Handler) DraftUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if wsRole == auth.RoleGuest {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "guests cannot invoke AI assist"))
+		return
+	}
+	if !h.checkAssistRateLimit(w, wsID, principal.UserID) {
 		return
 	}
 
@@ -862,7 +960,7 @@ func (h *Handler) DraftUpdate(w http.ResponseWriter, r *http.Request) {
 		h.allowLocalOllama,
 	)
 	if err != nil {
-		httpx.WriteError(w, httpx.ServiceUnavailable("ai provider request failed: "+err.Error()))
+		httpx.WriteError(w, httpx.ServiceUnavailable(publicProviderErrorMessage(err)))
 		return
 	}
 

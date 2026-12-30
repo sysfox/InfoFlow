@@ -17,7 +17,41 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 )
 
-const maxLLMResponseBytes = 1 << 20 // 1 MiB
+const (
+	maxLLMResponseBytes = 1 << 20 // 1 MiB
+	maxUpstreamErrorLen = 300
+)
+
+type upstreamError struct {
+	statusCode int
+	detail     string
+}
+
+func (e *upstreamError) Error() string {
+	if e.detail == "" {
+		return fmt.Sprintf("ai provider returned HTTP %d", e.statusCode)
+	}
+	return fmt.Sprintf("ai provider returned HTTP %d: %s", e.statusCode, e.detail)
+}
+
+func truncateUpstreamError(s string) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.TrimSpace(s)
+	runes := []rune(s)
+	if len(runes) <= maxUpstreamErrorLen {
+		return s
+	}
+	return string(runes[:maxUpstreamErrorLen]) + "..."
+}
+
+func publicProviderErrorMessage(err error) string {
+	var ue *upstreamError
+	if errors.As(err, &ue) {
+		return fmt.Sprintf("ai provider request failed (HTTP %d)", ue.statusCode)
+	}
+	return "ai provider request failed"
+}
 
 var blockedPrefixes = func() []netip.Prefix {
 	cidrs := []string{
@@ -242,11 +276,11 @@ func callChatCompletion(ctx context.Context, cfg resolvedConfig, systemPrompt, u
 	_ = json.Unmarshal(raw, &parsed)
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := fmt.Sprintf("ai provider returned HTTP %d", resp.StatusCode)
+		detail := ""
 		if parsed.Error != nil && parsed.Error.Message != "" {
-			msg += ": " + parsed.Error.Message
+			detail = truncateUpstreamError(parsed.Error.Message)
 		}
-		return "", errors.New(msg)
+		return "", &upstreamError{statusCode: resp.StatusCode, detail: detail}
 	}
 	if len(parsed.Choices) == 0 {
 		return "", errors.New("ai provider returned no choices")
