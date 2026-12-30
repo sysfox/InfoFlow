@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { api } from "../../api/client";
 import { useAuth } from "../../hooks/useAuth";
+import { useTelemetryStream } from "../../hooks/useTelemetryStream";
 import { formatDateTime } from "../../i18n/format";
 import { nodesApi } from "./api";
 import { NodeUpdateCenter } from "./NodeUpdateCenter";
@@ -210,20 +211,51 @@ function FleetTab({
   const [kindFilter, setKindFilter] = useState<"" | NodeKind>("");
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
   const fleetUpdate = useFleetUpdate(wsId);
+  const telemetry = useTelemetryStream({ wsId, scope: "nodes", enabled: Boolean(wsId) });
 
   const nodesQuery = useQuery({
     queryKey: ["nodes", wsId, search, statusFilter],
     queryFn: () => nodesApi.listNodes(wsId, { q: search || undefined, status: statusFilter || undefined }),
-    refetchInterval: (q) => (q.state.error ? false : 3000),
+    refetchInterval: (q) => (q.state.error ? false : telemetry.connected ? 30_000 : 3000),
     enabled: Boolean(wsId),
   });
 
-  const nodes = nodesQuery.data?.data ?? [];
+  const rawNodes = nodesQuery.data?.data ?? [];
+  const nodes = rawNodes.map((n) => {
+    const live = telemetry.liveNodes[n.id];
+    return live ? { ...n, latest_metrics: live } : n;
+  });
   const visibleNodes = kindFilter
     ? nodes.filter((n) => (n.node_kind === "compute" ? "compute" : "gateway") === kindFilter)
     : nodes;
   const totalNodes = nodesQuery.data?.meta?.total ?? nodes.length;
-  const summary = nodesQuery.data?.summary;
+  const baseSummary = nodesQuery.data?.summary;
+  const summary = (() => {
+    if (!baseSummary || Object.keys(telemetry.liveNodes).length === 0) return baseSummary;
+    let cpuSum = 0;
+    let memSum = 0;
+    let netIn = 0;
+    let netOut = 0;
+    let count = 0;
+    for (const n of nodes) {
+      if (n.status === "online" && n.latest_metrics) {
+        cpuSum += n.latest_metrics.cpu_percent;
+        memSum += n.latest_metrics.mem_percent;
+        netIn += n.latest_metrics.net_in_speed;
+        netOut += n.latest_metrics.net_out_speed;
+        count += 1;
+      }
+    }
+    return count > 0
+      ? {
+          ...baseSummary,
+          avg_cpu_percent: cpuSum / count,
+          avg_mem_percent: memSum / count,
+          total_net_in_speed: netIn,
+          total_net_out_speed: netOut,
+        }
+      : baseSummary;
+  })();
 
   return (
     <div className="space-y-4">
@@ -482,10 +514,13 @@ function MiniBar({ label, pct, right }: { label: string; pct: number; right: str
     <div className="space-y-0.5">
       <div className="flex items-center justify-between text-11">
         <span className="text-tertiary font-medium">{label}</span>
-        <span className="font-code text-secondary">{right}</span>
+        <span className="font-code text-secondary tabular-nums">{right}</span>
       </div>
       <div className="h-1.5 rounded-full bg-layer-2 overflow-hidden">
-        <div className={cn("h-full rounded-full transition-all", usageBarColor(pct))} style={{ width: `${Math.min(100, pct)}%` }} />
+        <div
+          className={cn("h-full rounded-full transition-[width] duration-150 ease-linear", usageBarColor(pct))}
+          style={{ width: `${Math.min(100, pct)}%` }}
+        />
       </div>
     </div>
   );

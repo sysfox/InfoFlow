@@ -106,10 +106,13 @@ export function PrinterOverviewTab({
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-12 text-secondary">
               <span className="truncate font-medium text-primary">{status?.current_file || t("overview.noFile")}</span>
-              <span className="font-code">{pct.toFixed(1)}%</span>
+              <span className="font-code tabular-nums">{pct.toFixed(1)}%</span>
             </div>
             <div className="h-2 rounded-full bg-layer-2 overflow-hidden">
-              <div className="h-full bg-accent-primary rounded-full transition-all" style={{ width: `${Math.min(100, pct)}%` }} />
+              <div
+                className="h-full bg-accent-primary rounded-full transition-[width] duration-150 ease-linear"
+                style={{ width: `${Math.min(100, pct)}%` }}
+              />
             </div>
             <div className="flex flex-wrap items-center justify-between text-11 text-tertiary gap-2">
               <span>

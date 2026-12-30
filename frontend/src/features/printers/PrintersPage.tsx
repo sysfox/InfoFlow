@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Cloud, Plus, Printer, Radar, RefreshCw, Scissors, Search } from "lucide-react";
 import { api } from "../../api/client";
+import { useTelemetryStream } from "../../hooks/useTelemetryStream";
 import { nodesApi } from "../nodes/api";
 import { printersApi } from "./api";
 import {
@@ -91,6 +92,12 @@ export function PrintersPage() {
   const nodes: ManagedNode[] = nodesQuery.data?.data ?? [];
   const onlineNodes = nodes.filter((n) => n.status === "online");
 
+  const telemetry = useTelemetryStream({
+    wsId,
+    scope: "printers",
+    enabled: Boolean(wsId) && !workspaceQuery.isLoading && !isGuest,
+  });
+
   const printersQuery = useQuery({
     queryKey: ["printers", wsId, nodeFilter, brandFilter, search],
     queryFn: () =>
@@ -98,10 +105,10 @@ export function PrintersPage() {
         node_id: nodeFilter || undefined,
         brand: brandFilter || undefined,
         q: search.trim() || undefined,
-        refresh: true,
+        refresh: !telemetry.connected,
       }),
     enabled: Boolean(wsId) && !workspaceQuery.isLoading && !isGuest,
-    refetchInterval: 4000,
+    refetchInterval: telemetry.connected ? 30_000 : 4000,
     refetchOnWindowFocus: true,
   });
 
@@ -180,7 +187,21 @@ export function PrintersPage() {
     );
   }
 
-  const printers = printersQuery.data?.data ?? [];
+  const rawPrinters = printersQuery.data?.data ?? [];
+  const printers =
+    Object.keys(telemetry.livePrinters).length === 0
+      ? rawPrinters
+      : rawPrinters.map((p) => {
+          const live = telemetry.livePrinters[p.id];
+          if (!live) return p;
+          return {
+            ...p,
+            online: live.online,
+            last_state: live.state || p.last_state,
+            last_status: live.status ?? p.last_status,
+            last_seen_at: live.ts || p.last_seen_at,
+          };
+        });
   const summary = printersQuery.data?.summary;
   const modelOptions = pairBrand === "bambulab" ? BAMBU_MODELS : FLASHFORGE_MODELS;
 
@@ -397,19 +418,19 @@ export function PrintersPage() {
                     <div className="grid grid-cols-3 gap-2 text-12">
                       <div className="rounded-lg bg-layer-1 p-2">
                         <div className="text-10 text-tertiary">{t("printers:fleet.nozzle")}</div>
-                        <div className="font-code text-primary">
+                        <div className="font-code text-primary tabular-nums">
                           {nozzle ? `${nozzle.current.toFixed(0)}/${nozzle.target.toFixed(0)}°` : "-"}
                         </div>
                       </div>
                       <div className="rounded-lg bg-layer-1 p-2">
                         <div className="text-10 text-tertiary">{t("printers:fleet.bed")}</div>
-                        <div className="font-code text-primary">
+                        <div className="font-code text-primary tabular-nums">
                           {st?.bed_temp ? `${st.bed_temp.current.toFixed(0)}/${st.bed_temp.target.toFixed(0)}°` : "-"}
                         </div>
                       </div>
                       <div className="rounded-lg bg-layer-1 p-2">
                         <div className="text-10 text-tertiary">{t("printers:fleet.chamber")}</div>
-                        <div className="font-code text-primary">
+                        <div className="font-code text-primary tabular-nums">
                           {st?.chamber_temp ? `${st.chamber_temp.current.toFixed(0)}°` : "-"}
                         </div>
                       </div>
@@ -419,10 +440,13 @@ export function PrintersPage() {
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-11 text-secondary">
                           <span className="truncate">{st.current_file}</span>
-                          <span className="font-code ml-2">{pct.toFixed(0)}%</span>
+                          <span className="font-code ml-2 tabular-nums">{pct.toFixed(0)}%</span>
                         </div>
                         <div className="h-1.5 rounded-full bg-layer-2 overflow-hidden">
-                          <div className="h-full bg-accent-primary rounded-full" style={{ width: `${Math.min(100, pct)}%` }} />
+                          <div
+                            className="h-full bg-accent-primary rounded-full transition-[width] duration-150 ease-linear"
+                            style={{ width: `${Math.min(100, pct)}%` }}
+                          />
                         </div>
                       </div>
                     )}

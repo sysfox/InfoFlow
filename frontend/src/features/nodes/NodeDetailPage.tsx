@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { api } from "../../api/client";
 import { useAuth } from "../../hooks/useAuth";
+import { mergeHistoryWithLiveTail, useTelemetryStream } from "../../hooks/useTelemetryStream";
 import { nodesApi } from "./api";
 import { printersApi } from "../printers/api";
 import { brandLabel, isPrinterOnline, normalizePrinterState, stateBadgeVariant } from "../printers/constants";
@@ -68,7 +69,7 @@ export function NodeDetailPage() {
 
   const tabParam = searchParams.get("tab");
   const rawTab: DetailTab = isValidDetailTab(tabParam) ? tabParam : "overview";
-  const [range, setRange] = useState<"15m" | "1h" | "6h" | "24h" | "7d">("1h");
+  const [range, setRange] = useState<"60s" | "15m" | "1h" | "6h" | "24h" | "7d">("60s");
   const [feedback, setFeedback] = useState<string>("");
   const [pushModalOpen, setPushModalOpen] = useState(false);
   const [pushModalError, setPushModalError] = useState("");
@@ -85,11 +86,18 @@ export function NodeDetailPage() {
   const isGuest = role === "guest";
   const canManage = role === "owner" || role === "admin";
   const isSystemAdmin = Boolean(user?.is_system_admin);
+  const telemetry = useTelemetryStream({
+    wsId,
+    scope: "nodes,compute",
+    nodeId,
+    trackSeries: true,
+    enabled: Boolean(wsId && nodeId) && !workspaceQuery.isLoading && !isGuest,
+  });
   const nodeQuery = useQuery({
     queryKey: ["node", wsId, nodeId],
     queryFn: () => nodesApi.getNode(wsId, nodeId),
     enabled: Boolean(wsId && nodeId) && !workspaceQuery.isLoading && !isGuest,
-    refetchInterval: (q) => (q.state.error ? false : 3000),
+    refetchInterval: (q) => (q.state.error ? false : telemetry.connected ? 30_000 : 3000),
   });
 
   const isComputeNode = nodeQuery.data?.node_kind === "compute";
@@ -105,9 +113,12 @@ export function NodeDetailPage() {
 
   const metricsQuery = useQuery({
     queryKey: ["node-metrics", wsId, nodeId, range],
-    queryFn: () => nodesApi.getMetrics(wsId, nodeId, range),
-    enabled: Boolean(wsId && nodeId && tab === "overview") && !workspaceQuery.isLoading && !isGuest,
-    refetchInterval: (q) => (q.state.error ? false : 10000),
+    queryFn: () => nodesApi.getMetrics(wsId, nodeId, range === "60s" ? "15m" : range),
+    enabled:
+      Boolean(wsId && nodeId && tab === "overview" && range !== "60s") &&
+      !workspaceQuery.isLoading &&
+      !isGuest,
+    refetchInterval: (q) => (q.state.error || range === "60s" ? false : telemetry.connected ? 30_000 : 10000),
   });
 
   const nodeUpdate = useSingleNodeUpdate(wsId, nodeId);
@@ -210,7 +221,12 @@ export function NodeDetailPage() {
     );
   }
 
-  const m = node.latest_metrics;
+  const m = telemetry.liveNodes[nodeId] ?? node.latest_metrics;
+  const livePoints = telemetry.liveSeries[nodeId] ?? [];
+  const chartPoints =
+    range === "60s"
+      ? livePoints
+      : mergeHistoryWithLiveTail(metricsQuery.data ?? [], livePoints);
   const isCompute = node.node_kind === "compute";
   const statusVariant = node.status === "online" ? "success" : node.status === "revoked" ? "danger" : "neutral";
   const updateInProgress = isUpdateInProgress(node.update_status);
@@ -431,13 +447,13 @@ export function NodeDetailPage() {
             />
             <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-1.5">
               <div className="text-12 text-secondary">{t("detail.stats.netUptime")}</div>
-              <div className="text-13 font-code text-primary">
+              <div className="text-13 font-code text-primary tabular-nums">
                 ↓ {formatSpeed(m?.net_in_speed)} · ↑ {formatSpeed(m?.net_out_speed)}
               </div>
               <div className="text-11 text-tertiary">
                 {t("detail.stats.totalUptime", {
-                  rx: formatBytes(node.net_total_in),
-                  tx: formatBytes(node.net_total_out),
+                  rx: formatBytes(m?.net_total_in ?? node.net_total_in),
+                  tx: formatBytes(m?.net_total_out ?? node.net_total_out),
                   uptime: formatUptime(m?.uptime_sec),
                 })}
               </div>
@@ -448,7 +464,7 @@ export function NodeDetailPage() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-14 font-semibold text-primary">{t("detail.telemetryHistory")}</h2>
             <div className="flex items-center gap-1 rounded-lg bg-surface-2 p-0.5 border border-subtle">
-              {(["15m", "1h", "6h", "24h", "7d"] as const).map((r) => (
+              {(["60s", "15m", "1h", "6h", "24h", "7d"] as const).map((r) => (
                 <button
                   key={r}
                   type="button"
@@ -464,7 +480,7 @@ export function NodeDetailPage() {
             </div>
           </div>
 
-          {metricsQuery.isError && (
+          {range !== "60s" && metricsQuery.isError && (
             <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary">
               {errorMessage(metricsQuery.error, t("detail.telemetryLoadFailed"))}
             </div>
@@ -473,7 +489,7 @@ export function NodeDetailPage() {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <MetricChart
               title={t("detail.charts.cpuMemTitle")}
-              points={metricsQuery.data ?? []}
+              points={chartPoints}
               maxValue={100}
               formatValue={(v) => `${v.toFixed(0)}%`}
               series={[
@@ -483,7 +499,7 @@ export function NodeDetailPage() {
             />
             <MetricChart
               title={t("detail.charts.netTitle")}
-              points={metricsQuery.data ?? []}
+              points={chartPoints}
               formatValue={(v) => formatSpeed(v)}
               series={[
                 { label: t("detail.charts.rx"), color: "#06b6d4", accessor: (p) => p.net_in_speed },
@@ -492,7 +508,7 @@ export function NodeDetailPage() {
             />
             <MetricChart
               title={t("detail.charts.loadTitle")}
-              points={metricsQuery.data ?? []}
+              points={chartPoints}
               formatValue={(v) => v.toFixed(2)}
               series={[
                 { label: "1m", color: "#8b5cf6", accessor: (p) => p.load1 },
@@ -502,7 +518,7 @@ export function NodeDetailPage() {
             />
             <MetricChart
               title={t("detail.charts.diskIoTitle")}
-              points={metricsQuery.data ?? []}
+              points={chartPoints}
               formatValue={(v) => formatSpeed(v)}
               series={[
                 { label: t("detail.charts.read"), color: "#22c55e", accessor: (p) => p.disk_read_speed },
@@ -1105,10 +1121,13 @@ function StatBar({ label, pct, detail }: { label: string; pct: number; detail: s
     <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-2">
       <div className="flex items-center justify-between">
         <span className="text-12 text-secondary">{label}</span>
-        <span className="text-14 font-code font-semibold text-primary">{pct.toFixed(1)}%</span>
+        <span className="text-14 font-code font-semibold text-primary tabular-nums">{pct.toFixed(1)}%</span>
       </div>
       <div className="h-2 rounded-full bg-layer-2 overflow-hidden">
-        <div className={cn("h-full rounded-full transition-all", usageBarColor(pct))} style={{ width: `${Math.min(100, pct)}%` }} />
+        <div
+          className={cn("h-full rounded-full transition-[width] duration-150 ease-linear", usageBarColor(pct))}
+          style={{ width: `${Math.min(100, pct)}%` }}
+        />
       </div>
       <div className="text-11 text-tertiary truncate">{detail}</div>
     </div>

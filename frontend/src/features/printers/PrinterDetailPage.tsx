@@ -17,6 +17,7 @@ import {
   Unplug,
 } from "lucide-react";
 import { api } from "../../api/client";
+import { useTelemetryStream } from "../../hooks/useTelemetryStream";
 import { nodesApi } from "../nodes/api";
 import { printersApi } from "./api";
 import { brandLabel, isPrinterOnline, normalizePrinterState, stateBadgeVariant } from "./constants";
@@ -85,6 +86,12 @@ export function PrinterDetailPage() {
   });
 
   const printer = printerQuery.data;
+  const telemetry = useTelemetryStream({
+    wsId,
+    scope: "printers",
+    enabled: Boolean(wsId && printerId && printer?.node_connected),
+  });
+  const livePrinter = telemetry.livePrinters[printerId];
 
   const statusQuery = useQuery({
     queryKey: ["printer-status", wsId, printerId],
@@ -92,6 +99,7 @@ export function PrinterDetailPage() {
     enabled: Boolean(wsId && printerId && printer?.node_connected),
     refetchInterval: (q) => {
       if (!printer?.node_connected) return false;
+      if (telemetry.connected && livePrinter) return 30_000;
       return q.state.error ? 10_000 : 4000;
     },
   });
@@ -146,16 +154,22 @@ export function PrinterDetailPage() {
 
   const printerOnline = !printer.node_connected
     ? false
+    : livePrinter
+      ? livePrinter.online && normalizePrinterState(livePrinter.state) !== "offline"
+      : statusQuery.isError
+        ? false
+        : statusQuery.isSuccess
+          ? normalizePrinterState(statusQuery.data.status.state) !== "offline"
+          : isPrinterOnline(printer);
+  const liveStatus = livePrinter?.status
+    ? livePrinter.status
     : statusQuery.isError
-      ? false
-      : statusQuery.isSuccess
-        ? normalizePrinterState(statusQuery.data.status.state) !== "offline"
-        : isPrinterOnline(printer);
-  const liveStatus = statusQuery.isError ? null : (statusQuery.data?.status ?? printer.last_status ?? null);
+      ? null
+      : (statusQuery.data?.status ?? printer.last_status ?? null);
   const cameraInfo = statusQuery.data?.camera_info ?? null;
-  const hmsDecoded = statusQuery.data?.hms_decoded ?? [];
+  const hmsDecoded = livePrinter?.hms_decoded ?? statusQuery.data?.hms_decoded ?? [];
   const stateKey = printerOnline
-    ? normalizePrinterState(liveStatus?.state ?? printer.last_state)
+    ? normalizePrinterState(livePrinter?.state ?? liveStatus?.state ?? printer.last_state)
     : "offline";
   const nodes: ManagedNode[] = nodesQuery.data?.data ?? [];
 

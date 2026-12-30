@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Cpu, History, ListOrdered, Lock, Plus, RefreshCw, Square } from "lucide-react";
 import { Badge, Button, cn, EmptyState, Skeleton, SkeletonCard, SkeletonRow } from "../../components/ui";
 import { formatTimeAgo } from "../nodes/utils";
+import { useTelemetryStream } from "../../hooks/useTelemetryStream";
 import { computeApi } from "./api";
 import { ComputeNodeCard } from "./ComputeNodeCard";
 import { ComputeNodeSettingsDrawer } from "./ComputeNodeSettingsDrawer";
@@ -75,6 +76,8 @@ export function ComputePage() {
   const [submitPrefill, setSubmitPrefill] = useState<SubmitJobPrefill | null>(null);
   const [settingsNodeId, setSettingsNodeId] = useState<string | null>(null);
 
+  const telemetry = useTelemetryStream({ wsId, scope: "compute", enabled: Boolean(wsId) });
+
   const nodesQuery = useQuery({
     queryKey: ["compute-nodes", wsId],
     queryFn: async () => {
@@ -82,10 +85,17 @@ export function ComputePage() {
       return res.data ?? [];
     },
     enabled: Boolean(wsId),
-    refetchInterval: 10_000,
+    refetchInterval: telemetry.connected ? 30_000 : 10_000,
   });
 
-  const nodes = nodesQuery.data ?? [];
+  const nodes = useMemo(() => {
+    const raw = nodesQuery.data ?? [];
+    if (Object.keys(telemetry.liveNodes).length === 0) return raw;
+    return raw.map((n) => {
+      const live = telemetry.liveNodes[n.id];
+      return live ? { ...n, latest_metrics: live } : n;
+    });
+  }, [nodesQuery.data, telemetry.liveNodes]);
   const isAdmin = nodes.some((n) => n.is_admin);
   const hasSubmittable = nodes.some((n) => n.binding.enabled && n.can_submit);
 

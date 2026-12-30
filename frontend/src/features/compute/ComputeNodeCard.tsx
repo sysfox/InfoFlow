@@ -45,7 +45,7 @@ function MiniBar({
       </div>
       <div className="h-1.5 rounded-full bg-layer-2 overflow-hidden">
         <div
-          className={cn("h-full rounded-full transition-all", usageBarColor(clamped))}
+          className={cn("h-full rounded-full transition-[width] duration-150 ease-linear", usageBarColor(clamped))}
           style={{ width: `${clamped}%` }}
         />
       </div>
