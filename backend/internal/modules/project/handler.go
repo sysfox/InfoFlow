@@ -19,6 +19,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/infoflow/infoflow/backend/internal/storage"
+	"github.com/infoflow/infoflow/backend/internal/sysaudit"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -419,6 +420,23 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		EntityID:    &proj.ID,
 	})
 
+	if actor, ok := auth.PrincipalFromContext(r.Context()); ok {
+		sysaudit.RecordFromRequest(r, sysaudit.Event{
+			Level:       sysaudit.LevelInfo,
+			Category:    sysaudit.CategoryProject,
+			Action:      "project.created",
+			Outcome:     sysaudit.OutcomeSuccess,
+			Message:     "created project",
+			ActorUserID: &actor.UserID,
+			ActorEmail:  actor.Email,
+			ActorName:   actor.Name,
+			WorkspaceID: &wsID,
+			TargetType:  "project",
+			TargetID:    proj.ID.String(),
+			TargetLabel: proj.Name,
+			Details:     map[string]any{"identifier": proj.Identifier, "is_private": proj.IsPrivate},
+		})
+	}
 	httpx.WriteJSON(w, http.StatusCreated, proj)
 }
 
@@ -680,6 +698,23 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		EntityID:    &projID,
 	})
 
+	if actor, ok := auth.PrincipalFromContext(r.Context()); ok {
+		sysaudit.RecordFromRequest(r, sysaudit.Event{
+			Level:       sysaudit.LevelInfo,
+			Category:    sysaudit.CategoryProject,
+			Action:      "project.updated",
+			Outcome:     sysaudit.OutcomeSuccess,
+			Message:     "updated project settings",
+			ActorUserID: &actor.UserID,
+			ActorEmail:  actor.Email,
+			ActorName:   actor.Name,
+			WorkspaceID: &wsID,
+			TargetType:  "project",
+			TargetID:    projID.String(),
+			TargetLabel: proj.Name,
+			Details:     map[string]any{"identifier": proj.Identifier, "is_archived": proj.IsArchived},
+		})
+	}
 	httpx.WriteJSON(w, http.StatusOK, proj)
 }
 
@@ -792,6 +827,21 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		EntityID:    &projID,
 	})
 
+	if actor, ok := auth.PrincipalFromContext(r.Context()); ok {
+		sysaudit.RecordFromRequest(r, sysaudit.Event{
+			Level:       sysaudit.LevelWarn,
+			Category:    sysaudit.CategoryProject,
+			Action:      "project.deleted",
+			Outcome:     sysaudit.OutcomeSuccess,
+			Message:     "deleted project",
+			ActorUserID: &actor.UserID,
+			ActorEmail:  actor.Email,
+			ActorName:   actor.Name,
+			WorkspaceID: &wsID,
+			TargetType:  "project",
+			TargetID:    projID.String(),
+		})
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1097,6 +1147,22 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 		EntityID:    &targetUserID,
 	})
 
+	if actor, ok := auth.PrincipalFromContext(r.Context()); ok {
+		sysaudit.RecordFromRequest(r, sysaudit.Event{
+			Level:       sysaudit.LevelWarn,
+			Category:    sysaudit.CategoryUser,
+			Action:      "project.member.removed",
+			Outcome:     sysaudit.OutcomeSuccess,
+			Message:     "removed project member",
+			ActorUserID: &actor.UserID,
+			ActorEmail:  actor.Email,
+			ActorName:   actor.Name,
+			WorkspaceID: &wsID,
+			TargetType:  "user",
+			TargetID:    targetUserID.String(),
+			Details:     map[string]any{"project_id": projID.String()},
+		})
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

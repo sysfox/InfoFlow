@@ -12,6 +12,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/storage"
+	"github.com/infoflow/infoflow/backend/internal/sysaudit"
 )
 
 const defaultMigrationTimeout = 30 * time.Minute
@@ -241,6 +242,19 @@ func (h *Handler) UpdateStorageSettings(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteError(w, err)
 		return
 	}
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategoryConfig,
+		Action:      "storage.settings.updated",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "updated object storage settings",
+		ActorUserID: &p.UserID,
+		ActorEmail:  p.Email,
+		ActorName:   p.Name,
+		TargetType:  "storage_settings",
+		TargetID:    "singleton",
+		Details:     map[string]any{"enabled": input.Enabled, "provider": input.Provider, "bucket": input.Bucket},
+	})
 	httpx.WriteJSON(w, http.StatusOK, h.buildStorageSettingsResponse(r.Context()))
 }
 

@@ -11,9 +11,38 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/sysaudit"
 )
 
 func (h *Handler) recordAudit(ctx context.Context, wsID uuid.UUID, nodeID *uuid.UUID, actorUserID *uuid.UUID, action, target string, details map[string]any, sourceIP string) {
+	// Mirror node/printer/compute/release audit events into instance-wide system_logs (secret-redacted).
+	var wsPtr *uuid.UUID
+	if wsID != uuid.Nil {
+		wsCopy := wsID
+		wsPtr = &wsCopy
+	}
+	targetType := "node"
+	if nodeID != nil {
+		targetType = sysaudit.CategoryFromNodeAction(action)
+	}
+	targetID := ""
+	if nodeID != nil {
+		targetID = nodeID.String()
+	}
+	sysaudit.Record(sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategoryFromNodeAction(action),
+		Action:      action,
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     action,
+		ActorUserID: actorUserID,
+		WorkspaceID: wsPtr,
+		TargetType:  targetType,
+		TargetID:    targetID,
+		TargetLabel: target,
+		IPAddress:   sourceIP,
+		Details:     details,
+	})
 	if h.db == nil || h.db.ActivePool() == nil {
 		return
 	}

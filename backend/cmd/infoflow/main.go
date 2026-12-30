@@ -31,6 +31,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/infoflow/infoflow/backend/internal/router"
 	"github.com/infoflow/infoflow/backend/internal/storage"
+	"github.com/infoflow/infoflow/backend/internal/sysaudit"
 	"github.com/infoflow/infoflow/backend/internal/telemetry"
 	"github.com/infoflow/infoflow/backend/internal/webui"
 	"github.com/redis/go-redis/v9"
@@ -227,6 +228,18 @@ func runServe() {
 	startWorker(broker.Start)
 
 	httpCollector := telemetry.NewHTTPCollector(time.Duration(cfg.SlowRequestMS) * time.Millisecond)
+	sysAuditRec := sysaudit.NewRecorder(dbMgr, sysaudit.Options{
+		ClientIPFunc: httpx.ClientIP,
+		RequestIDFunc: func(r *http.Request) string {
+			if v, ok := r.Context().Value(httpx.RequestIDKey).(string); ok {
+				return v
+			}
+			return strings.TrimSpace(r.Header.Get("X-Request-ID"))
+		},
+	})
+	sysaudit.SetDefault(sysAuditRec)
+	startWorker(sysAuditRec.Start)
+
 	reporter := telemetry.NewReporter(telemetry.ReportOptions{
 		Enabled:       cfg.ReportEnabled,
 		Interval:      cfg.ReportInterval,

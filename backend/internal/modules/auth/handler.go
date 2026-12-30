@@ -18,6 +18,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/infoflow/infoflow/backend/internal/storage"
+	"github.com/infoflow/infoflow/backend/internal/sysaudit"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -351,6 +352,20 @@ func (h *Handler) Setup(w http.ResponseWriter, r *http.Request) {
 	}
 	auth.SetSessionCookie(w, rawToken, h.cookieCfg)
 
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategoryAuth,
+		Action:      "auth.setup",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "initialized instance admin account",
+		ActorUserID: &user.ID,
+		ActorEmail:  user.Email,
+		ActorName:   user.Name,
+		WorkspaceID: &ws.ID,
+		TargetType:  "user",
+		TargetID:    user.ID.String(),
+		TargetLabel: user.Email,
+	})
 	resp := authResponse{
 		User:      user,
 		Workspace: &ws,
@@ -469,6 +484,19 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 	}
 	auth.SetSessionCookie(w, rawToken, h.cookieCfg)
 
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategoryAuth,
+		Action:      "auth.register",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "registered user account",
+		ActorUserID: &user.ID,
+		ActorEmail:  user.Email,
+		ActorName:   user.Name,
+		TargetType:  "user",
+		TargetID:    user.ID.String(),
+		TargetLabel: user.Email,
+	})
 	resp := authResponse{User: user}
 	if wantsBearerToken(r) {
 		resp.Token = rawToken
@@ -519,6 +547,15 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, pgx.ErrNoRows) {
 			// Execute dummy Argon2id verification to equalize response timing and prevent email enumeration.
 			_ = auth.VerifyPassword(dummyPasswordHash, req.Password)
+			sysaudit.RecordFromRequest(r, sysaudit.Event{
+				Level:      sysaudit.LevelSecurity,
+				Category:   sysaudit.CategoryAuth,
+				Action:     "auth.login.failed",
+				Outcome:    sysaudit.OutcomeFailure,
+				Message:    "login failed: invalid credentials",
+				ActorEmail: email,
+				HTTPStatus: sysaudit.IntPtr(http.StatusUnauthorized),
+			})
 			httpx.WriteError(w, httpx.Unauthorized("invalid email or password"))
 			return
 		}
@@ -527,10 +564,32 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !auth.VerifyPassword(passwordHash, req.Password) {
+		sysaudit.RecordFromRequest(r, sysaudit.Event{
+			Level:       sysaudit.LevelSecurity,
+			Category:    sysaudit.CategoryAuth,
+			Action:      "auth.login.failed",
+			Outcome:     sysaudit.OutcomeFailure,
+			Message:     "login failed: invalid credentials",
+			ActorUserID: &user.ID,
+			ActorEmail:  user.Email,
+			ActorName:   user.Name,
+			HTTPStatus:  sysaudit.IntPtr(http.StatusUnauthorized),
+		})
 		httpx.WriteError(w, httpx.Unauthorized("invalid email or password"))
 		return
 	}
 	if !user.IsActive {
+		sysaudit.RecordFromRequest(r, sysaudit.Event{
+			Level:       sysaudit.LevelSecurity,
+			Category:    sysaudit.CategoryAuth,
+			Action:      "auth.login.failed",
+			Outcome:     sysaudit.OutcomeDenied,
+			Message:     "login denied: account is disabled",
+			ActorUserID: &user.ID,
+			ActorEmail:  user.Email,
+			ActorName:   user.Name,
+			HTTPStatus:  sysaudit.IntPtr(http.StatusUnauthorized),
+		})
 		httpx.WriteError(w, httpx.Unauthorized("account is disabled"))
 		return
 	}
@@ -543,6 +602,19 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	auth.SetSessionCookie(w, rawToken, h.cookieCfg)
 
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategoryAuth,
+		Action:      "auth.login.succeeded",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "user signed in",
+		ActorUserID: &user.ID,
+		ActorEmail:  user.Email,
+		ActorName:   user.Name,
+		TargetType:  "user",
+		TargetID:    user.ID.String(),
+		TargetLabel: user.Email,
+	})
 	resp := authResponse{User: user}
 	if wantsBearerToken(r) {
 		resp.Token = rawToken
@@ -555,6 +627,16 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if p, ok := auth.PrincipalFromContext(ctx); ok && p.SessionHash != "" {
 		_ = h.sessions.Revoke(ctx, p.UserID, p.SessionHash)
+		sysaudit.RecordFromRequest(r, sysaudit.Event{
+			Level:       sysaudit.LevelInfo,
+			Category:    sysaudit.CategoryAuth,
+			Action:      "auth.logout",
+			Outcome:     sysaudit.OutcomeSuccess,
+			Message:     "user signed out",
+			ActorUserID: &p.UserID,
+			ActorEmail:  p.Email,
+			ActorName:   p.Name,
+		})
 	} else if hash := extractSessionHash(r); hash != "" {
 		var userID uuid.UUID
 		if data, err := h.sessions.Get(ctx, hash); err == nil {
@@ -732,6 +814,17 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !auth.VerifyPassword(passwordHash, req.CurrentPassword) {
+		sysaudit.RecordFromRequest(r, sysaudit.Event{
+			Level:       sysaudit.LevelSecurity,
+			Category:    sysaudit.CategoryAuth,
+			Action:      "auth.password.change_failed",
+			Outcome:     sysaudit.OutcomeFailure,
+			Message:     "password change failed: incorrect current password",
+			ActorUserID: &p.UserID,
+			ActorEmail:  email,
+			ActorName:   name,
+			HTTPStatus:  sysaudit.IntPtr(http.StatusBadRequest),
+		})
 		httpx.WriteError(w, httpx.BadRequest("INVALID_CURRENT_PASSWORD", "current password is incorrect"))
 		return
 	}
@@ -761,6 +854,19 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	auth.SetSessionCookie(w, rawToken, h.cookieCfg)
 
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategoryAuth,
+		Action:      "auth.password.changed",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "user changed password and revoked old sessions",
+		ActorUserID: &p.UserID,
+		ActorEmail:  email,
+		ActorName:   name,
+		TargetType:  "user",
+		TargetID:    p.UserID.String(),
+		TargetLabel: email,
+	})
 	resp := messageResponse{Message: "password updated"}
 	if wantsBearerToken(r) {
 		resp.Token = rawToken

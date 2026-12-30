@@ -51,6 +51,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/infoflow/infoflow/backend/internal/storage"
+	"github.com/infoflow/infoflow/backend/internal/sysaudit"
 	"github.com/infoflow/infoflow/backend/internal/telemetry"
 	"github.com/infoflow/infoflow/backend/internal/webui"
 )
@@ -84,6 +85,12 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 	if err := httpx.ConfigureTrustedProxies(cfg.TrustedProxies); err != nil {
 		slog.Warn("invalid trusted proxies configuration", "err", err)
 	}
+	sysaudit.ConfigureRequestExtractors(httpx.ClientIP, func(r *http.Request) string {
+		if v, ok := r.Context().Value(httpx.RequestIDKey).(string); ok {
+			return v
+		}
+		return strings.TrimSpace(r.Header.Get("X-Request-ID"))
+	})
 	sessions := deps.Sessions
 	if sessions == nil {
 		sessions = auth.NewSessionStore(pool, rdb, cfg.SessionTTL)
@@ -576,9 +583,15 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 				adm.With(auth.RequireSessionOnly).Get("/backups/{backupId}/download", adminH.DownloadBackup)
 				adm.With(auth.RequireSessionOnly).Delete("/backups/{backupId}", adminH.DeleteBackup)
 				adm.Get("/metrics/live", adminH.LiveMetrics)
+				adm.With(auth.RequireSessionOnly).Get("/logs", adminH.ListSystemLogs)
+				adm.With(auth.RequireSessionOnly).Get("/logs/summary", adminH.GetSystemLogsSummary)
+				adm.With(auth.RequireSessionOnly).Get("/logs/{logId}", adminH.GetSystemLog)
 				adm.Get("/reports", adminH.ListReports)
-				adm.Get("/reports/{reportId}", adminH.GetReport)
+				adm.Get("/reports/schedule", adminH.GetReportSchedule)
+				adm.With(auth.RequireSessionOnly).Patch("/reports/schedule", adminH.UpdateReportSchedule)
 				adm.With(auth.RequireSessionOnly).Post("/reports/generate", adminH.GenerateReport)
+				adm.Get("/reports/{reportId}", adminH.GetReport)
+				adm.With(auth.RequireSessionOnly).Delete("/reports/{reportId}", adminH.DeleteReport)
 				adm.Get("/agent-ota/status", adminH.AgentOTAStatus)
 				adm.With(auth.RequireSessionOnly).Patch("/agent-ota/settings", adminH.UpdateAgentOTASettings)
 				adm.With(auth.RequireSessionOnly).Post("/agent-ota/check", adminH.CheckAgentOTA)

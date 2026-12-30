@@ -19,6 +19,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
+	"github.com/infoflow/infoflow/backend/internal/sysaudit"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/crypto/argon2"
@@ -496,9 +497,25 @@ func (a *Authenticator) validateCookieCSRF(r *http.Request) error {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
 		// Require either matching Origin or X-Requested-With for cookie-authenticated mutations.
+		sysaudit.RecordFromRequest(r, sysaudit.Event{
+			Level:      sysaudit.LevelSecurity,
+			Category:   sysaudit.CategorySecurity,
+			Action:     "security.csrf_rejected",
+			Outcome:    sysaudit.OutcomeDenied,
+			Message:    "missing Origin or X-Requested-With header",
+			HTTPStatus: sysaudit.IntPtr(http.StatusForbidden),
+		})
 		return httpx.Forbidden("CSRF_REJECTED", "missing Origin or X-Requested-With header")
 	}
 	if !httpx.IsSameOriginOrAllowedRequest(r, origin, a.allowedOrigins, a.cookieSecure) {
+		sysaudit.RecordFromRequest(r, sysaudit.Event{
+			Level:      sysaudit.LevelSecurity,
+			Category:   sysaudit.CategorySecurity,
+			Action:     "security.csrf_rejected",
+			Outcome:    sysaudit.OutcomeDenied,
+			Message:    "cross-site cookie request rejected",
+			HTTPStatus: sysaudit.IntPtr(http.StatusForbidden),
+		})
 		return httpx.Forbidden("CSRF_REJECTED", "cross-site cookie request rejected")
 	}
 	return nil
@@ -531,6 +548,22 @@ func RequireSessionOnly(next http.Handler) http.Handler {
 			return
 		}
 		if p.AuthKind != AuthCookie {
+			var actorID *uuid.UUID
+			if p.UserID != uuid.Nil {
+				idCopy := p.UserID
+				actorID = &idCopy
+			}
+			sysaudit.RecordFromRequest(r, sysaudit.Event{
+				Level:       sysaudit.LevelSecurity,
+				Category:    sysaudit.CategorySecurity,
+				Action:      "security.session_required",
+				Outcome:     sysaudit.OutcomeDenied,
+				Message:     "rejected API token on session-only endpoint",
+				ActorUserID: actorID,
+				ActorEmail:  p.Email,
+				ActorName:   p.Name,
+				HTTPStatus:  sysaudit.IntPtr(http.StatusForbidden),
+			})
 			httpx.WriteError(w, httpx.Forbidden("SESSION_REQUIRED", "this action requires an interactive session, not an API token"))
 			return
 		}

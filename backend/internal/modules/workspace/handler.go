@@ -24,6 +24,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/infoflow/infoflow/backend/internal/storage"
+	"github.com/infoflow/infoflow/backend/internal/sysaudit"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -391,6 +392,21 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 
 		ws.Role = auth.RoleOwner
+		sysaudit.RecordFromRequest(r, sysaudit.Event{
+			Level:       sysaudit.LevelInfo,
+			Category:    sysaudit.CategoryWorkspace,
+			Action:      "workspace.created",
+			Outcome:     sysaudit.OutcomeSuccess,
+			Message:     "created workspace",
+			ActorUserID: &principal.UserID,
+			ActorEmail:  principal.Email,
+			ActorName:   principal.Name,
+			WorkspaceID: &ws.ID,
+			TargetType:  "workspace",
+			TargetID:    ws.ID.String(),
+			TargetLabel: ws.Name,
+			Details:     map[string]any{"slug": ws.Slug},
+		})
 		httpx.WriteJSON(w, http.StatusCreated, ws)
 		return
 	}
@@ -517,6 +533,21 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 
 	ws.Role = wsRole
 	ws.LogoURL = storage.ResolveWorkspaceLogoURL(r.Context(), h.svc, h.signingSecret, ws.ID, lgBackend, lgBucket, lgKey, lgCT)
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategoryWorkspace,
+		Action:      "workspace.updated",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "updated workspace settings",
+		ActorUserID: &principal.UserID,
+		ActorEmail:  principal.Email,
+		ActorName:   principal.Name,
+		WorkspaceID: &ws.ID,
+		TargetType:  "workspace",
+		TargetID:    ws.ID.String(),
+		TargetLabel: ws.Name,
+		Details:     map[string]any{"slug": ws.Slug},
+	})
 	httpx.WriteJSON(w, http.StatusOK, ws)
 }
 
@@ -719,6 +750,18 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		EntityID:    &wsID,
 	})
 
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelWarn,
+		Category:    sysaudit.CategoryWorkspace,
+		Action:      "workspace.deleted",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "deleted workspace",
+		ActorUserID: &principal.UserID,
+		ActorEmail:  principal.Email,
+		ActorName:   principal.Name,
+		TargetType:  "workspace",
+		TargetID:    wsID.String(),
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -902,6 +945,21 @@ func (h *Handler) UpdateMember(w http.ResponseWriter, r *http.Request) {
 		EntityID:    &targetUserID,
 	})
 
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategoryUser,
+		Action:      "workspace.member.role_updated",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "updated workspace member role",
+		ActorUserID: &principal.UserID,
+		ActorEmail:  principal.Email,
+		ActorName:   principal.Name,
+		WorkspaceID: &wsID,
+		TargetType:  "user",
+		TargetID:    targetUserID.String(),
+		TargetLabel: member.Email,
+		Details:     map[string]any{"role": member.Role},
+	})
 	httpx.WriteJSON(w, http.StatusOK, member)
 }
 
@@ -1001,6 +1059,19 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 		EntityID:    &targetUserID,
 	})
 
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelWarn,
+		Category:    sysaudit.CategoryUser,
+		Action:      "workspace.member.removed",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "removed workspace member",
+		ActorUserID: &principal.UserID,
+		ActorEmail:  principal.Email,
+		ActorName:   principal.Name,
+		WorkspaceID: &wsID,
+		TargetType:  "user",
+		TargetID:    targetUserID.String(),
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1157,6 +1228,25 @@ func (h *Handler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 		inv.ProjectIDs = []uuid.UUID{}
 	}
 
+	inviteEmail := ""
+	if inv.Email != nil {
+		inviteEmail = *inv.Email
+	}
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategoryUser,
+		Action:      "workspace.invite.created",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "created workspace invite",
+		ActorUserID: &principal.UserID,
+		ActorEmail:  principal.Email,
+		ActorName:   principal.Name,
+		WorkspaceID: &wsID,
+		TargetType:  "workspace_invite",
+		TargetID:    inv.ID.String(),
+		TargetLabel: inviteEmail,
+		Details:     map[string]any{"role": inv.Role, "max_uses": inv.MaxUses},
+	})
 	httpx.WriteJSON(w, http.StatusCreated, map[string]any{
 		"token":  rawToken,
 		"invite": inv,
@@ -1523,6 +1613,19 @@ func (h *Handler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 		EntityID:    &user.ID,
 	})
 
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategoryUser,
+		Action:      "workspace.invite.accepted",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "accepted workspace invite",
+		ActorUserID: &user.ID,
+		ActorEmail:  user.Email,
+		ActorName:   user.Name,
+		WorkspaceID: &wsID,
+		TargetType:  "workspace",
+		TargetID:    wsID.String(),
+	})
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 

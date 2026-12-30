@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/backup"
 	"github.com/infoflow/infoflow/backend/internal/db"
@@ -20,6 +21,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/ota"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/infoflow/infoflow/backend/internal/storage"
+	"github.com/infoflow/infoflow/backend/internal/sysaudit"
 	"github.com/infoflow/infoflow/backend/internal/telemetry"
 	"github.com/jackc/pgx/v5"
 )
@@ -124,6 +126,14 @@ type failoverRequest struct {
 	Force  bool   `json:"force"`
 }
 
+func actorIDPtr(p auth.Principal) *uuid.UUID {
+	if p.UserID == uuid.Nil {
+		return nil
+	}
+	idCopy := p.UserID
+	return &idCopy
+}
+
 // DBFailover performs a manual switchover to primary or secondary.
 func (h *Handler) DBFailover(w http.ResponseWriter, r *http.Request) {
 	var req failoverRequest
@@ -140,6 +150,20 @@ func (h *Handler) DBFailover(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Conflict("SWITCHOVER_FAILED", err.Error()))
 		return
 	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelWarn,
+		Category:    sysaudit.CategorySystem,
+		Action:      "db.failover",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     fmt.Sprintf("manual DB failover to %s", target),
+		ActorUserID: actorIDPtr(p),
+		ActorEmail:  p.Email,
+		ActorName:   p.Name,
+		TargetType:  "database",
+		TargetID:    string(target),
+		Details:     map[string]any{"target": string(target), "force": req.Force},
+	})
 	httpx.WriteJSON(w, http.StatusOK, h.db.Status())
 }
 
@@ -150,6 +174,19 @@ func (h *Handler) DBSync(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Conflict("SYNC_FAILED", err.Error()))
 		return
 	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategorySystem,
+		Action:      "db.sync",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "triggered manual standby DB sync",
+		ActorUserID: actorIDPtr(p),
+		ActorEmail:  p.Email,
+		ActorName:   p.Name,
+		TargetType:  "database",
+		TargetID:    "standby",
+	})
 	httpx.WriteJSON(w, http.StatusOK, report)
 }
 
@@ -216,6 +253,21 @@ func (h *Handler) CreateBackup(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Conflict("BACKUP_FAILED", err.Error()))
 		return
 	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategoryBackup,
+		Action:      "backup.created",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "created manual backup archive",
+		ActorUserID: actorIDPtr(p),
+		ActorEmail:  p.Email,
+		ActorName:   p.Name,
+		TargetType:  "backup",
+		TargetID:    rec.ID.String(),
+		TargetLabel: rec.Filename,
+		Details:     map[string]any{"note": req.Note, "size_bytes": rec.SizeBytes},
+	})
 	httpx.WriteJSON(w, http.StatusCreated, rec)
 }
 
@@ -289,6 +341,19 @@ func (h *Handler) DeleteBackup(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("DELETE_FAILED", err.Error()))
 		return
 	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelWarn,
+		Category:    sysaudit.CategoryBackup,
+		Action:      "backup.deleted",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "deleted backup archive",
+		ActorUserID: actorIDPtr(p),
+		ActorEmail:  p.Email,
+		ActorName:   p.Name,
+		TargetType:  "backup",
+		TargetID:    backupID,
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -301,14 +366,52 @@ func (h *Handler) LiveMetrics(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, h.reporter.LiveSnapshot(r.Context()))
 }
 
-// ListReports returns paginated historical system reports.
+// ListReports returns paginated historical system reports with optional filters.
 func (h *Handler) ListReports(w http.ResponseWriter, r *http.Request) {
 	if h.reporter == nil {
 		httpx.WriteError(w, httpx.ServiceUnavailable("telemetry reporter unavailable"))
 		return
 	}
 	limit, offset := httpx.ParsePagination(r, 20, 100)
-	list, total, err := h.reporter.ListReports(r.Context(), limit, offset)
+	q := r.URL.Query()
+	periodType := strings.ToLower(strings.TrimSpace(q.Get("period_type")))
+	if periodType != "" {
+		switch periodType {
+		case telemetry.PeriodDaily, telemetry.PeriodWeekly, telemetry.PeriodMonthly, telemetry.PeriodManual:
+		default:
+			httpx.WriteError(w, httpx.BadRequest("INVALID_PERIOD_TYPE", "period_type must be daily, weekly, monthly, or manual"))
+			return
+		}
+	}
+	status := strings.ToLower(strings.TrimSpace(q.Get("status")))
+	if status != "" {
+		switch status {
+		case telemetry.ReportStatusRunning, telemetry.ReportStatusCompleted, telemetry.ReportStatusFailed:
+		default:
+			httpx.WriteError(w, httpx.BadRequest("INVALID_STATUS", "status must be running, completed, or failed"))
+			return
+		}
+	}
+	from, err := parseTimeQuery(q.Get("from"))
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	to, err := parseTimeQuery(q.Get("to"))
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	list, total, err := h.reporter.ListReportsFiltered(r.Context(), telemetry.ReportFilter{
+		PeriodType: periodType,
+		Status:     status,
+		Query:      strings.TrimSpace(q.Get("q")),
+		From:       from,
+		To:         to,
+		Limit:      limit,
+		Offset:     offset,
+	})
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -345,18 +448,163 @@ func (h *Handler) GetReport(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, rep)
 }
 
+type generateReportRequest struct {
+	PeriodType string `json:"period_type"`
+	Title      string `json:"title"`
+}
+
 // GenerateReport creates, saves, and dispatches an immediate operational report.
 func (h *Handler) GenerateReport(w http.ResponseWriter, r *http.Request) {
 	if h.reporter == nil {
 		httpx.WriteError(w, httpx.ServiceUnavailable("telemetry reporter unavailable"))
 		return
 	}
-	rep, err := h.reporter.GenerateAndDispatch(r.Context(), telemetry.ReportTriggerManual, false)
+	var req generateReportRequest
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	periodType := strings.ToLower(strings.TrimSpace(req.PeriodType))
+	if periodType == "" {
+		periodType = telemetry.PeriodManual
+	}
+	switch periodType {
+	case telemetry.PeriodDaily, telemetry.PeriodWeekly, telemetry.PeriodMonthly, telemetry.PeriodManual:
+	default:
+		httpx.WriteError(w, httpx.BadRequest("INVALID_PERIOD_TYPE", "period_type must be daily, weekly, monthly, or manual"))
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	var generatedBy *uuid.UUID
+	if p.UserID != uuid.Nil {
+		idCopy := p.UserID
+		generatedBy = &idCopy
+	}
+	rep, err := h.reporter.GenerateReport(r.Context(), telemetry.GenerateOptions{
+		Trigger:     telemetry.ReportTriggerManual,
+		PeriodType:  periodType,
+		Title:       strings.TrimSpace(req.Title),
+		GeneratedBy: generatedBy,
+		// Manual runs do NOT set PeriodKey so admins can generate on demand without hitting scheduled dedup.
+		ResetWindow: false,
+	})
+	if err != nil {
+		if errors.Is(err, telemetry.ErrReportAlreadyRunning) {
+			httpx.WriteError(w, httpx.Conflict("REPORT_IN_PROGRESS", err.Error()))
+			return
+		}
+		httpx.WriteError(w, err)
+		return
+	}
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategoryReport,
+		Action:      "report.generated",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "generated manual system report",
+		ActorUserID: generatedBy,
+		ActorEmail:  p.Email,
+		ActorName:   p.Name,
+		TargetType:  "system_report",
+		TargetID:    rep.ID.String(),
+		TargetLabel: rep.Title,
+		Details:     map[string]any{"period_type": rep.PeriodType},
+	})
+	httpx.WriteJSON(w, http.StatusCreated, rep)
+}
+
+// DeleteReport removes a persisted system report row.
+func (h *Handler) DeleteReport(w http.ResponseWriter, r *http.Request) {
+	if h.reporter == nil {
+		httpx.WriteError(w, httpx.ServiceUnavailable("telemetry reporter unavailable"))
+		return
+	}
+	reportID, err := httpx.ParseUUIDParam(r, "reportId")
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusCreated, rep)
+	if err := h.reporter.DeleteReport(r.Context(), reportID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.NotFound("report not found"))
+			return
+		}
+		httpx.WriteError(w, err)
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelWarn,
+		Category:    sysaudit.CategoryReport,
+		Action:      "report.deleted",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "deleted system report",
+		ActorUserID: actorIDPtr(p),
+		ActorEmail:  p.Email,
+		ActorName:   p.Name,
+		TargetType:  "system_report",
+		TargetID:    reportID.String(),
+	})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// GetReportSchedule returns persisted periodic report schedule settings.
+func (h *Handler) GetReportSchedule(w http.ResponseWriter, r *http.Request) {
+	if h.reporter == nil {
+		httpx.WriteError(w, httpx.ServiceUnavailable("telemetry reporter unavailable"))
+		return
+	}
+	cfg, err := h.reporter.GetScheduleSettings(r.Context())
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, cfg)
+}
+
+// UpdateReportSchedule updates persisted periodic report schedule settings.
+func (h *Handler) UpdateReportSchedule(w http.ResponseWriter, r *http.Request) {
+	if h.reporter == nil {
+		httpx.WriteError(w, httpx.ServiceUnavailable("telemetry reporter unavailable"))
+		return
+	}
+	var patch telemetry.SchedulePatch
+	if err := httpx.DecodeJSON(r, &patch); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	var actorID *uuid.UUID
+	if p.UserID != uuid.Nil {
+		idCopy := p.UserID
+		actorID = &idCopy
+	}
+	updated, err := h.reporter.UpdateScheduleSettings(r.Context(), actorID, patch)
+	if err != nil {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_SCHEDULE", err.Error()))
+		return
+	}
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategoryReport,
+		Action:      "report.schedule.updated",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "updated periodic report schedule",
+		ActorUserID: actorID,
+		ActorEmail:  p.Email,
+		ActorName:   p.Name,
+		TargetType:  "report_schedule",
+		TargetID:    "singleton",
+		Details: map[string]any{
+			"enabled":          updated.Enabled,
+			"period_type":      updated.PeriodType,
+			"run_hour_utc":     updated.RunHourUTC,
+			"run_weekday":      updated.RunWeekday,
+			"run_day_of_month": updated.RunDayOfMonth,
+			"retention_days":   updated.RetentionDays,
+		},
+	})
+	httpx.WriteJSON(w, http.StatusOK, updated)
 }
 
 // AgentOTAStatus returns sub-node agent OTA status and settings.
@@ -385,6 +633,18 @@ func (h *Handler) UpdateAgentOTASettings(w http.ResponseWriter, r *http.Request)
 		httpx.WriteError(w, httpx.BadRequest("INVALID_OTA_SETTINGS", err.Error()))
 		return
 	}
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategoryRelease,
+		Action:      "ota.settings.updated",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "updated agent OTA settings",
+		ActorUserID: &p.UserID,
+		ActorEmail:  p.Email,
+		ActorName:   p.Name,
+		TargetType:  "ota_settings",
+		TargetID:    "singleton",
+	})
 	httpx.WriteJSON(w, http.StatusOK, updated)
 }
 
@@ -433,5 +693,17 @@ func (h *Handler) SyncAgentReleases(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Conflict("OTA_SYNC_FAILED", err.Error()))
 		return
 	}
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategoryRelease,
+		Action:      "ota.synced",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "synced agent releases",
+		ActorUserID: &p.UserID,
+		ActorEmail:  p.Email,
+		ActorName:   p.Name,
+		TargetType:  "agent_release",
+		Details:     map[string]any{"dispatch_online": req.DispatchOnline},
+	})
 	httpx.WriteJSON(w, http.StatusOK, res)
 }

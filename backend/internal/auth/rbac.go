@@ -6,9 +6,10 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/infoflow/infoflow/backend/internal/httpx"
-	"github.com/jackc/pgx/v5"
 	"github.com/infoflow/infoflow/backend/internal/db"
+	"github.com/infoflow/infoflow/backend/internal/httpx"
+	"github.com/infoflow/infoflow/backend/internal/sysaudit"
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -215,6 +216,22 @@ func requireSystemOwnerFunc(check func(ctx context.Context, userID uuid.UUID) (b
 				return
 			}
 			if !isOwner {
+				var actorID *uuid.UUID
+				if p.UserID != uuid.Nil {
+					idCopy := p.UserID
+					actorID = &idCopy
+				}
+				sysaudit.RecordFromRequest(r, sysaudit.Event{
+					Level:       sysaudit.LevelSecurity,
+					Category:    sysaudit.CategorySecurity,
+					Action:      "security.admin_required",
+					Outcome:     sysaudit.OutcomeDenied,
+					Message:     "rejected non-admin access to system admin endpoint",
+					ActorUserID: actorID,
+					ActorEmail:  p.Email,
+					ActorName:   p.Name,
+					HTTPStatus:  sysaudit.IntPtr(http.StatusForbidden),
+				})
 				httpx.WriteError(w, httpx.Forbidden("ADMIN_REQUIRED", "system admin privileges are required"))
 				return
 			}

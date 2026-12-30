@@ -9,10 +9,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/sysaudit"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/infoflow/infoflow/backend/internal/db"
 )
 
 const (
@@ -158,6 +159,20 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategoryAuth,
+		Action:      "token.created",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "created personal API token",
+		ActorUserID: &p.UserID,
+		ActorEmail:  p.Email,
+		ActorName:   p.Name,
+		TargetType:  "api_token",
+		TargetID:    item.ID.String(),
+		TargetLabel: item.Name,
+		Details:     map[string]any{"token_prefix": item.Prefix},
+	})
 	httpx.WriteJSON(w, http.StatusCreated, createTokenResponse{
 		Token: rawToken,
 		Item:  item,
@@ -191,5 +206,17 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelWarn,
+		Category:    sysaudit.CategoryAuth,
+		Action:      "token.deleted",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "deleted personal API token",
+		ActorUserID: &p.UserID,
+		ActorEmail:  p.Email,
+		ActorName:   p.Name,
+		TargetType:  "api_token",
+		TargetID:    tokenID.String(),
+	})
 	w.WriteHeader(http.StatusNoContent)
 }

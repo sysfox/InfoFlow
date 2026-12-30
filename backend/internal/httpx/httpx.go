@@ -22,6 +22,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/sysaudit"
 )
 
 type ctxKey string
@@ -519,6 +520,14 @@ func RateLimitMiddleware(limiter RateLimiter, limitPerMin int64) func(http.Handl
 			}
 			if !allowed {
 				w.Header().Set("Retry-After", "60")
+				sysaudit.RecordFromRequest(r, sysaudit.Event{
+					Level:      sysaudit.LevelSecurity,
+					Category:   sysaudit.CategorySecurity,
+					Action:     "security.rate_limited",
+					Outcome:    sysaudit.OutcomeDenied,
+					Message:    "global rate limit exceeded",
+					HTTPStatus: sysaudit.IntPtr(http.StatusTooManyRequests),
+				})
 				WriteError(w, TooManyRequests("global rate limit exceeded, please retry shortly"))
 				return
 			}
