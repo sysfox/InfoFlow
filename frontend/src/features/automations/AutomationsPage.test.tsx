@@ -56,10 +56,12 @@ describe("AutomationsPage", () => {
     );
 
     expect(await screen.findByText("Auto-priority urgent")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Disable" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "New rule" }));
     const dialog = await screen.findByRole("dialog", { name: "Create rule" });
     expect(within(dialog).getByLabelText("Trigger")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Action type")).toHaveClass("whitespace-nowrap", "h-8");
 
     await user.click(within(dialog).getByRole("button", { name: "Add condition" }));
     const opSelect = within(dialog).getByLabelText("Operator");
@@ -77,10 +79,12 @@ describe("AutomationsPage", () => {
     await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith("ws-1", "ar-1"));
   });
 
-  it("shows translated condition operators in zh-CN", async () => {
+  it("shows translated condition operators and toggle verb in zh-CN", async () => {
     const user = userEvent.setup();
     await i18n.changeLanguage("zh-CN");
-    vi.spyOn(automationsApi, "fetchAutomations").mockResolvedValue([]);
+    vi.spyOn(automationsApi, "fetchAutomations").mockResolvedValue([
+      { ...SAMPLE_RULE, is_enabled: false },
+    ]);
 
     render(
       <QueryClientProvider client={makeClient()}>
@@ -92,7 +96,8 @@ describe("AutomationsPage", () => {
       </QueryClientProvider>
     );
 
-    await user.click(await screen.findByRole("button", { name: "新建规则" }));
+    expect(await screen.findByRole("button", { name: "启用" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "新建规则" }));
     await user.click(screen.getByRole("button", { name: "添加条件" }));
     const opSelect = screen.getByLabelText("运算符");
     expect(opSelect).toHaveTextContent("等于");

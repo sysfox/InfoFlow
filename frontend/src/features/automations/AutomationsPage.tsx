@@ -225,7 +225,7 @@ export function AutomationsPage() {
                   <span>{t("logs")}</span>
                 </Button>
                 <Button size="sm" variant="secondary" onClick={() => toggleMut.mutate(rule)}>
-                  {rule.is_enabled ? t("disabled") : t("enabled")}
+                  {rule.is_enabled ? t("disable") : t("enable")}
                 </Button>
                 <Button
                   size="sm"
@@ -280,7 +280,7 @@ export function AutomationsPage() {
               id="automation-trigger"
               value={trigger}
               onChange={(e) => setTrigger(e.target.value as AutomationTrigger)}
-              className="w-full rounded-md border border-subtle bg-canvas px-2.5 py-2 text-13 text-primary focus:outline-none focus:ring-1 focus:ring-accent-primary"
+              className="h-8 w-full rounded-md border border-subtle bg-canvas px-2.5 text-13 text-primary focus:outline-none focus:ring-1 focus:ring-accent-primary"
             >
               {TRIGGERS.map((tr) => (
                 <option key={tr} value={tr}>
@@ -328,7 +328,7 @@ export function AutomationsPage() {
                       )
                     )
                   }
-                  className="rounded-md border border-subtle bg-canvas px-2 py-1.5 text-12 text-primary"
+                  className="h-8 shrink-0 whitespace-nowrap rounded-md border border-subtle bg-canvas px-2 text-12 text-primary outline-none focus:border-accent-strong"
                 >
                   <option value="eq">{t("conditionOps.eq")}</option>
                   <option value="neq">{t("conditionOps.neq")}</option>
@@ -387,7 +387,7 @@ export function AutomationsPage() {
                       )
                     )
                   }
-                  className="rounded-md border border-subtle bg-canvas px-2 py-1.5 text-12 text-primary"
+                  className="h-8 shrink-0 whitespace-nowrap rounded-md border border-subtle bg-canvas px-2 text-12 text-primary outline-none focus:border-accent-strong"
                 >
                   {ACTION_TYPES.map((at) => (
                     <option key={at} value={at}>

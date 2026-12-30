@@ -24,6 +24,8 @@
   "paramValuePlaceholder": "param value",
   "enabled": "Enabled",
   "disabled": "Disabled",
+  "enable": "Enable",
+  "disable": "Disable",
   "toggle": "Toggle",
   "testRun": "Dry run",
   "testResult": "Dry-run result",

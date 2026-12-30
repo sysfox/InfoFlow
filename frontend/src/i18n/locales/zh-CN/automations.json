@@ -24,6 +24,8 @@
   "paramValuePlaceholder": "参数值",
   "enabled": "已启用",
   "disabled": "已停用",
+  "enable": "启用",
+  "disable": "停用",
   "toggle": "切换",
   "testRun": "试运行",
   "testResult": "试运行结果",
