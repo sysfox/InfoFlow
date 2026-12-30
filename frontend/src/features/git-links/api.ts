@@ -5,7 +5,6 @@ import type {
   CreateGitIntegrationPayload,
   CreateGitLinkPayload,
   GitIntegration,
-  GitLinksTFn,
   IssueGitLink,
 } from "./types";
 
@@ -71,7 +70,6 @@ export function deleteIssueGitLink(
   return api.delete<void>(`${linksBase(wsId, projId, issueId)}/${linkId}`);
 }
 
-export function useGitLinksT(): GitLinksTFn {
-  const { t } = useTranslation("gitLinks" as never);
-  return t as unknown as GitLinksTFn;
+export function useGitLinksT() {
+  return useTranslation("gitLinks").t;
 }

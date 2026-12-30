@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, GitCommit, GitPullRequest, GitBranch, Plus, Trash2 } from "lucide-react";
 import { Badge, Button, Input, SkeletonRow } from "../../components/ui";
@@ -36,6 +36,7 @@ export function IssueGitLinksPanel({
   readOnly = false,
 }: IssueGitLinksPanelProps) {
   const t = useGitLinksT();
+  const idPrefix = useId();
   const queryClient = useQueryClient();
 
   const [adding, setAdding] = useState(false);
@@ -74,7 +75,10 @@ export function IssueGitLinksPanel({
   const deleteMut = useMutation({
     mutationFn: (linkId: string) =>
       deleteIssueGitLink(workspaceId, projectId, issueId, linkId),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: key }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      void queryClient.invalidateQueries({ queryKey: key });
+    },
     onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
@@ -117,6 +121,8 @@ export function IssueGitLinksPanel({
         >
           <div className="flex gap-1.5">
             <select
+              id={`${idPrefix}-kind`}
+              aria-label={t("kindLabel")}
               value={kind}
               onChange={(e) => setKind(e.target.value as GitLinkKind)}
               className="rounded-md border border-subtle bg-surface-1 px-2 py-1.5 text-12 text-primary"
@@ -128,6 +134,8 @@ export function IssueGitLinksPanel({
               ))}
             </select>
             <Input
+              id={`${idPrefix}-ref`}
+              aria-label={t("refLabel")}
               value={refId}
               onChange={(e) => setRefId(e.target.value)}
               placeholder={t("refLabel")}
@@ -136,18 +144,30 @@ export function IssueGitLinksPanel({
             />
           </div>
           <Input
+            id={`${idPrefix}-title`}
+            aria-label={t("linkTitleLabel")}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder={t("linkTitleLabel")}
           />
           <Input
+            id={`${idPrefix}-url`}
+            aria-label={t("urlLabel")}
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             placeholder="https://..."
             type="url"
           />
           <div className="flex justify-end gap-1.5">
-            <Button type="button" size="sm" variant="ghost" onClick={() => setAdding(false)}>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setErrorMsg(null);
+                setAdding(false);
+              }}
+            >
               {t("cancel")}
             </Button>
             <Button type="submit" size="sm" disabled={!refId.trim()} loading={addMut.isPending}>
@@ -159,6 +179,8 @@ export function IssueGitLinksPanel({
 
       {query.isLoading ? (
         <SkeletonRow />
+      ) : query.isError ? (
+        <p className="text-12 text-danger-primary">{t("errors.loadFailed")}</p>
       ) : links.length === 0 ? (
         <p className="text-12 text-tertiary">{t("noLinks")}</p>
       ) : (
@@ -184,6 +206,7 @@ export function IssueGitLinksPanel({
                     href={link.url}
                     target="_blank"
                     rel="noopener noreferrer"
+                    aria-label={link.title || link.ref_id}
                     className="rounded p-1 text-tertiary hover:bg-layer-2 hover:text-primary"
                   >
                     <ExternalLink className="h-3 w-3" />

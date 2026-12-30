@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, GitBranch, Plus, Trash2 } from "lucide-react";
 import { Badge, Button, EmptyState, Input, Modal, SkeletonRow } from "../../components/ui";
@@ -26,6 +26,7 @@ export function GitIntegrationsPanel({
   readOnly = false,
 }: GitIntegrationsPanelProps) {
   const t = useGitLinksT();
+  const idPrefix = useId();
   const queryClient = useQueryClient();
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -35,6 +36,7 @@ export function GitIntegrationsPanel({
   const [createdSecret, setCreatedSecret] = useState<CreatedGitIntegration | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const key = gitLinkKeys.integrations(workspaceId, projectId);
   const query = useQuery({
@@ -52,31 +54,42 @@ export function GitIntegrationsPanel({
       }),
     onSuccess: (created) => {
       setErrorMsg(null);
+      setFormError(null);
       setCreateOpen(false);
       setRepo("");
       setCreatedSecret(created);
       void queryClient.invalidateQueries({ queryKey: key });
     },
-    onError: () => setErrorMsg(t("errors.saveFailed")),
+    onError: () => setFormError(t("errors.saveFailed")),
   });
 
   const toggleMut = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
       updateGitIntegration(workspaceId, projectId, id, { is_enabled: enabled }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: key }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      void queryClient.invalidateQueries({ queryKey: key });
+    },
     onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const deleteMut = useMutation({
     mutationFn: (id: string) => deleteGitIntegration(workspaceId, projectId, id),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: key }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      void queryClient.invalidateQueries({ queryKey: key });
+    },
     onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const copyValue = async (tag: string, value: string) => {
-    await navigator.clipboard.writeText(value);
-    setCopiedKey(tag);
-    setTimeout(() => setCopiedKey(null), 1500);
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(tag);
+      setTimeout(() => setCopiedKey(null), 1500);
+    } catch {
+      // ignore clipboard errors
+    }
   };
 
   const items = query.data ?? [];
@@ -89,7 +102,13 @@ export function GitIntegrationsPanel({
           <h2 className="text-15 font-semibold text-primary">{t("title")}</h2>
         </div>
         {!readOnly && (
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
+          <Button
+            size="sm"
+            onClick={() => {
+              setFormError(null);
+              setCreateOpen(true);
+            }}
+          >
             <Plus className="h-3.5 w-3.5" />
             <span>{t("newIntegration")}</span>
           </Button>
@@ -104,6 +123,8 @@ export function GitIntegrationsPanel({
 
       {query.isLoading ? (
         <SkeletonRow />
+      ) : query.isError ? (
+        <p className="text-13 text-danger-primary">{t("errors.loadFailed")}</p>
       ) : items.length === 0 ? (
         <EmptyState icon={<GitBranch className="h-5 w-5" />} title={t("empty")} />
       ) : (
@@ -147,18 +168,30 @@ export function GitIntegrationsPanel({
         </div>
       )}
 
-      <Modal open={createOpen} onClose={() => setCreateOpen(false)} title={t("createIntegration")}>
+      <Modal
+        open={createOpen}
+        onClose={() => {
+          setFormError(null);
+          setCreateOpen(false);
+        }}
+        title={t("createIntegration")}
+      >
         <form
           onSubmit={(e) => {
             e.preventDefault();
             if (!repo.trim()) return;
+            setFormError(null);
             createMut.mutate();
           }}
           className="space-y-3"
         >
           <div className="space-y-1">
-            <label className="text-12 font-medium text-secondary">{t("providerLabel")}</label>
+            <label htmlFor={`${idPrefix}-provider`} className="text-12 font-medium text-secondary">
+              {t("providerLabel")}
+            </label>
             <select
+              id={`${idPrefix}-provider`}
+              aria-label={t("providerLabel")}
               value={provider}
               onChange={(e) => setProvider(e.target.value as GitProvider)}
               className="w-full rounded-md border border-subtle bg-canvas px-2.5 py-2 text-13 text-primary"
@@ -171,8 +204,11 @@ export function GitIntegrationsPanel({
             </select>
           </div>
           <div className="space-y-1">
-            <label className="text-12 font-medium text-secondary">{t("repoLabel")}</label>
+            <label htmlFor={`${idPrefix}-repo`} className="text-12 font-medium text-secondary">
+              {t("repoLabel")}
+            </label>
             <Input
+              id={`${idPrefix}-repo`}
               value={repo}
               onChange={(e) => setRepo(e.target.value)}
               placeholder={t("repoPlaceholder")}
@@ -188,8 +224,16 @@ export function GitIntegrationsPanel({
             />
             {t("autoLinkLabel")}
           </label>
+          {formError && <p className="text-12 text-danger-primary">{formError}</p>}
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="ghost" onClick={() => setCreateOpen(false)}>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                setFormError(null);
+                setCreateOpen(false);
+              }}
+            >
               {t("cancel")}
             </Button>
             <Button type="submit" disabled={!repo.trim()} loading={createMut.isPending}>
@@ -207,12 +251,20 @@ export function GitIntegrationsPanel({
         {createdSecret && (
           <div className="space-y-3">
             <div className="space-y-1">
-              <label className="text-12 font-medium text-secondary">{t("webhookUrlLabel")}</label>
+              <label htmlFor={`${idPrefix}-webhook-url`} className="text-12 font-medium text-secondary">
+                {t("webhookUrlLabel")}
+              </label>
               <div className="flex gap-1.5">
-                <Input readOnly value={createdSecret.webhook_url} className="flex-1 font-mono text-12" />
+                <Input
+                  id={`${idPrefix}-webhook-url`}
+                  readOnly
+                  value={createdSecret.webhook_url}
+                  className="flex-1 font-mono text-12"
+                />
                 <Button
                   size="sm"
                   variant="secondary"
+                  aria-label={copiedKey === "url" ? t("copied") : t("copy")}
                   onClick={() => void copyValue("url", createdSecret.webhook_url)}
                 >
                   {copiedKey === "url" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
@@ -220,12 +272,20 @@ export function GitIntegrationsPanel({
               </div>
             </div>
             <div className="space-y-1">
-              <label className="text-12 font-medium text-secondary">{t("webhookSecretLabel")}</label>
+              <label htmlFor={`${idPrefix}-webhook-secret`} className="text-12 font-medium text-secondary">
+                {t("webhookSecretLabel")}
+              </label>
               <div className="flex gap-1.5">
-                <Input readOnly value={createdSecret.webhook_secret} className="flex-1 font-mono text-12" />
+                <Input
+                  id={`${idPrefix}-webhook-secret`}
+                  readOnly
+                  value={createdSecret.webhook_secret}
+                  className="flex-1 font-mono text-12"
+                />
                 <Button
                   size="sm"
                   variant="secondary"
+                  aria-label={copiedKey === "secret" ? t("copied") : t("copy")}
                   onClick={() => void copyValue("secret", createdSecret.webhook_secret)}
                 >
                   {copiedKey === "secret" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}

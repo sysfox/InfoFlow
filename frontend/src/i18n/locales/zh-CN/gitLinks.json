@@ -33,6 +33,7 @@
   "delete": "删除",
   "add": "添加",
   "errors": {
+    "loadFailed": "加载失败",
     "saveFailed": "操作失败"
   }
 }

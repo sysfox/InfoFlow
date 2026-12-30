@@ -33,6 +33,7 @@
   "delete": "Delete",
   "add": "Add",
   "errors": {
+    "loadFailed": "Failed to load data",
     "saveFailed": "Operation failed"
   }
 }
