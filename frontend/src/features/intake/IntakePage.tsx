@@ -547,12 +547,12 @@ export function IntakePage() {
                 value={formDesc}
                 onChange={(e) => setFormDesc(e.target.value)}
               />
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 <select
                   aria-label={t("fields.priority")}
                   value={formPriority}
                   onChange={(e) => setFormPriority(e.target.value as IntakePriority)}
-                  className="h-8 flex-1 rounded-md border border-subtle bg-surface-1 px-2 text-12 text-primary outline-none"
+                  className="h-8 min-w-0 flex-1 rounded-md border border-subtle bg-surface-1 px-2 py-0 text-12 leading-none text-primary outline-none focus:border-accent-strong"
                 >
                   {PRIORITIES.map((p) => (
                     <option key={p} value={p}>
@@ -564,6 +564,7 @@ export function IntakePage() {
                   type="submit"
                   variant="primary"
                   size="sm"
+                  className="h-8 shrink-0 whitespace-nowrap"
                   loading={createFormMutation.isPending}
                 >
                   {t("forms.create")}
