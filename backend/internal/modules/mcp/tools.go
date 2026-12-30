@@ -145,7 +145,7 @@ func toolDefinitions() []toolDefinition {
 						},
 					},
 					"working_subdir":       map[string]any{"type": "string"},
-					"output_subdir":        map[string]any{"type": "string"},
+					"output_subdir":        map[string]any{"type": "string", "description": "Relative output directory inside the job root (default: 'outputs'; 'logs' and 'work' are reserved)."},
 					"conda_env_mode":       map[string]any{"type": "string", "enum": []string{"existing", "per_task"}},
 					"conda_python_version": map[string]any{"type": "string"},
 					"conda_packages":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},

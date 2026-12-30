@@ -222,6 +222,22 @@ func validateSafeRelSubdir(raw string) (string, error) {
 	return strings.Join(clean, "/"), nil
 }
 
+func isReservedOutputSubdir(clean string) bool {
+	if clean == "" {
+		return false
+	}
+	first := clean
+	if idx := strings.IndexByte(first, '/'); idx >= 0 {
+		first = first[:idx]
+	}
+	switch strings.ToLower(first) {
+	case "logs", "work":
+		return true
+	default:
+		return false
+	}
+}
+
 func isForbiddenEnvKey(key string) bool {
 	upper := strings.ToUpper(key)
 	if strings.HasPrefix(upper, "INFOFLOW_") {
@@ -294,6 +310,8 @@ func validateJobSubmission(req SubmitJobRequest) (validatedJobSubmission, error)
 	}
 	if outputSubdir == "" {
 		outputSubdir = "outputs"
+	} else if isReservedOutputSubdir(outputSubdir) {
+		return validatedJobSubmission{}, httpx.BadRequest("INVALID_PATH", "output_subdir must not use reserved directory 'logs' or 'work'")
 	}
 
 	condaMode := strings.ToLower(strings.TrimSpace(req.CondaEnvMode))
