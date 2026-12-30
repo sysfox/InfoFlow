@@ -23,7 +23,7 @@ import (
 const (
 	defaultProtocolVersion = "2025-03-26"
 	compatProtocolVersion  = "2024-11-05"
-	maxMCPRequestBytes     = 16 << 20 // 16 MiB (accommodates 5 MiB inline_files with JSON escaping)
+	maxMCPRequestBytes     = 16 << 20 // 16 MiB (accommodates 5 MiB inline_files or 10 MiB base64 .zip)
 
 	errCodeParseError     = -32700
 	errCodeInvalidRequest = -32600
@@ -43,7 +43,12 @@ type computeService interface {
 	ListComputeNodesForMCP(ctx context.Context, wsID, userID uuid.UUID) ([]compute.ComputeNodeDTO, error)
 	GetNodeQueueEntries(ctx context.Context, wsID, nodeID, userID uuid.UUID, isAdmin bool) ([]any, error)
 	ValidateJobSubmission(req compute.SubmitJobRequest) error
+	IsNodeOnline(nodeID uuid.UUID) bool
+	IsS3WriteEnabled() bool
 	StreamBundleFromReader(ctx context.Context, wsID, nodeID, userID uuid.UUID, filename string, sizeHint int64, r io.Reader) (compute.BundleDTO, error)
+	SignBundleUploadURL(wsID, nodeID, userID uuid.UUID, filename string, sizeHint int64) (string, string, time.Time, error)
+	InitS3SingleBundle(ctx context.Context, wsID, userID uuid.UUID, req compute.InitS3BundleRequest, sourceIP string) (compute.InitS3BundleResponse, error)
+	CompleteS3BundleByID(ctx context.Context, wsID, bundleID, userID uuid.UUID, sourceIP string) (compute.BundleDTO, error)
 	CreateJob(ctx context.Context, wsID, nodeID, userID uuid.UUID, source string, req compute.SubmitJobRequest) (compute.JobDTO, error)
 	LoadJob(ctx context.Context, wsID, jobID uuid.UUID) (compute.JobDTO, error)
 	GetJobLogsData(ctx context.Context, wsID, jobID, userID uuid.UUID, tailLines, maxBytes int) (compute.JobLogsDTO, error)

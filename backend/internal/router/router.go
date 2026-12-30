@@ -229,8 +229,10 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 		api.Post("/agent/enroll", nodeH.Enroll)
 		api.Get("/agent/ws", nodeH.AgentWS)
 
-		// Short-lived HMAC-SHA256 signed artifact download (never exposes PAT in URL)
+		// Short-lived HMAC-SHA256 signed artifact download & bundle upload (never exposes PAT in URL)
 		api.Get("/workspaces/{wsId}/compute/jobs/{jobId}/artifacts/signed", computeH.ServeSignedArtifactDownload)
+		api.Put("/workspaces/{wsId}/compute/nodes/{nodeId}/bundles/signed", computeH.ServeSignedBundleUpload)
+		api.Post("/workspaces/{wsId}/compute/nodes/{nodeId}/bundles/signed", computeH.ServeSignedBundleUpload)
 
 		// WebSSH terminal WS supports single-use ticket OR cookie session (Origin strictly checked inside handler)
 		api.With(authenticator.OptionalAuth).Get("/workspaces/{wsId}/nodes/{nodeId}/terminal/ws", nodeH.TerminalWS)

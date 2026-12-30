@@ -4,10 +4,12 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"sort"
 	"strings"
@@ -57,6 +59,18 @@ type fakeComputeService struct {
 	bundleCallCount    int
 	bundleErr          error
 
+	nodeOnline        bool
+	s3WriteEnabled    bool
+	uploadURL         string
+	uploadURLExp      time.Time
+	lastUploadURLName string
+	lastUploadURLSize int64
+	s3InitResp        compute.InitS3BundleResponse
+	s3InitCount       int
+	s3CompleteBundle  compute.BundleDTO
+	s3CompleteCount   int
+	lastS3CompleteID  uuid.UUID
+
 	lastCreateSource string
 	lastCreateReq    compute.SubmitJobRequest
 	createCallCount  int
@@ -68,13 +82,16 @@ type fakeComputeService struct {
 
 func newFakeComputeService() *fakeComputeService {
 	return &fakeComputeService{
-		activeUsers: make(map[uuid.UUID]bool),
-		roles:       make(map[string]string),
-		bindings:    make(map[string]compute.WorkspaceBindingDTO),
-		members:     make(map[string]bool),
-		jobs:        make(map[uuid.UUID]compute.JobDTO),
-		signedURL:   "/api/v1/workspaces/ws/compute/jobs/job/artifacts/signed?token=secret-token",
-		signedExp:   time.Now().UTC().Add(10 * time.Minute),
+		activeUsers:  make(map[uuid.UUID]bool),
+		roles:        make(map[string]string),
+		bindings:     make(map[string]compute.WorkspaceBindingDTO),
+		members:      make(map[string]bool),
+		jobs:         make(map[uuid.UUID]compute.JobDTO),
+		signedURL:    "/api/v1/workspaces/ws/compute/jobs/job/artifacts/signed?token=secret-token",
+		signedExp:    time.Now().UTC().Add(10 * time.Minute),
+		nodeOnline:   true,
+		uploadURL:    "/api/v1/workspaces/ws/compute/nodes/node/bundles/signed?token=upload-secret-token",
+		uploadURLExp: time.Now().UTC().Add(15 * time.Minute),
 	}
 }
 
@@ -181,6 +198,63 @@ func (f *fakeComputeService) ValidateJobSubmission(req compute.SubmitJobRequest)
 		return httpx.BadRequest("INVALID_COMMAND", "command is required")
 	}
 	return nil
+}
+
+func (f *fakeComputeService) IsNodeOnline(_ uuid.UUID) bool {
+	return f.nodeOnline
+}
+
+func (f *fakeComputeService) IsS3WriteEnabled() bool {
+	return f.s3WriteEnabled
+}
+
+func (f *fakeComputeService) SignBundleUploadURL(_, _, _ uuid.UUID, filename string, sizeHint int64) (string, string, time.Time, error) {
+	f.lastUploadURLName = filename
+	f.lastUploadURLSize = sizeHint
+	name := strings.TrimSpace(filename)
+	if name == "" {
+		name = "bundle.zip"
+	}
+	return f.uploadURL, name, f.uploadURLExp, nil
+}
+
+func (f *fakeComputeService) InitS3SingleBundle(_ context.Context, wsID, userID uuid.UUID, req compute.InitS3BundleRequest, _ string) (compute.InitS3BundleResponse, error) {
+	f.s3InitCount++
+	if f.s3InitResp.Bundle.ID == uuid.Nil {
+		f.s3InitResp = compute.InitS3BundleResponse{
+			Bundle: compute.BundleDTO{
+				ID:           uuid.New(),
+				WorkspaceID:  wsID,
+				UploadedBy:   &userID,
+				Filename:     req.Filename,
+				SizeBytes:    req.SizeBytes,
+				StorageMode:  "s3_stored",
+				UploadStatus: "pending",
+			},
+			Mode:        "single",
+			ContentType: "application/zip",
+			UploadURL:   "https://s3.example.com/presigned?sig=s3-secret-token",
+			ExpiresAt:   time.Now().UTC().Add(15 * time.Minute),
+		}
+	}
+	return f.s3InitResp, nil
+}
+
+func (f *fakeComputeService) CompleteS3BundleByID(_ context.Context, wsID, bundleID, userID uuid.UUID, _ string) (compute.BundleDTO, error) {
+	f.s3CompleteCount++
+	f.lastS3CompleteID = bundleID
+	if f.s3CompleteBundle.ID != uuid.Nil {
+		return f.s3CompleteBundle, nil
+	}
+	return compute.BundleDTO{
+		ID:           bundleID,
+		WorkspaceID:  wsID,
+		UploadedBy:   &userID,
+		Filename:     "offline.zip",
+		SizeBytes:    1234,
+		StorageMode:  "s3_stored",
+		UploadStatus: "ready",
+	}, nil
 }
 
 func (f *fakeComputeService) StreamBundleFromReader(_ context.Context, wsID, nodeID, userID uuid.UUID, filename string, sizeHint int64, r io.Reader) (compute.BundleDTO, error) {
@@ -514,6 +588,8 @@ func TestMCPInitializeAndListTools(t *testing.T) {
 	wantNames := []string{
 		"accept_intake",
 		"cancel_compute_job",
+		"complete_compute_bundle_upload",
+		"create_compute_bundle_upload_url",
 		"get_compute_artifact_download_url",
 		"get_compute_job",
 		"get_compute_job_logs",
@@ -529,6 +605,7 @@ func TestMCPInitializeAndListTools(t *testing.T) {
 		"mark_inbox_read",
 		"read_compute_artifact_text",
 		"submit_compute_job",
+		"upload_compute_bundle",
 	}
 	if !reflect.DeepEqual(gotNames, wantNames) {
 		t.Fatalf("tools/list names mismatch:\n got=%v\nwant=%v", gotNames, wantNames)
@@ -1108,4 +1185,273 @@ func extractToolText(t *testing.T, resp jsonRPCResponse) string {
 		t.Fatalf("empty tool result content: %s", string(raw))
 	}
 	return res.Content[0].Text
+}
+
+func buildTestZip(t *testing.T, entries map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range entries {
+		fw, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("create zip entry %q: %v", name, err)
+		}
+		if _, err := io.WriteString(fw, content); err != nil {
+			t.Fatalf("write zip entry %q: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close zip: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestMCPUploadComputeBundleAndSubmitZipBase64(t *testing.T) {
+	wsID := uuid.New()
+	nodeID := uuid.New()
+	userID := uuid.New()
+
+	f := newFakeComputeService()
+	f.activeUsers[userID] = true
+	f.roles[keyWSUser(wsID, userID)] = auth.RoleMember
+	f.members[keyWSNodeUser(wsID, nodeID, userID)] = true
+	f.bindings[keyWSNode(wsID, nodeID)] = compute.WorkspaceBindingDTO{
+		ID:             uuid.New(),
+		NodeID:         nodeID,
+		WorkspaceID:    wsID,
+		Enabled:        true,
+		AllowMCP:       true,
+		AllowMCPSubmit: true,
+	}
+	h := newTestMCPHandler(f, "")
+	p := auth.Principal{UserID: userID, AuthKind: auth.AuthPAT}
+
+	validZip := buildTestZip(t, map[string]string{
+		"src/main.py":      "print('hello')\n",
+		"requirements.txt": "numpy\n",
+	})
+	validB64 := base64.StdEncoding.EncodeToString(validZip)
+
+	// 1. upload_compute_bundle rejects invalid base64, invalid zip, non-.zip filename, and > 10 MiB.
+	for _, tc := range []struct {
+		name     string
+		filename string
+		b64      string
+	}{
+		{"invalid_base64", "a.zip", "%%%not-base64%%%"},
+		{"not_a_zip", "a.zip", base64.StdEncoding.EncodeToString([]byte("plain text"))},
+		{"wrong_ext", "a.tar.gz", validB64},
+		{"path_sep_name", "../a.zip", validB64},
+		{"empty_zip", "empty.zip", base64.StdEncoding.EncodeToString(buildTestZip(t, map[string]string{}))},
+		{"zip_slip", "slip.zip", base64.StdEncoding.EncodeToString(buildTestZip(t, map[string]string{"../evil.py": "x"}))},
+		{"oversized_b64", "big.zip", strings.Repeat("A", base64.StdEncoding.EncodedLen((10<<20)+1))},
+	} {
+		resp := callTool(t, h, p, "upload_compute_bundle", map[string]any{
+			"workspace_id": wsID.String(),
+			"node_id":      nodeID.String(),
+			"filename":     tc.filename,
+			"zip_base64":   tc.b64,
+		})
+		if resp.Error == nil || resp.Error.Code != -32602 {
+			t.Fatalf("%s: expected -32602, got %+v", tc.name, resp.Error)
+		}
+	}
+
+	// Reject zip containing symlink entry.
+	var symBuf bytes.Buffer
+	zw := zip.NewWriter(&symBuf)
+	hdr := &zip.FileHeader{Name: "link.py", Method: zip.Store}
+	hdr.SetMode(os.ModeSymlink | 0o777)
+	w, err := zw.CreateHeader(hdr)
+	if err != nil {
+		t.Fatalf("create symlink entry: %v", err)
+	}
+	_, _ = io.WriteString(w, "/etc/passwd")
+	_ = zw.Close()
+	symResp := callTool(t, h, p, "upload_compute_bundle", map[string]any{
+		"workspace_id": wsID.String(),
+		"node_id":      nodeID.String(),
+		"filename":     "sym.zip",
+		"zip_base64":   base64.StdEncoding.EncodeToString(symBuf.Bytes()),
+	})
+	if symResp.Error == nil || symResp.Error.Code != -32602 {
+		t.Fatalf("symlink zip: expected -32602, got %+v", symResp.Error)
+	}
+
+	if f.bundleCallCount != 0 {
+		t.Fatalf("expected 0 bundle stream calls on invalid inputs, got %d", f.bundleCallCount)
+	}
+
+	// 2. Valid upload_compute_bundle streams zip bytes and returns bundle DTO without logging base64.
+	upResp := callTool(t, h, p, "upload_compute_bundle", map[string]any{
+		"workspace_id": wsID.String(),
+		"node_id":      nodeID.String(),
+		"filename":     "project.zip",
+		"zip_base64":   validB64,
+	})
+	if upResp.Error != nil {
+		t.Fatalf("upload_compute_bundle unexpected error: %+v", upResp.Error)
+	}
+	if f.bundleCallCount != 1 || f.lastBundleFilename != "project.zip" || !bytes.Equal(f.lastBundleBytes, validZip) {
+		t.Fatalf("unexpected streamed bundle: count=%d filename=%q len=%d", f.bundleCallCount, f.lastBundleFilename, len(f.lastBundleBytes))
+	}
+	upAudit := f.audits[len(f.audits)-1]
+	if upAudit.action != "mcp.upload_compute_bundle" || upAudit.details["source"] != "mcp" {
+		t.Fatalf("unexpected audit entry: %+v", upAudit)
+	}
+	if raw, _ := json.Marshal(upAudit.details); strings.Contains(string(raw), validB64) {
+		t.Fatalf("audit log leaked zip_base64: %s", string(raw))
+	}
+
+	// 3. submit_compute_job enforces mutual exclusivity and accepts bundle_zip_base64.
+	bothResp := callTool(t, h, p, "submit_compute_job", map[string]any{
+		"workspace_id":      wsID.String(),
+		"node_id":           nodeID.String(),
+		"name":              "both",
+		"command":           "python src/main.py",
+		"bundle_id":         uuid.New().String(),
+		"bundle_zip_base64": validB64,
+	})
+	if bothResp.Error == nil || bothResp.Error.Code != -32602 {
+		t.Fatalf("expected -32602 when bundle_id and bundle_zip_base64 are both set, got %+v", bothResp.Error)
+	}
+
+	onlyNameResp := callTool(t, h, p, "submit_compute_job", map[string]any{
+		"workspace_id":    wsID.String(),
+		"node_id":         nodeID.String(),
+		"name":            "only-name",
+		"command":         "python src/main.py",
+		"bundle_filename": "x.zip",
+	})
+	if onlyNameResp.Error == nil || onlyNameResp.Error.Code != -32602 {
+		t.Fatalf("expected -32602 when bundle_filename is set without bundle_zip_base64, got %+v", onlyNameResp.Error)
+	}
+
+	subResp := callTool(t, h, p, "submit_compute_job", map[string]any{
+		"workspace_id":      wsID.String(),
+		"node_id":           nodeID.String(),
+		"name":              "zip-job",
+		"command":           "python src/main.py",
+		"bundle_filename":   "job-code.zip",
+		"bundle_zip_base64": validB64,
+	})
+	if subResp.Error != nil {
+		t.Fatalf("submit_compute_job with bundle_zip_base64 error: %+v", subResp.Error)
+	}
+	if f.bundleCallCount != 2 || f.lastBundleFilename != "job-code.zip" || f.lastCreateReq.BundleID == nil {
+		t.Fatalf("unexpected submit state: bundleCalls=%d filename=%q bundleID=%v", f.bundleCallCount, f.lastBundleFilename, f.lastCreateReq.BundleID)
+	}
+
+	// 4. allow_mcp_submit=false blocks upload_compute_bundle.
+	f.bindings[keyWSNode(wsID, nodeID)] = compute.WorkspaceBindingDTO{
+		ID:             uuid.New(),
+		NodeID:         nodeID,
+		WorkspaceID:    wsID,
+		Enabled:        true,
+		AllowMCP:       true,
+		AllowMCPSubmit: false,
+	}
+	denyResp := callTool(t, h, p, "upload_compute_bundle", map[string]any{
+		"workspace_id": wsID.String(),
+		"node_id":      nodeID.String(),
+		"zip_base64":   validB64,
+	})
+	if denyResp.Error == nil || denyResp.Error.Code != -32003 {
+		t.Fatalf("expected -32003 when allow_mcp_submit=false, got %+v", denyResp.Error)
+	}
+}
+
+func TestMCPCreateAndCompleteBundleUploadURL(t *testing.T) {
+	wsID := uuid.New()
+	nodeID := uuid.New()
+	userID := uuid.New()
+
+	f := newFakeComputeService()
+	f.activeUsers[userID] = true
+	f.roles[keyWSUser(wsID, userID)] = auth.RoleMember
+	f.members[keyWSNodeUser(wsID, nodeID, userID)] = true
+	f.bindings[keyWSNode(wsID, nodeID)] = compute.WorkspaceBindingDTO{
+		ID:             uuid.New(),
+		NodeID:         nodeID,
+		WorkspaceID:    wsID,
+		Enabled:        true,
+		AllowMCP:       true,
+		AllowMCPSubmit: true,
+	}
+	h := newTestMCPHandler(f, "https://infoflow.example.com")
+	p := auth.Principal{UserID: userID, AuthKind: auth.AuthPAT}
+
+	// 1. Online node -> node_stream signed URL with publicURL prefix, token not leaked in audit.
+	nodeResp := callTool(t, h, p, "create_compute_bundle_upload_url", map[string]any{
+		"workspace_id": wsID.String(),
+		"node_id":      nodeID.String(),
+		"filename":     "large-project.zip",
+		"size_bytes":   20 * 1024 * 1024,
+	})
+	if nodeResp.Error != nil {
+		t.Fatalf("create_compute_bundle_upload_url (node_stream) error: %+v", nodeResp.Error)
+	}
+	nodeText := extractToolText(t, nodeResp)
+	if !strings.Contains(nodeText, `"mode":"node_stream"`) || !strings.Contains(nodeText, "https://infoflow.example.com/api/v1/workspaces/") {
+		t.Fatalf("unexpected node_stream response: %s", nodeText)
+	}
+	if raw, _ := json.Marshal(f.audits[len(f.audits)-1].details); strings.Contains(string(raw), "upload-secret-token") {
+		t.Fatalf("audit log leaked upload token: %s", string(raw))
+	}
+
+	// 2. Offline node with S3 enabled falls back to s3_single when size_bytes and sha256 are supplied.
+	f.nodeOnline = false
+	f.s3WriteEnabled = true
+	missResp := callTool(t, h, p, "create_compute_bundle_upload_url", map[string]any{
+		"workspace_id": wsID.String(),
+		"node_id":      nodeID.String(),
+		"filename":     "offline.zip",
+	})
+	if missResp.Error == nil || missResp.Error.Code != -32602 {
+		t.Fatalf("expected -32602 when offline+S3 without size_bytes/sha256, got %+v", missResp.Error)
+	}
+
+	sha := strings.Repeat("a", 64)
+	s3Resp := callTool(t, h, p, "create_compute_bundle_upload_url", map[string]any{
+		"workspace_id": wsID.String(),
+		"node_id":      nodeID.String(),
+		"filename":     "offline.zip",
+		"size_bytes":   1234,
+		"sha256":       sha,
+	})
+	if s3Resp.Error != nil {
+		t.Fatalf("create_compute_bundle_upload_url (s3_single) error: %+v", s3Resp.Error)
+	}
+	s3Text := extractToolText(t, s3Resp)
+	if !strings.Contains(s3Text, `"mode":"s3_single"`) || !strings.Contains(s3Text, `"next_step":"complete_compute_bundle_upload"`) {
+		t.Fatalf("unexpected s3_single response: %s", s3Text)
+	}
+	if raw, _ := json.Marshal(f.audits[len(f.audits)-1].details); strings.Contains(string(raw), "s3-secret-token") {
+		t.Fatalf("audit log leaked S3 presigned URL: %s", string(raw))
+	}
+
+	// 3. complete_compute_bundle_upload finalizes bundle.
+	bundleID := uuid.New()
+	compResp := callTool(t, h, p, "complete_compute_bundle_upload", map[string]any{
+		"workspace_id": wsID.String(),
+		"node_id":      nodeID.String(),
+		"bundle_id":    bundleID.String(),
+	})
+	if compResp.Error != nil {
+		t.Fatalf("complete_compute_bundle_upload error: %+v", compResp.Error)
+	}
+	if f.s3CompleteCount != 1 || f.lastS3CompleteID != bundleID {
+		t.Fatalf("unexpected complete state: count=%d id=%v", f.s3CompleteCount, f.lastS3CompleteID)
+	}
+
+	// 4. Offline node without S3 -> -32005 unavailable (503).
+	f.s3WriteEnabled = false
+	offResp := callTool(t, h, p, "create_compute_bundle_upload_url", map[string]any{
+		"workspace_id": wsID.String(),
+		"node_id":      nodeID.String(),
+		"filename":     "offline.zip",
+	})
+	if offResp.Error == nil || offResp.Error.Code != -32005 {
+		t.Fatalf("expected -32005 when offline and S3 disabled, got %+v", offResp.Error)
+	}
 }

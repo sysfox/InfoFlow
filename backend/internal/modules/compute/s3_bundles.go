@@ -272,6 +272,133 @@ func (h *Handler) ListWorkspaceBundles(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// InitS3SingleBundle allocates a workspace-shared S3 bundle record (<= 64 MiB single PUT)
+// and returns a presigned upload URL for MCP clients. Callers must authorize access first.
+func (h *Handler) InitS3SingleBundle(ctx context.Context, wsID, userID uuid.UUID, req InitS3BundleRequest, sourceIP string) (InitS3BundleResponse, error) {
+	if req.SizeBytes > s3MultipartThreshold {
+		return InitS3BundleResponse{}, httpx.NewError(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE",
+			fmt.Sprintf("MCP single-PUT S3 upload supports at most %d bytes", s3MultipartThreshold))
+	}
+	return h.initS3BundleCore(ctx, wsID, userID, req, sourceIP)
+}
+
+func (h *Handler) initS3BundleCore(ctx context.Context, wsID, userID uuid.UUID, req InitS3BundleRequest, sourceIP string) (InitS3BundleResponse, error) {
+	if !h.storageReadyForWrite() {
+		return InitS3BundleResponse{}, httpx.NewError(http.StatusServiceUnavailable, "STORAGE_NOT_CONFIGURED", "S3 object storage is not configured")
+	}
+
+	safeName, ext, err := sanitizeBundleFilename(req.Filename)
+	if err != nil {
+		return InitS3BundleResponse{}, err
+	}
+	if req.SizeBytes <= 0 {
+		return InitS3BundleResponse{}, httpx.BadRequest("INVALID_SIZE", "size_bytes must be greater than zero")
+	}
+	maxBundleBytes := h.effectiveMaxBundleBytes(nil)
+	if req.SizeBytes > maxBundleBytes {
+		return InitS3BundleResponse{}, httpx.NewError(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE",
+			fmt.Sprintf("bundle exceeds maximum allowed size of %d bytes", maxBundleBytes))
+	}
+	shaHex, err := validateSHA256Hex(req.SHA256)
+	if err != nil {
+		return InitS3BundleResponse{}, err
+	}
+
+	now := time.Now().UTC()
+	bundleID := id.New()
+	key, err := h.storage.BuildKey(storage.KeySpec{
+		Domain:    storage.DomainCompute,
+		Kind:      "bundles",
+		ScopeID:   wsID.String(),
+		CreatedAt: now,
+		ObjectID:  bundleID.String(),
+		Ext:       ext,
+	})
+	if err != nil {
+		return InitS3BundleResponse{}, err
+	}
+	bucket := h.storage.CurrentBucket()
+	expiresAt := h.s3BundleExpiresAt(now)
+	uploadTTL := h.effectiveUploadURLTTL()
+	urlExpiresAt := now.Add(uploadTTL)
+	contentType := safeBundleContentType(ext, req.ContentType)
+
+	dto, err := scanBundleDTO(h.db.QueryRow(ctx, `
+		INSERT INTO compute_bundles (
+			id, workspace_id, node_id, uploaded_by, filename, size_bytes, sha256,
+			storage_mode, storage_backend, storage_key, storage_bucket, upload_status, expires_at
+		) VALUES (
+			$1, $2, NULL, $3, $4, $5, $6,
+			's3_stored', 's3', $7, $8, 'pending', $9
+		)
+		RETURNING `+bundleSelectCols,
+		bundleID, wsID, userID, safeName, req.SizeBytes, shaHex,
+		key, bucket, expiresAt,
+	))
+	if err != nil {
+		return InitS3BundleResponse{}, err
+	}
+
+	resp := InitS3BundleResponse{
+		Bundle:      dto,
+		ContentType: contentType,
+		ExpiresAt:   urlExpiresAt,
+	}
+
+	if req.SizeBytes <= s3MultipartThreshold {
+		uploadURL, exp, pErr := h.storage.PresignUpload(ctx, key, storage.PresignOptions{
+			TTL:           uploadTTL,
+			ContentType:   contentType,
+			ContentLength: req.SizeBytes,
+		})
+		if pErr != nil {
+			_, _ = h.db.Exec(ctx, `DELETE FROM compute_bundles WHERE id = $1 AND workspace_id = $2`, bundleID, wsID)
+			return InitS3BundleResponse{}, pErr
+		}
+		resp.Mode = "single"
+		resp.UploadURL = uploadURL
+		if !exp.IsZero() {
+			resp.ExpiresAt = exp.UTC()
+		}
+	} else {
+		uploadID, cErr := h.storage.CreateMultipart(ctx, key, storage.PresignOptions{
+			ContentType: contentType,
+		})
+		if cErr != nil {
+			_, _ = h.db.Exec(ctx, `DELETE FROM compute_bundles WHERE id = $1 AND workspace_id = $2`, bundleID, wsID)
+			return InitS3BundleResponse{}, cErr
+		}
+		numParts := int32((req.SizeBytes + s3MultipartPartSize - 1) / s3MultipartPartSize)
+		parts := make([]storage.PresignedPart, 0, numParts)
+		for i := int32(1); i <= numParts; i++ {
+			partURL, pErr := h.storage.PresignUploadPart(ctx, key, uploadID, i, uploadTTL)
+			if pErr != nil {
+				_ = h.storage.AbortMultipart(ctx, key, uploadID)
+				_, _ = h.db.Exec(ctx, `DELETE FROM compute_bundles WHERE id = $1 AND workspace_id = $2`, bundleID, wsID)
+				return InitS3BundleResponse{}, pErr
+			}
+			parts = append(parts, storage.PresignedPart{
+				PartNumber: i,
+				UploadURL:  partURL,
+			})
+		}
+		h.trackMultipartUpload(bundleID, key, bucket, uploadID)
+		resp.Mode = "multipart"
+		resp.UploadID = uploadID
+		resp.PartSize = s3MultipartPartSize
+		resp.Parts = parts
+	}
+
+	// Never log or persist presigned upload URLs.
+	h.recordAudit(ctx, wsID, nil, &userID, "compute.bundle.init_s3", dto.Filename, map[string]any{
+		"bundle_id":  dto.ID.String(),
+		"size_bytes": dto.SizeBytes,
+		"mode":       resp.Mode,
+	}, sourceIP)
+
+	return resp, nil
+}
+
 // InitS3Bundle allocates a workspace-shared S3 bundle record and returns presigned upload URL(s).
 // Requires non-guest workspace member with compute submit permission; does NOT require any node online.
 func (h *Handler) InitS3Bundle(w http.ResponseWriter, r *http.Request) {
@@ -295,124 +422,12 @@ func (h *Handler) InitS3Bundle(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	safeName, ext, err := sanitizeBundleFilename(req.Filename)
+
+	resp, err := h.initS3BundleCore(r.Context(), wsID, p.UserID, req, httpx.ClientIP(r))
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	if req.SizeBytes <= 0 {
-		httpx.WriteError(w, httpx.BadRequest("INVALID_SIZE", "size_bytes must be greater than zero"))
-		return
-	}
-	maxBundleBytes := h.effectiveMaxBundleBytes(nil)
-	if req.SizeBytes > maxBundleBytes {
-		httpx.WriteError(w, httpx.NewError(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE",
-			fmt.Sprintf("bundle exceeds maximum allowed size of %d bytes", maxBundleBytes)))
-		return
-	}
-	shaHex, err := validateSHA256Hex(req.SHA256)
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-
-	now := time.Now().UTC()
-	bundleID := id.New()
-	key, err := h.storage.BuildKey(storage.KeySpec{
-		Domain:    storage.DomainCompute,
-		Kind:      "bundles",
-		ScopeID:   wsID.String(),
-		CreatedAt: now,
-		ObjectID:  bundleID.String(),
-		Ext:       ext,
-	})
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	bucket := h.storage.CurrentBucket()
-	expiresAt := h.s3BundleExpiresAt(now)
-	uploadTTL := h.effectiveUploadURLTTL()
-	urlExpiresAt := now.Add(uploadTTL)
-	contentType := safeBundleContentType(ext, req.ContentType)
-
-	dto, err := scanBundleDTO(h.db.QueryRow(r.Context(), `
-		INSERT INTO compute_bundles (
-			id, workspace_id, node_id, uploaded_by, filename, size_bytes, sha256,
-			storage_mode, storage_backend, storage_key, storage_bucket, upload_status, expires_at
-		) VALUES (
-			$1, $2, NULL, $3, $4, $5, $6,
-			's3_stored', 's3', $7, $8, 'pending', $9
-		)
-		RETURNING `+bundleSelectCols,
-		bundleID, wsID, p.UserID, safeName, req.SizeBytes, shaHex,
-		key, bucket, expiresAt,
-	))
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-
-	resp := InitS3BundleResponse{
-		Bundle:      dto,
-		ContentType: contentType,
-		ExpiresAt:   urlExpiresAt,
-	}
-
-	if req.SizeBytes <= s3MultipartThreshold {
-		uploadURL, exp, pErr := h.storage.PresignUpload(r.Context(), key, storage.PresignOptions{
-			TTL:           uploadTTL,
-			ContentType:   contentType,
-			ContentLength: req.SizeBytes,
-		})
-		if pErr != nil {
-			_, _ = h.db.Exec(r.Context(), `DELETE FROM compute_bundles WHERE id = $1 AND workspace_id = $2`, bundleID, wsID)
-			httpx.WriteError(w, pErr)
-			return
-		}
-		resp.Mode = "single"
-		resp.UploadURL = uploadURL
-		if !exp.IsZero() {
-			resp.ExpiresAt = exp.UTC()
-		}
-	} else {
-		uploadID, cErr := h.storage.CreateMultipart(r.Context(), key, storage.PresignOptions{
-			ContentType: contentType,
-		})
-		if cErr != nil {
-			_, _ = h.db.Exec(r.Context(), `DELETE FROM compute_bundles WHERE id = $1 AND workspace_id = $2`, bundleID, wsID)
-			httpx.WriteError(w, cErr)
-			return
-		}
-		numParts := int32((req.SizeBytes + s3MultipartPartSize - 1) / s3MultipartPartSize)
-		parts := make([]storage.PresignedPart, 0, numParts)
-		for i := int32(1); i <= numParts; i++ {
-			partURL, pErr := h.storage.PresignUploadPart(r.Context(), key, uploadID, i, uploadTTL)
-			if pErr != nil {
-				_ = h.storage.AbortMultipart(r.Context(), key, uploadID)
-				_, _ = h.db.Exec(r.Context(), `DELETE FROM compute_bundles WHERE id = $1 AND workspace_id = $2`, bundleID, wsID)
-				httpx.WriteError(w, pErr)
-				return
-			}
-			parts = append(parts, storage.PresignedPart{
-				PartNumber: i,
-				UploadURL:  partURL,
-			})
-		}
-		h.trackMultipartUpload(bundleID, key, bucket, uploadID)
-		resp.Mode = "multipart"
-		resp.UploadID = uploadID
-		resp.PartSize = s3MultipartPartSize
-		resp.Parts = parts
-	}
-
-	// Never log or persist presigned upload URLs.
-	h.recordAudit(r.Context(), wsID, nil, &p.UserID, "compute.bundle.init_s3", dto.Filename, map[string]any{
-		"bundle_id":  dto.ID.String(),
-		"size_bytes": dto.SizeBytes,
-		"mode":       resp.Mode,
-	}, httpx.ClientIP(r))
-
 	httpx.WriteJSON(w, http.StatusCreated, resp)
 }
 
@@ -438,6 +453,103 @@ func (h *Handler) authorizeBundleManage(ctx context.Context, wsID, userID uuid.U
 	return httpx.Forbidden("FORBIDDEN", "only the uploader or workspace admin can manage this bundle")
 }
 
+// CompleteS3BundleByID finalizes a single-PUT S3 bundle upload for MCP callers.
+func (h *Handler) CompleteS3BundleByID(ctx context.Context, wsID, bundleID, userID uuid.UUID, sourceIP string) (BundleDTO, error) {
+	return h.completeS3BundleCore(ctx, wsID, bundleID, userID, CompleteS3BundleRequest{}, sourceIP)
+}
+
+func (h *Handler) completeS3BundleCore(ctx context.Context, wsID, bundleID, userID uuid.UUID, req CompleteS3BundleRequest, sourceIP string) (BundleDTO, error) {
+	bundle, err := scanBundleDTO(h.db.QueryRow(ctx, `
+		SELECT `+bundleSelectCols+`
+		FROM compute_bundles
+		WHERE id = $1 AND workspace_id = $2 AND storage_mode = 's3_stored'
+	`, bundleID, wsID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return BundleDTO{}, httpx.NotFound("S3 bundle not found")
+		}
+		return BundleDTO{}, err
+	}
+	if err := h.authorizeBundleManage(ctx, wsID, userID, bundle); err != nil {
+		return BundleDTO{}, err
+	}
+	if bundle.UploadStatus == "ready" {
+		return bundle, nil
+	}
+	if bundle.UploadStatus == "failed" {
+		return BundleDTO{}, httpx.Conflict("BUNDLE_UPLOAD_FAILED", "bundle upload previously failed")
+	}
+	if !h.storageReadyForWrite() {
+		return BundleDTO{}, httpx.NewError(http.StatusServiceUnavailable, "STORAGE_NOT_CONFIGURED", "S3 object storage is not configured")
+	}
+
+	if len(req.Parts) > 0 {
+		uploadID := strings.TrimSpace(req.UploadID)
+		if uploadID == "" {
+			if tracked, ok := h.getMultipartUpload(bundleID); ok {
+				uploadID = tracked.uploadID
+			}
+		}
+		if uploadID == "" {
+			return BundleDTO{}, httpx.BadRequest("INVALID_MULTIPART", "upload_id is required to complete multipart upload")
+		}
+		if cErr := h.storage.CompleteMultipart(ctx, bundle.StorageKey, uploadID, req.Parts); cErr != nil {
+			_ = h.storage.AbortMultipart(ctx, bundle.StorageKey, uploadID)
+			h.deleteMultipartUpload(bundleID)
+			h.markBundleFailed(ctx, wsID, bundleID)
+			return BundleDTO{}, httpx.NewError(http.StatusBadGateway, "MULTIPART_COMPLETE_FAILED", "failed to complete multipart upload")
+		}
+		h.deleteMultipartUpload(bundleID)
+	}
+
+	ref := storage.ObjectRef{
+		Backend: storage.BackendS3,
+		Bucket:  bundle.StorageBucket,
+		Key:     bundle.StorageKey,
+	}
+	head, hErr := h.storage.HeadObject(ctx, ref)
+	if hErr != nil {
+		h.markBundleFailed(ctx, wsID, bundleID)
+		if errors.Is(hErr, storage.ErrObjectNotFound) {
+			return BundleDTO{}, httpx.BadRequest("BUNDLE_NOT_UPLOADED", "uploaded bundle object was not found in storage")
+		}
+		return BundleDTO{}, hErr
+	}
+
+	maxBundleBytes := h.effectiveMaxBundleBytes(nil)
+	if head.SizeBytes > maxBundleBytes {
+		_ = h.storage.DeleteObject(ctx, ref)
+		h.markBundleFailed(ctx, wsID, bundleID)
+		return BundleDTO{}, httpx.NewError(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE",
+			fmt.Sprintf("uploaded bundle exceeds maximum allowed size of %d bytes", maxBundleBytes))
+	}
+	if head.SizeBytes != bundle.SizeBytes {
+		_ = h.storage.DeleteObject(ctx, ref)
+		h.markBundleFailed(ctx, wsID, bundleID)
+		return BundleDTO{}, httpx.BadRequest("BUNDLE_SIZE_MISMATCH",
+			fmt.Sprintf("uploaded bundle size (%d) does not match declared size (%d)", head.SizeBytes, bundle.SizeBytes))
+	}
+
+	updated, err := scanBundleDTO(h.db.QueryRow(ctx, `
+		UPDATE compute_bundles
+		SET upload_status = 'ready'
+		WHERE id = $1 AND workspace_id = $2
+		RETURNING `+bundleSelectCols,
+		bundleID, wsID,
+	))
+	if err != nil {
+		return BundleDTO{}, err
+	}
+	h.deleteMultipartUpload(bundleID)
+
+	h.recordAudit(ctx, wsID, nil, &userID, "compute.bundle.complete_s3", updated.Filename, map[string]any{
+		"bundle_id":  updated.ID.String(),
+		"size_bytes": updated.SizeBytes,
+	}, sourceIP)
+
+	return updated, nil
+}
+
 // CompleteS3Bundle finalizes a single or multipart S3 bundle upload, verifies HeadObject size,
 // and marks upload_status='ready'.
 func (h *Handler) CompleteS3Bundle(w http.ResponseWriter, r *http.Request) {
@@ -453,36 +565,6 @@ func (h *Handler) CompleteS3Bundle(w http.ResponseWriter, r *http.Request) {
 	}
 	p := auth.MustPrincipal(r.Context())
 
-	bundle, err := scanBundleDTO(h.db.QueryRow(r.Context(), `
-		SELECT `+bundleSelectCols+`
-		FROM compute_bundles
-		WHERE id = $1 AND workspace_id = $2 AND storage_mode = 's3_stored'
-	`, bundleID, wsID))
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.WriteError(w, httpx.NotFound("S3 bundle not found"))
-			return
-		}
-		httpx.WriteError(w, err)
-		return
-	}
-	if err := h.authorizeBundleManage(r.Context(), wsID, p.UserID, bundle); err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	if bundle.UploadStatus == "ready" {
-		httpx.WriteJSON(w, http.StatusOK, bundle)
-		return
-	}
-	if bundle.UploadStatus == "failed" {
-		httpx.WriteError(w, httpx.Conflict("BUNDLE_UPLOAD_FAILED", "bundle upload previously failed"))
-		return
-	}
-	if !h.storageReadyForWrite() {
-		httpx.WriteError(w, httpx.NewError(http.StatusServiceUnavailable, "STORAGE_NOT_CONFIGURED", "S3 object storage is not configured"))
-		return
-	}
-
 	var req CompleteS3BundleRequest
 	if r.Body != nil && r.ContentLength != 0 {
 		if err := httpx.DecodeJSON(r, &req); err != nil {
@@ -491,77 +573,11 @@ func (h *Handler) CompleteS3Bundle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if len(req.Parts) > 0 {
-		uploadID := strings.TrimSpace(req.UploadID)
-		if uploadID == "" {
-			if tracked, ok := h.getMultipartUpload(bundleID); ok {
-				uploadID = tracked.uploadID
-			}
-		}
-		if uploadID == "" {
-			httpx.WriteError(w, httpx.BadRequest("INVALID_MULTIPART", "upload_id is required to complete multipart upload"))
-			return
-		}
-		if cErr := h.storage.CompleteMultipart(r.Context(), bundle.StorageKey, uploadID, req.Parts); cErr != nil {
-			_ = h.storage.AbortMultipart(r.Context(), bundle.StorageKey, uploadID)
-			h.deleteMultipartUpload(bundleID)
-			h.markBundleFailed(r.Context(), wsID, bundleID)
-			httpx.WriteError(w, httpx.NewError(http.StatusBadGateway, "MULTIPART_COMPLETE_FAILED", "failed to complete multipart upload"))
-			return
-		}
-		h.deleteMultipartUpload(bundleID)
-	}
-
-	ref := storage.ObjectRef{
-		Backend: storage.BackendS3,
-		Bucket:  bundle.StorageBucket,
-		Key:     bundle.StorageKey,
-	}
-	head, hErr := h.storage.HeadObject(r.Context(), ref)
-	if hErr != nil {
-		h.markBundleFailed(r.Context(), wsID, bundleID)
-		if errors.Is(hErr, storage.ErrObjectNotFound) {
-			httpx.WriteError(w, httpx.BadRequest("BUNDLE_NOT_UPLOADED", "uploaded bundle object was not found in storage"))
-			return
-		}
-		httpx.WriteError(w, hErr)
-		return
-	}
-
-	maxBundleBytes := h.effectiveMaxBundleBytes(nil)
-	if head.SizeBytes > maxBundleBytes {
-		_ = h.storage.DeleteObject(r.Context(), ref)
-		h.markBundleFailed(r.Context(), wsID, bundleID)
-		httpx.WriteError(w, httpx.NewError(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE",
-			fmt.Sprintf("uploaded bundle exceeds maximum allowed size of %d bytes", maxBundleBytes)))
-		return
-	}
-	if head.SizeBytes != bundle.SizeBytes {
-		_ = h.storage.DeleteObject(r.Context(), ref)
-		h.markBundleFailed(r.Context(), wsID, bundleID)
-		httpx.WriteError(w, httpx.BadRequest("BUNDLE_SIZE_MISMATCH",
-			fmt.Sprintf("uploaded bundle size (%d) does not match declared size (%d)", head.SizeBytes, bundle.SizeBytes)))
-		return
-	}
-
-	updated, err := scanBundleDTO(h.db.QueryRow(r.Context(), `
-		UPDATE compute_bundles
-		SET upload_status = 'ready'
-		WHERE id = $1 AND workspace_id = $2
-		RETURNING `+bundleSelectCols,
-		bundleID, wsID,
-	))
+	updated, err := h.completeS3BundleCore(r.Context(), wsID, bundleID, p.UserID, req, httpx.ClientIP(r))
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	h.deleteMultipartUpload(bundleID)
-
-	h.recordAudit(r.Context(), wsID, nil, &p.UserID, "compute.bundle.complete_s3", updated.Filename, map[string]any{
-		"bundle_id":  updated.ID.String(),
-		"size_bytes": updated.SizeBytes,
-	}, httpx.ClientIP(r))
-
 	httpx.WriteJSON(w, http.StatusOK, updated)
 }
 

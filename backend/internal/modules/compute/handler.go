@@ -25,9 +25,10 @@ import (
 )
 
 const (
-	maxJobOwnerCache      = 4096
-	maxMultipartStateSize = 1024
-	maxArchiveStateSize   = 1024
+	maxJobOwnerCache           = 4096
+	maxMultipartStateSize      = 1024
+	maxArchiveStateSize        = 1024
+	maxConsumedBundleUploadIDs = 4096
 )
 
 type activeJobRef struct {
@@ -50,10 +51,14 @@ type Handler struct {
 	logHub                 *LogHub
 	envOps                 *EnvOpHub
 	artifactKey            []byte
+	bundleUploadKey        []byte
 	releaseVersionResolver func(ctx context.Context, agentKind, osName, arch string) string
 
 	bundleAcksMu sync.Mutex
 	bundleAcks   map[uuid.UUID]pendingBundleAck
+
+	consumedUploadsMu sync.Mutex
+	consumedUploads   map[string]int64
 
 	multipartMu      sync.Mutex
 	multipartUploads map[uuid.UUID]pendingMultipartUpload
@@ -67,7 +72,7 @@ type Handler struct {
 	dispatchLocks [64]sync.Mutex
 }
 
-func deriveArtifactSigningKey(secret string) []byte {
+func deriveSigningKey(secret, domain string) []byte {
 	if secret == "" {
 		key := make([]byte, 32)
 		if _, err := rand.Read(key); err != nil {
@@ -76,8 +81,16 @@ func deriveArtifactSigningKey(secret string) []byte {
 		return key
 	}
 	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte("infoflow:compute:artifact-download:v1"))
+	mac.Write([]byte(domain))
 	return mac.Sum(nil)
+}
+
+func deriveArtifactSigningKey(secret string) []byte {
+	return deriveSigningKey(secret, "infoflow:compute:artifact-download:v1")
+}
+
+func deriveBundleUploadSigningKey(secret string) []byte {
+	return deriveSigningKey(secret, "infoflow:compute:bundle-upload:v1")
 }
 
 // NewHandler constructs a compute Handler wired to the shared node hub and realtime broker.
@@ -89,12 +102,14 @@ func NewHandler(dbMgr *db.Manager, hub *node.Hub, broker *realtime.Broker, opts 
 		broker:           broker,
 		signingSecret:    opts.SigningSecret,
 		opts:             opts,
-		transfers:   NewTransferRegistry(opts.SigningSecret, defaultMaxTransfers),
-		logSink:     lh,
-		logHub:      lh,
-		envOps:      NewEnvOpHub(),
-		artifactKey: deriveArtifactSigningKey(opts.SigningSecret),
+		transfers:        NewTransferRegistry(opts.SigningSecret, defaultMaxTransfers),
+		logSink:          lh,
+		logHub:           lh,
+		envOps:           NewEnvOpHub(),
+		artifactKey:      deriveArtifactSigningKey(opts.SigningSecret),
+		bundleUploadKey:  deriveBundleUploadSigningKey(opts.SigningSecret),
 		bundleAcks:       make(map[uuid.UUID]pendingBundleAck),
+		consumedUploads:  make(map[string]int64),
 		multipartUploads: make(map[uuid.UUID]pendingMultipartUpload),
 		archiveStates:    make(map[uuid.UUID]*archiveJobState),
 		jobOwners:        make(map[uuid.UUID]activeJobRef),
@@ -162,6 +177,16 @@ func (h *Handler) WithSigningSecret(secret string) *Handler {
 
 func (h *Handler) storageReadyForWrite() bool {
 	return h.storage != nil && h.storage.IsWriteS3()
+}
+
+// IsS3WriteEnabled reports whether S3 object storage is configured for writing new bundles.
+func (h *Handler) IsS3WriteEnabled() bool {
+	return h.storageReadyForWrite()
+}
+
+// IsNodeOnline reports whether the specified compute node currently has an active WS session.
+func (h *Handler) IsNodeOnline(nodeID uuid.UUID) bool {
+	return h.hub != nil && h.hub.IsOnline(nodeID)
 }
 
 func (h *Handler) storageReadyForRead() bool {

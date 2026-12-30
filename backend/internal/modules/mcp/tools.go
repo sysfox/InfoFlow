@@ -4,11 +4,15 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"os"
+	"path"
 	"sort"
 	"strings"
 	"unicode"
@@ -21,13 +25,17 @@ import (
 )
 
 const (
-	maxMCPInlineBytes       = int64(5 << 20) // 5 MiB total raw content size
-	maxMCPInlineFiles       = 1000
-	maxInlinePathLen        = 1024
-	maxMCPLogBytes          = 64 << 10 // 64 KiB
-	defaultMCPLogLines      = 200
-	maxMCPLogLines          = 2000
-	maxMCPArtifactTextBytes = int64(256 << 10) // 256 KiB
+	maxMCPInlineBytes          = int64(5 << 20)   // 5 MiB total raw content size
+	maxMCPInlineFiles          = 1000
+	maxMCPZipBytes             = int64(10 << 20)  // 10 MiB raw .zip (fits in 16 MiB JSON-RPC body after base64)
+	maxMCPZipEntries           = 10000
+	maxMCPZipUncompressedBytes = int64(512 << 20) // 512 MiB central-directory safety cap
+	defaultMCPZipFilename      = "mcp-upload.zip"
+	maxInlinePathLen           = 1024
+	maxMCPLogBytes             = 64 << 10 // 64 KiB
+	defaultMCPLogLines         = 200
+	maxMCPLogLines             = 2000
+	maxMCPArtifactTextBytes    = int64(256 << 10) // 256 KiB
 )
 
 type toolDefinition struct {
@@ -64,8 +72,54 @@ func toolDefinitions() []toolDefinition {
 			},
 		},
 		{
+			Name:        "upload_compute_bundle",
+			Description: "Upload a base64-encoded .zip archive (<= 10 MiB raw) directly to an online compute node and return its reusable bundle_id.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"workspace_id": map[string]any{"type": "string", "format": "uuid"},
+					"node_id":      map[string]any{"type": "string", "format": "uuid"},
+					"filename":     map[string]any{"type": "string", "description": "Archive filename ending in .zip (default: mcp-upload.zip)."},
+					"zip_base64":   map[string]any{"type": "string", "description": "Standard base64-encoded .zip file contents (<= 10 MiB raw)."},
+				},
+				"required":             []string{"workspace_id", "node_id", "zip_base64"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "create_compute_bundle_upload_url",
+			Description: "Issue a short-lived upload URL for large .zip/.tar.gz/.tgz/.tar bundles without exposing any PAT. Uses single-step node streaming by default when online, or S3 single-PUT presigned URL (<= 64 MiB, requires size_bytes and sha256) when offline or storage_mode='s3'.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"workspace_id": map[string]any{"type": "string", "format": "uuid"},
+					"node_id":      map[string]any{"type": "string", "format": "uuid"},
+					"filename":     map[string]any{"type": "string", "description": "Archive filename ending in .zip, .tar.gz, .tgz, or .tar (default: bundle.zip)."},
+					"size_bytes":   map[string]any{"type": "integer", "minimum": 1, "description": "Archive size in bytes (required for S3 uploads; optional max-size guard for node streaming)."},
+					"sha256":       map[string]any{"type": "string", "description": "64-char hex SHA-256 checksum (required for S3 uploads)."},
+					"storage_mode": map[string]any{"type": "string", "enum": []string{"auto", "node", "s3"}, "description": "Upload target: 'auto' (default), 'node', or 's3'."},
+				},
+				"required":             []string{"workspace_id", "node_id"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "complete_compute_bundle_upload",
+			Description: "Finalize an S3 single-PUT bundle upload created by create_compute_bundle_upload_url (mode='s3_single') and mark the bundle ready.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"workspace_id": map[string]any{"type": "string", "format": "uuid"},
+					"node_id":      map[string]any{"type": "string", "format": "uuid"},
+					"bundle_id":    map[string]any{"type": "string", "format": "uuid"},
+				},
+				"required":             []string{"workspace_id", "node_id", "bundle_id"},
+				"additionalProperties": false,
+			},
+		},
+		{
 			Name:        "submit_compute_job",
-			Description: "Submit a compute job using a cached bundle_id or inline_files (<= 5 MiB packed into an in-memory .zip).",
+			Description: "Submit a compute job using a cached bundle_id, inline_files (<= 5 MiB packed into an in-memory .zip), or bundle_zip_base64 (<= 10 MiB raw .zip).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -76,6 +130,8 @@ func toolDefinitions() []toolDefinition {
 					"env_preset":                map[string]any{"type": "string"},
 					"auto_install_requirements": map[string]any{"type": "boolean"},
 					"bundle_id":                 map[string]any{"type": "string", "format": "uuid"},
+					"bundle_zip_base64":         map[string]any{"type": "string", "description": "Standard base64-encoded .zip file contents (<= 10 MiB raw). Mutually exclusive with bundle_id and inline_files."},
+					"bundle_filename":           map[string]any{"type": "string", "description": "Optional filename ending in .zip when using bundle_zip_base64."},
 					"inline_files": map[string]any{
 						"type": "array",
 						"items": map[string]any{
@@ -343,6 +399,128 @@ func validateAndPackInlineFiles(files []inlineFileInput) ([]byte, int64, error) 
 	return buf.Bytes(), totalBytes, nil
 }
 
+func validateZipFilename(raw, defaultName string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return defaultName, nil
+	}
+	if strings.ContainsRune(trimmed, 0) {
+		return "", newInvalidParams("filename must not contain NUL bytes")
+	}
+	if strings.ContainsAny(trimmed, `/\`) {
+		return "", newInvalidParams("filename must not contain path separators")
+	}
+	for _, r := range trimmed {
+		if unicode.IsControl(r) || r == '"' {
+			return "", newInvalidParams("filename contains invalid characters")
+		}
+	}
+	base := path.Base(trimmed)
+	if base == "" || base == "." || base == ".." {
+		return "", newInvalidParams("invalid filename")
+	}
+	if len([]rune(base)) > 200 {
+		return "", newInvalidParams("filename is too long")
+	}
+	if !strings.HasSuffix(strings.ToLower(base), ".zip") {
+		return "", newInvalidParams("filename must end with .zip")
+	}
+	return base, nil
+}
+
+func validateZipEntryPath(raw string) error {
+	if strings.ContainsRune(raw, 0) {
+		return newInvalidParams("zip entry path must not contain NUL bytes")
+	}
+	if strings.ContainsRune(raw, '\\') {
+		return newInvalidParams("zip entry path must not contain backslashes")
+	}
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			return newInvalidParams("zip entry path must not contain control characters")
+		}
+	}
+	if len(raw) > maxInlinePathLen {
+		return newInvalidParams("zip entry path is too long")
+	}
+	if strings.HasPrefix(raw, "/") {
+		return newInvalidParams("zip entry path must be relative")
+	}
+	if len(raw) >= 2 && isASCIIAlpha(raw[0]) && raw[1] == ':' {
+		return newInvalidParams("zip entry path must be relative")
+	}
+	for _, seg := range strings.Split(raw, "/") {
+		if seg == ".." {
+			return newInvalidParams("zip entry path must not contain parent traversal")
+		}
+	}
+	return nil
+}
+
+func stripASCIIWhitespace(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case ' ', '\t', '\r', '\n':
+			continue
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+func decodeAndValidateZipBase64(rawB64, rawFilename, defaultName string) ([]byte, string, int, error) {
+	filename, err := validateZipFilename(rawFilename, defaultName)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	cleaned := stripASCIIWhitespace(rawB64)
+	if cleaned == "" {
+		return nil, "", 0, newInvalidParams("zip_base64 must not be empty")
+	}
+	if int64(base64.StdEncoding.DecodedLen(len(cleaned))) > maxMCPZipBytes {
+		return nil, "", 0, newInvalidParams("zip archive exceeds 10 MiB limit")
+	}
+	data, err := base64.StdEncoding.DecodeString(cleaned)
+	if err != nil {
+		return nil, "", 0, newInvalidParams("invalid base64 encoding for zip archive")
+	}
+	if len(data) == 0 {
+		return nil, "", 0, newInvalidParams("zip archive must not be empty")
+	}
+	if int64(len(data)) > maxMCPZipBytes {
+		return nil, "", 0, newInvalidParams("zip archive exceeds 10 MiB limit")
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, "", 0, newInvalidParams("invalid zip archive")
+	}
+	if len(zr.File) == 0 {
+		return nil, "", 0, newInvalidParams("zip archive contains no entries")
+	}
+	if len(zr.File) > maxMCPZipEntries {
+		return nil, "", 0, newInvalidParams(fmt.Sprintf("zip archive supports at most %d entries", maxMCPZipEntries))
+	}
+	var totalUncompressed uint64
+	maxUncompressed := uint64(maxMCPZipUncompressedBytes)
+	for _, zf := range zr.File {
+		if zf.Mode()&os.ModeSymlink != 0 {
+			return nil, "", 0, newInvalidParams("zip archive must not contain symbolic links")
+		}
+		if err := validateZipEntryPath(zf.Name); err != nil {
+			return nil, "", 0, err
+		}
+		if zf.UncompressedSize64 > maxUncompressed-totalUncompressed {
+			return nil, "", 0, newInvalidParams("zip archive uncompressed size exceeds 512 MiB limit")
+		}
+		totalUncompressed += zf.UncompressedSize64
+	}
+	return data, filename, len(zr.File), nil
+}
+
 func (h *Handler) authorizeActiveUser(ctx context.Context, userID uuid.UUID) error {
 	active, err := h.svc.CheckUserActive(ctx, userID)
 	if err != nil {
@@ -443,6 +621,12 @@ func (h *Handler) callTool(ctx context.Context, p auth.Principal, sourceIP, tool
 		return h.toolListComputeNodes(ctx, p, sourceIP, rawArgs)
 	case "get_compute_node_queue":
 		return h.toolGetComputeNodeQueue(ctx, p, sourceIP, rawArgs)
+	case "upload_compute_bundle":
+		return h.toolUploadComputeBundle(ctx, p, sourceIP, rawArgs)
+	case "create_compute_bundle_upload_url":
+		return h.toolCreateComputeBundleUploadURL(ctx, p, sourceIP, rawArgs)
+	case "complete_compute_bundle_upload":
+		return h.toolCompleteComputeBundleUpload(ctx, p, sourceIP, rawArgs)
 	case "submit_compute_job":
 		return h.toolSubmitComputeJob(ctx, p, sourceIP, rawArgs)
 	case "get_compute_job":
@@ -519,6 +703,214 @@ func (h *Handler) toolGetComputeNodeQueue(ctx context.Context, p auth.Principal,
 	return map[string]any{"items": items}, nil
 }
 
+func (h *Handler) toolUploadComputeBundle(ctx context.Context, p auth.Principal, sourceIP string, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		WorkspaceID string `json:"workspace_id"`
+		NodeID      string `json:"node_id"`
+		Filename    string `json:"filename"`
+		ZipBase64   string `json:"zip_base64"`
+	}
+	if err := decodeStrictJSON(rawArgs, &args); err != nil {
+		return nil, newInvalidParams("invalid arguments: " + err.Error())
+	}
+	wsID, err := parseRequiredUUID("workspace_id", args.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	nodeID, err := parseRequiredUUID("node_id", args.NodeID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := h.authorizeMCPNode(ctx, wsID, nodeID, p.UserID, true); err != nil {
+		h.auditMCPDenied(ctx, wsID, &nodeID, p.UserID, "upload_compute_bundle", err, sourceIP)
+		return nil, err
+	}
+
+	zipBytes, filename, entryCount, err := decodeAndValidateZipBase64(args.ZipBase64, args.Filename, defaultMCPZipFilename)
+	if err != nil {
+		return nil, err
+	}
+
+	bundle, err := h.svc.StreamBundleFromReader(ctx, wsID, nodeID, p.UserID, filename, int64(len(zipBytes)), bytes.NewReader(zipBytes))
+	if err != nil {
+		return nil, err
+	}
+
+	// Never log base64 archive contents.
+	h.auditMCP(ctx, wsID, &nodeID, p.UserID, "upload_compute_bundle", bundle.Filename, map[string]any{
+		"bundle_id":   bundle.ID.String(),
+		"size_bytes":  bundle.SizeBytes,
+		"entry_count": entryCount,
+	}, sourceIP)
+	return bundle, nil
+}
+
+func (h *Handler) toolCreateComputeBundleUploadURL(ctx context.Context, p auth.Principal, sourceIP string, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		WorkspaceID string `json:"workspace_id"`
+		NodeID      string `json:"node_id"`
+		Filename    string `json:"filename"`
+		SizeBytes   *int64 `json:"size_bytes"`
+		SHA256      string `json:"sha256"`
+		StorageMode string `json:"storage_mode"`
+	}
+	if err := decodeStrictJSON(rawArgs, &args); err != nil {
+		return nil, newInvalidParams("invalid arguments: " + err.Error())
+	}
+	wsID, err := parseRequiredUUID("workspace_id", args.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	nodeID, err := parseRequiredUUID("node_id", args.NodeID)
+	if err != nil {
+		return nil, err
+	}
+	if args.SizeBytes != nil && *args.SizeBytes <= 0 {
+		return nil, newInvalidParams("size_bytes must be greater than zero")
+	}
+	mode := strings.ToLower(strings.TrimSpace(args.StorageMode))
+	if mode == "" {
+		mode = "auto"
+	}
+	if mode != "auto" && mode != "node" && mode != "s3" {
+		return nil, newInvalidParams("storage_mode must be 'auto', 'node', or 's3'")
+	}
+
+	if _, err := h.authorizeMCPNode(ctx, wsID, nodeID, p.UserID, true); err != nil {
+		h.auditMCPDenied(ctx, wsID, &nodeID, p.UserID, "create_compute_bundle_upload_url", err, sourceIP)
+		return nil, err
+	}
+
+	nodeOnline := h.svc.IsNodeOnline(nodeID)
+	s3Ready := h.svc.IsS3WriteEnabled()
+
+	useS3 := false
+	switch mode {
+	case "s3":
+		if !s3Ready {
+			return nil, httpx.NewError(http.StatusServiceUnavailable, "STORAGE_NOT_CONFIGURED", "S3 object storage is not configured")
+		}
+		useS3 = true
+	case "node":
+		if !nodeOnline {
+			return nil, httpx.NewError(http.StatusServiceUnavailable, "NODE_OFFLINE", "compute node is offline")
+		}
+	case "auto":
+		if !nodeOnline {
+			if s3Ready && args.SizeBytes != nil && strings.TrimSpace(args.SHA256) != "" {
+				useS3 = true
+			} else if s3Ready {
+				return nil, newInvalidParams("compute node is offline; provide size_bytes and sha256 to use S3 presigned upload")
+			} else {
+				return nil, httpx.NewError(http.StatusServiceUnavailable, "NODE_OFFLINE", "compute node is offline")
+			}
+		}
+	}
+
+	if useS3 {
+		if args.SizeBytes == nil || *args.SizeBytes <= 0 {
+			return nil, newInvalidParams("size_bytes is required for S3 bundle upload")
+		}
+		if strings.TrimSpace(args.SHA256) == "" {
+			return nil, newInvalidParams("sha256 is required for S3 bundle upload")
+		}
+		filename := strings.TrimSpace(args.Filename)
+		if filename == "" {
+			filename = "bundle.zip"
+		}
+		resp, err := h.svc.InitS3SingleBundle(ctx, wsID, p.UserID, compute.InitS3BundleRequest{
+			Filename:  filename,
+			SizeBytes: *args.SizeBytes,
+			SHA256:    args.SHA256,
+		}, sourceIP)
+		if err != nil {
+			return nil, err
+		}
+		// Never record presigned upload URL in audit details.
+		h.auditMCP(ctx, wsID, &nodeID, p.UserID, "create_compute_bundle_upload_url", resp.Bundle.Filename, map[string]any{
+			"bundle_id":  resp.Bundle.ID.String(),
+			"mode":       "s3_single",
+			"size_bytes": resp.Bundle.SizeBytes,
+		}, sourceIP)
+		return map[string]any{
+			"mode":       "s3_single",
+			"bundle_id":  resp.Bundle.ID,
+			"filename":   resp.Bundle.Filename,
+			"method":     http.MethodPut,
+			"upload_url": resp.UploadURL,
+			"headers": map[string]string{
+				"Content-Type": resp.ContentType,
+			},
+			"expires_at": resp.ExpiresAt.UTC(),
+			"next_step":  "complete_compute_bundle_upload",
+		}, nil
+	}
+
+	var sizeHint int64
+	if args.SizeBytes != nil && *args.SizeBytes > 0 && *args.SizeBytes <= math.MaxInt64 {
+		sizeHint = *args.SizeBytes
+	}
+	uploadURL, safeName, exp, err := h.svc.SignBundleUploadURL(wsID, nodeID, p.UserID, args.Filename, sizeHint)
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(uploadURL, "/") && h.publicURL != "" {
+		uploadURL = h.publicURL + uploadURL
+	}
+
+	// Never record the signed upload URL or token in audit details.
+	h.auditMCP(ctx, wsID, &nodeID, p.UserID, "create_compute_bundle_upload_url", safeName, map[string]any{
+		"mode":       "node_stream",
+		"size_bytes": sizeHint,
+	}, sourceIP)
+	return map[string]any{
+		"mode":       "node_stream",
+		"filename":   safeName,
+		"method":     http.MethodPut,
+		"upload_url": uploadURL,
+		"headers": map[string]string{
+			"Content-Type": "application/zip",
+		},
+		"expires_at": exp.UTC(),
+	}, nil
+}
+
+func (h *Handler) toolCompleteComputeBundleUpload(ctx context.Context, p auth.Principal, sourceIP string, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		WorkspaceID string `json:"workspace_id"`
+		NodeID      string `json:"node_id"`
+		BundleID    string `json:"bundle_id"`
+	}
+	if err := decodeStrictJSON(rawArgs, &args); err != nil {
+		return nil, newInvalidParams("invalid arguments: " + err.Error())
+	}
+	wsID, err := parseRequiredUUID("workspace_id", args.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	nodeID, err := parseRequiredUUID("node_id", args.NodeID)
+	if err != nil {
+		return nil, err
+	}
+	bundleID, err := parseRequiredUUID("bundle_id", args.BundleID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := h.authorizeMCPNode(ctx, wsID, nodeID, p.UserID, true); err != nil {
+		h.auditMCPDenied(ctx, wsID, &nodeID, p.UserID, "complete_compute_bundle_upload", err, sourceIP)
+		return nil, err
+	}
+	bundle, err := h.svc.CompleteS3BundleByID(ctx, wsID, bundleID, p.UserID, sourceIP)
+	if err != nil {
+		return nil, err
+	}
+	h.auditMCP(ctx, wsID, &nodeID, p.UserID, "complete_compute_bundle_upload", bundle.Filename, map[string]any{
+		"bundle_id":  bundle.ID.String(),
+		"size_bytes": bundle.SizeBytes,
+	}, sourceIP)
+	return bundle, nil
+}
+
 func (h *Handler) toolSubmitComputeJob(ctx context.Context, p auth.Principal, sourceIP string, rawArgs json.RawMessage) (any, error) {
 	var args struct {
 		WorkspaceID             string            `json:"workspace_id"`
@@ -528,6 +920,8 @@ func (h *Handler) toolSubmitComputeJob(ctx context.Context, p auth.Principal, so
 		EnvPreset               string            `json:"env_preset"`
 		AutoInstallRequirements bool              `json:"auto_install_requirements"`
 		BundleID                string            `json:"bundle_id"`
+		BundleZipBase64         string            `json:"bundle_zip_base64"`
+		BundleFilename          string            `json:"bundle_filename"`
 		InlineFiles             []inlineFileInput `json:"inline_files"`
 		WorkingSubdir           string            `json:"working_subdir"`
 		OutputSubdir            string            `json:"output_subdir"`
@@ -554,8 +948,22 @@ func (h *Handler) toolSubmitComputeJob(ctx context.Context, p auth.Principal, so
 	if err != nil {
 		return nil, err
 	}
-	if bundleID != nil && len(args.InlineFiles) > 0 {
-		return nil, newInvalidParams("bundle_id and inline_files are mutually exclusive")
+	hasZip := strings.TrimSpace(args.BundleZipBase64) != ""
+	sourceCount := 0
+	if bundleID != nil {
+		sourceCount++
+	}
+	if len(args.InlineFiles) > 0 {
+		sourceCount++
+	}
+	if hasZip {
+		sourceCount++
+	}
+	if sourceCount > 1 {
+		return nil, newInvalidParams("bundle_id, inline_files, and bundle_zip_base64 are mutually exclusive")
+	}
+	if !hasZip && strings.TrimSpace(args.BundleFilename) != "" {
+		return nil, newInvalidParams("bundle_filename is only supported with bundle_zip_base64")
 	}
 
 	if _, err := h.authorizeMCPNode(ctx, wsID, nodeID, p.UserID, true); err != nil {
@@ -585,6 +993,8 @@ func (h *Handler) toolSubmitComputeJob(ctx context.Context, p auth.Principal, so
 	}
 
 	var inlineRawBytes int64
+	var zipRawBytes int64
+	var zipEntryCount int
 	if len(args.InlineFiles) > 0 {
 		zipBytes, rawBytes, pErr := validateAndPackInlineFiles(args.InlineFiles)
 		if pErr != nil {
@@ -592,6 +1002,19 @@ func (h *Handler) toolSubmitComputeJob(ctx context.Context, p auth.Principal, so
 		}
 		inlineRawBytes = rawBytes
 		bundle, bErr := h.svc.StreamBundleFromReader(ctx, wsID, nodeID, p.UserID, "mcp-inline.zip", int64(len(zipBytes)), bytes.NewReader(zipBytes))
+		if bErr != nil {
+			return nil, bErr
+		}
+		bid := bundle.ID
+		req.BundleID = &bid
+	} else if hasZip {
+		zipBytes, filename, entryCount, zErr := decodeAndValidateZipBase64(args.BundleZipBase64, args.BundleFilename, "mcp-inline.zip")
+		if zErr != nil {
+			return nil, zErr
+		}
+		zipRawBytes = int64(len(zipBytes))
+		zipEntryCount = entryCount
+		bundle, bErr := h.svc.StreamBundleFromReader(ctx, wsID, nodeID, p.UserID, filename, int64(len(zipBytes)), bytes.NewReader(zipBytes))
 		if bErr != nil {
 			return nil, bErr
 		}
@@ -610,7 +1033,7 @@ func (h *Handler) toolSubmitComputeJob(ctx context.Context, p auth.Principal, so
 	}
 	sort.Strings(envKeys)
 
-	// Never log file contents or extra_env values.
+	// Never log file contents, zip base64, or extra_env values.
 	details := map[string]any{
 		"job_id":                    job.ID.String(),
 		"env_preset":                job.EnvPreset,
@@ -618,6 +1041,10 @@ func (h *Handler) toolSubmitComputeJob(ctx context.Context, p auth.Principal, so
 		"timeout_sec":               job.TimeoutSec,
 		"inline_file_count":         len(args.InlineFiles),
 		"inline_bytes":              inlineRawBytes,
+	}
+	if zipRawBytes > 0 {
+		details["zip_bytes"] = zipRawBytes
+		details["zip_entry_count"] = zipEntryCount
 	}
 	if len(envKeys) > 0 {
 		details["extra_env_keys"] = envKeys

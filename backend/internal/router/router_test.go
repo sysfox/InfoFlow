@@ -358,6 +358,8 @@ func TestRouterNewAndRouteRegistration(t *testing.T) {
 		"POST /api/v1/workspaces/{wsId}/compute/bundles/init",
 		"POST /api/v1/workspaces/{wsId}/compute/bundles/{bundleId}/complete",
 		"DELETE /api/v1/workspaces/{wsId}/compute/bundles/{bundleId}",
+		"PUT /api/v1/workspaces/{wsId}/compute/nodes/{nodeId}/bundles/signed",
+		"POST /api/v1/workspaces/{wsId}/compute/nodes/{nodeId}/bundles/signed",
 		"POST /api/v1/workspaces/{wsId}/compute/jobs/{jobId}/artifacts/archive/retry",
 	}
 	for _, rKey := range required {

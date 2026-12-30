@@ -781,6 +781,17 @@ func (h *Handler) StreamBundleFromReader(
 	sizeHint int64,
 	r io.Reader,
 ) (BundleDTO, error) {
+	return h.streamBundleFromReader(ctx, wsID, nodeID, userID, filename, sizeHint, 0, r)
+}
+
+func (h *Handler) streamBundleFromReader(
+	ctx context.Context,
+	wsID, nodeID, userID uuid.UUID,
+	filename string,
+	sizeHint int64,
+	maxBytesOverride int64,
+	r io.Reader,
+) (BundleDTO, error) {
 	access, err := h.AuthorizeComputeAccess(ctx, wsID, nodeID, userID, false)
 	if err != nil {
 		return BundleDTO{}, err
@@ -799,6 +810,9 @@ func (h *Handler) StreamBundleFromReader(
 		return BundleDTO{}, err
 	}
 	maxBundleBytes := h.effectiveMaxBundleBytes(nodeCfg)
+	if maxBytesOverride > 0 && maxBytesOverride < maxBundleBytes {
+		maxBundleBytes = maxBytesOverride
+	}
 	quotaBytes := int64(access.Binding.StorageQuotaGB) << 30
 	usedBytes, err := h.queryWorkspaceUsedBytes(ctx, wsID, nodeID)
 	if err != nil {
