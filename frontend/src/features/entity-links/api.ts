@@ -49,6 +49,6 @@ export function fetchIssuesByEntity(wsId: string, entityType: EntityType, entity
 }
 
 export function useEntityLinksT(): EntityLinksTFn {
-  const { t } = useTranslation("entityLinks" as never);
+  const { t } = useTranslation("entityLinks");
   return t as unknown as EntityLinksTFn;
 }

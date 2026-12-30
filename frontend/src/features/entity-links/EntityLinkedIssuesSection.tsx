@@ -40,7 +40,7 @@ export function EntityLinkedIssuesSection({
     enabled: Boolean(wsId && entityType && entityId),
   });
 
-  const items = query.data ?? [];
+  const items = Array.isArray(query.data) ? query.data : [];
 
   return (
     <section className={cn("flex flex-col gap-2", className)}>
