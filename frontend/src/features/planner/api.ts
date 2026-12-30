@@ -79,8 +79,8 @@ export function fetchProjectTimeSummary(wsId: string, projId: string) {
   );
 }
 
-export function fetchPlannerBlocks(wsId: string, start?: string, end?: string) {
-  return api.getData<PlannerBlock[]>(plannerBase(wsId), { start, end });
+export function fetchPlannerBlocks(wsId: string, from?: string, to?: string) {
+  return api.getData<PlannerBlock[]>(plannerBase(wsId), { from, to });
 }
 
 export function createPlannerBlock(
@@ -101,8 +101,33 @@ export function deletePlannerBlock(wsId: string, blockId: string) {
   return api.delete<void>(`${plannerBase(wsId)}/${blockId}`);
 }
 
-export function fetchTeamWorkload(wsId: string) {
-  return api.getData<WorkloadEntry[]>(`/api/v1/workspaces/${wsId}/workload`);
+interface RawWorkloadEntry {
+  user_id: string;
+  user_name?: string;
+  name?: string;
+  email?: string;
+  avatar_color?: string;
+  open_issues?: number;
+  assigned_issues?: number;
+  started_issues?: number;
+  completed_issues?: number;
+  total_estimate?: number;
+  logged_minutes?: number;
+}
+
+export async function fetchTeamWorkload(wsId: string): Promise<WorkloadEntry[]> {
+  const rows = await api.getData<RawWorkloadEntry[]>(`/api/v1/workspaces/${wsId}/workload`);
+  return (rows ?? []).map((r) => ({
+    user_id: r.user_id,
+    name: r.user_name ?? r.name ?? "",
+    email: r.email,
+    avatar_color: r.avatar_color,
+    assigned_issues: r.assigned_issues ?? (r.open_issues ?? 0) + (r.completed_issues ?? 0),
+    started_issues: r.started_issues ?? r.open_issues,
+    completed_issues: r.completed_issues,
+    total_estimate: r.total_estimate,
+    logged_minutes: r.logged_minutes,
+  }));
 }
 
 export function formatMinutes(minutes: number, t: PlannerTFn): string {
