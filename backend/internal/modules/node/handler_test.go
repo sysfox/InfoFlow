@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -932,5 +933,84 @@ func TestListNodesAndGetNodeFilterDisabledComputeBindingsForMembers(t *testing.T
 				t.Fatalf("includeDisabled = %v, want %v", gotIncludeDisabled, tc.want)
 			}
 		})
+	}
+}
+
+func TestScheduleTelemetryAlertEvalTrailingEdge(t *testing.T) {
+	var mu sync.Mutex
+	var seen []float64
+	gotCh := make(chan float64, 4)
+
+	h := NewHandler(nil, nil, nil, Options{})
+	h.onTelemetry = func(_ context.Context, _, _ uuid.UUID, _ string, snap TelemetrySnapshot) {
+		mu.Lock()
+		seen = append(seen, snap.CPUPercent)
+		mu.Unlock()
+		gotCh <- snap.CPUPercent
+	}
+
+	ac := newAgentConn(uuid.New(), uuid.New(), nil)
+	defer ac.stopPendingAlertEval()
+	a := nodeRowAuth{ID: ac.NodeID, WorkspaceID: ac.WorkspaceID, Name: "web-01", NodeKind: NodeKindGateway}
+	base := time.Now().UTC()
+
+	// 1. Leading edge evaluates immediately.
+	h.scheduleTelemetryAlertEval(context.Background(), ac, a, TelemetrySnapshot{CPUPercent: 42.5}, base)
+	select {
+	case v := <-gotCh:
+		if v != 42.5 {
+			t.Fatalf("leading edge cpu = %v, want 42.5", v)
+		}
+	default:
+		t.Fatal("expected immediate leading-edge alert evaluation")
+	}
+
+	// 2. Rapid samples inside AlertEvalMinInterval coalesce to the latest snapshot (96.4).
+	h.scheduleTelemetryAlertEval(context.Background(), ac, a, TelemetrySnapshot{CPUPercent: 70.0}, base.Add(100*time.Millisecond))
+	h.scheduleTelemetryAlertEval(context.Background(), ac, a, TelemetrySnapshot{CPUPercent: 96.4}, base.Add(200*time.Millisecond))
+
+	select {
+	case v := <-gotCh:
+		t.Fatalf("unexpected immediate evaluation inside throttle window: %v", v)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	select {
+	case v := <-gotCh:
+		if v != 96.4 {
+			t.Fatalf("trailing edge cpu = %v, want 96.4", v)
+		}
+	case <-time.After(AlertEvalMinInterval + time.Second):
+		t.Fatal("expected trailing-edge alert evaluation for latest coalesced snapshot")
+	}
+
+	mu.Lock()
+	if len(seen) != 2 || seen[0] != 42.5 || seen[1] != 96.4 {
+		t.Fatalf("unexpected evaluated sequence: %v", seen)
+	}
+	mu.Unlock()
+
+	// 3. Compute nodes never evaluate alerts.
+	compute := a
+	compute.NodeKind = NodeKindCompute
+	h.scheduleTelemetryAlertEval(context.Background(), ac, compute, TelemetrySnapshot{CPUPercent: 99.9}, base.Add(2*AlertEvalMinInterval))
+	select {
+	case v := <-gotCh:
+		t.Fatalf("expected compute node to skip alert evaluation, got %v", v)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// 4. Stopping a pending timer on disconnect cancels it cleanly without invoking onTelemetry.
+	ac2 := newAgentConn(uuid.New(), uuid.New(), nil)
+	a2 := nodeRowAuth{ID: ac2.NodeID, WorkspaceID: ac2.WorkspaceID, Name: "web-02", NodeKind: NodeKindGateway}
+	h.scheduleTelemetryAlertEval(context.Background(), ac2, a2, TelemetrySnapshot{CPUPercent: 10.0}, base)
+	<-gotCh
+	h.scheduleTelemetryAlertEval(context.Background(), ac2, a2, TelemetrySnapshot{CPUPercent: 95.0}, base.Add(100*time.Millisecond))
+	close(ac2.done)
+	ac2.stopPendingAlertEval()
+	select {
+	case v := <-gotCh:
+		t.Fatalf("unexpected trailing evaluation after disconnect: %v", v)
+	case <-time.After(100 * time.Millisecond):
 	}
 }

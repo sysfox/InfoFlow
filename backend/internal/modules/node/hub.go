@@ -49,13 +49,19 @@ type AgentConn struct {
 	Conn        *websocket.Conn
 	ConnectedAt time.Time
 
-	writeMu          sync.Mutex
-	lastPersistAt    time.Time
-	lastSeenUpdateAt time.Time
-	lastAlertEvalAt  time.Time
-	closed           bool
-	closeOnce        sync.Once
-	done             chan struct{}
+	writeMu           sync.Mutex
+	lastPersistAt     time.Time
+	lastSeenUpdateAt  time.Time
+	alertEvalMu       sync.Mutex
+	alertEvalRunMu    sync.Mutex
+	alertEvalWG       sync.WaitGroup
+	alertEvalGen      uint64
+	lastAlertEvalAt   time.Time
+	pendingAlertSnap  *TelemetrySnapshot
+	pendingAlertTimer *time.Timer
+	closed            bool
+	closeOnce         sync.Once
+	done              chan struct{}
 
 	pendingMu sync.Mutex
 	pending   map[string]chan RPCResponse

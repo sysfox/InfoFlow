@@ -47,11 +47,13 @@ func (h *Handler) AgentWS(w http.ResponseWriter, r *http.Request) {
 
 	clientIP := httpx.ClientIP(r)
 	bgCtx := context.Background()
+	evalCtx, cancelEval := context.WithCancel(bgCtx)
 	tag, err := h.db.Exec(bgCtx, `
 		UPDATE nodes SET status = 'online', public_ip = $2, last_seen_at = NOW(), updated_at = NOW()
 		WHERE id = $1 AND status != 'revoked'
 	`, agentAuth.ID, clientIP)
 	if err != nil || tag.RowsAffected() == 0 {
+		cancelEval()
 		h.hub.Unregister(ac)
 		ac.Close(websocket.ClosePolicyViolation, "node revoked")
 		return
@@ -111,7 +113,9 @@ func (h *Handler) AgentWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	defer func() {
+		cancelEval()
 		ac.Close(websocket.CloseNormalClosure, "")
+		ac.stopPendingAlertEval()
 		<-pingDone
 		if h.hub.Unregister(ac) {
 			if h.telemetry != nil {
@@ -159,7 +163,7 @@ func (h *Handler) AgentWS(w http.ResponseWriter, r *http.Request) {
 		case "hello":
 			h.handleAgentHello(bgCtx, agentAuth, env.Payload)
 		case "telemetry":
-			h.handleAgentTelemetry(bgCtx, ac, agentAuth, env.Payload)
+			h.handleAgentTelemetry(evalCtx, ac, agentAuth, env.Payload)
 		case "response":
 			var resp RPCResponse
 			if err := json.Unmarshal(env.Payload, &resp); err == nil {
@@ -359,12 +363,92 @@ func (h *Handler) handleAgentTelemetry(ctx context.Context, ac *AgentConn, a nod
 		}
 	}
 
-	if a.NodeKind != NodeKindCompute && h.onTelemetry != nil {
-		if ac.lastAlertEvalAt.IsZero() || now.Sub(ac.lastAlertEvalAt) >= AlertEvalMinInterval {
-			ac.lastAlertEvalAt = now
-			h.onTelemetry(ctx, a.WorkspaceID, a.ID, a.Name, snap)
+	h.scheduleTelemetryAlertEval(ctx, ac, a, snap, now)
+}
+
+func (c *AgentConn) stopPendingAlertEval() {
+	c.alertEvalMu.Lock()
+	c.alertEvalGen++
+	if c.pendingAlertTimer != nil {
+		if c.pendingAlertTimer.Stop() {
+			c.alertEvalWG.Done()
 		}
+		c.pendingAlertTimer = nil
 	}
+	c.pendingAlertSnap = nil
+	c.alertEvalMu.Unlock()
+	c.alertEvalWG.Wait()
+}
+
+// scheduleTelemetryAlertEval throttles alert evaluation to at most once per AlertEvalMinInterval
+// using a leading + trailing edge window so transient or final spikes inside a burst are never dropped.
+func (h *Handler) scheduleTelemetryAlertEval(ctx context.Context, ac *AgentConn, a nodeRowAuth, snap TelemetrySnapshot, now time.Time) {
+	if a.NodeKind == NodeKindCompute || h.onTelemetry == nil {
+		return
+	}
+
+	ac.alertEvalMu.Lock()
+	elapsed := now.Sub(ac.lastAlertEvalAt)
+	if ac.lastAlertEvalAt.IsZero() || elapsed >= AlertEvalMinInterval {
+		ac.alertEvalGen++
+		if ac.pendingAlertTimer != nil {
+			if ac.pendingAlertTimer.Stop() {
+				ac.alertEvalWG.Done()
+			}
+			ac.pendingAlertTimer = nil
+		}
+		ac.pendingAlertSnap = nil
+		ac.lastAlertEvalAt = now
+		ac.alertEvalMu.Unlock()
+
+		ac.alertEvalRunMu.Lock()
+		h.onTelemetry(ctx, a.WorkspaceID, a.ID, a.Name, snap)
+		ac.alertEvalRunMu.Unlock()
+		return
+	}
+
+	snapCopy := snap
+	ac.pendingAlertSnap = &snapCopy
+	if ac.pendingAlertTimer == nil {
+		delay := AlertEvalMinInterval - elapsed
+		if delay <= 0 {
+			delay = time.Millisecond
+		}
+		ac.alertEvalGen++
+		gen := ac.alertEvalGen
+		ac.alertEvalWG.Add(1)
+		ac.pendingAlertTimer = time.AfterFunc(delay, func() {
+			defer ac.alertEvalWG.Done()
+			select {
+			case <-ac.done:
+				return
+			default:
+			}
+			ac.alertEvalRunMu.Lock()
+			defer ac.alertEvalRunMu.Unlock()
+			select {
+			case <-ac.done:
+				return
+			default:
+			}
+			ac.alertEvalMu.Lock()
+			if ac.alertEvalGen != gen || ac.pendingAlertSnap == nil {
+				ac.alertEvalMu.Unlock()
+				return
+			}
+			pending := ac.pendingAlertSnap
+			ac.pendingAlertSnap = nil
+			ac.pendingAlertTimer = nil
+			ac.lastAlertEvalAt = time.Now().UTC()
+			ac.alertEvalMu.Unlock()
+
+			if ctx.Err() != nil {
+				return
+			}
+			h.onTelemetry(ctx, a.WorkspaceID, a.ID, a.Name, *pending)
+		})
+	}
+	ac.alertEvalMu.Unlock()
 }
 
 func (h *Handler) handlePrinterStatusPush(ctx context.Context, ac *AgentConn, a nodeRowAuth, raw json.RawMessage) {
