@@ -2,7 +2,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarDays, ChevronLeft, ChevronRight, Plus, Trash2 } from "lucide-react";
-import { Button, Input, Modal, Spinner, cn } from "../../components/ui";
+import { Button, EmptyState, Input, Modal, Spinner, cn } from "../../components/ui";
 import {
   createPlannerBlock,
   deletePlannerBlock,
@@ -43,6 +43,7 @@ export function PlannerPage() {
   const [endTime, setEndTime] = useState("10:00");
   const [color, setColor] = useState("#2563eb");
   const [note, setNote] = useState("");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const days = useMemo(() => {
     return Array.from({ length: 7 }, (_, i) => {
@@ -56,7 +57,7 @@ export function PlannerPage() {
   const endIso = `${days[6].key}T23:59:59Z`;
   const queryKey = plannerKeys.blocks(wsId, startIso, endIso);
 
-  const { data: blocks = [], isLoading } = useQuery({
+  const { data: blocks = [], isLoading, isError, refetch } = useQuery({
     queryKey,
     queryFn: () => fetchPlannerBlocks(wsId, startIso, endIso),
     enabled: Boolean(wsId) && tab === "planner",
@@ -72,16 +73,22 @@ export function PlannerPage() {
         note: note.trim(),
       }),
     onSuccess: () => {
+      setErrorMsg(null);
       void qc.invalidateQueries({ queryKey });
       setOpen(false);
       setTitle("");
       setNote("");
     },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const deleteMut = useMutation({
     mutationFn: (id: string) => deletePlannerBlock(wsId, id),
-    onSuccess: () => void qc.invalidateQueries({ queryKey }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      void qc.invalidateQueries({ queryKey });
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const handleSubmit = (e: FormEvent) => {
@@ -140,12 +147,31 @@ export function PlannerPage() {
         ))}
       </div>
 
+      {errorMsg && (
+        <div
+          role="alert"
+          className="rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-xs text-danger-primary"
+        >
+          {errorMsg}
+        </div>
+      )}
+
       {tab === "workload" ? (
         <WorkloadPanel workspaceId={wsId} />
       ) : isLoading ? (
         <div className="flex justify-center py-12">
           <Spinner />
         </div>
+      ) : isError ? (
+        <EmptyState
+          icon={<CalendarDays className="h-5 w-5" />}
+          title={t("errors.loadFailed")}
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void refetch()}>
+              {t("common:actions.retry")}
+            </Button>
+          }
+        />
       ) : (
         <div className="grid gap-3 md:grid-cols-7">
           {days.map((day) => {
@@ -186,7 +212,7 @@ export function PlannerPage() {
                           type="button"
                           onClick={() => deleteMut.mutate(b.id)}
                           className="shrink-0 text-tertiary hover:text-danger-primary"
-                          aria-label="Delete"
+                          aria-label={t("common:actions.delete")}
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -207,24 +233,33 @@ export function PlannerPage() {
 
       <Modal open={open} onClose={() => setOpen(false)} title={t("blocks.new")}>
         <form onSubmit={handleSubmit} className="space-y-3">
+          {errorMsg && (
+            <div
+              role="alert"
+              className="rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-xs text-danger-primary"
+            >
+              {errorMsg}
+            </div>
+          )}
           <div>
-            <label className="mb-1 block text-xs font-medium text-secondary">
+            <label htmlFor="planner-block-title" className="mb-1 block text-xs font-medium text-secondary">
               {t("blocks.title")}
             </label>
-            <Input value={title} onChange={(e) => setTitle(e.target.value)} required />
+            <Input id="planner-block-title" value={title} onChange={(e) => setTitle(e.target.value)} required />
           </div>
           <div className="grid grid-cols-3 gap-2">
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">
+              <label htmlFor="planner-block-date" className="mb-1 block text-xs font-medium text-secondary">
                 {t("blocks.date")}
               </label>
-              <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
+              <Input id="planner-block-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">
+              <label htmlFor="planner-block-start" className="mb-1 block text-xs font-medium text-secondary">
                 {t("blocks.start")}
               </label>
               <Input
+                id="planner-block-start"
                 type="time"
                 value={startTime}
                 onChange={(e) => setStartTime(e.target.value)}
@@ -232,10 +267,11 @@ export function PlannerPage() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">
+              <label htmlFor="planner-block-end" className="mb-1 block text-xs font-medium text-secondary">
                 {t("blocks.end")}
               </label>
               <Input
+                id="planner-block-end"
                 type="time"
                 value={endTime}
                 onChange={(e) => setEndTime(e.target.value)}
@@ -245,10 +281,11 @@ export function PlannerPage() {
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">
+              <label htmlFor="planner-block-color" className="mb-1 block text-xs font-medium text-secondary">
                 {t("blocks.color")}
               </label>
               <Input
+                id="planner-block-color"
                 type="color"
                 value={color}
                 onChange={(e) => setColor(e.target.value)}
@@ -256,10 +293,10 @@ export function PlannerPage() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">
+              <label htmlFor="planner-block-note" className="mb-1 block text-xs font-medium text-secondary">
                 {t("blocks.note")}
               </label>
-              <Input value={note} onChange={(e) => setNote(e.target.value)} />
+              <Input id="planner-block-note" value={note} onChange={(e) => setNote(e.target.value)} />
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">

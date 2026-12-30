@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clock, Plus, Trash2 } from "lucide-react";
-import { Badge, Button, Input, Spinner } from "../../components/ui";
+import { Badge, Button, EmptyState, Input, Spinner } from "../../components/ui";
 import {
   createTimeLog,
   deleteTimeLog,
@@ -30,9 +30,10 @@ export function IssueTimeLogsPanel({
   const [loggedDate, setLoggedDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [note, setNote] = useState("");
   const [billable, setBillable] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const queryKey = plannerKeys.timeLogs(workspaceId, projectId, issueId);
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey,
     queryFn: () => fetchIssueTimeLogs(workspaceId, projectId, issueId),
     enabled: Boolean(workspaceId && projectId && issueId),
@@ -47,18 +48,22 @@ export function IssueTimeLogsPanel({
         is_billable: billable,
       }),
     onSuccess: () => {
+      setErrorMsg(null);
       void qc.invalidateQueries({ queryKey });
       void qc.invalidateQueries({ queryKey: plannerKeys.timeSummary(workspaceId, projectId) });
       setNote("");
     },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const deleteMut = useMutation({
     mutationFn: (logId: string) => deleteTimeLog(workspaceId, projectId, issueId, logId),
     onSuccess: () => {
+      setErrorMsg(null);
       void qc.invalidateQueries({ queryKey });
       void qc.invalidateQueries({ queryKey: plannerKeys.timeSummary(workspaceId, projectId) });
     },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const handleSubmit = (e: FormEvent) => {
@@ -83,6 +88,15 @@ export function IssueTimeLogsPanel({
         </span>
       </div>
 
+      {errorMsg && (
+        <div
+          role="alert"
+          className="rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-xs text-danger-primary"
+        >
+          {errorMsg}
+        </div>
+      )}
+
       {canWrite && (
         <form onSubmit={handleSubmit} className="grid grid-cols-2 gap-2 sm:grid-cols-12">
           <Input
@@ -91,6 +105,7 @@ export function IssueTimeLogsPanel({
             max={14400}
             value={minutes}
             onChange={(e) => setMinutes(e.target.value)}
+            aria-label={t("timeLogs.minutes")}
             placeholder={t("timeLogs.minutes")}
             className="sm:col-span-2"
           />
@@ -98,11 +113,13 @@ export function IssueTimeLogsPanel({
             type="date"
             value={loggedDate}
             onChange={(e) => setLoggedDate(e.target.value)}
+            aria-label={t("timeLogs.date")}
             className="sm:col-span-3"
           />
           <Input
             value={note}
             onChange={(e) => setNote(e.target.value)}
+            aria-label={t("timeLogs.note")}
             placeholder={t("timeLogs.note")}
             className="col-span-2 sm:col-span-4"
           />
@@ -130,6 +147,16 @@ export function IssueTimeLogsPanel({
         <div className="flex justify-center py-4">
           <Spinner />
         </div>
+      ) : isError ? (
+        <EmptyState
+          icon={<Clock className="h-5 w-5" />}
+          title={t("errors.loadFailed")}
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void refetch()}>
+              {t("common:actions.retry")}
+            </Button>
+          }
+        />
       ) : items.length === 0 ? (
         <p className="text-xs text-tertiary">{t("timeLogs.empty")}</p>
       ) : (
@@ -153,7 +180,7 @@ export function IssueTimeLogsPanel({
                   type="button"
                   onClick={() => deleteMut.mutate(log.id)}
                   className="text-tertiary hover:text-danger-primary"
-                  aria-label="Delete"
+                  aria-label={t("common:actions.delete")}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>

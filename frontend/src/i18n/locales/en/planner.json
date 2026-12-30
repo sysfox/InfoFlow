@@ -37,5 +37,9 @@
     "total": "Total: {{value}}",
     "hoursShort": "{{h}}h {{m}}m",
     "minutesShort": "{{m}}m"
+  },
+  "errors": {
+    "loadFailed": "Failed to load planner data",
+    "saveFailed": "Failed to save changes"
   }
 }

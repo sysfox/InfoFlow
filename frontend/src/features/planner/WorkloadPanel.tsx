@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Users } from "lucide-react";
-import { Avatar, EmptyState, Spinner } from "../../components/ui";
+import { Avatar, Button, EmptyState, Spinner } from "../../components/ui";
 import { fetchTeamWorkload, formatMinutes, plannerKeys, usePlannerT } from "./api";
 
 export interface WorkloadPanelProps {
@@ -9,7 +9,7 @@ export interface WorkloadPanelProps {
 
 export function WorkloadPanel({ workspaceId }: WorkloadPanelProps) {
   const t = usePlannerT();
-  const { data: entries = [], isLoading } = useQuery({
+  const { data: entries = [], isLoading, isError, refetch } = useQuery({
     queryKey: plannerKeys.workload(workspaceId),
     queryFn: () => fetchTeamWorkload(workspaceId),
     enabled: Boolean(workspaceId),
@@ -28,6 +28,16 @@ export function WorkloadPanel({ workspaceId }: WorkloadPanelProps) {
         <div className="flex justify-center py-8">
           <Spinner />
         </div>
+      ) : isError ? (
+        <EmptyState
+          icon={<Users className="h-5 w-5" />}
+          title={t("errors.loadFailed")}
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void refetch()}>
+              {t("common:actions.retry")}
+            </Button>
+          }
+        />
       ) : entries.length === 0 ? (
         <EmptyState icon={<Users className="h-5 w-5" />} title={t("workload.empty")} />
       ) : (

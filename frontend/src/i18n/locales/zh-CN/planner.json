@@ -37,5 +37,9 @@
     "total": "合计：{{value}}",
     "hoursShort": "{{h}}小时{{m}}分",
     "minutesShort": "{{m}}分"
+  },
+  "errors": {
+    "loadFailed": "加载日程数据失败",
+    "saveFailed": "保存更改失败"
   }
 }

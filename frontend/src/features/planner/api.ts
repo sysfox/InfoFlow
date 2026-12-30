@@ -139,6 +139,6 @@ export function formatMinutes(minutes: number, t: PlannerTFn): string {
 }
 
 export function usePlannerT(): PlannerTFn {
-  const { t } = useTranslation("planner" as never);
+  const { t } = useTranslation("planner");
   return t as unknown as PlannerTFn;
 }
