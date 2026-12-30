@@ -133,12 +133,67 @@ func extractMarkdownRefs(md string) (pageUUIDs []uuid.UUID, pageTitles []string,
 	return pageUUIDs, pageTitles, issueIdents
 }
 
+type linkScope struct {
+	allProjects bool
+	wsRole      string
+	projIDs     []uuid.UUID
+}
+
+func buildPageLinkScopeClause(scope *linkScope, nextArg int) (clause string, args []any, skip bool) {
+	if scope == nil || scope.allProjects {
+		return "", nil, false
+	}
+	if scope.wsRole == auth.RoleGuest {
+		if len(scope.projIDs) == 0 {
+			return "", nil, true
+		}
+		return " AND project_id = ANY($" + string(rune('0'+nextArg)) + ")", []any{scope.projIDs}, false
+	}
+	return " AND (project_id IS NULL OR project_id = ANY($" + string(rune('0'+nextArg)) + "))", []any{scope.projIDs}, false
+}
+
+func buildIssueLinkScopeClause(scope *linkScope, nextArg int) (clause string, args []any, skip bool) {
+	if scope == nil || scope.allProjects {
+		return "", nil, false
+	}
+	if len(scope.projIDs) == 0 {
+		return "", nil, true
+	}
+	return " AND project_id = ANY($" + string(rune('0'+nextArg)) + ")", []any{scope.projIDs}, false
+}
+
 // SyncLinksFromMarkdown parses [[...]] wiki links and issue identifiers (e.g. PROJ-123)
 // from markdown and atomically replaces the outgoing links in page_links for pageID.
+// Prefer SyncLinksFromMarkdownForUser when an editing userID is known so target resolution
+// is scoped to projects readable by that user.
 func SyncLinksFromMarkdown(ctx context.Context, pool *db.Manager, wsID, pageID uuid.UUID, markdown string) error {
+	return syncLinksFromMarkdown(ctx, pool, wsID, pageID, markdown, nil)
+}
+
+// SyncLinksFromMarkdownForUser parses [[...]] wiki links and issue identifiers (e.g. PROJ-123)
+// from markdown and atomically replaces the outgoing links in page_links for pageID, resolving
+// target pages and issues only within projects readable by userID.
+func SyncLinksFromMarkdownForUser(ctx context.Context, pool *db.Manager, wsID, pageID, userID uuid.UUID, markdown string) error {
+	return syncLinksFromMarkdown(ctx, pool, wsID, pageID, markdown, &userID)
+}
+
+func syncLinksFromMarkdown(ctx context.Context, pool *db.Manager, wsID, pageID uuid.UUID, markdown string, userID *uuid.UUID) error {
 	if pool == nil {
 		return errors.New("database manager is required")
 	}
+	var scope *linkScope
+	if userID != nil {
+		allowedMap, allProjects, wsRole, err := auth.AccessibleProjectIDs(ctx, pool, wsID, *userID)
+		if err != nil {
+			return err
+		}
+		scope = &linkScope{
+			allProjects: allProjects,
+			wsRole:      wsRole,
+			projIDs:     mapKeys(allowedMap),
+		}
+	}
+
 	pageUUIDs, pageTitles, issueIdents := extractMarkdownRefs(markdown)
 
 	links := make([]linkKey, 0)
@@ -158,11 +213,12 @@ func SyncLinksFromMarkdown(ctx context.Context, pool *db.Manager, wsID, pageID u
 		links = append(links, k)
 	}
 
-	if len(pageUUIDs) > 0 {
+	pageClause, pageScopeArgs, skipPages := buildPageLinkScopeClause(scope, 4)
+	if !skipPages && len(pageUUIDs) > 0 {
+		qArgs := append([]any{wsID, pageUUIDs, pageID}, pageScopeArgs...)
 		rows, err := pool.Query(ctx, `
 			SELECT id FROM pages
-			WHERE workspace_id = $1 AND id = ANY($2) AND id <> $3
-		`, wsID, pageUUIDs, pageID)
+			WHERE workspace_id = $1 AND id = ANY($2) AND id <> $3`+pageClause, qArgs...)
 		if err != nil {
 			return err
 		}
@@ -181,11 +237,11 @@ func SyncLinksFromMarkdown(ctx context.Context, pool *db.Manager, wsID, pageID u
 		rows.Close()
 	}
 
-	if len(pageTitles) > 0 {
+	if !skipPages && len(pageTitles) > 0 {
+		qArgs := append([]any{wsID, pageTitles, pageID}, pageScopeArgs...)
 		rows, err := pool.Query(ctx, `
 			SELECT id FROM pages
-			WHERE workspace_id = $1 AND LOWER(title) = ANY($2) AND id <> $3
-		`, wsID, pageTitles, pageID)
+			WHERE workspace_id = $1 AND LOWER(title) = ANY($2) AND id <> $3`+pageClause, qArgs...)
 		if err != nil {
 			return err
 		}
@@ -204,11 +260,12 @@ func SyncLinksFromMarkdown(ctx context.Context, pool *db.Manager, wsID, pageID u
 		rows.Close()
 	}
 
-	if len(issueIdents) > 0 {
+	issueClause, issueScopeArgs, skipIssues := buildIssueLinkScopeClause(scope, 3)
+	if !skipIssues && len(issueIdents) > 0 {
+		qArgs := append([]any{wsID, issueIdents}, issueScopeArgs...)
 		rows, err := pool.Query(ctx, `
 			SELECT id FROM issues
-			WHERE workspace_id = $1 AND identifier = ANY($2)
-		`, wsID, issueIdents)
+			WHERE workspace_id = $1 AND identifier = ANY($2)`+issueClause, qArgs...)
 		if err != nil {
 			return err
 		}

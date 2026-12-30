@@ -298,7 +298,7 @@ func (h *Handler) RestoreVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if syncErr := SyncLinksFromMarkdown(ctx, h.db, pm.workspaceID, pm.id, targetContent); syncErr != nil {
+	if syncErr := SyncLinksFromMarkdownForUser(ctx, h.db, pm.workspaceID, pm.id, principal.UserID, targetContent); syncErr != nil {
 		slog.Warn("failed to sync page links after version restore", "page_id", pm.id, "err", syncErr)
 	}
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,6 +22,7 @@ const (
 	maxTemplateDescRunes = 1000
 	maxCategoryLen       = 64
 	maxIconLen           = 64
+	maxTemplatesListCap  = 500
 )
 
 // PageTemplate represents a reusable page template.
@@ -148,7 +150,11 @@ func (h *Handler) ListTemplates(w http.ResponseWriter, r *http.Request) {
 	category := strings.TrimSpace(r.URL.Query().Get("category"))
 
 	ctx := r.Context()
-	var rows pgx.Rows
+	limit, offset := httpx.ParsePagination(r, maxTemplatesListCap, maxTemplatesListCap)
+
+	clauses := []string{"workspace_id = $1"}
+	args := []any{wsID}
+
 	if rawProjID != "" {
 		projID, parseErr := id.Parse(rawProjID)
 		if parseErr != nil {
@@ -164,17 +170,8 @@ func (h *Handler) ListTemplates(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, httpx.NotFound("project not found"))
 			return
 		}
-		if category != "" {
-			rows, err = h.db.Query(ctx, templateSelectSQL+`
-				WHERE workspace_id = $1 AND project_id = $2 AND category = $3
-				ORDER BY is_global DESC, name ASC, created_at DESC
-			`, wsID, projID, category)
-		} else {
-			rows, err = h.db.Query(ctx, templateSelectSQL+`
-				WHERE workspace_id = $1 AND project_id = $2
-				ORDER BY is_global DESC, name ASC, created_at DESC
-			`, wsID, projID)
-		}
+		args = append(args, projID)
+		clauses = append(clauses, "project_id = $"+strconv.Itoa(len(args)))
 	} else {
 		allowedMap, allProjects, wsRole, aclErr := auth.AccessibleProjectIDs(ctx, h.db, wsID, principal.UserID)
 		if aclErr != nil {
@@ -183,49 +180,33 @@ func (h *Handler) ListTemplates(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case allProjects:
-			if category != "" {
-				rows, err = h.db.Query(ctx, templateSelectSQL+`
-					WHERE workspace_id = $1 AND category = $2
-					ORDER BY is_global DESC, name ASC, created_at DESC
-				`, wsID, category)
-			} else {
-				rows, err = h.db.Query(ctx, templateSelectSQL+`
-					WHERE workspace_id = $1
-					ORDER BY is_global DESC, name ASC, created_at DESC
-				`, wsID)
-			}
 		case wsRole == auth.RoleGuest:
 			projIDs := mapKeys(allowedMap)
 			if len(projIDs) == 0 {
 				httpx.WriteJSON(w, http.StatusOK, make([]PageTemplate, 0))
 				return
 			}
-			if category != "" {
-				rows, err = h.db.Query(ctx, templateSelectSQL+`
-					WHERE workspace_id = $1 AND project_id = ANY($2) AND category = $3
-					ORDER BY is_global DESC, name ASC, created_at DESC
-				`, wsID, projIDs, category)
-			} else {
-				rows, err = h.db.Query(ctx, templateSelectSQL+`
-					WHERE workspace_id = $1 AND project_id = ANY($2)
-					ORDER BY is_global DESC, name ASC, created_at DESC
-				`, wsID, projIDs)
-			}
+			args = append(args, projIDs)
+			clauses = append(clauses, "project_id = ANY($"+strconv.Itoa(len(args))+")")
 		default:
 			projIDs := mapKeys(allowedMap)
-			if category != "" {
-				rows, err = h.db.Query(ctx, templateSelectSQL+`
-					WHERE workspace_id = $1 AND (project_id IS NULL OR project_id = ANY($2)) AND category = $3
-					ORDER BY is_global DESC, name ASC, created_at DESC
-				`, wsID, projIDs, category)
-			} else {
-				rows, err = h.db.Query(ctx, templateSelectSQL+`
-					WHERE workspace_id = $1 AND (project_id IS NULL OR project_id = ANY($2))
-					ORDER BY is_global DESC, name ASC, created_at DESC
-				`, wsID, projIDs)
-			}
+			args = append(args, projIDs)
+			clauses = append(clauses, "(project_id IS NULL OR project_id = ANY($"+strconv.Itoa(len(args))+"))")
 		}
 	}
+
+	if category != "" {
+		args = append(args, category)
+		clauses = append(clauses, "category = $"+strconv.Itoa(len(args)))
+	}
+
+	args = append(args, limit, offset)
+	query := templateSelectSQL +
+		" WHERE " + strings.Join(clauses, " AND ") +
+		" ORDER BY is_global DESC, name ASC, created_at DESC" +
+		" LIMIT $" + strconv.Itoa(len(args)-1) + " OFFSET $" + strconv.Itoa(len(args))
+
+	rows, err := h.db.Query(ctx, query, args...)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -624,7 +605,7 @@ func (h *Handler) InstantiateTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if syncErr := SyncLinksFromMarkdown(ctx, h.db, wsID, pageID, content); syncErr != nil {
+	if syncErr := SyncLinksFromMarkdownForUser(ctx, h.db, wsID, pageID, principal.UserID, content); syncErr != nil {
 		slog.Warn("failed to sync page links after template instantiate", "page_id", pageID, "err", syncErr)
 	}
 

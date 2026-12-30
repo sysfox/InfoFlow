@@ -55,9 +55,13 @@ type PublicPageView struct {
 
 // ListShares lists share links for a page (restricted to users with write access).
 func (h *Handler) ListShares(w http.ResponseWriter, r *http.Request) {
-	pm, _, _, err := h.requirePageAccess(r, true)
+	pm, access, _, err := h.requirePageAccess(r, true)
 	if err != nil {
 		httpx.WriteError(w, err)
+		return
+	}
+	if access.wsRole == auth.RoleGuest {
+		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "guests cannot manage page share links"))
 		return
 	}
 
@@ -92,11 +96,28 @@ func (h *Handler) ListShares(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, items)
 }
 
+func validateCanCreateShare(pm pageMeta, access scopeAccess) error {
+	if access.wsRole == auth.RoleGuest {
+		return httpx.Forbidden("FORBIDDEN", "guests cannot create public share links")
+	}
+	if !access.canWrite {
+		return httpx.Forbidden("FORBIDDEN", "insufficient permissions to create share links")
+	}
+	if pm.isLocked {
+		return httpx.Forbidden("PAGE_LOCKED", "locked pages cannot be shared publicly")
+	}
+	return nil
+}
+
 // CreateShare creates a public read-only share link, stores only the SHA-256 token_hash,
 // and returns the plaintext token ONCE.
 func (h *Handler) CreateShare(w http.ResponseWriter, r *http.Request) {
-	pm, _, principal, err := h.requirePageAccess(r, true)
+	pm, access, principal, err := h.requirePageAccess(r, true)
 	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if err := validateCanCreateShare(pm, access); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -148,13 +169,19 @@ func (h *Handler) CreateShare(w http.ResponseWriter, r *http.Request) {
 	var item PageShareItem
 	err = h.db.QueryRow(r.Context(), `
 		INSERT INTO page_shares (id, workspace_id, page_id, token_hash, permission, is_enabled, expires_at, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		SELECT $1, $2, $3, $4, $5, $6, $7, $8
+		FROM pages
+		WHERE id = $3 AND workspace_id = $2 AND is_locked = FALSE
 		RETURNING id, workspace_id, page_id, permission, is_enabled, expires_at, created_by, created_at, updated_at
 	`, id.New(), pm.workspaceID, pm.id, tokenHash, permission, isEnabled, expiresAt, principal.UserID).Scan(
 		&item.ID, &item.WorkspaceID, &item.PageID, &item.Permission, &item.IsEnabled,
 		&item.ExpiresAt, &item.CreatedBy, &item.CreatedAt, &item.UpdatedAt,
 	)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.Forbidden("PAGE_LOCKED", "locked pages cannot be shared publicly"))
+			return
+		}
 		httpx.WriteError(w, err)
 		return
 	}
@@ -168,9 +195,13 @@ func (h *Handler) CreateShare(w http.ResponseWriter, r *http.Request) {
 
 // DeleteShare revokes and deletes a page share link.
 func (h *Handler) DeleteShare(w http.ResponseWriter, r *http.Request) {
-	pm, _, _, err := h.requirePageAccess(r, true)
+	pm, access, _, err := h.requirePageAccess(r, true)
 	if err != nil {
 		httpx.WriteError(w, err)
+		return
+	}
+	if access.wsRole == auth.RoleGuest {
+		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "guests cannot manage page share links"))
 		return
 	}
 	shareID, err := httpx.ParseUUIDParam(r, "shareId")
