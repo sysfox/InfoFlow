@@ -322,50 +322,50 @@ export function IntakePage() {
                   <>
                     <Button
                       variant="secondary"
-                      size="xs"
+                      size="sm"
                       onClick={() => actionMutation.mutate({ type: "accept", id: item.id })}
                     >
-                      <Check className="h-3 w-3 text-success-primary" />
+                      <Check className="h-3.5 w-3.5 text-success-primary" />
                       <span>{t("actions.accept")}</span>
                     </Button>
                     <Button
                       variant="ghost"
-                      size="xs"
+                      size="sm"
                       onClick={() => {
                         setDupTarget(item);
                         setDupIssueId("");
                       }}
                     >
-                      <CopyPlus className="h-3 w-3" />
+                      <CopyPlus className="h-3.5 w-3.5" />
                       <span>{t("actions.duplicate")}</span>
                     </Button>
                     <Button
                       variant="ghost"
-                      size="xs"
+                      size="sm"
                       onClick={() => {
                         setSnoozeTarget(item);
                         setSnoozeDate("");
                       }}
                     >
-                      <Clock className="h-3 w-3" />
+                      <Clock className="h-3.5 w-3.5" />
                       <span>{t("actions.snooze")}</span>
                     </Button>
                     <Button
                       variant="ghost"
-                      size="xs"
+                      size="sm"
                       onClick={() => actionMutation.mutate({ type: "decline", id: item.id })}
                     >
-                      <X className="h-3 w-3 text-danger-primary" />
+                      <X className="h-3.5 w-3.5 text-danger-primary" />
                       <span>{t("actions.decline")}</span>
                     </Button>
                   </>
                 ) : (
                   <Button
                     variant="secondary"
-                    size="xs"
+                    size="sm"
                     onClick={() => actionMutation.mutate({ type: "reopen", id: item.id })}
                   >
-                    <RotateCcw className="h-3 w-3" />
+                    <RotateCcw className="h-3.5 w-3.5" />
                     <span>{t("actions.reopen")}</span>
                   </Button>
                 )}
@@ -552,7 +552,7 @@ export function IntakePage() {
                   aria-label={t("fields.priority")}
                   value={formPriority}
                   onChange={(e) => setFormPriority(e.target.value as IntakePriority)}
-                  className="h-8 min-w-0 flex-1 rounded-md border border-subtle bg-surface-1 px-2 py-0 text-12 leading-none text-primary outline-none focus:border-accent-strong"
+                  className="h-8 min-w-0 flex-1 rounded-md border border-subtle bg-surface-1 px-2.5 text-12 leading-normal text-primary outline-none focus:border-accent-strong"
                 >
                   {PRIORITIES.map((p) => (
                     <option key={p} value={p}>

@@ -90,6 +90,7 @@ describe("IntakePage", () => {
     );
 
     expect(await screen.findByText("Crash on save")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Decline" })).toHaveAttribute("data-size", "sm");
 
     await user.click(screen.getByRole("button", { name: "Duplicate" }));
     expect(await screen.findByPlaceholderText("Issue UUID")).toBeInTheDocument();
@@ -118,7 +119,10 @@ describe("IntakePage", () => {
     const dialog = await screen.findByRole("dialog", { name: "Intake forms" });
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("Failed to load intake queue");
     expect(within(dialog).getByLabelText("Form name")).toBeInTheDocument();
-    expect(within(dialog).getByLabelText("Priority")).toBeInTheDocument();
+    const prioritySelect = within(dialog).getByLabelText("Priority");
+    expect(prioritySelect).toBeInTheDocument();
+    expect(prioritySelect).toHaveClass("h-8", "leading-normal");
+    expect(prioritySelect).not.toHaveClass("leading-none");
   });
 
   it("shows load error when intake list fails", async () => {
