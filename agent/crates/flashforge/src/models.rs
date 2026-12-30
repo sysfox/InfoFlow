@@ -434,7 +434,7 @@ mod tests {
         let json = r#"{
             "autoShutdown": "open",
             "autoShutdownTime": 30,
-            "cameraStreamUrl": "http://192.168.31.73:8080/?action=stream",
+            "cameraStreamUrl": "http://192.0.2.73:8080/?action=stream",
             "chamberFanSpeed": 0,
             "chamberTargetTemp": 0,
             "chamberTemp": 0,
@@ -447,12 +447,12 @@ mod tests {
             "fillAmount": 0,
             "firmwareVersion": "5.2.1",
             "internalFanStatus": "close",
-            "ipAddr": "192.168.31.73",
+            "ipAddr": "192.0.2.73",
             "leftTargetTemp": 0,
             "leftTemp": 0,
             "lightStatus": "open",
             "macAddr": "24:A1:0D:B8:9E:4F",
-            "name": "SNMOMF9903737",
+            "name": "SNM0000000001",
             "nozzleCnt": 1,
             "nozzleModel": "0.8mm",
             "nozzleStyle": 0,
@@ -473,7 +473,7 @@ mod tests {
         }"#;
         let detail: PrinterDetail = serde_json::from_str(json).unwrap();
         assert_eq!(detail.parsed_state(), PrinterState::Idle);
-        assert_eq!(detail.name.as_deref(), Some("SNMOMF9903737"));
+        assert_eq!(detail.name.as_deref(), Some("SNM0000000001"));
         assert_eq!(detail.firmware_version.as_deref(), Some("5.2.1"));
         assert_eq!(detail.print_speed_adjust, Some(0));
         assert_eq!(detail.nozzle_cnt, Some(1));

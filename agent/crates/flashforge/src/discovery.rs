@@ -295,14 +295,14 @@ mod tests {
 
         // 320-byte modern response (e.g. Adventurer 5M / AD5X firmware 5.2.1)
         let mut modern_320 = vec![0u8; 320];
-        let sn2 = b"SNMOMF9903737";
+        let sn2 = b"SNM0000000001";
         modern_320[..sn2.len()].copy_from_slice(sn2);
         modern_320[0x92..0x92 + sn2.len()].copy_from_slice(sn2);
         let parsed3 =
-            parse_discovery_response(&modern_320, IpAddr::V4(Ipv4Addr::new(192, 168, 31, 73)))
+            parse_discovery_response(&modern_320, IpAddr::V4(Ipv4Addr::new(192, 0, 2, 73)))
                 .unwrap();
-        assert_eq!(parsed3.name.as_deref(), Some("SNMOMF9903737"));
-        assert_eq!(parsed3.serial.as_deref(), Some("SNMOMF9903737"));
+        assert_eq!(parsed3.name.as_deref(), Some("SNM0000000001"));
+        assert_eq!(parsed3.serial.as_deref(), Some("SNM0000000001"));
         assert_eq!(parsed3.protocol_version.as_deref(), Some("modern"));
         assert_eq!(parsed3.port, 8898);
 

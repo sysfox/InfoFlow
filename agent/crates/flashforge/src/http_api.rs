@@ -391,6 +391,8 @@ impl HttpApiClient {
         Ok(())
     }
 
+    /// Toggle camera stream via `streamCtrl_cmd` (`{"action": "open"|"close"}`).
+    /// Verified live returning `code: 0` on Adventurer 5M Pro `v5.2.1`.
     pub async fn set_camera_stream(&self, open: bool) -> Result<()> {
         let args = fmt_json_obj(&[("action", json_str(open_close(open))?)]);
         self.control_raw("streamCtrl_cmd", &args).await?;
@@ -898,7 +900,7 @@ impl HttpApiClient {
     }
 
     /// Same as [`Self::upload_gcode`], allowing callers to pass an explicit `gcodeToolCnt`
-    /// instead of defaulting to `material_mappings.len()` (or `1` when empty).
+    /// instead of defaulting to `material_mappings.len()` (or `0` when empty).
     pub async fn upload_gcode_with_tool_count(
         &self,
         filename: &str,
@@ -917,14 +919,14 @@ impl HttpApiClient {
             &boundary,
         )?;
 
-        // Match curl_formadd (0xc6174..0xc61a9): COPYNAME="gcodeFile", FILE, FILENAME, END —
-        // NO Content-Type header on the multipart part.
+        // Match libcurl default multipart formatting for `.gcode`/`.3mf`/`.gx`
+        // (`FlashNetwork.dll` `0xc6174..0xc61a9` / `0x303550`, verified live on `v5.2.1`).
         let mut body_prefix = Vec::with_capacity(256);
         body_prefix.extend_from_slice(b"--");
         body_prefix.extend_from_slice(boundary.as_bytes());
         body_prefix.extend_from_slice(
             format!(
-                "\r\nContent-Disposition: form-data; name=\"gcodeFile\"; filename=\"{safe_name}\"\r\n\r\n"
+                "\r\nContent-Disposition: form-data; name=\"gcodeFile\"; filename=\"{safe_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
             )
             .as_bytes(),
         );

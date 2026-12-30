@@ -463,14 +463,13 @@ async fn raw_wire_upload_gcode_matches_flashnetwork_verbatim() {
             raw_body.extend_from_slice(&tmp[..n]);
         }
 
-        // curl_formadd (0xc6174..0xc61a9) omits Content-Type on the gcodeFile part.
+        // Match libcurl default part Content-Type (0x303550) for `.gcode`/`.3mf`/`.gx`.
         let body_str = String::from_utf8_lossy(&raw_body);
-        assert!(body_str.contains(
-            "Content-Disposition: form-data; name=\"gcodeFile\"; filename=\"demo.gcode\"\r\n\r\n"
-        ));
         assert!(
-            !body_str.contains("Content-Type:"),
-            "gcodeFile multipart part must omit Content-Type header: {body_str}"
+            body_str.contains(
+                "Content-Disposition: form-data; name=\"gcodeFile\"; filename=\"demo.gcode\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            ),
+            "expected gcodeFile part with Content-Type: application/octet-stream: {body_str}"
         );
         assert!(raw_body.windows(payload.len()).any(|w| w == payload));
 
