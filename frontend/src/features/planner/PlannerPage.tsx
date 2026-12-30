@@ -50,7 +50,7 @@ export function PlannerPage() {
   const days = useMemo(() => {
     const formatter = new Intl.DateTimeFormat(i18n.language || "en", {
       weekday: "short",
-      month: "short",
+      month: "numeric",
       day: "numeric",
     });
     return Array.from({ length: 7 }, (_, i) => {

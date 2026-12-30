@@ -136,7 +136,7 @@ export function IssueTimeLogsPanel({
             />
             <Button
               type="submit"
-              size="sm"
+              size="md"
               disabled={addMut.isPending}
               className="shrink-0 whitespace-nowrap"
             >
