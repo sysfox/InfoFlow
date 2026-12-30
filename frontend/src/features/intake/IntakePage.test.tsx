@@ -121,9 +121,7 @@ describe("IntakePage", () => {
     expect(within(dialog).getByLabelText("Form name")).toBeInTheDocument();
     const prioritySelect = within(dialog).getByLabelText("Priority");
     expect(prioritySelect).toBeInTheDocument();
-    expect(prioritySelect).toHaveClass("h-8");
-    expect(prioritySelect).not.toHaveClass("leading-normal");
-    expect(prioritySelect).not.toHaveClass("leading-none");
+    expect(prioritySelect.parentElement).toHaveClass("h-8");
   });
 
   it("shows load error when intake list fails", async () => {

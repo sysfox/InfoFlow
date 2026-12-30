@@ -21,6 +21,7 @@ import {
   EmptyState,
   Input,
   Modal,
+  Select,
   SkeletonRow,
   cn,
 } from "../../components/ui";
@@ -415,18 +416,18 @@ export function IntakePage() {
             <label htmlFor="intake-priority" className="text-12 font-medium text-secondary">
               {t("fields.priority")}
             </label>
-            <select
+            <Select
               id="intake-priority"
               value={priority}
               onChange={(e) => setPriority(e.target.value as IntakePriority)}
-              className="h-8 rounded-md border border-subtle bg-surface-1 px-2.5 text-13 text-primary outline-none focus:border-accent-strong"
+              className="h-8 w-full text-13"
             >
               {PRIORITIES.map((p) => (
                 <option key={p} value={p}>
                   {tCommon(`priorities.${p}`)}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="ghost" size="sm" onClick={() => setCreateOpen(false)}>
@@ -548,18 +549,18 @@ export function IntakePage() {
                 onChange={(e) => setFormDesc(e.target.value)}
               />
               <div className="flex items-center gap-2 min-w-0">
-                <select
+                <Select
                   aria-label={t("fields.priority")}
                   value={formPriority}
                   onChange={(e) => setFormPriority(e.target.value as IntakePriority)}
-                  className="h-8 min-w-0 flex-1 rounded-md border border-subtle bg-surface-1 px-2.5 py-0 text-12 text-primary outline-none focus:border-accent-strong"
+                  className="h-8 flex-1"
                 >
                   {PRIORITIES.map((p) => (
                     <option key={p} value={p}>
                       {tCommon(`priorities.${p}`)}
                     </option>
                   ))}
-                </select>
+                </Select>
                 <Button
                   type="submit"
                   variant="primary"
