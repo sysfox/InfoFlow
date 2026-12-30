@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -19,6 +20,9 @@ func TestRedactDetailsRemovesSecretsAndBoundsSize(t *testing.T) {
 		"token_prefix":     "if_pat_abcde",
 		"cookie":           "infoflow_session=xyz",
 		"auth_code":        "123456",
+		"access_key_id":    "AKID-REAL-KEY-123456",
+		"user_id":          "u-12345",
+		"workspace_id":     "ws-98765",
 		"access_code_hint": "****56",
 		"secret_configured": true,
 		"note":             "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
@@ -51,6 +55,15 @@ func TestRedactDetailsRemovesSecretsAndBoundsSize(t *testing.T) {
 	}
 	if out["auth_code"] != redactedValue {
 		t.Fatalf("auth_code not redacted: %v", out["auth_code"])
+	}
+	if out["access_key_id"] != redactedValue {
+		t.Fatalf("access_key_id not redacted: %v", out["access_key_id"])
+	}
+	if out["user_id"] != "u-12345" {
+		t.Fatalf("user_id should be preserved, got: %v", out["user_id"])
+	}
+	if out["workspace_id"] != "ws-98765" {
+		t.Fatalf("workspace_id should be preserved, got: %v", out["workspace_id"])
 	}
 	if out["access_code_hint"] != "****56" {
 		t.Fatalf("access_code_hint should be preserved, got: %v", out["access_code_hint"])
@@ -87,6 +100,29 @@ func TestRedactDetailsRemovesSecretsAndBoundsSize(t *testing.T) {
 	got := RedactString(longStr)
 	if !strings.HasSuffix(got, "...(truncated)") {
 		t.Fatalf("expected truncated suffix, got len=%d", len(got))
+	}
+}
+
+func TestTruncateUTF8MultiByteSafe(t *testing.T) {
+	cjk := strings.Repeat("系统日志测试", 100) // 1800 bytes of 3-byte UTF-8 runes
+	got := truncate(cjk, 10)
+	if len(got) > 10 {
+		t.Fatalf("truncate exceeded max bytes: got %d", len(got))
+	}
+	if !utf8.ValidString(got) {
+		t.Fatalf("truncate produced invalid UTF-8: %q", got)
+	}
+	if got != "系统日志测"[:9] {
+		t.Fatalf("expected exact 3-rune prefix, got %q", got)
+	}
+	if gotLong := RedactString(cjk); !utf8.ValidString(gotLong) || !strings.HasSuffix(gotLong, "...(truncated)") {
+		t.Fatalf("RedactString produced invalid UTF-8 or missing suffix")
+	}
+	if gotExact := truncate("ab", 2); gotExact != "ab" {
+		t.Fatalf("expected exact string preserved, got %q", gotExact)
+	}
+	if gotZero := truncate("中", 2); gotZero != "" {
+		t.Fatalf("expected empty string when first rune exceeds maxBytes, got %q", gotZero)
 	}
 }
 

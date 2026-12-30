@@ -162,10 +162,7 @@ func NewRecorder(dbMgr *db.Manager, opts Options) *Recorder {
 }
 
 func truncate(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max]
+	return truncateUTF8(s, max)
 }
 
 func normalizeEvent(ev Event) Event {

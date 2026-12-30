@@ -3,6 +3,7 @@ package sysaudit
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -72,13 +73,27 @@ func isSensitiveKey(key string) bool {
 	}
 	for _, tok := range sensitiveKeyTokens {
 		if strings.Contains(lower, tok) {
-			if strings.HasSuffix(lower, "_id") && !strings.Contains(lower, "session_id") {
+			if strings.HasSuffix(lower, "_id") && tok != "session_id" && tok != "access_key_id" {
 				return false
 			}
 			return true
 		}
 	}
 	return false
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := 0
+	for i := range s {
+		if i > maxBytes {
+			return s[:n]
+		}
+		n = i
+	}
+	return s[:n]
 }
 
 func sanitizeMetadataValue(v any) any {
@@ -101,7 +116,10 @@ func RedactString(s string) string {
 		}
 	}
 	if len(s) > maxStringLen {
-		return s[:maxStringLen] + "...(truncated)"
+		return truncateUTF8(s, maxStringLen) + "...(truncated)"
+	}
+	if !utf8.ValidString(s) {
+		return strings.ToValidUTF8(s, "\uFFFD")
 	}
 	return s
 }
