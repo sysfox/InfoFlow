@@ -24,8 +24,8 @@ interface RawInboxResponse {
 
 export async function fetchInbox(wsId: string, params: InboxQueryParams = {}): Promise<InboxListResult> {
   const res = await api.get<RawInboxResponse>(inboxBase(wsId), {
-    is_read: params.is_read,
-    is_archived: params.is_archived,
+    unread: params.is_read === false ? true : undefined,
+    archived: params.is_archived,
     snoozed: params.snoozed,
     kind: params.kind,
     limit: params.limit ?? 50,
