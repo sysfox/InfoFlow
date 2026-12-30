@@ -74,6 +74,16 @@
     padding-block: 0;
   }
 
+  select.appearance-none {
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    appearance: none;
+  }
+
+  select.appearance-none::-ms-expand {
+    display: none;
+  }
+
   /* Prevent iOS Safari automatic viewport zoom when focusing inputs < 16px */
   @media (max-width: 639px) and (pointer: coarse) {
     :where(
