@@ -175,6 +175,7 @@ impl PrinterClient for FlashForgeClient {
         }
 
         if let Some(tcp) = &self.tcp {
+            tcp.connect().await?;
             let st = tcp.status().await?;
             let temps = tcp.temperatures().await?;
             let prog = tcp.progress().await.unwrap_or_default();

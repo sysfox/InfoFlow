@@ -136,7 +136,7 @@ impl BambuMqttClient {
             self.config.port,
         );
         opts.set_credentials(&self.config.username, &self.config.password);
-        opts.set_keep_alive(Duration::from_secs(30));
+        opts.set_keep_alive(Duration::from_secs(10));
 
         let tls_cfg: Arc<ClientConfig> = if self.config.use_lan_tls {
             insecure_lan_tls_config()
@@ -155,11 +155,18 @@ impl BambuMqttClient {
         let state_tx = self.state_tx.clone();
         let conn_tx = self.conn_state.clone();
         let raw_tx = self.raw_tx.clone();
+        let client_for_loop = client.clone();
+        let report_topic = self.config.report_topic();
+        let mut needs_resubscribe = false;
         let handle = tokio::spawn(async move {
             loop {
                 match eventloop.poll().await {
                     Ok(Event::Incoming(Packet::ConnAck(ack))) => {
                         if ack.code == ConnectReturnCode::Success {
+                            if needs_resubscribe {
+                                let _ = client_for_loop.try_subscribe(&report_topic, QoS::AtMostOnce);
+                                needs_resubscribe = false;
+                            }
                             let _ = conn_tx.send(Some(Ok(())));
                         } else {
                             let _ = conn_tx.send(Some(Err(format!(
@@ -178,9 +185,8 @@ impl BambuMqttClient {
                     Ok(_) => {}
                     Err(e) => {
                         tracing::debug!("Bambu MQTT eventloop error: {e}");
-                        if conn_tx.borrow().is_none() {
-                            let _ = conn_tx.send(Some(Err(format!("MQTT connect error: {e}"))));
-                        }
+                        let _ = conn_tx.send(Some(Err(format!("MQTT connect error: {e}"))));
+                        needs_resubscribe = true;
                         tokio::time::sleep(Duration::from_secs(2)).await;
                     }
                 }
@@ -235,6 +241,10 @@ impl BambuMqttClient {
 
     pub fn subscribe_state(&self) -> watch::Receiver<BambuPrinterState> {
         self.state_rx.clone()
+    }
+
+    pub fn is_connected(&self) -> bool {
+        matches!(*self.conn_state.borrow(), Some(Ok(())))
     }
 
     pub async fn current_state(&self) -> BambuPrinterState {

@@ -28,6 +28,7 @@ impl HttpApiClient {
         check_code: impl Into<String>,
     ) -> Result<Self> {
         let client = Client::builder()
+            .connect_timeout(Duration::from_secs(3))
             .timeout(Duration::from_secs(30))
             .http1_only()
             .build()

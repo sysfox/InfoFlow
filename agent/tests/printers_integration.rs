@@ -451,3 +451,59 @@ async fn threemf_inspect_hms_and_cloud_mock() {
     assert_eq!(cloud.payload.unwrap()["devices"][0]["dev_id"], "01S123");
     let _ = srv.await;
 }
+
+#[tokio::test]
+async fn flashforge_status_fails_when_printer_goes_offline() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_port = listener.local_addr().unwrap().port();
+
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let (hdrs, _) = read_http_request(&mut sock).await;
+        let first = hdrs.lines().next().unwrap_or("");
+        assert!(first.starts_with("POST /detail "));
+        write_json_response(
+            &mut sock,
+            json!({
+                "code": 0,
+                "detail": {
+                    "name": "Lab 5M Pro",
+                    "status": "ready",
+                    "rightTemp": 25.0,
+                    "rightTargetTemp": 0.0,
+                    "platTemp": 24.0,
+                    "platTargetTemp": 0.0
+                }
+            }),
+        )
+        .await;
+        drop(sock);
+        drop(listener);
+    });
+
+    let (tx, _rx) = mpsc::channel::<Envelope>(16);
+    let hub = PrinterHub::new(tx);
+    let target = json!({
+        "printer_id": "p-ff-offline",
+        "brand": "flashforge",
+        "model": "Adventurer5MPro",
+        "ip": "127.0.0.1",
+        "port": http_port,
+        "tcp_port": 1,
+        "serial": "SN-OFFLINE-01",
+        "access_code": "12345678"
+    });
+
+    // First poll succeeds while the mock printer is reachable.
+    let ok_resp = hub
+        .handle_rpc("printer_status", Some(json!({ "target": target })))
+        .await;
+    assert!(ok_resp.ok, "initial status failed: {:?}", ok_resp.error);
+    server.await.unwrap();
+
+    // Once the printer stops listening, status must fail rather than return stale data.
+    let offline_resp = hub
+        .handle_rpc("printer_status", Some(json!({ "target": target })))
+        .await;
+    assert!(!offline_resp.ok, "expected offline status RPC to fail");
+}

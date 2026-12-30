@@ -328,7 +328,8 @@ impl LegacyTcpClient {
         if guard.is_some() {
             return Ok(());
         }
-        let mut stream = tokio::time::timeout(self.timeout, TcpStream::connect(self.addr))
+        let connect_timeout = self.timeout.min(Duration::from_secs(4));
+        let mut stream = tokio::time::timeout(connect_timeout, TcpStream::connect(self.addr))
             .await
             .map_err(|_| PrinterError::Timeout(format!("TCP connect {}", self.addr)))?
             .map_err(|e| PrinterError::Connection(format!("TCP connect {}: {e}", self.addr)))?;
@@ -368,7 +369,11 @@ impl LegacyTcpClient {
         let stream = guard
             .as_mut()
             .ok_or_else(|| PrinterError::Connection("TCP 8899 session not connected".into()))?;
-        Self::send_on_stream(stream, &formatted, self.timeout).await
+        let res = Self::send_on_stream(stream, &formatted, self.timeout).await;
+        if res.is_err() {
+            *guard = None;
+        }
+        res
     }
 
     async fn send_on_stream(
@@ -394,7 +399,12 @@ impl LegacyTcpClient {
                 return Err(PrinterError::Timeout("waiting for TCP 8899 ok".into()));
             }
             match tokio::time::timeout(remain, stream.read(&mut buf)).await {
-                Ok(Ok(0)) => break,
+                Ok(Ok(0)) => {
+                    if out.is_empty() {
+                        return Err(PrinterError::Connection("TCP 8899 peer closed connection".into()));
+                    }
+                    break;
+                }
                 Ok(Ok(n)) => {
                     out.extend_from_slice(&buf[..n]);
                     if out.ends_with(b"ok\r\n")
