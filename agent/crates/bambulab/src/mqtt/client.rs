@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::mqtt::commands;
-use crate::mqtt::state::BambuStateMerger;
+use crate::mqtt::state::{BambuStateMerger, RECONNECT_PUSHALL_COOLDOWN};
 use crate::mqtt::types::BambuPrinterState;
 use crate::tls::{cloud_tls_config, insecure_lan_tls_config};
 
@@ -79,7 +79,7 @@ impl BambuMqttConfig {
 /// Async Bambu Lab MQTT client with delta shadow-state merging and typed command helpers.
 pub struct BambuMqttClient {
     config: BambuMqttConfig,
-    seq: AtomicU64,
+    seq: Arc<AtomicU64>,
     client: Mutex<Option<AsyncClient>>,
     task: Mutex<Option<JoinHandle<()>>>,
     merger: Arc<Mutex<BambuStateMerger>>,
@@ -97,7 +97,7 @@ impl BambuMqttClient {
         let cooldown = config.pushall_cooldown;
         Self {
             config,
-            seq: AtomicU64::new(1),
+            seq: Arc::new(AtomicU64::new(1)),
             client: Mutex::new(None),
             task: Mutex::new(None),
             merger: Arc::new(Mutex::new(BambuStateMerger::new(cooldown))),
@@ -120,6 +120,7 @@ impl BambuMqttClient {
             return Ok(());
         }
         // Clean up any stale half-open session before reconnecting.
+        let had_session = cguard.is_some();
         if let Some(old_client) = cguard.take() {
             let _ = old_client.disconnect().await;
         }
@@ -157,6 +158,9 @@ impl BambuMqttClient {
         let raw_tx = self.raw_tx.clone();
         let client_for_loop = client.clone();
         let report_topic = self.config.report_topic();
+        let request_topic = self.config.request_topic();
+        let reconnect_cooldown = RECONNECT_PUSHALL_COOLDOWN.min(self.config.pushall_cooldown);
+        let seq_for_loop = self.seq.clone();
         let mut needs_resubscribe = false;
         let handle = tokio::spawn(async move {
             loop {
@@ -166,6 +170,18 @@ impl BambuMqttClient {
                             if needs_resubscribe {
                                 let _ = client_for_loop.try_subscribe(&report_topic, QoS::AtMostOnce);
                                 needs_resubscribe = false;
+                                let mut m = merger.lock().await;
+                                if m.can_send_pushall_after(reconnect_cooldown) {
+                                    let seq = seq_for_loop.fetch_add(1, Ordering::Relaxed);
+                                    if let Ok(bytes) = serde_json::to_vec(&commands::pushall(seq)) {
+                                        if client_for_loop
+                                            .try_publish(&request_topic, QoS::AtMostOnce, false, bytes)
+                                            .is_ok()
+                                        {
+                                            m.mark_pushall_sent();
+                                        }
+                                    }
+                                }
                             }
                             let _ = conn_tx.send(Some(Ok(())));
                         } else {
@@ -205,8 +221,13 @@ impl BambuMqttClient {
 
         match wait_res {
             Ok(Ok(Some(Ok(())))) => {
-                // Request initial full state snapshot (respects cooldown).
-                let _ = self.pushall(false).await;
+                // Request full state snapshot; use shorter cooldown when recovering a dropped session.
+                let _ = if had_session {
+                    self.pushall_after(RECONNECT_PUSHALL_COOLDOWN.min(self.config.pushall_cooldown))
+                        .await
+                } else {
+                    self.pushall(false).await
+                };
                 Ok(())
             }
             Ok(Ok(Some(Err(msg)))) => {
@@ -267,6 +288,17 @@ impl BambuMqttClient {
         let mut merger = self.merger.lock().await;
         if !force && !merger.can_send_pushall() {
             tracing::debug!("skipping pushall due to P1/A1 cooldown");
+            return Ok(());
+        }
+        merger.mark_pushall_sent();
+        drop(merger);
+        self.publish_command(commands::pushall(self.next_seq())).await
+    }
+
+    async fn pushall_after(&self, cooldown: Duration) -> Result<()> {
+        let mut merger = self.merger.lock().await;
+        if !merger.can_send_pushall_after(cooldown) {
+            tracing::debug!("skipping reconnect pushall due to cooldown");
             return Ok(());
         }
         merger.mark_pushall_sent();

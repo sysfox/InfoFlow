@@ -19,16 +19,22 @@ pub struct BambuPrinterState {
 pub struct PrintReport {
     #[serde(default)]
     pub gcode_state: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u64")]
     pub print_error: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_f32")]
     pub mc_percent: Option<f32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u64")]
     pub mc_remaining_time: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u32")]
     pub layer_num: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u32")]
     pub total_layer_num: Option<u32>,
+    #[serde(default, deserialize_with = "deserialize_opt_i32")]
+    pub mc_print_stage: Option<i32>,
+    #[serde(default, deserialize_with = "deserialize_opt_i32")]
+    pub mc_print_sub_stage: Option<i32>,
+    #[serde(default, deserialize_with = "deserialize_opt_i32")]
+    pub gcode_file_prepare_percent: Option<i32>,
     #[serde(default)]
     pub nozzle_temper: Option<f32>,
     #[serde(default)]
@@ -51,7 +57,7 @@ pub struct PrintReport {
     pub spd_lvl: Option<u8>,
     #[serde(default)]
     pub spd_mag: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_i32")]
     pub stg_cur: Option<i32>,
     #[serde(default)]
     pub subtask_name: Option<String>,
@@ -147,9 +153,16 @@ impl BambuPrinterState {
             })
             .collect();
 
-        let state = match p.gcode_state.as_deref().unwrap_or("") {
+        let gcode_state = p.gcode_state.as_deref().unwrap_or("").trim().to_ascii_uppercase();
+        let state = match gcode_state.as_str() {
             "IDLE" => PrinterState::Idle,
-            "PREPARE" => PrinterState::Preparing,
+            "PREPARE" => {
+                if is_prepare_actually_printing(p) {
+                    PrinterState::Printing
+                } else {
+                    PrinterState::Preparing
+                }
+            }
             "RUNNING" => PrinterState::Printing,
             "PAUSE" => PrinterState::Paused,
             "FINISH" => PrinterState::Finished,
@@ -261,6 +274,120 @@ impl BambuPrinterState {
     }
 }
 
+/// Returns `true` when Bambu firmware still reports `gcode_state == "PREPARE"` even though
+/// the job has already transitioned into active printing.
+///
+/// Per Bambu Studio's `DeviceManager::get_stage_string`:
+/// - `stg_cur == 0` means `"Printing"`
+/// - `stg_cur == -1` or `255` means idle / unset
+/// - other positive values denote active pre-print, calibration, filament, or pause stages
+pub(crate) fn is_prepare_actually_printing(p: &PrintReport) -> bool {
+    let has_active_progress = p.layer_num.unwrap_or(0) >= 1
+        || p.mc_percent.is_some_and(|pct| pct > 0.0 && pct < 100.0);
+
+    // Actively downloading/preparing the gcode file (1..=99%) -> still preparing unless
+    // live layer/percent progress proves printing has already begun (e.g. missed final 100 delta).
+    if let Some(prep_pct) = p.gcode_file_prepare_percent {
+        if (1..100).contains(&prep_pct) && !has_active_progress {
+            return false;
+        }
+    }
+
+    match p.stg_cur {
+        Some(0) => true,
+        Some(s) if s > 0 && s != 255 => false,
+        // Guard `< 100.0` (via `has_active_progress`) so stale 100% from a prior finish cannot promote.
+        _ => has_active_progress,
+    }
+}
+
+/// Pause `stg_cur` IDs from Bambu Studio's `DeviceManager::get_stage_string`.
+pub(crate) fn is_pause_stage(stage: i32) -> bool {
+    matches!(stage, 5 | 6 | 16 | 17 | 20 | 21 | 23 | 26..=28 | 30 | 32..=35)
+}
+
+pub(crate) fn parse_value_i32(v: &Value) -> Option<i32> {
+    match v {
+        Value::Number(n) => n
+            .as_i64()
+            .and_then(|i| i32::try_from(i).ok())
+            .or_else(|| {
+                n.as_f64()
+                    .filter(|f| f.is_finite() && *f >= i32::MIN as f64 && *f <= i32::MAX as f64)
+                    .map(|f| f.trunc() as i32)
+            }),
+        Value::String(s) => s.trim().parse::<i32>().ok(),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_value_u32(v: &Value) -> Option<u32> {
+    match v {
+        Value::Number(n) => n
+            .as_u64()
+            .and_then(|i| u32::try_from(i).ok())
+            .or_else(|| {
+                n.as_f64()
+                    .filter(|f| f.is_finite() && *f >= 0.0 && *f <= u32::MAX as f64)
+                    .map(|f| f.trunc() as u32)
+            }),
+        Value::String(s) => s.trim().parse::<u32>().ok(),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_value_u64(v: &Value) -> Option<u64> {
+    match v {
+        Value::Number(n) => n.as_u64().or_else(|| {
+            n.as_f64()
+                .filter(|f| f.is_finite() && *f >= 0.0 && *f <= u64::MAX as f64)
+                .map(|f| f.trunc() as u64)
+        }),
+        Value::String(s) => s.trim().parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_value_f32(v: &Value) -> Option<f32> {
+    match v {
+        Value::Number(n) => n.as_f64().filter(|f| f.is_finite()).map(|f| f as f32),
+        Value::String(s) => s.trim().parse::<f32>().ok().filter(|f| f.is_finite()),
+        _ => None,
+    }
+}
+
+fn deserialize_opt_i32<'de, D>(deserializer: D) -> Result<Option<i32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Option::<Value>::deserialize(deserializer)?;
+    Ok(v.as_ref().and_then(parse_value_i32))
+}
+
+fn deserialize_opt_u32<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Option::<Value>::deserialize(deserializer)?;
+    Ok(v.as_ref().and_then(parse_value_u32))
+}
+
+fn deserialize_opt_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Option::<Value>::deserialize(deserializer)?;
+    Ok(v.as_ref().and_then(parse_value_u64))
+}
+
+fn deserialize_opt_f32<'de, D>(deserializer: D) -> Result<Option<f32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Option::<Value>::deserialize(deserializer)?;
+    Ok(v.as_ref().and_then(parse_value_f32))
+}
+
 /// Bambu reports fan speeds on a `0..=15` scale (as either string or integer).
 fn fan_val_to_percent(v: Option<&Value>) -> Option<u8> {
     let raw = match v? {
@@ -329,5 +456,116 @@ mod tests {
         st.print.subtask_name = Some("__no_such_file__".into());
         st.print.gcode_file = Some("real_part.gcode.3mf".into());
         assert_eq!(st.to_unified().current_file.as_deref(), Some("real_part.gcode.3mf"));
+    }
+
+    #[test]
+    fn prepare_promotes_to_printing_on_stg_cur_zero() {
+        let mut st = BambuPrinterState::default();
+        st.print.gcode_state = Some("PREPARE".into());
+        st.print.stg_cur = Some(0);
+        st.print.gcode_file_prepare_percent = Some(100);
+        assert_eq!(st.to_unified().state, PrinterState::Printing);
+    }
+
+    #[test]
+    fn prepare_promotes_to_printing_on_layer_or_progress_without_active_prep_stage() {
+        for stg in [None, Some(-1), Some(255)] {
+            let mut by_layer = BambuPrinterState::default();
+            by_layer.print.gcode_state = Some("PREPARE".into());
+            by_layer.print.stg_cur = stg;
+            by_layer.print.layer_num = Some(1);
+            by_layer.print.mc_percent = Some(0.0);
+            assert_eq!(by_layer.to_unified().state, PrinterState::Printing, "stg={stg:?}");
+
+            let mut by_pct = BambuPrinterState::default();
+            by_pct.print.gcode_state = Some("PREPARE".into());
+            by_pct.print.stg_cur = stg;
+            by_pct.print.layer_num = Some(0);
+            by_pct.print.mc_percent = Some(2.0);
+            assert_eq!(by_pct.to_unified().state, PrinterState::Printing, "stg={stg:?}");
+        }
+    }
+
+    #[test]
+    fn prepare_stays_preparing_during_active_prep_stages_and_file_prepare() {
+        for prep_stg in [1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 22, 24, 25] {
+            let mut st = BambuPrinterState::default();
+            st.print.gcode_state = Some("PREPARE".into());
+            st.print.stg_cur = Some(prep_stg);
+            st.print.layer_num = Some(0);
+            st.print.mc_percent = Some(0.0);
+            assert_eq!(
+                st.to_unified().state,
+                PrinterState::Preparing,
+                "stg_cur={prep_stg}"
+            );
+        }
+
+        // Still downloading/preparing gcode file -> Preparing even if stg_cur is 0
+        let mut downloading = BambuPrinterState::default();
+        downloading.print.gcode_state = Some("PREPARE".into());
+        downloading.print.stg_cur = Some(0);
+        downloading.print.gcode_file_prepare_percent = Some(45);
+        assert_eq!(downloading.to_unified().state, PrinterState::Preparing);
+
+        // Default/unset gcode_file_prepare_percent == 0 must not block promotion once printing starts
+        let mut default_zero_prep = BambuPrinterState::default();
+        default_zero_prep.print.gcode_state = Some("PREPARE".into());
+        default_zero_prep.print.stg_cur = Some(0);
+        default_zero_prep.print.gcode_file_prepare_percent = Some(0);
+        assert_eq!(default_zero_prep.to_unified().state, PrinterState::Printing);
+
+        // Missed final 100% prepare delta must not block promotion when live layer/progress advances
+        let mut missed_prep_done = BambuPrinterState::default();
+        missed_prep_done.print.gcode_state = Some("PREPARE".into());
+        missed_prep_done.print.stg_cur = Some(0);
+        missed_prep_done.print.gcode_file_prepare_percent = Some(45);
+        missed_prep_done.print.layer_num = Some(1);
+        assert_eq!(missed_prep_done.to_unified().state, PrinterState::Printing);
+
+        // Explicit ABL stage guards against stale layer/percent from an un-merged snapshot
+        let mut stale_with_abl = BambuPrinterState::default();
+        stale_with_abl.print.gcode_state = Some("PREPARE".into());
+        stale_with_abl.print.stg_cur = Some(1);
+        stale_with_abl.print.layer_num = Some(50);
+        stale_with_abl.print.mc_percent = Some(100.0);
+        assert_eq!(stale_with_abl.to_unified().state, PrinterState::Preparing);
+
+        // Stale 100% without layer or stg_cur==0 must not falsely promote
+        let mut stale_100 = BambuPrinterState::default();
+        stale_100.print.gcode_state = Some("PREPARE".into());
+        stale_100.print.stg_cur = Some(255);
+        stale_100.print.layer_num = Some(0);
+        stale_100.print.mc_percent = Some(100.0);
+        assert_eq!(stale_100.to_unified().state, PrinterState::Preparing);
+    }
+
+    #[test]
+    fn deserializes_numeric_strings_and_normalizes_gcode_state() {
+        let raw = serde_json::json!({
+            "print": {
+                "gcode_state": " prepare ",
+                "stg_cur": "0",
+                "mc_print_stage": "2",
+                "mc_print_sub_stage": "0",
+                "gcode_file_prepare_percent": "100",
+                "layer_num": "1",
+                "total_layer_num": "120",
+                "mc_percent": "3.5",
+                "mc_remaining_time": "42",
+                "print_error": "0"
+            }
+        });
+        let st: BambuPrinterState = serde_json::from_value(raw).unwrap();
+        assert_eq!(st.print.stg_cur, Some(0));
+        assert_eq!(st.print.mc_print_stage, Some(2));
+        assert_eq!(st.print.mc_print_sub_stage, Some(0));
+        assert_eq!(st.print.gcode_file_prepare_percent, Some(100));
+        assert_eq!(st.print.layer_num, Some(1));
+        assert_eq!(st.print.total_layer_num, Some(120));
+        assert_eq!(st.print.mc_percent, Some(3.5));
+        assert_eq!(st.print.mc_remaining_time, Some(42));
+        assert_eq!(st.print.print_error, Some(0));
+        assert_eq!(st.to_unified().state, PrinterState::Printing);
     }
 }
