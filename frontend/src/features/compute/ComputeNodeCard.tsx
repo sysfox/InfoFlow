@@ -84,16 +84,13 @@ export function ComputeNodeCard({
 
   return (
     <div
-      role={onSelect ? "button" : undefined}
-      tabIndex={onSelect ? 0 : undefined}
-      onClick={onSelect ? () => onSelect(node) : undefined}
-      onKeyDown={
+      onClick={
         onSelect
           ? (e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                onSelect(node);
+              if ((e.target as HTMLElement).closest("button, a, input, select, textarea")) {
+                return;
               }
+              onSelect(node);
             }
           : undefined
       }
@@ -115,7 +112,17 @@ export function ComputeNodeCard({
               <Terminal className="h-4 w-4 text-icon-secondary shrink-0" aria-hidden="true" />
             )}
             <h3 className="text-14 font-semibold text-primary truncate">
-              {node.display_name || node.name}
+              {onSelect ? (
+                <button
+                  type="button"
+                  onClick={() => onSelect(node)}
+                  className="max-w-full truncate text-left rounded hover:text-accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-subtle"
+                >
+                  {node.display_name || node.name}
+                </button>
+              ) : (
+                node.display_name || node.name
+              )}
             </h3>
           </div>
 
@@ -211,10 +218,10 @@ export function ComputeNodeCard({
       </div>
 
       {/* Compact environment chips */}
-      {(envs.length > 0 || node.binding.allow_slicer) && (
+      {(envs.length > 0 || (node.binding.allow_slicer && node.compute_capabilities?.slicer?.available)) && (
         <div className="flex flex-wrap gap-1">
-          {node.binding.allow_slicer && (
-            <Badge variant={node.compute_capabilities?.slicer?.available ? "accent" : "neutral"}>
+          {node.binding.allow_slicer && node.compute_capabilities?.slicer?.available && (
+            <Badge variant="accent">
               OrcaSlicer
             </Badge>
           )}

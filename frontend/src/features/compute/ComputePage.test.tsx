@@ -17,6 +17,7 @@ import { CondaEnvModal } from "./CondaEnvModal";
 import { SubmitJobModal } from "./SubmitJobModal";
 import {
   canAutoInstallRequirements,
+  previewTaskDir,
   type ArtifactEntryDTO,
   type BundleDTO,
   type ComputeNodeDTO,
@@ -1179,5 +1180,128 @@ describe("Compute Center", () => {
         within(envSelect).getByRole("option", { name: /Conda \(fresh-gpu\)/ })
       ).toBeInTheDocument();
     });
+  });
+
+  it("preserves CondaEnvModal inputs, progress logs, and SSE stream across node refetches and formats Windows paths", async () => {
+    expect(previewTaskDir("E:\\InfoFlow\\", "rl exp")).toMatch(
+      /^E:\\InfoFlow\\task\\\d{4}-\d{2}-\d{2}\\rl-exp-<uuid>$/
+    );
+
+    const unsubSpy = vi.fn();
+    let emitEvent: ((ev: {
+      operation_id: string;
+      stage: string;
+      progress_pct: number;
+      log_chunk?: string;
+      done: boolean;
+      ts: string;
+    }) => void) | undefined;
+
+    vi.spyOn(computeApi, "createCondaEnv").mockResolvedValue({
+      operation_id: "op-poll-1",
+      workspace_id: "ws-1",
+      node_id: "node-1",
+      created_by: "user-1",
+      mode: "shared",
+      name: "genesis-gpu-test",
+      python_version: "3.11",
+      target_dir: "envs/conda/genesis-gpu-test",
+      stage: "validating",
+      progress_pct: 5,
+      done: false,
+      updated_at: "2026-12-30T03:00:00Z",
+    });
+    vi.spyOn(computeApi, "subscribeEnvOp").mockImplementation(({ onEvent }) => {
+      emitEvent = onEvent;
+      return unsubSpy;
+    });
+
+    const nodeV1: ComputeNodeDTO = {
+      ...SAMPLE_NODE,
+      compute_config: { ...SAMPLE_NODE.compute_config, data_root: "E:\\InfoFlow" },
+      compute_capabilities: {
+        ...SAMPLE_NODE.compute_capabilities,
+        conda_available: true,
+        cuda_version: "13.5",
+      },
+    };
+    const qc = createQueryClient();
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <CondaEnvModal open={true} onClose={vi.fn()} wsId="ws-1" node={nodeV1} />
+      </QueryClientProvider>
+    );
+
+    await user.type(screen.getByLabelText("Environment name"), "genesis-gpu-test");
+    await user.type(screen.getByLabelText(/Pip packages/i), "torch genesis-world==1.4.5");
+    await user.click(screen.getByLabelText(/Replace torch with GPU version/i));
+    expect(screen.getByText("E:\\InfoFlow\\envs\\conda\\genesis-gpu-test")).toBeInTheDocument();
+
+    // Simulate background GET /compute/nodes poll producing a new object reference with same id.
+    rerender(
+      <QueryClientProvider client={qc}>
+        <CondaEnvModal open={true} onClose={vi.fn()} wsId="ws-1" node={{ ...nodeV1 }} />
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByLabelText("Environment name")).toHaveValue("genesis-gpu-test");
+    expect(screen.getByLabelText(/Pip packages/i)).toHaveValue("torch genesis-world==1.4.5");
+    expect(screen.getByLabelText(/Replace torch with GPU version/i)).toBeChecked();
+
+    // Submit and emit SSE progress, then refetch node again — progress & logs must persist without unsubscribing.
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(emitEvent).toBeDefined());
+    emitEvent?.({
+      operation_id: "op-poll-1",
+      stage: "solving",
+      progress_pct: 30,
+      log_chunk: "[env] target: E:\\InfoFlow\\envs\\conda\\genesis-gpu-test\n",
+      done: false,
+      ts: "2026-12-30T03:00:02Z",
+    });
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <CondaEnvModal open={true} onClose={vi.fn()} wsId="ws-1" node={{ ...nodeV1 }} />
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText(/target: E:\\InfoFlow\\envs\\conda\\genesis-gpu-test/)).toBeInTheDocument();
+    expect(screen.getByText("30%")).toBeInTheDocument();
+    expect(unsubSpy).not.toHaveBeenCalled();
+  });
+
+  it("avoids nested interactive controls and hides OrcaSlicer badge when unavailable on ComputeNodeCard", async () => {
+    const onSelect = vi.fn();
+    const onSubmit = vi.fn();
+    const onOpenSettings = vi.fn();
+    const user = userEvent.setup();
+
+    const { container } = render(
+      <QueryClientProvider client={createQueryClient()}>
+        <ComputeNodeCard
+          node={{
+            ...SAMPLE_NODE,
+            binding: { ...SAMPLE_NODE.binding, allow_slicer: true },
+            compute_capabilities: {
+              ...SAMPLE_NODE.compute_capabilities,
+              slicer: { available: false },
+            },
+          }}
+          onSelect={onSelect}
+          onSubmit={onSubmit}
+          onOpenSettings={onOpenSettings}
+        />
+      </QueryClientProvider>
+    );
+
+    expect(container.querySelector('[role="button"] button')).toBeNull();
+    expect(screen.queryByText("OrcaSlicer")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "GPU Box 1" }));
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onOpenSettings).not.toHaveBeenCalled();
   });
 });

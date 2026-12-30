@@ -77,14 +77,30 @@ export function CondaEnvModal({
   const [opState, setOpState] = useState<EnvOpState | null>(null);
   const [logs, setLogs] = useState("");
   const unsubRef = useRef<(() => void) | null>(null);
+  const opStateRef = useRef<EnvOpState | null>(null);
+  const initializedNodeIdRef = useRef<string | null>(null);
   const logEndRef = useRef<HTMLDivElement>(null);
+
+  opStateRef.current = opState;
+
+  useEffect(() => {
+    return () => {
+      unsubRef.current?.();
+      unsubRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) {
       unsubRef.current?.();
       unsubRef.current = null;
+      initializedNodeIdRef.current = null;
       return;
     }
+    if (!node || initializedNodeIdRef.current === node.id) {
+      return;
+    }
+    initializedNodeIdRef.current = node.id;
     const resolvedDefault =
       defaultMode === "shared" && allowSharedMode
         ? "shared"
@@ -96,10 +112,10 @@ export function CondaEnvModal({
     setPythonVersion("3.11");
     setCondaPackages("");
     setPipPackages("");
-    const detected = node?.compute_capabilities?.cuda_version;
+    const detected = node.compute_capabilities?.cuda_version;
     const nodeHasGpu = Boolean(
-      (node?.compute_capabilities?.gpus?.length ?? 0) > 0 ||
-        (node?.latest_metrics?.gpus?.length ?? 0) > 0 ||
+      (node.compute_capabilities?.gpus?.length ?? 0) > 0 ||
+        (node.latest_metrics?.gpus?.length ?? 0) > 0 ||
         detected
     );
     setTorchGpuEnabled(false);
@@ -107,9 +123,11 @@ export function CondaEnvModal({
     setReadOnly(false);
     setSubmitting(false);
     setError("");
+    opStateRef.current = null;
     setOpState(null);
     setLogs("");
-  }, [open, defaultMode, allowSharedMode, allowTaskMode, node]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, node?.id, defaultMode, allowSharedMode, allowTaskMode]);
 
   useEffect(() => {
     if (logEndRef.current?.scrollIntoView) {
@@ -125,9 +143,10 @@ export function CondaEnvModal({
   const detectedCuda = node.compute_capabilities?.cuda_version;
   const autoTag = resolveAutoTorchCudaTag(detectedCuda);
   const dataRoot = node.compute_config?.data_root || "/root";
+  const sep = dataRoot.includes("\\") ? "\\" : "/";
   const previewPath =
     mode === "shared"
-      ? `${dataRoot.replace(/[\\/]+$/, "")}/envs/conda/${name.trim() || "<name>"}`
+      ? `${dataRoot.replace(/[\\/]+$/, "")}${sep}envs${sep}conda${sep}${name.trim() || "<name>"}`
       : previewTaskDir(dataRoot, name.trim() || "task");
 
   const handleStart = async () => {
@@ -149,6 +168,7 @@ export function CondaEnvModal({
         torch_gpu: torchGpuEnabled ? torchCudaTag : undefined,
         read_only: mode === "shared" ? readOnly : false,
       });
+      opStateRef.current = initial;
       setOpState(initial);
       unsubRef.current?.();
       unsubRef.current = computeApi.subscribeEnvOp({
@@ -162,40 +182,40 @@ export function CondaEnvModal({
               return next.length > 64_000 ? next.slice(next.length - 64_000) : next;
             });
           }
-          setOpState((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  stage: ev.stage || prev.stage,
-                  progress_pct: Math.max(prev.progress_pct, ev.progress_pct || 0),
-                  message: ev.message || prev.message,
-                  target_dir: ev.target_dir || prev.target_dir,
-                  env_preset: ev.env_preset ?? prev.env_preset,
-                  error: ev.error || prev.error,
-                  done: ev.done || prev.done,
-                }
-              : prev
-          );
+          const prev = opStateRef.current;
+          if (!prev) return;
+          const next: EnvOpState = {
+            ...prev,
+            stage: ev.stage || prev.stage,
+            progress_pct: Math.max(prev.progress_pct, ev.progress_pct || 0),
+            message: ev.message || prev.message,
+            target_dir: ev.target_dir || prev.target_dir,
+            env_preset: ev.env_preset ?? prev.env_preset,
+            error: ev.error || prev.error,
+            done: ev.done || prev.done,
+          };
+          opStateRef.current = next;
+          setOpState(next);
         },
         onDone: (ev) => {
-          setOpState((prev) => {
-            if (!prev) return prev;
-            const merged: EnvOpState = {
-              ...prev,
-              stage: ev.stage || prev.stage,
-              progress_pct: 100,
-              message: ev.message || prev.message,
-              target_dir: ev.target_dir || prev.target_dir,
-              env_preset: ev.env_preset ?? prev.env_preset,
-              error: ev.error || prev.error,
-              done: true,
-            };
-            if (merged.stage === "succeeded") {
-              void queryClient.invalidateQueries({ queryKey: ["compute-nodes", wsId] });
-              onCreated?.(merged);
-            }
-            return merged;
-          });
+          const prev = opStateRef.current;
+          if (!prev) return;
+          const merged: EnvOpState = {
+            ...prev,
+            stage: ev.stage || prev.stage,
+            progress_pct: 100,
+            message: ev.message || prev.message,
+            target_dir: ev.target_dir || prev.target_dir,
+            env_preset: ev.env_preset ?? prev.env_preset,
+            error: ev.error || prev.error,
+            done: true,
+          };
+          opStateRef.current = merged;
+          setOpState(merged);
+          if (merged.stage === "succeeded") {
+            void queryClient.invalidateQueries({ queryKey: ["compute-nodes", wsId] });
+            onCreated?.(merged);
+          }
         },
         onError: (err) => {
           setError(err.message);
@@ -323,20 +343,32 @@ export function CondaEnvModal({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Input
-                id="conda-pkgs"
-                label={t("conda.condaPackages")}
-                placeholder="numpy pytorch"
-                value={condaPackages}
-                onChange={(e) => setCondaPackages(e.target.value)}
-              />
-              <Input
-                id="conda-pip-pkgs"
-                label={t("conda.pipPackages")}
-                placeholder="gymnasium tqdm"
-                value={pipPackages}
-                onChange={(e) => setPipPackages(e.target.value)}
-              />
+              <div className="space-y-1.5">
+                <label htmlFor="conda-pkgs" className="block text-12 font-medium text-secondary">
+                  {t("conda.condaPackages")}
+                </label>
+                <textarea
+                  id="conda-pkgs"
+                  rows={2}
+                  placeholder="numpy pytorch"
+                  value={condaPackages}
+                  onChange={(e) => setCondaPackages(e.target.value)}
+                  className="w-full rounded-md border border-subtle bg-surface-1 px-2.5 py-1.5 text-12 font-code text-primary outline-none transition-colors focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle resize-y"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="conda-pip-pkgs" className="block text-12 font-medium text-secondary">
+                  {t("conda.pipPackages")}
+                </label>
+                <textarea
+                  id="conda-pip-pkgs"
+                  rows={2}
+                  placeholder="gymnasium tqdm"
+                  value={pipPackages}
+                  onChange={(e) => setPipPackages(e.target.value)}
+                  className="w-full rounded-md border border-subtle bg-surface-1 px-2.5 py-1.5 text-12 font-code text-primary outline-none transition-colors focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle resize-y"
+                />
+              </div>
             </div>
 
             <div className="space-y-2">

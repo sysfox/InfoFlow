@@ -631,6 +631,7 @@ func (h *Handler) CreateNodeCondaEnv(w http.ResponseWriter, r *http.Request) {
 		Stage:         "validating",
 		ProgressPct:   2,
 		Message:       "Starting Conda environment operation...",
+		UpdatedAt:     time.Now().UTC(),
 	}
 	if err := h.envOps.Register(st); err != nil {
 		httpx.WriteError(w, err)

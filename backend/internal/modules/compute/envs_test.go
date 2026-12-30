@@ -262,6 +262,15 @@ func TestSetNodeEnvsReadOnlyAndCreateCondaRBAC(t *testing.T) {
 	if rec5.Code != http.StatusAccepted {
 		t.Fatalf("expected 202 for shared conda create, got %d: %s", rec5.Code, rec5.Body.String())
 	}
+	var createResp struct {
+		Data EnvOpState `json:"data"`
+	}
+	if err := json.Unmarshal(rec5.Body.Bytes(), &createResp); err != nil {
+		t.Fatalf("decode create response failed: %v", err)
+	}
+	if createResp.Data.UpdatedAt.IsZero() {
+		t.Fatalf("expected non-zero updated_at in 202 response, got %s", rec5.Body.String())
+	}
 	if lastCreatePayload["torch_gpu"] != "cu124" {
 		t.Fatalf("expected torch_gpu='cu124' forwarded in RPC, got %#v", lastCreatePayload["torch_gpu"])
 	}

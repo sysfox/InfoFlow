@@ -474,9 +474,10 @@ export function sanitizeTaskDirName(raw: string): string {
 
 export function previewTaskDir(dataRoot: string | undefined, jobName: string): string {
   const root = (dataRoot || "/root").replace(/[\\/]+$/, "");
+  const sep = root.includes("\\") ? "\\" : "/";
   const date = new Date().toISOString().slice(0, 10);
   const slug = sanitizeTaskDirName(jobName);
-  return `${root}/task/${date}/${slug}-<uuid>`;
+  return `${root}${sep}task${sep}${date}${sep}${slug}-<uuid>`;
 }
 
 export function getFileExtension(name: string): string {

@@ -90,8 +90,9 @@ pub fn probe_nvidia_gpus() -> Vec<GpuMetric> {
 
 pub fn parse_nvidia_smi_cuda_version(output: &str) -> Option<String> {
     let lower = output.to_ascii_lowercase();
-    let idx = lower.find("cuda version:")?;
-    let rest = &output[idx + "cuda version:".len()..];
+    let rest = ["cuda umd version:", "cuda version:"]
+        .into_iter()
+        .find_map(|marker| lower.find(marker).map(|idx| &output[idx + marker.len()..]))?;
     let token = rest
         .split(|c: char| c.is_whitespace() || c == '|')
         .find(|s| !s.is_empty())?;
@@ -160,6 +161,10 @@ mod tests {
 
         let linux_header = "| NVIDIA-SMI 535.183.01  Driver Version: 535.183.01  CUDA Version: 12.2 |";
         assert_eq!(parse_nvidia_smi_cuda_version(linux_header).as_deref(), Some("12.2"));
+
+        let win_621_header = "| NVIDIA-SMI 621.24                 KMD Version: 621.24        CUDA UMD Version: 13.5     |";
+        assert_eq!(parse_nvidia_smi_cuda_version(win_621_header).as_deref(), Some("13.5"));
+        assert_eq!(resolve_auto_torch_cuda_tag("13.5"), Some("cu128"));
 
         assert_eq!(parse_nvidia_smi_cuda_version("| CUDA Version: N/A |"), None);
         assert_eq!(parse_nvidia_smi_cuda_version("nvidia-smi: command not found"), None);
