@@ -217,6 +217,11 @@ export function CondaEnvModal({
             onCreated?.(merged);
           }
         },
+        onStateChange: (state) => {
+          if (state === "connected") {
+            setError("");
+          }
+        },
         onError: (err) => {
           setError(err.message);
         },

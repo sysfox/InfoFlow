@@ -206,6 +206,7 @@ export interface EnvOpStreamOptions {
   onEvent: (ev: EnvOpProgressEvent) => void;
   onDone?: (ev: EnvOpProgressEvent) => void;
   onError?: (err: Error) => void;
+  onStateChange?: (state: "connecting" | "connected" | "reconnecting" | "error") => void;
 }
 
 export const computeApi = {
@@ -784,34 +785,71 @@ export const computeApi = {
     ),
 
   subscribeEnvOp: (options: EnvOpStreamOptions): (() => void) => {
-    const { wsId, nodeId, opId, onEvent, onDone, onError } = options;
+    const { wsId, nodeId, opId, onEvent, onDone, onError, onStateChange } = options;
     let disposed = false;
     let finished = false;
-    const controller = new AbortController();
+    let controller: AbortController | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+    let lastSeq = 0;
+    let seenLegacyCount = 0;
+
+    const clearTimer = () => {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (disposed || finished) return;
+      clearTimer();
+      attempt += 1;
+      const delayMs = Math.min(10_000, 1000 * Math.pow(2, attempt - 1));
+      onStateChange?.("reconnecting");
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        void connect();
+      }, delayMs);
+    };
 
     const connect = async () => {
+      if (disposed || finished) return;
+      controller?.abort();
+      controller = new AbortController();
+      onStateChange?.(attempt === 0 ? "connecting" : "reconnecting");
+
       try {
+        const qs = lastSeq > 0 ? `?since_seq=${enc(String(lastSeq))}` : "";
         const res = await fetch(
           buildApiUrl(
-            `/api/v1/workspaces/${enc(wsId)}/compute/nodes/${enc(nodeId)}/envs/operations/${enc(opId)}/stream`
+            `/api/v1/workspaces/${enc(wsId)}/compute/nodes/${enc(nodeId)}/envs/operations/${enc(opId)}/stream${qs}`
           ),
           {
             method: "GET",
             headers: buildAuthHeaders({
               Accept: "text/event-stream",
               "Cache-Control": "no-cache",
+              ...(lastSeq > 0 ? { "Last-Event-ID": String(lastSeq) } : {}),
             }),
             credentials: "include",
             signal: controller.signal,
           }
         );
         if (!res.ok || !res.body) {
-          onError?.(await parseFetchApiError(res));
+          const err = await parseFetchApiError(res);
+          if (res.status === 401 || res.status === 403 || res.status === 404) {
+            onStateChange?.("error");
+            onError?.(err);
+            return;
+          }
+          scheduleReconnect();
           return;
         }
         const contentType = (res.headers.get("content-type") || "").toLowerCase();
         if (!contentType.includes("text/event-stream")) {
           void res.body.cancel().catch(() => {});
+          onStateChange?.("error");
           onError?.(
             new ApiError(502, {
               code: "INVALID_STREAM_TYPE",
@@ -820,21 +858,50 @@ export const computeApi = {
           );
           return;
         }
+
+        attempt = 0;
+        onStateChange?.("connected");
+
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
         let eventName = "";
+        let eventId = "";
         let dataLines: string[] = [];
+        let legacyIdx = 0;
 
-        const dispatch = (name: string, data: string) => {
-          if (!data) return;
+        const dispatch = (name: string, idRaw: string, data: string) => {
+          if (!data || finished) return;
           try {
             const parsed = JSON.parse(data) as EnvOpProgressEvent;
+            const parsedId = Number(idRaw);
+            const evSeq =
+              typeof parsed.seq === "number" && Number.isFinite(parsed.seq) && parsed.seq > 0
+                ? parsed.seq
+                : Number.isFinite(parsedId) && parsedId > 0
+                  ? parsedId
+                  : 0;
+
             if (name === "done") {
+              if (evSeq > lastSeq) lastSeq = evSeq;
               finished = true;
               onDone?.(parsed);
+              return;
+            }
+
+            if (evSeq > 0) {
+              if (evSeq <= lastSeq) return;
+              lastSeq = evSeq;
             } else {
-              onEvent(parsed);
+              const curIdx = legacyIdx++;
+              if (curIdx < seenLegacyCount) return;
+              seenLegacyCount = curIdx + 1;
+            }
+
+            onEvent(parsed);
+            if (parsed.done && !finished) {
+              finished = true;
+              onDone?.(parsed);
             }
           } catch {
             // ignore malformed event
@@ -850,9 +917,10 @@ export const computeApi = {
           for (const line of lines) {
             if (line === "") {
               if (dataLines.length > 0 || eventName) {
-                dispatch(eventName, dataLines.join("\n"));
+                dispatch(eventName, eventId, dataLines.join("\n"));
               }
               eventName = "";
+              eventId = "";
               dataLines = [];
               continue;
             }
@@ -862,21 +930,27 @@ export const computeApi = {
             let val = idx === -1 ? "" : line.slice(idx + 1);
             if (val.startsWith(" ")) val = val.slice(1);
             if (field === "event") eventName = val;
+            else if (field === "id") eventId = val;
             else if (field === "data") dataLines.push(val);
           }
+        }
+
+        if (!disposed && !finished) {
+          scheduleReconnect();
         }
       } catch (err) {
         if (disposed || finished || (err instanceof DOMException && err.name === "AbortError")) {
           return;
         }
-        onError?.(err instanceof Error ? err : new Error("stream error"));
+        scheduleReconnect();
       }
     };
 
     void connect();
     return () => {
       disposed = true;
-      controller.abort();
+      clearTimer();
+      controller?.abort();
     };
   },
 };

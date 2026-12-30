@@ -371,6 +371,7 @@ export interface EnvOpState {
 }
 
 export interface EnvOpProgressEvent {
+  seq?: number;
   operation_id: string;
   stage: string;
   progress_pct: number;

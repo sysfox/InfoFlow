@@ -1764,4 +1764,85 @@ describe("Compute Center", () => {
     await user.click(screen.getByRole("button", { name: "Artifacts" }));
     expect(await screen.findByText("weights.pt")).toBeInTheDocument();
   });
+
+  it("reconnects subscribeEnvOp with since_seq and deduplicates replayed events", async () => {
+    vi.useFakeTimers();
+    const seenUrls: string[] = [];
+    const seenChunks: string[] = [];
+    const seenStates: string[] = [];
+    const onDone = vi.fn();
+    const onError = vi.fn();
+    const encoder = new TextEncoder();
+
+    let call = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      call += 1;
+      seenUrls.push(String(input));
+      if (call === 1) {
+        // First connection sends seq=1 then closes unexpectedly without done.
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                'id: 1\nevent: progress\ndata: {"seq":1,"operation_id":"op-1","stage":"solving","progress_pct":30,"log_chunk":"chunk-1\\n","done":false,"ts":"2026-12-30T00:00:01Z"}\n\n'
+              )
+            );
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+        });
+      }
+      if (call === 2) {
+        // Simulate transient network error.
+        throw new TypeError("network error");
+      }
+      // Third connection replays seq=1 (must be deduped) and sends seq=2 + done.
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              'id: 1\nevent: progress\ndata: {"seq":1,"operation_id":"op-1","stage":"solving","progress_pct":30,"log_chunk":"chunk-1\\n","done":false,"ts":"2026-12-30T00:00:01Z"}\n\n' +
+                'id: 2\nevent: progress\ndata: {"seq":2,"operation_id":"op-1","stage":"succeeded","progress_pct":100,"log_chunk":"chunk-2\\n","done":true,"ts":"2026-12-30T00:00:02Z"}\n\n' +
+                'id: 2\nevent: done\ndata: {"seq":2,"operation_id":"op-1","stage":"succeeded","progress_pct":100,"done":true,"ts":"2026-12-30T00:00:02Z"}\n\n'
+            )
+          );
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+      });
+    });
+
+    const unsub = computeApi.subscribeEnvOp({
+      wsId: "ws-1",
+      nodeId: "node-1",
+      opId: "op-1",
+      onEvent: (ev) => {
+        if (ev.log_chunk) seenChunks.push(ev.log_chunk);
+      },
+      onDone,
+      onError,
+      onStateChange: (s) => seenStates.push(s),
+    });
+
+    try {
+      await vi.runAllTimersAsync();
+      expect(seenUrls.length).toBe(3);
+      expect(seenUrls[0]).not.toContain("since_seq=");
+      expect(seenUrls[1]).toContain("since_seq=1");
+      expect(seenUrls[2]).toContain("since_seq=1");
+      expect(seenChunks).toEqual(["chunk-1\n", "chunk-2\n"]);
+      expect(onDone).toHaveBeenCalledTimes(1);
+      expect(onError).not.toHaveBeenCalled();
+      expect(seenStates).toContain("reconnecting");
+    } finally {
+      unsub();
+      vi.useRealTimers();
+    }
+  });
 });
