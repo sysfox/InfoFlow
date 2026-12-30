@@ -378,6 +378,27 @@ func (h *Handler) authorizeMCPNode(ctx context.Context, wsID, nodeID, userID uui
 	return access, nil
 }
 
+func (h *Handler) authorizeMCPJobNode(ctx context.Context, wsID uuid.UUID, job compute.JobDTO, userID uuid.UUID) (compute.ComputeAccess, error) {
+	if job.NodeID != nil {
+		return h.authorizeMCPNode(ctx, wsID, *job.NodeID, userID, false)
+	}
+	if err := h.authorizeActiveUser(ctx, userID); err != nil {
+		return compute.ComputeAccess{}, err
+	}
+	wsRole, err := h.svc.AuthorizeWorkspaceMember(ctx, wsID, userID)
+	if err != nil {
+		return compute.ComputeAccess{}, err
+	}
+	isAdmin := auth.IsWorkspaceManager(wsRole)
+	if !isAdmin && (job.SubmittedBy == nil || *job.SubmittedBy != userID) {
+		return compute.ComputeAccess{}, httpx.Forbidden("FORBIDDEN", "not authorized to access this compute job")
+	}
+	return compute.ComputeAccess{
+		WorkspaceRole: wsRole,
+		IsAdmin:       isAdmin,
+	}, nil
+}
+
 func (h *Handler) authorizeOwnJob(access compute.ComputeAccess, job compute.JobDTO, userID uuid.UUID, action string) error {
 	if access.IsAdmin {
 		return nil
@@ -628,12 +649,12 @@ func (h *Handler) toolGetComputeJob(ctx context.Context, p auth.Principal, sourc
 	if err != nil {
 		return nil, err
 	}
-	access, err := h.authorizeMCPNode(ctx, wsID, job.NodeID, p.UserID, false)
+	access, err := h.authorizeMCPJobNode(ctx, wsID, job, p.UserID)
 	if err != nil {
-		h.auditMCPDenied(ctx, wsID, &job.NodeID, p.UserID, "get_compute_job", err, sourceIP)
+		h.auditMCPDenied(ctx, wsID, job.NodeID, p.UserID, "get_compute_job", err, sourceIP)
 		return nil, err
 	}
-	h.auditMCP(ctx, wsID, &job.NodeID, p.UserID, "get_compute_job", job.Name, map[string]any{
+	h.auditMCP(ctx, wsID, job.NodeID, p.UserID, "get_compute_job", job.Name, map[string]any{
 		"job_id": job.ID.String(),
 		"status": job.Status,
 	}, sourceIP)
@@ -678,13 +699,13 @@ func (h *Handler) toolGetComputeJobLogs(ctx context.Context, p auth.Principal, s
 	if err != nil {
 		return nil, err
 	}
-	access, err := h.authorizeMCPNode(ctx, wsID, job.NodeID, p.UserID, false)
+	access, err := h.authorizeMCPJobNode(ctx, wsID, job, p.UserID)
 	if err != nil {
-		h.auditMCPDenied(ctx, wsID, &job.NodeID, p.UserID, "get_compute_job_logs", err, sourceIP)
+		h.auditMCPDenied(ctx, wsID, job.NodeID, p.UserID, "get_compute_job_logs", err, sourceIP)
 		return nil, err
 	}
 	if err := h.authorizeOwnJob(access, job, p.UserID, "access this job's logs"); err != nil {
-		h.auditMCPDenied(ctx, wsID, &job.NodeID, p.UserID, "get_compute_job_logs", err, sourceIP)
+		h.auditMCPDenied(ctx, wsID, job.NodeID, p.UserID, "get_compute_job_logs", err, sourceIP)
 		return nil, err
 	}
 
@@ -697,7 +718,7 @@ func (h *Handler) toolGetComputeJobLogs(ctx context.Context, p auth.Principal, s
 		logs.Truncated = true
 	}
 
-	h.auditMCP(ctx, wsID, &job.NodeID, p.UserID, "get_compute_job_logs", job.Name, map[string]any{
+	h.auditMCP(ctx, wsID, job.NodeID, p.UserID, "get_compute_job_logs", job.Name, map[string]any{
 		"job_id":     job.ID.String(),
 		"tail_lines": tailLines,
 		"bytes":      len(logs.Logs),
@@ -729,22 +750,22 @@ func (h *Handler) toolCancelComputeJob(ctx context.Context, p auth.Principal, so
 	if err != nil {
 		return nil, err
 	}
-	access, err := h.authorizeMCPNode(ctx, wsID, job.NodeID, p.UserID, false)
+	access, err := h.authorizeMCPJobNode(ctx, wsID, job, p.UserID)
 	if err != nil {
-		h.auditMCPDenied(ctx, wsID, &job.NodeID, p.UserID, "cancel_compute_job", err, sourceIP)
+		h.auditMCPDenied(ctx, wsID, job.NodeID, p.UserID, "cancel_compute_job", err, sourceIP)
 		return nil, err
 	}
 	if err := h.authorizeOwnJob(access, job, p.UserID, "cancel this job"); err != nil {
-		h.auditMCPDenied(ctx, wsID, &job.NodeID, p.UserID, "cancel_compute_job", err, sourceIP)
+		h.auditMCPDenied(ctx, wsID, job.NodeID, p.UserID, "cancel_compute_job", err, sourceIP)
 		return nil, err
 	}
 
 	updated, prevStatus, err := h.svc.CancelJobForActor(ctx, wsID, jobID, p.UserID, true)
 	if err != nil {
-		h.auditMCPDenied(ctx, wsID, &job.NodeID, p.UserID, "cancel_compute_job", err, sourceIP)
+		h.auditMCPDenied(ctx, wsID, job.NodeID, p.UserID, "cancel_compute_job", err, sourceIP)
 		return nil, err
 	}
-	h.auditMCP(ctx, wsID, &updated.NodeID, p.UserID, "cancel_compute_job", updated.Name, map[string]any{
+	h.auditMCP(ctx, wsID, updated.NodeID, p.UserID, "cancel_compute_job", updated.Name, map[string]any{
 		"job_id": updated.ID.String(),
 		"prev":   prevStatus,
 		"status": updated.Status,
@@ -777,13 +798,13 @@ func (h *Handler) toolListComputeJobArtifacts(ctx context.Context, p auth.Princi
 	if err != nil {
 		return nil, err
 	}
-	access, err := h.authorizeMCPNode(ctx, wsID, job.NodeID, p.UserID, false)
+	access, err := h.authorizeMCPJobNode(ctx, wsID, job, p.UserID)
 	if err != nil {
-		h.auditMCPDenied(ctx, wsID, &job.NodeID, p.UserID, "list_compute_job_artifacts", err, sourceIP)
+		h.auditMCPDenied(ctx, wsID, job.NodeID, p.UserID, "list_compute_job_artifacts", err, sourceIP)
 		return nil, err
 	}
 	if err := h.authorizeOwnJob(access, job, p.UserID, "access this job's artifacts"); err != nil {
-		h.auditMCPDenied(ctx, wsID, &job.NodeID, p.UserID, "list_compute_job_artifacts", err, sourceIP)
+		h.auditMCPDenied(ctx, wsID, job.NodeID, p.UserID, "list_compute_job_artifacts", err, sourceIP)
 		return nil, err
 	}
 
@@ -791,7 +812,7 @@ func (h *Handler) toolListComputeJobArtifacts(ctx context.Context, p auth.Princi
 	if err != nil {
 		return nil, err
 	}
-	h.auditMCP(ctx, wsID, &job.NodeID, p.UserID, "list_compute_job_artifacts", job.Name, map[string]any{
+	h.auditMCP(ctx, wsID, job.NodeID, p.UserID, "list_compute_job_artifacts", job.Name, map[string]any{
 		"job_id": job.ID.String(),
 		"path":   res.Path,
 		"count":  len(res.Entries),
@@ -838,13 +859,13 @@ func (h *Handler) toolReadComputeArtifactText(ctx context.Context, p auth.Princi
 	if err != nil {
 		return nil, err
 	}
-	access, err := h.authorizeMCPNode(ctx, wsID, job.NodeID, p.UserID, false)
+	access, err := h.authorizeMCPJobNode(ctx, wsID, job, p.UserID)
 	if err != nil {
-		h.auditMCPDenied(ctx, wsID, &job.NodeID, p.UserID, "read_compute_artifact_text", err, sourceIP)
+		h.auditMCPDenied(ctx, wsID, job.NodeID, p.UserID, "read_compute_artifact_text", err, sourceIP)
 		return nil, err
 	}
 	if err := h.authorizeOwnJob(access, job, p.UserID, "access this job's artifacts"); err != nil {
-		h.auditMCPDenied(ctx, wsID, &job.NodeID, p.UserID, "read_compute_artifact_text", err, sourceIP)
+		h.auditMCPDenied(ctx, wsID, job.NodeID, p.UserID, "read_compute_artifact_text", err, sourceIP)
 		return nil, err
 	}
 
@@ -858,7 +879,7 @@ func (h *Handler) toolReadComputeArtifactText(ctx context.Context, p auth.Princi
 	}
 
 	// Never log artifact text content.
-	h.auditMCP(ctx, wsID, &job.NodeID, p.UserID, "read_compute_artifact_text", job.Name, map[string]any{
+	h.auditMCP(ctx, wsID, job.NodeID, p.UserID, "read_compute_artifact_text", job.Name, map[string]any{
 		"job_id":    job.ID.String(),
 		"path":      strings.TrimSpace(args.Path),
 		"max_bytes": limit,
@@ -899,13 +920,13 @@ func (h *Handler) toolGetComputeArtifactDownloadURL(ctx context.Context, p auth.
 	if err != nil {
 		return nil, err
 	}
-	access, err := h.authorizeMCPNode(ctx, wsID, job.NodeID, p.UserID, false)
+	access, err := h.authorizeMCPJobNode(ctx, wsID, job, p.UserID)
 	if err != nil {
-		h.auditMCPDenied(ctx, wsID, &job.NodeID, p.UserID, "get_compute_artifact_download_url", err, sourceIP)
+		h.auditMCPDenied(ctx, wsID, job.NodeID, p.UserID, "get_compute_artifact_download_url", err, sourceIP)
 		return nil, err
 	}
 	if err := h.authorizeOwnJob(access, job, p.UserID, "access this job's artifacts"); err != nil {
-		h.auditMCPDenied(ctx, wsID, &job.NodeID, p.UserID, "get_compute_artifact_download_url", err, sourceIP)
+		h.auditMCPDenied(ctx, wsID, job.NodeID, p.UserID, "get_compute_artifact_download_url", err, sourceIP)
 		return nil, err
 	}
 	if job.ArtifactsPurged {
@@ -921,7 +942,7 @@ func (h *Handler) toolGetComputeArtifactDownloadURL(ctx context.Context, p auth.
 	}
 
 	// Do not record the signed URL or token in audit details.
-	h.auditMCP(ctx, wsID, &job.NodeID, p.UserID, "get_compute_artifact_download_url", job.Name, map[string]any{
+	h.auditMCP(ctx, wsID, job.NodeID, p.UserID, "get_compute_artifact_download_url", job.Name, map[string]any{
 		"job_id": job.ID.String(),
 		"path":   strings.TrimSpace(args.Path),
 	}, sourceIP)

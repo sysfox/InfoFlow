@@ -195,10 +195,11 @@ func (f *fakeComputeService) StreamBundleFromReader(_ context.Context, wsID, nod
 		return compute.BundleDTO{}, err
 	}
 	f.lastBundleBytes = data
+	nid := nodeID
 	return compute.BundleDTO{
 		ID:          uuid.New(),
 		WorkspaceID: wsID,
-		NodeID:      nodeID,
+		NodeID:      &nid,
 		UploadedBy:  &userID,
 		Filename:    filename,
 		SizeBytes:   int64(len(data)),
@@ -211,10 +212,11 @@ func (f *fakeComputeService) CreateJob(_ context.Context, wsID, nodeID, userID u
 	f.lastCreateSource = source
 	f.lastCreateReq = req
 	sub := userID
+	nid := nodeID
 	job := compute.JobDTO{
 		ID:                      uuid.New(),
 		WorkspaceID:             wsID,
-		NodeID:                  nodeID,
+		NodeID:                  &nid,
 		SubmittedBy:             &sub,
 		Source:                  source,
 		Name:                    req.Name,
@@ -246,7 +248,10 @@ func (f *fakeComputeService) GetJobLogsData(_ context.Context, wsID, jobID, user
 	if err != nil {
 		return compute.JobLogsDTO{}, err
 	}
-	access, err := f.AuthorizeComputeAccess(context.Background(), wsID, job.NodeID, userID, false)
+	if job.NodeID == nil {
+		return compute.JobLogsDTO{}, httpx.Conflict("JOB_NODE_DELETED", "compute node deleted")
+	}
+	access, err := f.AuthorizeComputeAccess(context.Background(), wsID, *job.NodeID, userID, false)
 	if err != nil {
 		return compute.JobLogsDTO{}, err
 	}
@@ -266,7 +271,10 @@ func (f *fakeComputeService) CancelJobForActor(_ context.Context, wsID, jobID, u
 	if err != nil {
 		return compute.JobDTO{}, "", err
 	}
-	access, err := f.AuthorizeComputeAccess(context.Background(), wsID, job.NodeID, userID, false)
+	if job.NodeID == nil {
+		return compute.JobDTO{}, "", httpx.Conflict("JOB_NODE_DELETED", "compute node deleted")
+	}
+	access, err := f.AuthorizeComputeAccess(context.Background(), wsID, *job.NodeID, userID, false)
 	if err != nil {
 		return compute.JobDTO{}, "", err
 	}
@@ -288,7 +296,10 @@ func (f *fakeComputeService) ListArtifactsData(_ context.Context, wsID, jobID, u
 	if err != nil {
 		return compute.ArtifactListDTO{}, err
 	}
-	access, err := f.AuthorizeComputeAccess(context.Background(), wsID, job.NodeID, userID, false)
+	if job.NodeID == nil {
+		return compute.ArtifactListDTO{}, httpx.Conflict("JOB_NODE_DELETED", "compute node deleted")
+	}
+	access, err := f.AuthorizeComputeAccess(context.Background(), wsID, *job.NodeID, userID, false)
 	if err != nil {
 		return compute.ArtifactListDTO{}, err
 	}
@@ -307,7 +318,10 @@ func (f *fakeComputeService) ReadArtifactText(_ context.Context, wsID, jobID, us
 	if err != nil {
 		return "", err
 	}
-	access, err := f.AuthorizeComputeAccess(context.Background(), wsID, job.NodeID, userID, false)
+	if job.NodeID == nil {
+		return "", httpx.Conflict("JOB_NODE_DELETED", "compute node deleted")
+	}
+	access, err := f.AuthorizeComputeAccess(context.Background(), wsID, *job.NodeID, userID, false)
 	if err != nil {
 		return "", err
 	}
@@ -556,7 +570,7 @@ func TestMCPPermissionsRespectAllowMCPFlags(t *testing.T) {
 		f.jobs[jobID] = compute.JobDTO{
 			ID:          jobID,
 			WorkspaceID: wsID,
-			NodeID:      nodeID,
+			NodeID:      &nodeID,
 			SubmittedBy: &owner,
 			Name:        "rl-run",
 			Command:     "python train.py",
@@ -949,7 +963,7 @@ func TestMCPReadArtifactCaps256KiBAndAuditLogsSourceMCP(t *testing.T) {
 	f.jobs[jobID] = compute.JobDTO{
 		ID:          jobID,
 		WorkspaceID: wsID,
-		NodeID:      nodeID,
+		NodeID:      &nodeID,
 		SubmittedBy: &owner,
 		Name:        "sim-run",
 		Status:      "succeeded",
