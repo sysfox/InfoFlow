@@ -248,6 +248,7 @@ export function IssueRelationsPanel({
             type="submit"
             variant="secondary"
             size="sm"
+            className="h-8 shrink-0"
             disabled={!targetIssueId.trim()}
             loading={addMutation.isPending}
           >

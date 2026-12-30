@@ -298,6 +298,7 @@ export function IssueChecklistPanel({
             type="submit"
             variant="secondary"
             size="sm"
+            className="h-8 shrink-0"
             disabled={!newTitle.trim()}
             loading={addMutation.isPending}
           >
