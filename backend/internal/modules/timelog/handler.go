@@ -658,6 +658,7 @@ func (h *Handler) ListPlannerBlocks(w http.ResponseWriter, r *http.Request) {
 		  AND ($3::timestamptz IS NULL OR end_at > $3::timestamptz)
 		  AND ($4::timestamptz IS NULL OR start_at < $4::timestamptz)
 		ORDER BY start_at ASC
+		LIMIT 1000
 	`, wsID, principal.UserID, fromAt, toAt)
 	if err != nil {
 		httpx.WriteError(w, err)
