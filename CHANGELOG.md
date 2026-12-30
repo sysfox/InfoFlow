@@ -6,6 +6,20 @@ InfoFlow 的所有重要变更均记录于此文件。
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-30
+
+### Added
+- **算力节点新建环境支持 GPU 版 PyTorch 替换（全栈）**：
+  - 支持在新建公用/任务 Conda 环境及按任务 Conda 环境时开启 GPU 版 `torch`（CUDA）替换与安装；Compute Agent 探测宿主机驱动 `cuda_version` 并支持 `auto` 自动匹配或手动指定 `cu128`/`cu126`/`cu124`/`cu121`/`cu118` 官方 PyTorch wheel 源，自动规范化 `torch`/`pytorch`/`torchvision`/`torchaudio`、同步重装 ABI 匹配组件并验证 `torch.version.cuda`。
+  - 后端新增数据库迁移 `0013_compute_torch_gpu`、白名单校验与 MCP Schema 支持；前端补充双语配置控件与重跑回填。
+- **基础设施与应用 Compose 栈拆分及 Redis 持久化加固**：新增 `deploy/docker-compose.infra.yml` 与 `deploy/docker-compose.app.yml`，支持容器面板将数据库/Redis 基础设施栈与应用升级栈分离部署，并加固 Redis 持久化配置与静态部署守卫测试（`deploy_config_suite.py`）。
+
+### Fixed
+- **算力节点本地环境深度扫描与自动同步**：
+  - Compute Agent 扩展读取 Windows 实时注册表 `PATH`、`~/.conda/environments.txt`、`~/.condarc`（`envs_dirs`）、Windows 卸载与 PEP 514 Python 注册表及 `conda info --envs --json`，准确发现自定义路径 Conda/Mamba、Python 与 `uv`（并过滤托管及临时任务目录）；新增 60 秒非易失能力指纹巡检并自动上报变更。
+  - 后端在能力变化时向绑定工作区广播 `compute.node.updated` 并同步落库手动扫描结果；前端新建公用环境完成后立即合并显示并保持选中。
+- **瞬态数据库故障下的认证弹性恢复**：后端在会话查询遇到瞬态数据库错误时返回 `503` 而非误判 `401`（`backend/internal/auth/auth.go`）；前端认证守卫针对瞬态错误自动重试，避免直接登出跳转登录页（`frontend/src/hooks/useAuth.tsx`、`frontend/src/App.tsx`）。
+
 ## [0.4.3] - 2026-12-30
 
 ### Added
@@ -178,7 +192,8 @@ InfoFlow 的所有重要变更均记录于此文件。
 - **前端**：搭建独立 Vitest + Testing Library 测试环境，覆盖 API 客户端、SSE、认证、实时同步、组件与安全回归测试，以及中英语言包一致性、语言切换与格式化测试。
 - **基础设施、E2E 与 CI**：新增隔离测试 Docker Compose 栈、黑盒 HTTP/SSE/安全 E2E 回归套件、静态部署与配置守卫（`tests/e2e/deploy_config_suite.py`）与跨平台统一测试入口 `tests/run-all.{sh,ps1}`；GitHub Actions CI 配置有界并发、保留标准输出、执行 `go vet`、`version-check` 门禁并在 `master` 触发。
 
-[Unreleased]: https://github.com/sysfox/InfoFlow/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/sysfox/InfoFlow/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/sysfox/InfoFlow/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/sysfox/InfoFlow/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/sysfox/InfoFlow/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/sysfox/InfoFlow/compare/v0.4.0...v0.4.1
