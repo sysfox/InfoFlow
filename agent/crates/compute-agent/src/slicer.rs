@@ -4182,17 +4182,49 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("infoflow-slicer-vendor-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
-        let fake = dir.join(if cfg!(windows) {
+        let exe_name = if cfg!(windows) {
             "orca-flashforge.exe"
         } else {
             "orca-flashforge"
-        });
+        };
+        let fake = dir.join(exe_name);
+        // Deliberately write non-executable junk so any spawn attempt would fail.
         fs::write(&fake, b"not-a-real-binary").unwrap();
+
+        // Without an adjacent manifest, Windows still detects the file without spawning
+        // while non-Windows requires a working `--version` probe.
+        #[cfg(windows)]
+        {
+            let found = detect_vendor_slicer_in_candidates("orca-flashforge", vec![fake.clone()])
+                .expect("should detect candidate file on Windows without spawning");
+            assert!(found.available);
+            assert_eq!(found.engine, "orca-flashforge");
+            assert_eq!(found.version, "installed");
+            assert_eq!(PathBuf::from(found.path), fake);
+        }
+        #[cfg(not(windows))]
+        assert!(
+            detect_vendor_slicer_in_candidates("orca-flashforge", vec![fake.clone()]).is_none()
+        );
+
+        // With an adjacent manifest, all platforms detect it without spawning.
+        let manifest = ManagedManifest {
+            version: "v1.6.0".into(),
+            executable: exe_name.into(),
+            installed_at: "2026-12-30T00:00:00Z".into(),
+        };
+        fs::write(
+            dir.join("managed-manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
         let found = detect_vendor_slicer_in_candidates("orca-flashforge", vec![fake.clone()])
-            .expect("should detect candidate file");
+            .expect("should detect candidate file from adjacent manifest without spawning");
         assert!(found.available);
         assert_eq!(found.engine, "orca-flashforge");
+        assert_eq!(found.version, "v1.6.0");
         assert_eq!(PathBuf::from(found.path), fake);
+
         assert!(detect_vendor_slicer_in_candidates("bambu-studio", vec![dir.join("missing")]).is_none());
         let _ = fs::remove_dir_all(&dir);
     }
