@@ -426,16 +426,18 @@ export async function sliceWithExternalWorker(opts: {
   filaments: FilamentProfile[];
   process: ProcessProfile;
   plateIndex: number;
+  arrange?: boolean;
   proxySliceFn: (wsId: string, workerId: string, fd: FormData) => Promise<Response>;
   directToken?: string;
 }): Promise<PlateSliceOutput> {
-  const { worker, wsId, file, printer, filaments, process, plateIndex, proxySliceFn, directToken } = opts;
+  const { worker, wsId, file, printer, filaments, process, plateIndex, arrange, proxySliceFn, directToken } = opts;
   const safeProcess = sanitizeProcessForRemote(process);
 
   const fd = new FormData();
   fd.append("file", file, file.name);
   fd.append("brand", printer.brand);
   fd.append("model", printer.modelId);
+  if (typeof arrange === "boolean") fd.append("arrange", String(arrange));
   fd.append("settings", JSON.stringify({ printer, filaments, process: safeProcess, plateIndex }));
 
   let resp: Response;
@@ -459,15 +461,17 @@ export async function sliceWithComputeNode(opts: {
   filaments: FilamentProfile[];
   process: ProcessProfile;
   plateIndex: number;
+  arrange?: boolean;
   computeSliceFn: (wsId: string, nodeId: string, fd: FormData) => Promise<Response>;
 }): Promise<PlateSliceOutput> {
-  const { nodeId, wsId, file, printer, filaments, process, plateIndex, computeSliceFn } = opts;
+  const { nodeId, wsId, file, printer, filaments, process, plateIndex, arrange, computeSliceFn } = opts;
   const safeProcess = sanitizeProcessForRemote(process);
 
   const fd = new FormData();
   fd.append("file", file, file.name);
   fd.append("brand", printer.brand);
   fd.append("model", printer.modelId);
+  if (typeof arrange === "boolean") fd.append("arrange", String(arrange));
   fd.append("settings", JSON.stringify({ printer, filaments, process: safeProcess, plateIndex }));
 
   const resp = await computeSliceFn(wsId, nodeId, fd);

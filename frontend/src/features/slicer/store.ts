@@ -73,7 +73,7 @@ function prepareOrcaSliceFile(
   visible: SceneObject[],
   rawFilesByObjId: Map<string, File>,
   printer: PrinterProfile
-): File {
+): { file: File; arrange: boolean } {
   if (visible.length === 1) {
     const obj = visible[0];
     const raw = rawFilesByObjId.get(obj.id);
@@ -81,15 +81,18 @@ function prepareOrcaSliceFile(
       const lower = raw.name.toLowerCase();
       const isMesh = lower.endsWith(".stl") || lower.endsWith(".obj") || lower.endsWith(".3mf");
       if (isMesh && isIdentityTransform(obj)) {
-        return raw;
+        return { file: raw, arrange: !lower.endsWith(".3mf") };
       }
     }
   }
   const stem = visible[0].sourceFilename || visible[0].name || "plate";
-  return serializeSceneObjectsToBinaryStl(visible, stem, {
-    width: printer.bedWidth,
-    depth: printer.bedDepth,
-  });
+  return {
+    file: serializeSceneObjectsToBinaryStl(visible, stem, {
+      width: printer.bedWidth,
+      depth: printer.bedDepth,
+    }),
+    arrange: false,
+  };
 }
 
 export function cloneProcess(p: ProcessProfile): ProcessProfile {
@@ -610,7 +613,11 @@ export function useSlicerWorkbench(opts: {
       try {
         let output: PlateSliceOutput;
         if (activeComputeNode) {
-          const uploadFile = prepareOrcaSliceFile(visible, rawFilesByObjId, printerProfile);
+          const { file: uploadFile, arrange } = prepareOrcaSliceFile(
+            visible,
+            rawFilesByObjId,
+            printerProfile
+          );
           output = await sliceWithComputeNode({
             nodeId: activeComputeNode.id,
             wsId,
@@ -619,10 +626,15 @@ export function useSlicerWorkbench(opts: {
             filaments,
             process: processProfile,
             plateIndex: activePlateIndex,
+            arrange,
             computeSliceFn: slicerApi.sliceWithComputeNode,
           });
         } else if (activeWorker) {
-          const uploadFile = prepareOrcaSliceFile(visible, rawFilesByObjId, printerProfile);
+          const { file: uploadFile, arrange } = prepareOrcaSliceFile(
+            visible,
+            rawFilesByObjId,
+            printerProfile
+          );
           output = await sliceWithExternalWorker({
             worker: activeWorker,
             wsId,
@@ -631,6 +643,7 @@ export function useSlicerWorkbench(opts: {
             filaments,
             process: processProfile,
             plateIndex: activePlateIndex,
+            arrange,
             proxySliceFn: slicerApi.proxySlice,
             directToken: directWorkerTokens.get(activeWorker.id),
           });
