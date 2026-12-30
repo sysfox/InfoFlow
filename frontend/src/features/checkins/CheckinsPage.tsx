@@ -72,7 +72,7 @@ export function CheckinsPage() {
     enabled: Boolean(wsId),
   });
 
-  const checkins = checkinsQuery.data ?? [];
+  const checkins = Array.isArray(checkinsQuery.data) ? checkinsQuery.data : [];
   const active = useMemo(
     () => checkins.find((c) => c.id === selectedId) ?? checkins[0] ?? null,
     [checkins, selectedId]
@@ -145,7 +145,7 @@ export function CheckinsPage() {
 
   if (!wsId) return null;
 
-  const groups = responsesQuery.data ?? [];
+  const groups = Array.isArray(responsesQuery.data) ? responsesQuery.data : [];
 
   return (
     <div className="flex h-full w-full overflow-hidden">

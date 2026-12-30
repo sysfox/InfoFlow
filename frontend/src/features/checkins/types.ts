@@ -39,6 +39,11 @@ export interface CheckinDateGroup {
   responses: CheckinResponse[];
 }
 
+export interface CheckinResponsesPayload {
+  checkin_id: string;
+  groups: CheckinDateGroup[];
+}
+
 export interface CreateCheckinPayload {
   project_id?: string | null;
   title: string;

@@ -5,6 +5,7 @@ import type {
   CheckinItem,
   CheckinMood,
   CheckinResponse,
+  CheckinResponsesPayload,
   CreateCheckinPayload,
 } from "./types";
 
@@ -17,8 +18,9 @@ export const checkinKeys = {
     ["checkins", wsId, checkinId, "responses"] as const,
 };
 
-export function fetchCheckins(wsId: string) {
-  return api.getData<CheckinItem[]>(base(wsId));
+export async function fetchCheckins(wsId: string): Promise<CheckinItem[]> {
+  const res = await api.getData<CheckinItem[]>(base(wsId));
+  return Array.isArray(res) ? res : [];
 }
 
 export function createCheckin(wsId: string, payload: CreateCheckinPayload) {
@@ -37,8 +39,15 @@ export function deleteCheckin(wsId: string, checkinId: string) {
   return api.delete<void>(`${base(wsId)}/${checkinId}`);
 }
 
-export function fetchCheckinResponses(wsId: string, checkinId: string) {
-  return api.getData<CheckinDateGroup[]>(`${base(wsId)}/${checkinId}/responses`);
+export async function fetchCheckinResponses(
+  wsId: string,
+  checkinId: string
+): Promise<CheckinDateGroup[]> {
+  const res = await api.getData<CheckinResponsesPayload | CheckinDateGroup[]>(
+    `${base(wsId)}/${checkinId}/responses`
+  );
+  if (Array.isArray(res)) return res;
+  return Array.isArray(res?.groups) ? res.groups : [];
 }
 
 export function upsertCheckinResponse(

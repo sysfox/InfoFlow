@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import i18n from "../../i18n";
+import { api } from "../../api/client";
 import * as checkinsApi from "./api";
 import { CheckinsPage } from "./CheckinsPage";
 import type { CheckinDateGroup, CheckinItem } from "./types";
@@ -51,16 +52,45 @@ const SAMPLE_GROUPS: CheckinDateGroup[] = [
   },
 ];
 
+describe("checkins API payload shape", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("unwraps backend { checkin_id, groups } payload from responses endpoint", async () => {
+    vi.spyOn(api, "getData").mockResolvedValue({
+      checkin_id: "ck-1",
+      groups: SAMPLE_GROUPS,
+    });
+    const result = await checkinsApi.fetchCheckinResponses("ws-1", "ck-1");
+    expect(result).toEqual(SAMPLE_GROUPS);
+  });
+
+  it("returns empty array for unexpected responses payload", async () => {
+    vi.spyOn(api, "getData").mockResolvedValue({ checkin_id: "ck-1", groups: null });
+    expect(await checkinsApi.fetchCheckinResponses("ws-1", "ck-1")).toEqual([]);
+  });
+
+  it("returns empty array when checkins endpoint returns non-array", async () => {
+    vi.spyOn(api, "getData").mockResolvedValue({ items: [] });
+    expect(await checkinsApi.fetchCheckins("ws-1")).toEqual([]);
+  });
+});
+
 describe("CheckinsPage", () => {
   beforeEach(async () => {
     vi.restoreAllMocks();
     await i18n.changeLanguage("en");
   });
 
-  it("renders check-ins and submits a response with mood", async () => {
+  it("renders check-ins from real backend payload shape and submits a response with mood", async () => {
     const user = userEvent.setup();
-    vi.spyOn(checkinsApi, "fetchCheckins").mockResolvedValue([SAMPLE_CHECKIN]);
-    vi.spyOn(checkinsApi, "fetchCheckinResponses").mockResolvedValue(SAMPLE_GROUPS);
+    vi.spyOn(api, "getData").mockImplementation((url) => {
+      if (url.endsWith("/responses")) {
+        return Promise.resolve({ checkin_id: "ck-1", groups: SAMPLE_GROUPS });
+      }
+      return Promise.resolve([SAMPLE_CHECKIN]);
+    });
     const submitSpy = vi.spyOn(checkinsApi, "upsertCheckinResponse").mockResolvedValue(
       SAMPLE_GROUPS[0].responses[0]
     );
