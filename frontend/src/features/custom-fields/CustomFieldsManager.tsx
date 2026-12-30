@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, SlidersHorizontal, Trash2 } from "lucide-react";
-import { Badge, Button, EmptyState, Input, Modal, SkeletonRow } from "../../components/ui";
+import { Badge, Button, EmptyState, Input, Modal, Select, SkeletonRow } from "../../components/ui";
 import {
   createFieldDef,
   customFieldKeys,
@@ -240,19 +240,19 @@ export function CustomFieldsManager({
             <label htmlFor={`${idPrefix}-type`} className="text-12 font-medium text-secondary">
               {t("typeLabel")}
             </label>
-            <select
+            <Select
               id={`${idPrefix}-type`}
               aria-label={t("typeLabel")}
               value={fieldType}
               onChange={(e) => setFieldType(e.target.value as CustomFieldType)}
-              className="h-8 w-full rounded-md border border-subtle bg-canvas px-2.5 py-0 text-13 text-primary focus:outline-none focus:ring-1 focus:ring-accent-primary"
+              className="w-full bg-canvas text-13"
             >
               {FIELD_TYPES.map((ft) => (
                 <option key={ft} value={ft}>
                   {t(`types.${ft}`)}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
           {(fieldType === "select" || fieldType === "multi_select") && (
             <div className="space-y-1">

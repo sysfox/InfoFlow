@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SlidersHorizontal } from "lucide-react";
-import { Button, Input, SkeletonRow, cn } from "../../components/ui";
+import { Button, Input, Select, SkeletonRow, cn } from "../../components/ui";
 import {
   customFieldKeys,
   fetchIssueFieldValues,
@@ -124,13 +124,13 @@ export function IssueCustomFieldsPanel({
         );
       case "select":
         return (
-          <select
+          <Select
             id={controlId}
             aria-label={field.name}
             disabled={readOnly}
             value={typeof val === "string" ? val : ""}
             onChange={(e) => setField(field.field_id, e.target.value || null)}
-            className="h-8 w-full rounded-md border border-subtle bg-canvas px-2.5 py-0 text-13 text-primary focus:outline-none focus:ring-1 focus:ring-accent-primary"
+            className="w-full bg-canvas text-13"
           >
             <option value="">{t("none")}</option>
             {(field.options ?? []).map((opt) => (
@@ -138,7 +138,7 @@ export function IssueCustomFieldsPanel({
                 {opt.label}
               </option>
             ))}
-          </select>
+          </Select>
         );
       case "multi_select": {
         const selected = Array.isArray(val) ? (val as string[]) : [];
