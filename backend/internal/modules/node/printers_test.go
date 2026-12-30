@@ -266,3 +266,48 @@ func TestComputePrinterOnline(t *testing.T) {
 		})
 	}
 }
+
+func TestParsePrinterUploadExtras(t *testing.T) {
+	got, err := parsePrinterUploadExtras(
+		`{"bed_leveling":false,"start_immediately":true}`,
+		`[{"toolId":0,"slotId":1}]`,
+		`[{"ams_id":0,"slot_id":2}]`,
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, ok := got["options"].(map[string]any); !ok {
+		t.Fatalf("expected options map, got %T", got["options"])
+	}
+	if mm, ok := got["material_mappings"].([]any); !ok || len(mm) != 1 {
+		t.Fatalf("expected material_mappings slice len 1, got %#v", got["material_mappings"])
+	}
+	if am2, ok := got["ams_mapping2"].([]any); !ok || len(am2) != 1 {
+		t.Fatalf("expected ams_mapping2 slice len 1, got %#v", got["ams_mapping2"])
+	}
+
+	empty, err := parsePrinterUploadExtras(" ", "", "")
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("expected empty map without error, got %#v %v", empty, err)
+	}
+
+	for _, tc := range []struct {
+		name            string
+		opt, mm, am2    string
+	}{
+		{"invalid options json", `{bad`, "", ""},
+		{"options array instead of object", `[1,2]`, "", ""},
+		{"options null", `null`, "", ""},
+		{"invalid material_mappings json", "", `[bad`, ""},
+		{"material_mappings object", "", `{}`, ""},
+		{"material_mappings null", "", `null`, ""},
+		{"invalid ams_mapping2 json", "", "", `not-json`},
+		{"ams_mapping2 null", "", "", `null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := parsePrinterUploadExtras(tc.opt, tc.mm, tc.am2); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+}

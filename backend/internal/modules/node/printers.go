@@ -1456,6 +1456,20 @@ func (h *Handler) handleChunkedPrinterUpload(w http.ResponseWriter, r *http.Requ
 	}
 	filename = sanitizeAttachmentFilename(filename, "job.gcode")
 
+	var uploadExtras map[string]any
+	if !inspectOnly {
+		parsedExtras, pErr := parsePrinterUploadExtras(
+			r.FormValue("options"),
+			r.FormValue("material_mappings"),
+			r.FormValue("ams_mapping2"),
+		)
+		if pErr != nil {
+			httpx.WriteError(w, pErr)
+			return
+		}
+		uploadExtras = parsedExtras
+	}
+
 	beginRaw, err := h.sendPrinterRPC(r.Context(), rec.dto.NodeID, "printer_upload_begin", map[string]any{
 		"filename": filename,
 	}, 20*time.Second)
@@ -1518,23 +1532,8 @@ func (h *Handler) handleChunkedPrinterUpload(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		commitPayload["target"] = target
-		if optStr := strings.TrimSpace(r.FormValue("options")); optStr != "" {
-			var opts map[string]any
-			if json.Unmarshal([]byte(optStr), &opts) == nil {
-				commitPayload["options"] = opts
-			}
-		}
-		if mmStr := strings.TrimSpace(r.FormValue("material_mappings")); mmStr != "" {
-			var mm []any
-			if json.Unmarshal([]byte(mmStr), &mm) == nil {
-				commitPayload["material_mappings"] = mm
-			}
-		}
-		if am2Str := strings.TrimSpace(r.FormValue("ams_mapping2")); am2Str != "" {
-			var am2 []any
-			if json.Unmarshal([]byte(am2Str), &am2) == nil {
-				commitPayload["ams_mapping2"] = am2
-			}
+		for k, v := range uploadExtras {
+			commitPayload[k] = v
 		}
 	}
 
@@ -1551,6 +1550,32 @@ func (h *Handler) handleChunkedPrinterUpload(w http.ResponseWriter, r *http.Requ
 		}, httpx.ClientIP(r))
 	}
 	httpx.WriteJSON(w, http.StatusOK, json.RawMessage(commitRaw))
+}
+
+func parsePrinterUploadExtras(optStr, mmStr, am2Str string) (map[string]any, error) {
+	out := make(map[string]any)
+	if s := strings.TrimSpace(optStr); s != "" {
+		var opts map[string]any
+		if err := json.Unmarshal([]byte(s), &opts); err != nil || opts == nil {
+			return nil, httpx.BadRequest("INVALID_OPTIONS", "options must be a valid JSON object")
+		}
+		out["options"] = opts
+	}
+	if s := strings.TrimSpace(mmStr); s != "" {
+		var mm []any
+		if err := json.Unmarshal([]byte(s), &mm); err != nil || mm == nil {
+			return nil, httpx.BadRequest("INVALID_MATERIAL_MAPPINGS", "material_mappings must be a valid JSON array")
+		}
+		out["material_mappings"] = mm
+	}
+	if s := strings.TrimSpace(am2Str); s != "" {
+		var am2 []any
+		if err := json.Unmarshal([]byte(s), &am2); err != nil || am2 == nil {
+			return nil, httpx.BadRequest("INVALID_AMS_MAPPING2", "ams_mapping2 must be a valid JSON array")
+		}
+		out["ams_mapping2"] = am2
+	}
+	return out, nil
 }
 
 // DownloadPrinterTimelapse streams a Bambu Lab SD card timelapse video to the browser in chunks.
