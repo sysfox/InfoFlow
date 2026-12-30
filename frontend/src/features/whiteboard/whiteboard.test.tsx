@@ -175,6 +175,41 @@ describe("WhiteboardCanvas", () => {
     expect(screen.getByRole("button", { name: "Zoom out" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Reset view" })).toBeInTheDocument();
   });
+
+  it("normalizes legacy seeded elements with type 'rectangle' and fill/stroke fields", () => {
+    const legacyScene = {
+      elements: [
+        {
+          id: "el-1",
+          type: "rectangle",
+          x: 80,
+          y: 80,
+          width: 180,
+          height: 80,
+          text: "Issues & Views",
+          fill: "#dbeafe",
+          stroke: "#2563eb",
+        },
+        {
+          id: "el-2",
+          type: "unknown-shape",
+          text: "Fallback node",
+        },
+      ],
+    } as unknown as WhiteboardScene;
+
+    const { container } = render(<WhiteboardCanvas initialScene={legacyScene} />);
+    expect(screen.getByText("Issues & Views")).toBeInTheDocument();
+    expect(screen.getByText("Fallback node")).toBeInTheDocument();
+
+    const rects = container.querySelectorAll("g > rect");
+    expect(rects).toHaveLength(2);
+    expect(rects[0].getAttribute("stroke")).toBe("#2563eb");
+    expect(rects[0].getAttribute("width")).toBe("180");
+    expect(rects[1].getAttribute("width")).toBe("160");
+    expect(rects[1].getAttribute("height")).toBe("90");
+    expect(rects[1].getAttribute("stroke")).toBe("var(--border-accent-strong)");
+  });
 });
 
 describe("WhiteboardsPage", () => {

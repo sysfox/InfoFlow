@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { Button, cn } from "../../components/ui";
 import { useWhiteboardT } from "./api";
-import type { WhiteboardElement, WhiteboardScene, WhiteboardTool } from "./types";
+import type { WhiteboardElement, WhiteboardElementType, WhiteboardScene, WhiteboardTool } from "./types";
 
 const STICKY_COLORS = ["#fef08a", "#bbf7d0", "#bfdbfe", "#fed7aa", "#fbcfe8"];
 
@@ -38,9 +38,59 @@ function createId(): string {
     : `el_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function asFinite(val: unknown, fallback: number): number {
+  return typeof val === "number" && Number.isFinite(val) ? val : fallback;
+}
+
+function normalizeElement(raw: WhiteboardElement & { fill?: string; stroke?: string }): WhiteboardElement {
+  const rawType = typeof raw.type === "string" ? raw.type : "";
+  const type: WhiteboardElementType =
+    rawType === "sticky" || rawType === "rect" || rawType === "ellipse" || rawType === "text" || rawType === "arrow"
+      ? rawType
+      : "rect";
+
+  const defaultW = type === "text" ? 180 : type === "arrow" ? 0 : 160;
+  const defaultH = type === "text" ? 40 : type === "sticky" ? 120 : type === "arrow" ? 0 : 90;
+  const defaultColor =
+    type === "sticky"
+      ? STICKY_COLORS[0]
+      : type === "text"
+        ? "transparent"
+        : type === "arrow"
+          ? "var(--txt-tertiary)"
+          : "var(--border-accent-strong)";
+
+  const color =
+    (typeof raw.color === "string" && raw.color.trim()) ||
+    (type === "sticky"
+      ? (typeof raw.fill === "string" && raw.fill.trim()) || (typeof raw.stroke === "string" && raw.stroke.trim())
+      : (typeof raw.stroke === "string" && raw.stroke.trim()) || (typeof raw.fill === "string" && raw.fill.trim())) ||
+    defaultColor;
+
+  return {
+    ...raw,
+    id: typeof raw.id === "string" && raw.id ? raw.id : createId(),
+    type,
+    x: asFinite(raw.x, 0),
+    y: asFinite(raw.y, 0),
+    width: type === "arrow" ? asFinite(raw.width, 0) : Math.max(20, asFinite(raw.width, defaultW)),
+    height: type === "arrow" ? asFinite(raw.height, 0) : Math.max(20, asFinite(raw.height, defaultH)),
+    x2: type === "arrow" ? asFinite(raw.x2, asFinite(raw.x, 0) + 80) : raw.x2,
+    y2: type === "arrow" ? asFinite(raw.y2, asFinite(raw.y, 0)) : raw.y2,
+    color,
+  };
+}
+
+function normalizeElements(rawElements: unknown): WhiteboardElement[] {
+  if (!Array.isArray(rawElements)) return [];
+  return rawElements
+    .filter((item): item is WhiteboardElement & { fill?: string; stroke?: string } => Boolean(item && typeof item === "object"))
+    .map(normalizeElement);
+}
+
 function sceneKey(scene: WhiteboardScene): string {
   return JSON.stringify({
-    elements: scene.elements ?? [],
+    elements: normalizeElements(scene.elements),
     viewBox: scene.viewBox ?? null,
   });
 }
@@ -91,7 +141,7 @@ export function WhiteboardCanvas({
   const t = useWhiteboardT();
   const svgRef = useRef<SVGSVGElement>(null);
 
-  const [elements, setElements] = useState<WhiteboardElement[]>(initialScene.elements ?? []);
+  const [elements, setElements] = useState<WhiteboardElement[]>(() => normalizeElements(initialScene.elements));
   const [undoStack, setUndoStack] = useState<WhiteboardElement[][]>([]);
   const [redoStack, setRedoStack] = useState<WhiteboardElement[][]>([]);
   const [tool, setTool] = useState<WhiteboardTool>("select");
@@ -114,7 +164,7 @@ export function WhiteboardCanvas({
     const nextKey = sceneKey(initialScene);
     if (nextKey === lastSceneKeyRef.current) return;
     lastSceneKeyRef.current = nextKey;
-    setElements(initialScene.elements ?? []);
+    setElements(normalizeElements(initialScene.elements));
     setUndoStack([]);
     setRedoStack([]);
     setSelectedId(null);
