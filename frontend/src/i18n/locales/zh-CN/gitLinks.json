@@ -1,0 +1,38 @@
+{
+  "title": "Git 集成",
+  "newIntegration": "添加集成",
+  "createIntegration": "创建集成",
+  "empty": "暂无 Git 集成",
+  "providerLabel": "平台",
+  "repoLabel": "仓库（owner/repo）",
+  "repoPlaceholder": "org/repo",
+  "autoLinkLabel": "自动识别提交/PR 中的工作项编号",
+  "secretNoticeTitle": "Webhook 密钥（仅显示一次）",
+  "webhookUrlLabel": "Webhook 地址",
+  "webhookSecretLabel": "密钥",
+  "copy": "复制",
+  "copied": "已复制",
+  "enabled": "已启用",
+  "disabled": "已停用",
+  "linksTitle": "Git 关联",
+  "addLink": "关联 Git 引用",
+  "noLinks": "暂无 Git 关联",
+  "kindLabel": "类型",
+  "refLabel": "引用 / SHA / PR#",
+  "linkTitleLabel": "标题",
+  "urlLabel": "链接",
+  "statusLabel": "状态",
+  "kinds": {
+    "commit": "提交",
+    "branch": "分支",
+    "pr": "PR",
+    "mr": "MR"
+  },
+  "cancel": "取消",
+  "close": "关闭",
+  "delete": "删除",
+  "add": "添加",
+  "errors": {
+    "saveFailed": "操作失败"
+  }
+}

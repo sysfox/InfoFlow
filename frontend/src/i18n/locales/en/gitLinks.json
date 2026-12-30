@@ -1,0 +1,38 @@
+{
+  "title": "Git Integrations",
+  "newIntegration": "Add integration",
+  "createIntegration": "Create integration",
+  "empty": "No Git integrations yet",
+  "providerLabel": "Provider",
+  "repoLabel": "Repository (owner/repo)",
+  "repoPlaceholder": "org/repo",
+  "autoLinkLabel": "Auto-link issues from commit/PR identifiers",
+  "secretNoticeTitle": "Webhook secret (shown once)",
+  "webhookUrlLabel": "Webhook URL",
+  "webhookSecretLabel": "Secret",
+  "copy": "Copy",
+  "copied": "Copied",
+  "enabled": "Enabled",
+  "disabled": "Disabled",
+  "linksTitle": "Git Links",
+  "addLink": "Link Git ref",
+  "noLinks": "No Git links yet",
+  "kindLabel": "Kind",
+  "refLabel": "Ref / SHA / PR#",
+  "linkTitleLabel": "Title",
+  "urlLabel": "URL",
+  "statusLabel": "Status",
+  "kinds": {
+    "commit": "Commit",
+    "branch": "Branch",
+    "pr": "PR",
+    "mr": "MR"
+  },
+  "cancel": "Cancel",
+  "close": "Close",
+  "delete": "Delete",
+  "add": "Add",
+  "errors": {
+    "saveFailed": "Operation failed"
+  }
+}
