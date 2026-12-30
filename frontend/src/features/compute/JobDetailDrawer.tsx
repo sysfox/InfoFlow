@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useInRouterContext, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Check, Copy, Lock, RotateCw, Square, X } from "lucide-react";
@@ -32,6 +32,30 @@ export interface JobDetailDrawerProps {
   nodes: ComputeNodeDTO[];
   isAdmin: boolean;
   onRerun?: (job: JobDTO) => void;
+  onOpenIssue?: (projectId: string, issueId: string) => void;
+}
+
+function JobLinkedIssuesRouterFooter({
+  wsId,
+  jobId,
+  onClose,
+}: {
+  wsId: string;
+  jobId: string;
+  onClose: () => void;
+}) {
+  const navigate = useNavigate();
+  return (
+    <EntityLinkedIssuesSection
+      wsId={wsId}
+      entityType="compute_job"
+      entityId={jobId}
+      onOpenIssue={(projId, issueId) => {
+        onClose();
+        navigate(`/w/${wsId}/projects/${projId}/issues?issue=${issueId}`);
+      }}
+    />
+  );
 }
 
 type DrawerTab = "logs" | "metrics" | "artifacts";
@@ -44,9 +68,10 @@ export function JobDetailDrawer({
   nodes,
   isAdmin,
   onRerun,
+  onOpenIssue,
 }: JobDetailDrawerProps) {
   const { t } = useTranslation("compute");
-  const navigate = useNavigate();
+  const inRouter = useInRouterContext();
   const queryClient = useQueryClient();
 
   const [tab, setTab] = useState<DrawerTab>("logs");
@@ -594,15 +619,25 @@ export function JobDetailDrawer({
                 </div>
 
                 <div className="shrink-0 max-h-48 overflow-y-auto border-t border-subtle px-5 py-3">
-                  <EntityLinkedIssuesSection
-                    wsId={wsId}
-                    entityType="compute_job"
-                    entityId={job.id}
-                    onOpenIssue={(projId, issueId) => {
-                      onClose();
-                      navigate(`/w/${wsId}/projects/${projId}/issues?issue=${issueId}`);
-                    }}
-                  />
+                  {onOpenIssue ? (
+                    <EntityLinkedIssuesSection
+                      wsId={wsId}
+                      entityType="compute_job"
+                      entityId={job.id}
+                      onOpenIssue={(projId, issueId) => {
+                        onClose();
+                        onOpenIssue(projId, issueId);
+                      }}
+                    />
+                  ) : inRouter ? (
+                    <JobLinkedIssuesRouterFooter wsId={wsId} jobId={job.id} onClose={onClose} />
+                  ) : (
+                    <EntityLinkedIssuesSection
+                      wsId={wsId}
+                      entityType="compute_job"
+                      entityId={job.id}
+                    />
+                  )}
                 </div>
               </>
             )}
