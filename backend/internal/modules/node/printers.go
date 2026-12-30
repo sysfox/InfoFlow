@@ -790,6 +790,9 @@ func (h *Handler) CreatePrinter(w http.ResponseWriter, r *http.Request) {
 		"verified":   rec.dto.Verified,
 	}, httpx.ClientIP(r))
 	h.publishEvent(r.Context(), wsID, "printer.created", savedID)
+	if h.telemetry != nil {
+		h.telemetry.OnWorkspacePrintersChanged(r.Context(), wsID)
+	}
 
 	httpx.WriteJSON(w, http.StatusCreated, rec.dto)
 }
@@ -949,6 +952,9 @@ func (h *Handler) UpdatePrinter(w http.ResponseWriter, r *http.Request) {
 		"printer_id": printerID.String(),
 	}, httpx.ClientIP(r))
 	h.publishEvent(r.Context(), wsID, "printer.updated", printerID)
+	if h.telemetry != nil {
+		h.telemetry.OnWorkspacePrintersChanged(r.Context(), wsID)
+	}
 	httpx.WriteJSON(w, http.StatusOK, updated.dto)
 }
 
@@ -987,6 +993,9 @@ func (h *Handler) DeletePrinter(w http.ResponseWriter, r *http.Request) {
 		"printer_id": printerID.String(),
 	}, httpx.ClientIP(r))
 	h.publishEvent(r.Context(), wsID, "printer.deleted", printerID)
+	if h.telemetry != nil {
+		h.telemetry.OnWorkspacePrintersChanged(r.Context(), wsID, printerID)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

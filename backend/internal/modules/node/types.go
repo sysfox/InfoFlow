@@ -20,6 +20,13 @@ const (
 	StatusRevoked = "revoked"
 
 	DefaultTelemetryIntervalSec = 2
+	DefaultTelemetryIntervalMs  = 2000
+	FastTelemetryIntervalMs     = 200
+	MinTelemetryIntervalMs      = 200
+	MaxTelemetryIntervalMs      = 3600000
+	TelemetryRevertDelay        = 3 * time.Second
+	AlertEvalMinInterval        = 1 * time.Second
+	PrinterPersistInterval      = 2 * time.Second
 	MetricsPersistInterval      = 15 * time.Second
 	MaxRPCSize                  = 16 << 20 // 16 MiB WS frame limit
 )
@@ -99,12 +106,29 @@ type Envelope struct {
 type WelcomePayload struct {
 	NodeID               string        `json:"node_id"`
 	TelemetryIntervalSec int           `json:"telemetry_interval_sec"`
+	TelemetryIntervalMS  int           `json:"telemetry_interval_ms,omitempty"`
 	AutoUpdate           bool          `json:"auto_update"`
 	AllowRemoteExec      bool          `json:"allow_remote_exec"`
 	AllowTerminal        bool          `json:"allow_terminal"`
 	AllowFileManage      bool          `json:"allow_file_manage"`
 	Monitors             []MonitorSpec `json:"monitors"`
 	ServerTime           time.Time     `json:"server_time"`
+}
+
+// TelemetryControlPayload dynamically tunes agent sampling cadence and live printer pushes.
+type TelemetryControlPayload struct {
+	TelemetryIntervalMS *int             `json:"telemetry_interval_ms,omitempty"`
+	PrinterLiveTargets  []map[string]any `json:"printer_live_targets,omitempty"`
+}
+
+// PrinterStatusPushPayload carries a pushed live printer status snapshot from a gateway agent.
+type PrinterStatusPushPayload struct {
+	PrinterID  string            `json:"printer_id"`
+	Online     bool              `json:"online"`
+	State      string            `json:"state"`
+	Status     json.RawMessage   `json:"status,omitempty"`
+	HMSDecoded []json.RawMessage `json:"hms_decoded,omitempty"`
+	Timestamp  time.Time         `json:"ts"`
 }
 
 type HostInfo struct {

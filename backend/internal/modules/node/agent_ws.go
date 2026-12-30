@@ -10,6 +10,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
+	"github.com/infoflow/infoflow/backend/internal/id"
 )
 
 var agentUpgrader = websocket.Upgrader{
@@ -70,9 +71,14 @@ func (h *Handler) AgentWS(w http.ResponseWriter, r *http.Request) {
 	if agentAuth.NodeKind != NodeKindCompute {
 		monitors = h.loadMonitorsForNode(bgCtx, agentAuth.WorkspaceID, agentAuth.ID)
 	}
+	desiredIntervalMs := DefaultTelemetryIntervalMs
+	if h.telemetry != nil {
+		desiredIntervalMs = h.telemetry.DesiredIntervalForNode(bgCtx, agentAuth.ID, agentAuth.WorkspaceID, agentAuth.NodeKind)
+	}
 	welcomeBytes, _ := json.Marshal(WelcomePayload{
 		NodeID:               agentAuth.ID.String(),
 		TelemetryIntervalSec: DefaultTelemetryIntervalSec,
+		TelemetryIntervalMS:  desiredIntervalMs,
 		AutoUpdate:           agentAuth.AutoUpdate,
 		AllowRemoteExec:      agentAuth.AllowRemoteExec,
 		AllowTerminal:        agentAuth.AllowTerminal,
@@ -81,6 +87,9 @@ func (h *Handler) AgentWS(w http.ResponseWriter, r *http.Request) {
 		ServerTime:           time.Now().UTC(),
 	})
 	_ = ac.Send(Envelope{Type: "welcome", Payload: welcomeBytes})
+	if h.telemetry != nil {
+		h.telemetry.OnNodeOnline(bgCtx, agentAuth.WorkspaceID, agentAuth.ID, agentAuth.NodeKind)
+	}
 
 	// Ping watchdog goroutine.
 	pingDone := make(chan struct{})
@@ -105,6 +114,9 @@ func (h *Handler) AgentWS(w http.ResponseWriter, r *http.Request) {
 		ac.Close(websocket.CloseNormalClosure, "")
 		<-pingDone
 		if h.hub.Unregister(ac) {
+			if h.telemetry != nil {
+				h.telemetry.OnNodeOffline(agentAuth.ID)
+			}
 			_, _ = h.db.Exec(context.Background(), `
 				UPDATE nodes SET status = 'offline', updated_at = NOW()
 				WHERE id = $1 AND status = 'online'
@@ -172,6 +184,10 @@ func (h *Handler) AgentWS(w http.ResponseWriter, r *http.Request) {
 			var ce CameraExitPayload
 			if err := json.Unmarshal(env.Payload, &ce); err == nil {
 				h.hub.DispatchCameraExit(ac.NodeID, ce)
+			}
+		case "printer_status":
+			if agentAuth.NodeKind != NodeKindCompute {
+				h.handlePrinterStatusPush(bgCtx, ac, agentAuth, env.Payload)
 			}
 		case "monitor_result":
 			if agentAuth.NodeKind == NodeKindCompute {
@@ -294,8 +310,11 @@ func (h *Handler) handleAgentTelemetry(ctx context.Context, ac *AgentConn, a nod
 	now := time.Now().UTC()
 	snap.Timestamp = clampAgentTimestamp(snap.Timestamp, now)
 	h.hub.SetLatestMetrics(a.ID, snap)
+	if h.telemetry != nil {
+		h.telemetry.PublishNodeTelemetry(ctx, a.ID, a.WorkspaceID, a.NodeKind, snap)
+	}
 
-	// Update live row in nodes every >= 2 seconds (normal tick interval).
+	// Update live row in nodes every >= 1.5 seconds (decoupled from 5Hz browser stream).
 	if now.Sub(ac.lastSeenUpdateAt) >= 1500*time.Millisecond {
 		ac.lastSeenUpdateAt = now
 		snapBytes, _ := json.Marshal(snap)
@@ -341,7 +360,60 @@ func (h *Handler) handleAgentTelemetry(ctx context.Context, ac *AgentConn, a nod
 	}
 
 	if a.NodeKind != NodeKindCompute && h.onTelemetry != nil {
-		h.onTelemetry(ctx, a.WorkspaceID, a.ID, a.Name, snap)
+		if ac.lastAlertEvalAt.IsZero() || now.Sub(ac.lastAlertEvalAt) >= AlertEvalMinInterval {
+			ac.lastAlertEvalAt = now
+			h.onTelemetry(ctx, a.WorkspaceID, a.ID, a.Name, snap)
+		}
+	}
+}
+
+func (h *Handler) handlePrinterStatusPush(ctx context.Context, ac *AgentConn, a nodeRowAuth, raw json.RawMessage) {
+	if h.telemetry == nil {
+		return
+	}
+	var push PrinterStatusPushPayload
+	if err := json.Unmarshal(raw, &push); err != nil {
+		return
+	}
+	printerID, err := id.Parse(strings.TrimSpace(push.PrinterID))
+	if err != nil {
+		return
+	}
+	if _, ok := h.telemetry.resolvePrinterOwner(ctx, printerID, ac.NodeID, a.WorkspaceID); !ok {
+		return
+	}
+	now := time.Now().UTC()
+	push.Timestamp = clampAgentTimestamp(push.Timestamp, now)
+	if strings.TrimSpace(push.State) == "" {
+		if len(push.Status) > 0 {
+			push.State = extractPrinterState(push.Status)
+		} else if !push.Online {
+			push.State = "offline"
+		} else {
+			push.State = "unknown"
+		}
+	}
+	h.telemetry.PublishPrinterStatus(a.WorkspaceID, printerID, push)
+
+	shouldPersist, stateChanged := h.telemetry.shouldPersistPrinter(printerID, push.State, now)
+	if !shouldPersist {
+		return
+	}
+	if len(push.Status) > 0 {
+		_, _ = h.db.Exec(ctx, `
+			UPDATE node_printers
+			SET last_state = $3, last_status = $4::jsonb, last_seen_at = NOW(), updated_at = NOW()
+			WHERE id = $1 AND workspace_id = $2
+		`, printerID, a.WorkspaceID, push.State, string(push.Status))
+	} else {
+		_, _ = h.db.Exec(ctx, `
+			UPDATE node_printers
+			SET last_state = $3, updated_at = NOW()
+			WHERE id = $1 AND workspace_id = $2
+		`, printerID, a.WorkspaceID, push.State)
+	}
+	if stateChanged {
+		h.publishEvent(ctx, a.WorkspaceID, "printer.updated", printerID)
 	}
 }
 

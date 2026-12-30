@@ -52,6 +52,7 @@ type AgentConn struct {
 	writeMu          sync.Mutex
 	lastPersistAt    time.Time
 	lastSeenUpdateAt time.Time
+	lastAlertEvalAt  time.Time
 	closed           bool
 	closeOnce        sync.Once
 	done             chan struct{}

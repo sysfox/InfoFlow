@@ -27,6 +27,7 @@ type Handler struct {
 	redis          *redisx.Client
 	broker         *realtime.Broker
 	hub            *Hub
+	telemetry      *TelemetryBroker
 	releasesDir    string
 	maxBinaryBytes int64
 	signingSecret  string
@@ -95,10 +96,25 @@ func NewHandler(dbMgr *db.Manager, rdb *redisx.Client, broker *realtime.Broker, 
 		alertState:      make(map[string]*alertRuntimeState),
 		printerLastPoll: make(map[uuid.UUID]time.Time),
 	}
+	h.telemetry = NewTelemetryBroker(h)
 	h.onTelemetry = h.evaluateTelemetryAlerts
 	h.onOffline = h.evaluateOfflineAlert
 	h.onOnline = h.resolveOfflineAlert
 	return h
+}
+
+// Telemetry returns the live 5Hz telemetry broker.
+func (h *Handler) Telemetry() *TelemetryBroker {
+	return h.telemetry
+}
+
+// ServeTelemetrySSE streams live node and printer telemetry snapshots over SSE.
+func (h *Handler) ServeTelemetrySSE(w http.ResponseWriter, r *http.Request) {
+	if h.telemetry == nil {
+		httpx.WriteError(w, httpx.Internal("telemetry broker unavailable"))
+		return
+	}
+	h.telemetry.ServeTelemetrySSE(w, r)
 }
 
 func (h *Handler) Hub() *Hub {

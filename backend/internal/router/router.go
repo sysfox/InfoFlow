@@ -290,6 +290,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 
 			// Realtime SSE
 			pr.Get("/workspaces/{wsId}/events", broker.ServeSSE)
+			pr.Get("/workspaces/{wsId}/telemetry/stream", nodeH.ServeTelemetrySSE)
 
 			// Sub-node management (workspace RBAC enforced inside handlers)
 			pr.Get("/workspaces/{wsId}/nodes", nodeH.ListNodes)
