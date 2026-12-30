@@ -2462,56 +2462,103 @@ pub fn write_orca_profile_files_with_hints(
         process_map.insert("support_object_xy_distance".into(), json!(format_num(v)));
     }
 
-    // Others: adhesion, z-hop, wipe, prime tower, flush matrix
-    if let Some(adh) = opt_str(others, &["adhesion"]) {
-        match adh.to_ascii_lowercase().as_str() {
-            "none" => {
-                process_map.insert("brim_type".into(), json!("no_brim"));
-                process_map.insert("skirt_loops".into(), json!("0"));
-            }
-            "brim" => {
-                process_map.insert("brim_type".into(), json!("outer_only"));
-            }
-            "skirt" => {
-                process_map.insert("brim_type".into(), json!("no_brim"));
-            }
-            "raft" => {
-                process_map.insert("brim_type".into(), json!("no_brim"));
-            }
-            _ => {}
-        }
-    }
-    if let Some(bt) = opt_str(others, &["brimType", "brim_type"])
-        .or_else(|| opt_str(proc_cfg, &["brim_type"]))
-    {
-        let b_low = bt.to_ascii_lowercase();
-        if matches!(
+    // Others: adhesion (strictly gated by mode so stale inactive UI fields never leak),
+    // z-hop, wipe, prime tower, flush matrix.
+    let valid_brim_type = |raw: &str| -> Option<String> {
+        let b_low = raw.to_ascii_lowercase();
+        matches!(
             b_low.as_str(),
             "no_brim" | "outer_only" | "inner_only" | "outer_and_inner" | "auto_brim" | "brim_ears"
-        ) {
-            process_map.insert("brim_type".into(), json!(b_low));
+        )
+        .then_some(b_low)
+    };
+    let adh_mode = opt_str(others, &["adhesion"]).map(|s| s.to_ascii_lowercase());
+    let others_brim_type = opt_str(others, &["brimType", "brim_type"]).and_then(valid_brim_type);
+    let proc_brim_type = opt_str(proc_cfg, &["brim_type"]).and_then(valid_brim_type);
+    let others_brim_w = opt_f64(others, &["brimWidthMm", "brim_width"], 0.0, 50.0);
+    let proc_brim_w = opt_f64(proc_cfg, &["brim_width"], 0.0, 50.0);
+    let others_skirt_loops = opt_f64(others, &["skirtLoops", "skirt_loops"], 0.0, 20.0);
+    let proc_skirt_loops = opt_f64(proc_cfg, &["skirt_loops"], 0.0, 20.0);
+    let others_skirt_dist = opt_f64(others, &["skirtDistanceMm", "skirt_distance"], 0.0, 50.0);
+    let proc_skirt_dist = opt_f64(proc_cfg, &["skirt_distance"], 0.0, 50.0);
+    let others_raft_layers = opt_f64(others, &["raftLayers", "raft_layers"], 0.0, 20.0);
+    let proc_raft_layers = opt_f64(proc_cfg, &["raft_layers"], 0.0, 20.0);
+
+    match adh_mode.as_deref() {
+        Some("none") => {
+            process_map.insert("brim_type".into(), json!("no_brim"));
+            process_map.insert("brim_width".into(), json!("0"));
+            process_map.insert("skirt_loops".into(), json!("0"));
+            process_map.insert("raft_layers".into(), json!("0"));
+        }
+        Some("skirt") => {
+            let loops = others_skirt_loops
+                .or(proc_skirt_loops)
+                .map(|v| v.round().max(0.0))
+                .unwrap_or(0.0);
+            process_map.insert("brim_type".into(), json!("no_brim"));
+            process_map.insert("brim_width".into(), json!("0"));
+            process_map.insert("raft_layers".into(), json!("0"));
+            process_map.insert("skirt_loops".into(), json!(format_num(loops)));
+            if loops > 0.0 {
+                if let Some(d) = others_skirt_dist.or(proc_skirt_dist) {
+                    process_map.insert("skirt_distance".into(), json!(format_num(d)));
+                }
+            }
+        }
+        Some("brim") => {
+            let bt = others_brim_type
+                .or(proc_brim_type)
+                .unwrap_or_else(|| "outer_only".to_string());
+            let bw = others_brim_w.or(proc_brim_w).unwrap_or(5.0);
+            process_map.insert("brim_type".into(), json!(bt));
+            process_map.insert("brim_width".into(), json!(format_num(bw)));
+            process_map.insert("skirt_loops".into(), json!("0"));
+            process_map.insert("raft_layers".into(), json!("0"));
+        }
+        Some("raft") => {
+            let layers = others_raft_layers
+                .or(proc_raft_layers)
+                .map(|v| v.round().max(0.0))
+                .unwrap_or(0.0);
+            process_map.insert("brim_type".into(), json!("no_brim"));
+            process_map.insert("brim_width".into(), json!("0"));
+            process_map.insert("skirt_loops".into(), json!("0"));
+            process_map.insert("raft_layers".into(), json!(format_num(layers)));
+            if layers > 0.0 {
+                process_map.insert("raft_expansion".into(), json!("1.5"));
+                process_map.insert("raft_first_layer_expansion".into(), json!("2"));
+            }
+        }
+        _ => {
+            // Omitted/unknown adhesion: default explicitly to no_brim/0/0/0 (matching
+            // Bambu Studio / Flash Studio) unless caller supplied raw proc_cfg keys directly.
+            let bt = proc_brim_type.unwrap_or_else(|| "no_brim".to_string());
+            let bw = proc_brim_w.unwrap_or(0.0);
+            let loops = proc_skirt_loops.map(|v| v.round().max(0.0)).unwrap_or(0.0);
+            let layers = proc_raft_layers.map(|v| v.round().max(0.0)).unwrap_or(0.0);
+            process_map.insert("brim_type".into(), json!(bt));
+            process_map.insert("brim_width".into(), json!(format_num(bw)));
+            process_map.insert("skirt_loops".into(), json!(format_num(loops)));
+            if loops > 0.0 {
+                if let Some(d) = proc_skirt_dist {
+                    process_map.insert("skirt_distance".into(), json!(format_num(d)));
+                }
+            }
+            process_map.insert("raft_layers".into(), json!(format_num(layers)));
+            if layers > 0.0 {
+                process_map.insert("raft_expansion".into(), json!("1.5"));
+                process_map.insert("raft_first_layer_expansion".into(), json!("2"));
+            }
         }
     }
-    if let Some(v) = opt_f64(others, &["brimWidthMm", "brim_width"], 0.0, 50.0)
-        .or_else(|| opt_f64(proc_cfg, &["brim_width"], 0.0, 50.0))
-    {
-        process_map.insert("brim_width".into(), json!(format_num(v)));
-    }
-    if let Some(v) = opt_f64(others, &["skirtLoops", "skirt_loops"], 0.0, 20.0)
-        .or_else(|| opt_f64(proc_cfg, &["skirt_loops"], 0.0, 20.0))
-    {
-        process_map.insert("skirt_loops".into(), json!(format_num(v.round())));
-    }
-    if let Some(v) = opt_f64(others, &["skirtDistanceMm", "skirt_distance"], 0.0, 50.0)
-        .or_else(|| opt_f64(proc_cfg, &["skirt_distance"], 0.0, 50.0))
-    {
-        process_map.insert("skirt_distance".into(), json!(format_num(v)));
-    }
-    if let Some(v) = opt_f64(others, &["raftLayers", "raft_layers"], 0.0, 20.0)
-        .or_else(|| opt_f64(proc_cfg, &["raft_layers"], 0.0, 20.0))
-    {
-        process_map.insert("raft_layers".into(), json!(format_num(v.round())));
-    }
+
+    // Vendor-aligned adhesion/support-brim guard defaults (matching Flash Studio / Bambu Studio).
+    process_map.insert("brim_object_gap".into(), json!("0.1"));
+    process_map.insert("skirt_height".into(), json!("1"));
+    process_map.insert("skirt_per_object".into(), json!("1"));
+    process_map.insert("tree_support_auto_brim".into(), json!("1"));
+    process_map.insert("tree_support_brim_width".into(), json!("3"));
     if let Some(v) = opt_f64(others, &["zHopMm", "z_hop"], 0.0, 5.0)
         .or_else(|| opt_f64(proc_cfg, &["z_hop"], 0.0, 5.0))
     {
@@ -4147,6 +4194,90 @@ mod tests {
         assert_eq!(found.engine, "orca-flashforge");
         assert_eq!(PathBuf::from(found.path), fake);
         assert!(detect_vendor_slicer_in_candidates("bambu-studio", vec![dir.join("missing")]).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gates_adhesion_fields_and_blocks_stale_raft_brim_skirt_leakage() {
+        let dir =
+            std::env::temp_dir().join(format!("infoflow-slicer-adh-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let write_proc = |settings: Value| -> Value {
+            let (_, pp, _) = write_orca_profile_files(&dir, &settings).unwrap();
+            serde_json::from_slice(&fs::read(pp).unwrap()).unwrap()
+        };
+
+        // Real frontend stale shape: all 4 numeric fields populated simultaneously
+        let p_none = write_proc(json!({
+            "process": { "others": { "adhesion": "none", "brimWidthMm": 5, "skirtLoops": 1, "skirtDistanceMm": 3, "raftLayers": 2 } }
+        }));
+        assert_eq!(p_none["brim_type"], "no_brim");
+        assert_eq!(p_none["brim_width"], "0");
+        assert_eq!(p_none["skirt_loops"], "0");
+        assert_eq!(p_none["raft_layers"], "0");
+        assert!(p_none.get("skirt_distance").is_none());
+        assert!(p_none.get("raft_expansion").is_none());
+        assert_eq!(p_none["brim_object_gap"], "0.1");
+        assert_eq!(p_none["skirt_height"], "1");
+        assert_eq!(p_none["skirt_per_object"], "1");
+        assert_eq!(p_none["tree_support_auto_brim"], "1");
+        assert_eq!(p_none["tree_support_brim_width"], "3");
+
+        let p_skirt = write_proc(json!({
+            "process": { "others": { "adhesion": "skirt", "brimWidthMm": 5, "skirtLoops": 1, "skirtDistanceMm": 3, "raftLayers": 2 } }
+        }));
+        assert_eq!(p_skirt["brim_type"], "no_brim");
+        assert_eq!(p_skirt["brim_width"], "0");
+        assert_eq!(p_skirt["skirt_loops"], "1");
+        assert_eq!(p_skirt["skirt_distance"], "3");
+        assert_eq!(p_skirt["raft_layers"], "0");
+
+        let p_brim = write_proc(json!({
+            "process": { "others": { "adhesion": "brim", "brimWidthMm": 5, "skirtLoops": 1, "skirtDistanceMm": 3, "raftLayers": 2 } }
+        }));
+        assert_eq!(p_brim["brim_type"], "outer_only");
+        assert_eq!(p_brim["brim_width"], "5");
+        assert_eq!(p_brim["skirt_loops"], "0");
+        assert_eq!(p_brim["raft_layers"], "0");
+
+        let p_brim_custom = write_proc(json!({
+            "process": { "others": { "adhesion": "brim", "brimType": "outer_and_inner", "brimWidthMm": 4, "skirtLoops": 2, "raftLayers": 2 } }
+        }));
+        assert_eq!(p_brim_custom["brim_type"], "outer_and_inner");
+        assert_eq!(p_brim_custom["brim_width"], "4");
+        assert_eq!(p_brim_custom["skirt_loops"], "0");
+        assert_eq!(p_brim_custom["raft_layers"], "0");
+
+        let p_raft = write_proc(json!({
+            "process": { "others": { "adhesion": "raft", "brimWidthMm": 5, "skirtLoops": 1, "skirtDistanceMm": 3, "raftLayers": 2 } }
+        }));
+        assert_eq!(p_raft["brim_type"], "no_brim");
+        assert_eq!(p_raft["brim_width"], "0");
+        assert_eq!(p_raft["skirt_loops"], "0");
+        assert_eq!(p_raft["raft_layers"], "2");
+        assert_eq!(p_raft["raft_expansion"], "1.5");
+        assert_eq!(p_raft["raft_first_layer_expansion"], "2");
+
+        // Omitted adhesion defaults explicitly to safe no_brim/0/0/0 (never leaks stale others)
+        let p_omitted = write_proc(json!({
+            "process": { "others": { "brimWidthMm": 5, "skirtLoops": 1, "raftLayers": 2 } }
+        }));
+        assert_eq!(p_omitted["brim_type"], "no_brim");
+        assert_eq!(p_omitted["brim_width"], "0");
+        assert_eq!(p_omitted["skirt_loops"], "0");
+        assert_eq!(p_omitted["raft_layers"], "0");
+
+        // Omitted adhesion still honors explicit raw proc_cfg keys
+        let p_raw = write_proc(json!({
+            "process": { "brim_type": "auto_brim", "brim_width": 4, "skirt_loops": 2, "skirt_distance": 2.5 }
+        }));
+        assert_eq!(p_raw["brim_type"], "auto_brim");
+        assert_eq!(p_raw["brim_width"], "4");
+        assert_eq!(p_raw["skirt_loops"], "2");
+        assert_eq!(p_raw["skirt_distance"], "2.5");
+        assert_eq!(p_raw["raft_layers"], "0");
+
         let _ = fs::remove_dir_all(&dir);
     }
 
