@@ -38,6 +38,7 @@ pub fn capabilities_fingerprint(caps: &agent_common::protocol::ComputeCapabiliti
         "has_desktop": caps.has_desktop,
         "agent_platform": caps.agent_platform,
         "slicer": caps.slicer,
+        "s3_transfer": caps.s3_transfer,
         "gpus": gpu_ids,
         "envs": caps.envs,
     }))
@@ -76,6 +77,28 @@ struct ArtifactStreamPayload {
 
 fn default_output_subdir() -> String {
     "outputs".to_string()
+}
+
+fn default_one_u32() -> u32 {
+    1
+}
+
+#[derive(Debug, Deserialize)]
+struct ArchiveArtifactsPayload {
+    job_id: String,
+    #[serde(default)]
+    workspace_id: String,
+    #[serde(default = "default_output_subdir")]
+    output_subdir: String,
+    #[serde(default)]
+    task_dir: String,
+    #[serde(default)]
+    batch_index: u32,
+    #[serde(default = "default_one_u32")]
+    #[allow(dead_code)]
+    total_batches: u32,
+    #[serde(default)]
+    files: Vec<files::ArchiveArtifactFile>,
 }
 
 pub struct ComputeRuntime {
@@ -505,6 +528,17 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
                             }
                         }
                     }
+                    "compute.archive_artifacts" => {
+                        if let Some(p) = env.payload {
+                            if let Ok(req) = serde_json::from_value::<ArchiveArtifactsPayload>(p) {
+                                let rt_c = rt.clone();
+                                let tx = out_tx.clone();
+                                tokio::spawn(async move {
+                                    handle_archive_artifacts(rt_c, req, tx).await;
+                                });
+                            }
+                        }
+                    }
                     "compute.job_dispatch" => {
                         if let Some(p) = env.payload {
                             if let Ok(job) = serde_json::from_value::<JobDispatchPayload>(p) {
@@ -824,6 +858,188 @@ async fn handle_artifact_stream(
         warn!(job_id = %req.job_id, error = %e, "artifact upload failed");
         send_artifact_error(&out_tx, &req.ticket, &req.transfer_url, &req.job_id, &e).await;
     }
+}
+
+async fn emit_archive_ack(
+    out_tx: &mpsc::Sender<Envelope>,
+    job_id: &str,
+    batch_index: u32,
+    ok: bool,
+    uploaded_files: usize,
+    error: String,
+    failed_files: Vec<files::ArchiveFailedFile>,
+) {
+    let _ = out_tx
+        .send(Envelope {
+            msg_type: "compute.archive_artifacts_ack".to_string(),
+            id: None,
+            payload: Some(json!({
+                "job_id": job_id,
+                "batch_index": batch_index,
+                "ok": ok,
+                "uploaded_files": uploaded_files,
+                "error": error,
+                "failed_files": failed_files,
+            })),
+        })
+        .await;
+}
+
+async fn handle_archive_artifacts(
+    rt: Arc<ComputeRuntime>,
+    req: ArchiveArtifactsPayload,
+    out_tx: mpsc::Sender<Envelope>,
+) {
+    handle_archive_artifacts_with_options(
+        rt,
+        req,
+        out_tx,
+        files::DEFAULT_ARCHIVE_CONCURRENCY,
+        files::DEFAULT_ARCHIVE_MAX_RETRIES,
+        Duration::from_millis(files::DEFAULT_ARCHIVE_RETRY_BASE_MS),
+    )
+    .await;
+}
+
+async fn handle_archive_artifacts_with_options(
+    rt: Arc<ComputeRuntime>,
+    req: ArchiveArtifactsPayload,
+    out_tx: mpsc::Sender<Envelope>,
+    concurrency: usize,
+    max_retries: usize,
+    retry_base_backoff: Duration,
+) {
+    if !executor::is_safe_id(&req.job_id) {
+        let failed = req
+            .files
+            .into_iter()
+            .map(|f| files::ArchiveFailedFile {
+                rel_path: f.rel_path,
+                error: "invalid job_id".to_string(),
+            })
+            .collect();
+        emit_archive_ack(
+            &out_tx,
+            &req.job_id,
+            req.batch_index,
+            false,
+            0,
+            "invalid job_id".to_string(),
+            failed,
+        )
+        .await;
+        return;
+    }
+
+    let data_root = rt.cfg.read().await.data_root_path();
+    let outputs_res: Result<PathBuf, String> = if !req.workspace_id.trim().is_empty() {
+        if !executor::is_safe_id(&req.workspace_id) {
+            Err("invalid workspace_id".to_string())
+        } else {
+            let out_sub = files::validate_safe_rel_path(&req.output_subdir, true)
+                .ok()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| PathBuf::from("outputs"));
+            JobExecutor::resolve_job_dir(&data_root, &req.workspace_id, &req.job_id, &req.task_dir)
+                .and_then(|job_root| {
+                    let job_root_canon = std::fs::canonicalize(&job_root)
+                        .map_err(|_| "job directory not found".to_string())?;
+                    files::check_no_symlink_components(&job_root_canon, &out_sub)?;
+                    files::ensure_within_canonical_root(&job_root_canon, &job_root_canon.join(&out_sub))
+                })
+        }
+    } else if let Some(loc) = rt.executor.lookup_job_location(&req.job_id).await {
+        let out_sub = files::validate_safe_rel_path(&loc.output_subdir, true)
+            .ok()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| PathBuf::from("outputs"));
+        JobExecutor::resolve_job_dir(&data_root, &loc.workspace_id, &req.job_id, &loc.task_dir)
+            .and_then(|job_root| {
+                let job_root_canon = std::fs::canonicalize(&job_root)
+                    .map_err(|_| "job directory not found".to_string())?;
+                files::check_no_symlink_components(&job_root_canon, &out_sub)?;
+                files::ensure_within_canonical_root(&job_root_canon, &job_root_canon.join(&out_sub))
+            })
+    } else {
+        let dr = data_root.clone();
+        let jid = req.job_id.clone();
+        let sub = req.output_subdir.clone();
+        tokio::task::spawn_blocking(move || executor::find_job_outputs_dir_by_id(&dr, &jid, &sub))
+            .await
+            .unwrap_or_else(|_| Err("failed to resolve job outputs directory".to_string()))
+    };
+
+    let outputs_dir = match outputs_res {
+        Ok(d) => d,
+        Err(e) => {
+            warn!(job_id = %req.job_id, batch_index = req.batch_index, error = %e, "archive artifacts outputs resolution failed");
+            let failed = req
+                .files
+                .into_iter()
+                .map(|f| files::ArchiveFailedFile {
+                    rel_path: f.rel_path,
+                    error: e.clone(),
+                })
+                .collect();
+            emit_archive_ack(&out_tx, &req.job_id, req.batch_index, false, 0, e, failed).await;
+            return;
+        }
+    };
+
+    let (prog_tx, mut prog_rx) = mpsc::channel::<files::ArchiveProgress>(64);
+    let tx_prog = out_tx.clone();
+    let jid_prog = req.job_id.clone();
+    let prog_task = tokio::spawn(async move {
+        while let Some(p) = prog_rx.recv().await {
+            let _ = tx_prog
+                .send(Envelope {
+                    msg_type: "compute.artifacts_archive_progress".to_string(),
+                    id: None,
+                    payload: Some(json!({
+                        "job_id": jid_prog,
+                        "uploaded_files": p.uploaded_files,
+                        "total_files": p.total_files,
+                        "uploaded_bytes": p.uploaded_bytes,
+                        "total_bytes": p.total_bytes,
+                    })),
+                })
+                .await;
+        }
+    });
+
+    let file_count = req.files.len();
+    let result = files::upload_archive_batch(
+        &outputs_dir,
+        req.files,
+        concurrency,
+        max_retries,
+        retry_base_backoff,
+        Some(prog_tx),
+    )
+    .await;
+    let _ = prog_task.await;
+
+    if !result.ok {
+        warn!(
+            job_id = %req.job_id,
+            batch_index = req.batch_index,
+            uploaded = result.uploaded_files,
+            total = file_count,
+            error = %result.error,
+            "archive artifacts batch finished with errors"
+        );
+    }
+
+    emit_archive_ack(
+        &out_tx,
+        &req.job_id,
+        req.batch_index,
+        result.ok,
+        result.uploaded_files,
+        result.error,
+        result.failed_files,
+    )
+    .await;
 }
 
 async fn handle_rpc(rt: Arc<ComputeRuntime>, req: RpcRequest) -> RpcResponse {
@@ -1225,5 +1441,92 @@ mod tests {
             capabilities_fingerprint(&base),
             capabilities_fingerprint(&cuda_changed)
         );
+
+        let mut s3_changed = base.clone();
+        s3_changed.s3_transfer = true;
+        assert_ne!(
+            capabilities_fingerprint(&base),
+            capabilities_fingerprint(&s3_changed)
+        );
+
+        let caps = telemetry::collect_capabilities(Path::new("."), "", &std::collections::HashMap::new());
+        assert!(caps.s3_transfer);
+    }
+
+    #[tokio::test]
+    async fn handle_archive_artifacts_emits_progress_and_ack() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let root = std::env::temp_dir().join(format!("infoflow-ws-arch-{}", uuid::Uuid::new_v4()));
+        let out_dir = root.join("workspaces").join("ws-1").join("jobs").join("job-arch-1").join("outputs");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        std::fs::write(out_dir.join("res.txt"), b"result").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            let _ = sock.shutdown().await;
+        });
+
+        let mut cfg = ComputeAgentConfig::default();
+        cfg.master_url = "https://panel.example.com".to_string();
+        cfg.node_id = "node-1".to_string();
+        cfg.data_root = root.to_string_lossy().into_owned();
+        let rt = Arc::new(ComputeRuntime::new(cfg, root.join("config.toml")));
+
+        let (tx, mut rx) = mpsc::channel::<Envelope>(16);
+        // Deliberately omit workspace_id to verify discovery fallback.
+        handle_archive_artifacts_with_options(
+            rt,
+            ArchiveArtifactsPayload {
+                job_id: "job-arch-1".to_string(),
+                workspace_id: String::new(),
+                output_subdir: "outputs".to_string(),
+                task_dir: String::new(),
+                batch_index: 2,
+                total_batches: 3,
+                files: vec![files::ArchiveArtifactFile {
+                    rel_path: "res.txt".to_string(),
+                    upload_url: format!("http://{}/outputs/res.txt?sig=XYZ", addr),
+                    size_bytes: 6,
+                    content_type: "text/plain".to_string(),
+                    content_disposition: "attachment".to_string(),
+                }],
+            },
+            tx,
+            3,
+            1,
+            Duration::from_millis(5),
+        )
+        .await;
+
+        let env_prog = rx.recv().await.expect("expected progress envelope");
+        assert_eq!(env_prog.msg_type, "compute.artifacts_archive_progress");
+        let p = env_prog.payload.unwrap();
+        assert_eq!(p.get("job_id").and_then(|v| v.as_str()), Some("job-arch-1"));
+        assert_eq!(p.get("uploaded_files").and_then(|v| v.as_u64()), Some(1));
+        assert_eq!(p.get("total_files").and_then(|v| v.as_u64()), Some(1));
+        assert_eq!(p.get("uploaded_bytes").and_then(|v| v.as_u64()), Some(6));
+        assert_eq!(p.get("total_bytes").and_then(|v| v.as_u64()), Some(6));
+
+        let env_ack = rx.recv().await.expect("expected ack envelope");
+        assert_eq!(env_ack.msg_type, "compute.archive_artifacts_ack");
+        let a = env_ack.payload.unwrap();
+        assert_eq!(a.get("job_id").and_then(|v| v.as_str()), Some("job-arch-1"));
+        assert_eq!(a.get("batch_index").and_then(|v| v.as_u64()), Some(2));
+        assert_eq!(a.get("ok").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(a.get("uploaded_files").and_then(|v| v.as_u64()), Some(1));
+        assert_eq!(a.get("error").and_then(|v| v.as_str()), Some(""));
+        assert_eq!(a.get("failed_files").and_then(|v| v.as_array()).unwrap().len(), 0);
+
+        let _ = server.await;
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

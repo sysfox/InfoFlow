@@ -138,6 +138,8 @@ pub struct ComputeCapabilities {
     pub conda_bin: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cuda_version: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub s3_transfer: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

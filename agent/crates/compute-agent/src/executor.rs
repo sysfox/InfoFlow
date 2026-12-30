@@ -51,9 +51,13 @@ pub struct JobDispatchPayload {
     #[serde(default)]
     pub bundle_id: Option<String>,
     #[serde(default)]
+    pub bundle_download_url: Option<String>,
+    #[serde(default)]
     pub bundle_sha256: String,
     #[serde(default)]
     pub bundle_filename: String,
+    #[serde(default)]
+    pub max_archive_files: Option<usize>,
     #[serde(default)]
     pub working_subdir: String,
     #[serde(default = "default_output_subdir")]
@@ -110,12 +114,23 @@ pub struct ActiveJobInfo {
     pub tree: Option<Arc<ProcessTreeHandle>>,
 }
 
+const MAX_JOB_LOCATIONS: usize = 512;
+
+#[derive(Debug, Clone)]
+pub struct JobLocation {
+    pub workspace_id: String,
+    pub output_subdir: String,
+    pub task_dir: String,
+    recorded_at: Instant,
+}
+
 #[derive(Clone)]
 pub struct JobExecutor {
     cfg: Arc<RwLock<ComputeAgentConfig>>,
     active: Arc<RwLock<HashMap<String, ActiveJobInfo>>>,
     envs: Arc<RwLock<Vec<ComputeEnvPreset>>>,
     recent_logs: Arc<RwLock<Vec<String>>>,
+    job_locations: Arc<RwLock<HashMap<String, JobLocation>>>,
 }
 
 impl JobExecutor {
@@ -128,7 +143,40 @@ impl JobExecutor {
             active: Arc::new(RwLock::new(HashMap::new())),
             envs,
             recent_logs: Arc::new(RwLock::new(Vec::new())),
+            job_locations: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    pub async fn record_job_location(
+        &self,
+        job_id: &str,
+        workspace_id: &str,
+        output_subdir: &str,
+        task_dir: &str,
+    ) {
+        let mut map = self.job_locations.write().await;
+        if map.len() >= MAX_JOB_LOCATIONS && !map.contains_key(job_id) {
+            if let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, v)| v.recorded_at)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+        }
+        map.insert(
+            job_id.to_string(),
+            JobLocation {
+                workspace_id: workspace_id.to_string(),
+                output_subdir: output_subdir.to_string(),
+                task_dir: task_dir.to_string(),
+                recorded_at: Instant::now(),
+            },
+        );
+    }
+
+    pub async fn lookup_job_location(&self, job_id: &str) -> Option<JobLocation> {
+        self.job_locations.read().await.get(job_id).cloned()
     }
 
     pub async fn push_agent_log(&self, line: impl Into<String>) {
@@ -289,6 +337,17 @@ impl JobExecutor {
         let outputs_dir = job_root.join(&output_subdir_rel);
         let logs_dir = job_root.join("logs");
         let log_path = logs_dir.join("output.log");
+        let max_archive_files = job
+            .max_archive_files
+            .unwrap_or(files::DEFAULT_MAX_ARCHIVE_FILES);
+
+        self.record_job_location(
+            &job.job_id,
+            &job.workspace_id,
+            &output_subdir_rel.to_string_lossy().replace('\\', "/"),
+            &job.task_dir,
+        )
+        .await;
 
         for d in [&work_dir, &logs_dir] {
             if let Err(e) = fs::create_dir_all(d) {
@@ -336,8 +395,138 @@ impl JobExecutor {
         )
         .await;
 
-        // 1. Safe bundle extraction if bundle attached.
-        if !job.bundle_sha256.trim().is_empty() {
+        // 1. Safe bundle download (if S3 presigned URL provided) and extraction.
+        let bundle_dl_url = job
+            .bundle_download_url
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("");
+        let has_s3_bundle = !bundle_dl_url.is_empty();
+        if has_s3_bundle || !job.bundle_sha256.trim().is_empty() {
+            let ext = archive_ext(&job.bundle_filename);
+            let cache_dir = ws_root.join("cache").join("bundles");
+            let max_bundle_bytes = (cfg.max_bundle_mb.max(1) as u64).saturating_mul(1024 * 1024);
+
+            let bundle_path = if has_s3_bundle {
+                let expected_sha = job.bundle_sha256.trim().to_ascii_lowercase();
+                if expected_sha.len() != 64 || !expected_sha.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return self
+                        .emit_failed_ack(
+                            out_tx,
+                            &job.job_id,
+                            "bundle_sha256 must be a valid 64-character hex digest for S3 bundle download",
+                        )
+                        .await;
+                }
+                if let Err(e) = agent_common::ota::validate_presigned_url(bundle_dl_url) {
+                    return self.emit_failed_ack(out_tx, &job.job_id, &e).await;
+                }
+                let bid_opt = job
+                    .bundle_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(bid) = bid_opt {
+                    if !is_safe_id(bid) {
+                        return self
+                            .emit_failed_ack(out_tx, &job.job_id, "invalid bundle_id")
+                            .await;
+                    }
+                }
+                if let Err(e) = fs::create_dir_all(&cache_dir) {
+                    return self
+                        .emit_failed_ack(
+                            out_tx,
+                            &job.job_id,
+                            &format!("failed to create bundle cache dir: {}", e.kind()),
+                        )
+                        .await;
+                }
+                if let Ok(dr_canon) = fs::canonicalize(&data_root) {
+                    let rel_cache = PathBuf::from("workspaces")
+                        .join(&job.workspace_id)
+                        .join("cache")
+                        .join("bundles");
+                    if let Err(e) = files::check_no_symlink_components(&dr_canon, &rel_cache) {
+                        return self.emit_failed_ack(out_tx, &job.job_id, &e).await;
+                    }
+                }
+                let primary_cache_path = match bid_opt {
+                    Some(bid) => cache_dir.join(format!("{}{}", bid, ext)),
+                    None => cache_dir.join(format!("{}{}", expected_sha, ext)),
+                };
+                let sha_cache_path = cache_dir.join(format!("{}{}", expected_sha, ext));
+
+                let p_chk = primary_cache_path.clone();
+                let s_chk = sha_cache_path.clone();
+                let exp_chk = expected_sha.clone();
+                let cache_hit = tokio::task::spawn_blocking(move || -> Option<PathBuf> {
+                    if files::verify_cached_bundle_sha256(&p_chk, &exp_chk).ok() == Some(true) {
+                        return Some(p_chk);
+                    }
+                    if s_chk != p_chk
+                        && files::verify_cached_bundle_sha256(&s_chk, &exp_chk).ok() == Some(true)
+                    {
+                        return Some(s_chk);
+                    }
+                    None
+                })
+                .await
+                .unwrap_or(None);
+
+                if let Some(hit_path) = cache_hit {
+                    append_system_log_stage(
+                        out_tx,
+                        &job.job_id,
+                        &mut log_file,
+                        "[task] reusing cached input bundle...\n",
+                        Some("downloading_bundle"),
+                        Some(18),
+                    )
+                    .await;
+                    hit_path
+                } else {
+                    append_system_log_stage(
+                        out_tx,
+                        &job.job_id,
+                        &mut log_file,
+                        "[task] downloading input bundle...\n",
+                        Some("downloading_bundle"),
+                        Some(15),
+                    )
+                    .await;
+                    match files::download_presigned_bundle_streaming(
+                        bundle_dl_url,
+                        &expected_sha,
+                        &primary_cache_path,
+                        max_bundle_bytes,
+                    )
+                    .await
+                    {
+                        Ok((_sha, _bytes)) => primary_cache_path,
+                        Err(e) => {
+                            return self.emit_failed_ack(out_tx, &job.job_id, &e).await;
+                        }
+                    }
+                }
+            } else {
+                let p = cache_dir.join(format!(
+                    "{}{}",
+                    job.bundle_sha256.trim().to_ascii_lowercase(),
+                    ext
+                ));
+                if !p.is_file() {
+                    return self
+                        .emit_failed_ack(
+                            out_tx,
+                            &job.job_id,
+                            "cached bundle file not found on compute node",
+                        )
+                        .await;
+                }
+                p
+            };
+
             append_system_log_stage(
                 out_tx,
                 &job.job_id,
@@ -347,20 +536,6 @@ impl JobExecutor {
                 Some(20),
             )
             .await;
-            let ext = archive_ext(&job.bundle_filename);
-            let bundle_path = ws_root
-                .join("cache")
-                .join("bundles")
-                .join(format!("{}{}", job.bundle_sha256.trim().to_ascii_lowercase(), ext));
-            if !bundle_path.is_file() {
-                return self
-                    .emit_failed_ack(
-                        out_tx,
-                        &job.job_id,
-                        "cached bundle file not found on compute node",
-                    )
-                    .await;
-            }
             let max_extract = (cfg.max_bundle_mb.max(1) as u64)
                 .saturating_mul(1024 * 1024)
                 .saturating_mul(10)
@@ -570,8 +745,17 @@ impl JobExecutor {
             }
 
             if self.is_cancelled(&job.job_id).await {
-                self.emit_finished(out_tx, &job.job_id, "cancelled", None, "", &log_path, &outputs_dir)
-                    .await;
+                self.emit_finished(
+                    out_tx,
+                    &job.job_id,
+                    "cancelled",
+                    None,
+                    "",
+                    &log_path,
+                    &outputs_dir,
+                    max_archive_files,
+                )
+                .await;
                 return Ok(());
             }
             if let Err(e) = create_res {
@@ -695,8 +879,17 @@ impl JobExecutor {
 
         // Check if cancelled during preparation.
         if self.is_cancelled(&job.job_id).await {
-            self.emit_finished(out_tx, &job.job_id, "cancelled", None, "", &log_path, &outputs_dir)
-                .await;
+            self.emit_finished(
+                out_tx,
+                &job.job_id,
+                "cancelled",
+                None,
+                "",
+                &log_path,
+                &outputs_dir,
+                max_archive_files,
+            )
+            .await;
             return Ok(());
         }
 
@@ -925,6 +1118,7 @@ impl JobExecutor {
             &err_msg,
             &log_path,
             &outputs_dir,
+            max_archive_files,
         )
         .await;
         info!(job_id = %job.job_id, status = final_status, ?exit_code, "compute job finished");
@@ -970,9 +1164,26 @@ impl JobExecutor {
         error_message: &str,
         log_path: &Path,
         outputs_dir: &Path,
+        max_archive_files: usize,
     ) {
         let (log_tail, _) = files::read_log_tail(log_path, 0, MAX_LOG_TAIL_BYTES);
-        let summary = files::summarize_outputs_dir(outputs_dir);
+        let out_dir_owned = outputs_dir.to_path_buf();
+        let scan = tokio::task::spawn_blocking(move || {
+            files::scan_outputs_manifest(&out_dir_owned, max_archive_files)
+        })
+        .await
+        .unwrap_or_else(|_| files::OutputScanResult {
+            file_count: 0,
+            total_bytes: 0,
+            manifest: Vec::new(),
+            truncated: false,
+            scanned_at: Utc::now().to_rfc3339(),
+        });
+        let summary = json!({
+            "file_count": scan.file_count,
+            "total_bytes": scan.total_bytes,
+            "scanned_at": scan.scanned_at,
+        });
         let _ = out_tx
             .send(Envelope {
                 msg_type: "compute.job_finished".to_string(),
@@ -984,11 +1195,95 @@ impl JobExecutor {
                     "error_message": error_message,
                     "log_tail": log_tail,
                     "artifacts_summary": summary,
+                    "artifacts_manifest": scan.manifest,
+                    "artifacts_manifest_truncated": scan.truncated,
                     "finished_at": Utc::now().to_rfc3339(),
                 })),
             })
             .await;
     }
+}
+
+/// Searches `data_root` for a job's `outputs` directory by `job_id` when
+/// `workspace_id`/`task_dir` are not provided (e.g. after agent restart).
+/// Rejects symlinks and verifies the resolved path stays inside `data_root`.
+pub fn find_job_outputs_dir_by_id(
+    data_root: &Path,
+    job_id: &str,
+    output_subdir: &str,
+) -> Result<PathBuf, String> {
+    if !is_safe_id(job_id) {
+        return Err("invalid job_id".to_string());
+    }
+    let out_sub = files::validate_safe_rel_path(output_subdir, true)
+        .ok()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| PathBuf::from("outputs"));
+    let root_canon =
+        fs::canonicalize(data_root).map_err(|_| "data_root inaccessible".to_string())?;
+    let job_id_lower = job_id.to_ascii_lowercase();
+
+    // 1. Check new layout: <data_root>/task/<YYYY-MM-DD>/<name>-<job_id>
+    let task_base = root_canon.join("task");
+    if let Ok(date_rd) = fs::read_dir(&task_base) {
+        for date_entry in date_rd.flatten() {
+            let date_dir = date_entry.path();
+            if fs::symlink_metadata(&date_dir)
+                .map(|m| m.file_type().is_symlink() || !m.is_dir())
+                .unwrap_or(true)
+            {
+                continue;
+            }
+            if let Ok(task_rd) = fs::read_dir(&date_dir) {
+                for task_entry in task_rd.flatten() {
+                    let fname = task_entry.file_name().to_string_lossy().into_owned();
+                    if !fname.to_ascii_lowercase().ends_with(&job_id_lower) {
+                        continue;
+                    }
+                    let task_dir = task_entry.path();
+                    if fs::symlink_metadata(&task_dir)
+                        .map(|m| m.file_type().is_symlink() || !m.is_dir())
+                        .unwrap_or(true)
+                    {
+                        continue;
+                    }
+                    let rel_out = task_dir.join(&out_sub);
+                    let _ = files::check_no_symlink_components(&task_dir, &out_sub)?;
+                    if rel_out.is_dir() {
+                        return files::ensure_within_canonical_root(&root_canon, &rel_out);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Check legacy layout: <data_root>/workspaces/<ws_id>/jobs/<job_id>
+    let ws_base = root_canon.join("workspaces");
+    if let Ok(ws_rd) = fs::read_dir(&ws_base) {
+        for ws_entry in ws_rd.flatten() {
+            let ws_dir = ws_entry.path();
+            if fs::symlink_metadata(&ws_dir)
+                .map(|m| m.file_type().is_symlink() || !m.is_dir())
+                .unwrap_or(true)
+            {
+                continue;
+            }
+            let job_dir = ws_dir.join("jobs").join(job_id);
+            if fs::symlink_metadata(&job_dir)
+                .map(|m| m.file_type().is_symlink() || !m.is_dir())
+                .unwrap_or(true)
+            {
+                continue;
+            }
+            let rel_out = job_dir.join(&out_sub);
+            let _ = files::check_no_symlink_components(&job_dir, &out_sub)?;
+            if rel_out.is_dir() {
+                return files::ensure_within_canonical_root(&root_canon, &rel_out);
+            }
+        }
+    }
+
+    Err("job outputs directory not found on compute node".to_string())
 }
 
 async fn flush_logs(
@@ -1475,8 +1770,10 @@ mod tests {
                     auto_install_requirements: false,
                     extra_env: HashMap::new(),
                     bundle_id: None,
+                    bundle_download_url: None,
                     bundle_sha256: sha.into(),
                     bundle_filename: "bad.zip".into(),
+                    max_archive_files: None,
                     working_subdir: String::new(),
                     output_subdir: "outputs".into(),
                     timeout_sec: 60,
@@ -1540,6 +1837,155 @@ mod tests {
         assert!(validate_and_resolve_task_dir(&root, "task/2026-12-30/../evil", "").is_err());
         assert!(validate_and_resolve_task_dir(&root, "task\\2026-12-30\\x", "").is_err());
         assert!(validate_and_resolve_task_dir(&root, "task/2026-12-30/a-other-id", jid).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn s3_bundle_dispatch_downloads_caches_and_emits_manifest() {
+        use sha2::{Digest, Sha256};
+        use std::io::Write;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let root = std::env::temp_dir().join(format!("infoflow-exec-s3-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+
+        // Build a valid tiny zip bundle.
+        let mut zip_bytes = Vec::new();
+        {
+            let cur = std::io::Cursor::new(&mut zip_bytes);
+            let mut z = zip::ZipWriter::new(cur);
+            z.start_file("input.txt", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(b"hello s3").unwrap();
+            z.finish().unwrap();
+        }
+        let zip_sha = hex::encode(Sha256::digest(&zip_bytes));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let zb_srv = zip_bytes.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut req_buf = [0u8; 1024];
+                let _ = sock.read(&mut req_buf).await;
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                    zb_srv.len()
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(&zb_srv).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let mut cfg = ComputeAgentConfig::default();
+        cfg.data_root = root.to_string_lossy().into_owned();
+        let exec = JobExecutor::new(
+            Arc::new(RwLock::new(cfg)),
+            Arc::new(RwLock::new(Vec::new())),
+        );
+        let url = format!("http://{}/bundles/b1.zip?sig=TOPSECRET", addr);
+        let make_job = |job_id: &str, sha: &str, cmd: &str, max_files: Option<usize>| {
+            JobDispatchPayload {
+                job_id: job_id.into(),
+                workspace_id: "ws-s3".into(),
+                name: "s3-test".into(),
+                command: cmd.into(),
+                env_preset: String::new(),
+                auto_install_requirements: false,
+                extra_env: HashMap::new(),
+                bundle_id: Some("bundle-1".into()),
+                bundle_download_url: Some(url.clone()),
+                bundle_sha256: sha.into(),
+                bundle_filename: "b1.zip".into(),
+                max_archive_files: max_files,
+                working_subdir: String::new(),
+                output_subdir: "outputs".into(),
+                timeout_sec: 60,
+                isolate_storage: true,
+                isolate_python: true,
+                shell: None,
+                task_dir: String::new(),
+                conda_env_mode: String::new(),
+                conda_python_version: String::new(),
+                conda_packages: Vec::new(),
+                conda_pip_packages: Vec::new(),
+                conda_torch_gpu: String::new(),
+                allow_task_conda_env: true,
+            }
+        };
+
+        // Run 1: cache miss downloads bundle, extracts, writes 2 outputs, emits manifest.
+        let (tx1, mut rx1) = mpsc::channel::<Envelope>(64);
+        let write_cmd = if cfg!(windows) {
+            "Set-Content -Path \"$env:INFOFLOW_OUTPUT_DIR\\r1.txt\" -Value 'one' -NoNewline; Set-Content -Path \"$env:INFOFLOW_OUTPUT_DIR\\r2.txt\" -Value 'two' -NoNewline"
+        } else {
+            "printf 'one' > \"$INFOFLOW_OUTPUT_DIR/r1.txt\" && printf 'two' > \"$INFOFLOW_OUTPUT_DIR/r2.txt\""
+        };
+        let res1 = exec
+            .run_job_inner(make_job("job-s3-1", &zip_sha, write_cmd, Some(10)), &tx1)
+            .await;
+        assert!(res1.is_ok(), "run 1 failed: {:?}", res1);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let mut finished1 = None;
+        while let Ok(env) = rx1.try_recv() {
+            if env.msg_type == "compute.job_finished" {
+                finished1 = env.payload;
+            }
+        }
+        let fin1 = finished1.expect("expected compute.job_finished");
+        assert_eq!(fin1.get("artifacts_manifest_truncated").and_then(|v| v.as_bool()), Some(false));
+        let manifest1 = fin1.get("artifacts_manifest").and_then(|v| v.as_array()).unwrap();
+        assert_eq!(manifest1.len(), 2);
+        assert_eq!(manifest1[0].get("path").and_then(|v| v.as_str()), Some("r1.txt"));
+        assert!(manifest1[0].get("sha256").and_then(|v| v.as_str()).unwrap_or("").len() == 64);
+
+        // Run 2: same (workspace_id, bundle_id, sha) reuses cache (still 1 HTTP hit),
+        // and max_archive_files = 1 truncates the manifest.
+        let (tx2, mut rx2) = mpsc::channel::<Envelope>(64);
+        let res2 = exec
+            .run_job_inner(make_job("job-s3-2", &zip_sha, write_cmd, Some(1)), &tx2)
+            .await;
+        assert!(res2.is_ok(), "run 2 failed: {:?}", res2);
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "expected cache hit without HTTP download");
+
+        let mut finished2 = None;
+        while let Ok(env) = rx2.try_recv() {
+            if env.msg_type == "compute.job_finished" {
+                finished2 = env.payload;
+            }
+        }
+        let fin2 = finished2.expect("expected second compute.job_finished");
+        assert_eq!(fin2.get("artifacts_manifest_truncated").and_then(|v| v.as_bool()), Some(true));
+        let manifest2 = fin2.get("artifacts_manifest").and_then(|v| v.as_array()).unwrap();
+        assert!(manifest2.is_empty());
+
+        // Run 3: wrong SHA-256 fails cleanly with non-URL error message.
+        let (tx3, mut rx3) = mpsc::channel::<Envelope>(32);
+        let bad_sha = "f".repeat(64);
+        let res3 = exec
+            .run_job_inner(make_job("job-s3-3", &bad_sha, write_cmd, Some(10)), &tx3)
+            .await;
+        assert!(res3.is_err());
+        let err3 = res3.unwrap_err();
+        assert!(err3.contains("SHA-256 mismatch"), "unexpected error: {}", err3);
+        assert!(!err3.contains("TOPSECRET"), "presigned URL leaked: {}", err3);
+        let _ = rx3.try_recv();
+
+        // Check find_job_outputs_dir_by_id resolves legacy layout without workspace_id.
+        let found = find_job_outputs_dir_by_id(&root, "job-s3-1", "outputs").unwrap();
+        assert!(found.join("r1.txt").is_file());
+
+        server.abort();
         let _ = fs::remove_dir_all(&root);
     }
 }

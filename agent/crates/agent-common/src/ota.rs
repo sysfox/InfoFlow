@@ -100,6 +100,26 @@ pub fn validate_download_origin(download_url: &str, master_url: &str) -> Result<
     Ok(())
 }
 
+/// Validates a presigned HTTP(S) URL for direct object storage transfers without
+/// restricting origin to `master_url`. Never echoes the URL or query string in errors.
+pub fn validate_presigned_url(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("presigned URL is empty".to_string());
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| "invalid presigned URL".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("unsupported presigned URL scheme".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("presigned URL must not contain embedded credentials".to_string());
+    }
+    if parsed.host().is_none() {
+        return Err("presigned URL is missing host".to_string());
+    }
+    Ok(())
+}
+
 pub fn validate_expected_size(
     size_bytes: i64,
     content_length: Option<u64>,

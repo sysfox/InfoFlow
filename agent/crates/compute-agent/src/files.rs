@@ -11,7 +11,63 @@ use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 pub const DEFAULT_MAX_EXTRACT_BYTES: u64 = 10 * 1024 * 1024 * 1024; // 10 GiB
+pub const DEFAULT_MAX_ARCHIVE_FILES: usize = 1000;
+pub const MAX_ALLOWED_ARCHIVE_FILES: usize = 10_000;
+pub const MAX_MANIFEST_JSON_BYTES: usize = 1024 * 1024; // 1 MiB safety cap for WS frames
+pub const DEFAULT_ARCHIVE_CONCURRENCY: usize = 3;
+pub const DEFAULT_ARCHIVE_MAX_RETRIES: usize = 3;
+pub const DEFAULT_ARCHIVE_RETRY_BASE_MS: u64 = 500;
 const IO_CHUNK: usize = 32 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactManifestEntry {
+    pub path: String,
+    pub size_bytes: u64,
+    pub mime_type: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutputScanResult {
+    pub file_count: u64,
+    pub total_bytes: u64,
+    pub manifest: Vec<ArtifactManifestEntry>,
+    pub truncated: bool,
+    pub scanned_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ArchiveArtifactFile {
+    pub rel_path: String,
+    pub upload_url: String,
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub content_type: String,
+    #[serde(default)]
+    pub content_disposition: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArchiveFailedFile {
+    pub rel_path: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArchiveProgress {
+    pub uploaded_files: usize,
+    pub total_files: usize,
+    pub uploaded_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchiveBatchResult {
+    pub ok: bool,
+    pub uploaded_files: usize,
+    pub error: String,
+    pub failed_files: Vec<ArchiveFailedFile>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArtifactEntry {
@@ -559,6 +615,639 @@ pub async fn download_bundle_streaming(
     }
 
     Ok((actual_sha, total))
+}
+
+fn sanitize_reqwest_error(label: &str, err: &reqwest::Error) -> String {
+    if err.is_redirect() {
+        format!("{}: HTTP redirect rejected", label)
+    } else if err.is_timeout() {
+        format!("{}: request timed out", label)
+    } else if err.is_connect() {
+        format!("{}: connection failed", label)
+    } else if let Some(status) = err.status() {
+        format!("{}: HTTP {}", label, status.as_u16())
+    } else if err.is_body() {
+        format!("{}: stream body error", label)
+    } else if err.is_request() {
+        format!("{}: request error", label)
+    } else {
+        format!("{}: transport error", label)
+    }
+}
+
+fn open_regular_file_nofollow(path: &Path) -> Result<(File, u64), String> {
+    let sym_meta =
+        fs::symlink_metadata(path).map_err(|_| "file not found or inaccessible".to_string())?;
+    if sym_meta.file_type().is_symlink() {
+        return Err("symlink files are disallowed".to_string());
+    }
+    if !sym_meta.file_type().is_file() {
+        return Err("only regular files are allowed".to_string());
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("failed to open file: {}", e.kind()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("failed to stat opened file: {}", e.kind()))?;
+    if !meta.file_type().is_file() {
+        return Err("only regular files are allowed".to_string());
+    }
+    Ok((file, meta.len()))
+}
+
+pub fn sha256_regular_file(path: &Path) -> Result<(String, u64), String> {
+    let (mut file, _declared_len) = open_regular_file_nofollow(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; IO_CHUNK];
+    let mut total: u64 = 0;
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("failed to read file: {}", e.kind()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        total = total.saturating_add(n as u64);
+    }
+    Ok((hex::encode(hasher.finalize()), total))
+}
+
+pub fn verify_cached_bundle_sha256(path: &Path, expected_sha256: &str) -> Result<bool, String> {
+    let expected = expected_sha256.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("invalid expected bundle_sha256".to_string());
+    }
+    let Ok(sym_meta) = fs::symlink_metadata(path) else {
+        return Ok(false);
+    };
+    if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
+        return Ok(false);
+    }
+    let (actual_sha, _) = sha256_regular_file(path)?;
+    Ok(agent_common::ota::verify_digest_hex(&actual_sha, &expected).is_ok())
+}
+
+/// Streams a bundle from a presigned S3/COS URL to a `.part` temp file in the same
+/// directory as `dest_file`, with HTTP redirects disabled, NO InfoFlow auth headers,
+/// max byte cap, SHA-256 verification, and atomic rename on success.
+/// Never includes the URL or query parameters in error messages or logs.
+pub async fn download_presigned_bundle_streaming(
+    url: &str,
+    expected_sha256: &str,
+    dest_file: &Path,
+    max_bytes: u64,
+) -> Result<(String, u64), String> {
+    agent_common::ota::validate_presigned_url(url)?;
+    let expected = expected_sha256.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("bundle_sha256 must be a valid 64-character hex digest".to_string());
+    }
+    if let Some(parent) = dest_file.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create bundle cache dir: {}", e.kind()))?;
+        let pmeta = fs::symlink_metadata(parent)
+            .map_err(|e| format!("failed to stat bundle cache dir: {}", e.kind()))?;
+        if pmeta.file_type().is_symlink() {
+            return Err("bundle cache directory must not be a symlink".to_string());
+        }
+    }
+    let part_path = PathBuf::from(format!(
+        "{}.{}.part",
+        dest_file.display(),
+        uuid::Uuid::new_v4()
+    ));
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3600))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "failed to build HTTP client".to_string())?;
+
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| sanitize_reqwest_error("bundle download", &e))?;
+    if resp.status().is_redirection() {
+        return Err("bundle download: HTTP redirect rejected".to_string());
+    }
+    if !resp.status().is_success() {
+        return Err(format!("bundle download: HTTP {}", resp.status().as_u16()));
+    }
+    if let Some(cl) = resp.content_length() {
+        if max_bytes > 0 && cl > max_bytes {
+            return Err(format!(
+                "bundle download: Content-Length ({}) exceeds limit ({})",
+                cl, max_bytes
+            ));
+        }
+    }
+
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut out = opts
+        .open(&part_path)
+        .map_err(|e| format!("failed to create partial download file: {}", e.kind()))?;
+    let mut hasher = Sha256::new();
+    let mut total: u64 = 0;
+    let mut stream = resp.bytes_stream();
+
+    let res: Result<(), String> = async {
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = chunk_res.map_err(|e| sanitize_reqwest_error("bundle download", &e))?;
+            total = total.saturating_add(chunk.len() as u64);
+            if max_bytes > 0 && total > max_bytes {
+                return Err(format!("bundle download: exceeded limit ({} bytes)", max_bytes));
+            }
+            hasher.update(&chunk);
+            out.write_all(&chunk)
+                .map_err(|e| format!("failed to write bundle temp file: {}", e.kind()))?;
+        }
+        out.sync_all()
+            .map_err(|e| format!("failed to fsync bundle temp file: {}", e.kind()))?;
+        Ok(())
+    }
+    .await;
+
+    drop(out);
+    if let Err(e) = res {
+        let _ = fs::remove_file(&part_path);
+        return Err(e);
+    }
+
+    let actual_sha = hex::encode(hasher.finalize());
+    if let Err(e) = agent_common::ota::verify_digest_hex(&actual_sha, &expected) {
+        let _ = fs::remove_file(&part_path);
+        return Err(e);
+    }
+
+    if let Err(e) = fs::rename(&part_path, dest_file) {
+        let _ = fs::remove_file(&part_path);
+        return Err(format!("failed to finalize downloaded bundle: {}", e.kind()));
+    }
+
+    Ok((actual_sha, total))
+}
+
+pub fn scan_outputs_manifest(outputs_dir: &Path, max_files: usize) -> OutputScanResult {
+    let effective_max = if max_files == 0 {
+        DEFAULT_MAX_ARCHIVE_FILES
+    } else {
+        max_files.clamp(1, MAX_ALLOWED_ARCHIVE_FILES)
+    };
+    let mut out = OutputScanResult {
+        file_count: 0,
+        total_bytes: 0,
+        manifest: Vec::new(),
+        truncated: false,
+        scanned_at: chrono::Utc::now().to_rfc3339(),
+    };
+    let Ok(dir_meta) = fs::symlink_metadata(outputs_dir) else {
+        return out;
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return out;
+    }
+    let Ok(root_canon) = fs::canonicalize(outputs_dir) else {
+        return out;
+    };
+    let mut approx_json_bytes: usize = 2; // "[]"
+    walk_outputs_manifest(
+        &root_canon,
+        &root_canon,
+        "",
+        effective_max,
+        &mut out,
+        &mut approx_json_bytes,
+    );
+    out
+}
+
+fn walk_outputs_manifest(
+    root_canon: &Path,
+    dir: &Path,
+    rel_prefix: &str,
+    max_files: usize,
+    out: &mut OutputScanResult,
+    approx_json_bytes: &mut usize,
+) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    let mut items: Vec<(String, PathBuf)> = rd
+        .flatten()
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .collect();
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+
+    for (name, path) in items {
+        if name.contains('/') || name.contains('\\') || name.contains('\0') {
+            continue;
+        }
+        let rel_posix = if rel_prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{}/{}", rel_prefix, name)
+        };
+        if validate_safe_rel_path(&rel_posix, false).is_err() {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            if let Ok(canon) = ensure_within_canonical_root(root_canon, &path) {
+                walk_outputs_manifest(root_canon, &canon, &rel_posix, max_files, out, approx_json_bytes);
+            }
+        } else if meta.file_type().is_file() {
+            let Ok(canon) = ensure_within_canonical_root(root_canon, &path) else {
+                continue;
+            };
+            if !out.truncated && out.manifest.len() >= max_files {
+                out.truncated = true;
+                out.manifest.clear();
+            }
+            if out.truncated {
+                out.file_count = out.file_count.saturating_add(1);
+                out.total_bytes = out.total_bytes.saturating_add(meta.len());
+                continue;
+            }
+            let Ok((sha256, actual_size)) = sha256_regular_file(&canon) else {
+                continue;
+            };
+            out.file_count = out.file_count.saturating_add(1);
+            out.total_bytes = out.total_bytes.saturating_add(actual_size);
+            let mime_type = guess_mime(&name).to_string();
+            // Estimate JSON overhead for this entry to avoid oversized WS frames.
+            let est_len = rel_posix.len() + mime_type.len() + sha256.len() + 96;
+            *approx_json_bytes = approx_json_bytes.saturating_add(est_len);
+            if *approx_json_bytes > MAX_MANIFEST_JSON_BYTES {
+                out.truncated = true;
+                out.manifest.clear();
+                continue;
+            }
+            out.manifest.push(ArtifactManifestEntry {
+                path: rel_posix,
+                size_bytes: actual_size,
+                mime_type,
+                sha256,
+            });
+        }
+    }
+}
+
+/// Uploads a batch of output files via presigned PUT URLs with redirects disabled,
+/// strict path/symlink/regular-file/size checks, bounded concurrency, exponential
+/// backoff retries, and mid-read file mutation detection. Never logs presigned URLs.
+pub async fn upload_archive_batch(
+    outputs_dir: &Path,
+    files: Vec<ArchiveArtifactFile>,
+    concurrency: usize,
+    max_retries: usize,
+    retry_base_backoff: Duration,
+    progress_tx: Option<mpsc::Sender<ArchiveProgress>>,
+) -> ArchiveBatchResult {
+    let total_files = files.len();
+    if total_files == 0 {
+        return ArchiveBatchResult {
+            ok: true,
+            uploaded_files: 0,
+            error: String::new(),
+            failed_files: Vec::new(),
+        };
+    }
+
+    let root_canon = match fs::symlink_metadata(outputs_dir) {
+        Ok(m) if m.file_type().is_symlink() => {
+            return ArchiveBatchResult {
+                ok: false,
+                uploaded_files: 0,
+                error: "outputs directory must not be a symlink".to_string(),
+                failed_files: files
+                    .into_iter()
+                    .map(|f| ArchiveFailedFile {
+                        rel_path: f.rel_path,
+                        error: "outputs directory must not be a symlink".to_string(),
+                    })
+                    .collect(),
+            };
+        }
+        Ok(m) if !m.is_dir() => {
+            return ArchiveBatchResult {
+                ok: false,
+                uploaded_files: 0,
+                error: "outputs path is not a directory".to_string(),
+                failed_files: files
+                    .into_iter()
+                    .map(|f| ArchiveFailedFile {
+                        rel_path: f.rel_path,
+                        error: "outputs path is not a directory".to_string(),
+                    })
+                    .collect(),
+            };
+        }
+        Ok(_) => match fs::canonicalize(outputs_dir) {
+            Ok(p) => p,
+            Err(_) => {
+                return ArchiveBatchResult {
+                    ok: false,
+                    uploaded_files: 0,
+                    error: "outputs directory inaccessible".to_string(),
+                    failed_files: files
+                        .into_iter()
+                        .map(|f| ArchiveFailedFile {
+                            rel_path: f.rel_path,
+                            error: "outputs directory inaccessible".to_string(),
+                        })
+                        .collect(),
+                };
+            }
+        },
+        Err(_) => {
+            return ArchiveBatchResult {
+                ok: false,
+                uploaded_files: 0,
+                error: "outputs directory not found".to_string(),
+                failed_files: files
+                    .into_iter()
+                    .map(|f| ArchiveFailedFile {
+                        rel_path: f.rel_path,
+                        error: "outputs directory not found".to_string(),
+                    })
+                    .collect(),
+            };
+        }
+    };
+
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(3600))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => {
+            return ArchiveBatchResult {
+                ok: false,
+                uploaded_files: 0,
+                error: "failed to build HTTP client".to_string(),
+                failed_files: files
+                    .into_iter()
+                    .map(|f| ArchiveFailedFile {
+                        rel_path: f.rel_path,
+                        error: "failed to build HTTP client".to_string(),
+                    })
+                    .collect(),
+            };
+        }
+    };
+
+    let total_bytes: u64 = files
+        .iter()
+        .fold(0u64, |acc, f| acc.saturating_add(f.size_bytes));
+    let uploaded_files = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let uploaded_bytes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let effective_conc = concurrency.max(1);
+
+    let results: Vec<(String, u64, Result<(), String>)> = futures_util::stream::iter(files)
+        .map(|entry| {
+            let root = root_canon.clone();
+            let cli = client.clone();
+            let uf = uploaded_files.clone();
+            let ub = uploaded_bytes.clone();
+            let ptx = progress_tx.clone();
+            async move {
+                let rel_path = entry.rel_path.clone();
+                let sz = entry.size_bytes;
+                let res =
+                    upload_single_presigned_file(&cli, &root, &entry, max_retries, retry_base_backoff)
+                        .await;
+                if res.is_ok() {
+                    let done_files = uf.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    let done_bytes = ub.fetch_add(sz, std::sync::atomic::Ordering::SeqCst) + sz;
+                    if let Some(tx) = ptx {
+                        let _ = tx
+                            .send(ArchiveProgress {
+                                uploaded_files: done_files,
+                                total_files,
+                                uploaded_bytes: done_bytes,
+                                total_bytes,
+                            })
+                            .await;
+                    }
+                }
+                (rel_path, sz, res)
+            }
+        })
+        .buffer_unordered(effective_conc)
+        .collect()
+        .await;
+
+    let mut failed_files = Vec::new();
+    let mut ok_count = 0usize;
+    for (rel_path, _sz, res) in results {
+        match res {
+            Ok(()) => ok_count += 1,
+            Err(error) => failed_files.push(ArchiveFailedFile { rel_path, error }),
+        }
+    }
+    let ok = failed_files.is_empty();
+    let error = if ok {
+        String::new()
+    } else {
+        format!("{} of {} files failed to archive", failed_files.len(), total_files)
+    };
+    ArchiveBatchResult {
+        ok,
+        uploaded_files: ok_count,
+        error,
+        failed_files,
+    }
+}
+
+async fn upload_single_presigned_file(
+    client: &reqwest::Client,
+    root_canon: &Path,
+    entry: &ArchiveArtifactFile,
+    max_retries: usize,
+    retry_base_backoff: Duration,
+) -> Result<(), String> {
+    if entry.rel_path.contains('\\') {
+        return Err("invalid path: backslash disallowed".to_string());
+    }
+    let rel = validate_safe_rel_path(&entry.rel_path, false)?;
+    check_no_symlink_components(root_canon, &rel)?;
+    let target = ensure_within_canonical_root(root_canon, &root_canon.join(&rel))?;
+    agent_common::ota::validate_presigned_url(&entry.upload_url)?;
+
+    let content_type_raw = if entry.content_type.trim().is_empty() {
+        "application/octet-stream"
+    } else {
+        entry.content_type.trim()
+    };
+    let content_type_val = reqwest::header::HeaderValue::from_str(content_type_raw)
+        .map_err(|_| "invalid content_type header".to_string())?;
+    let content_disposition_val = if entry.content_disposition.trim().is_empty() {
+        None
+    } else {
+        Some(
+            reqwest::header::HeaderValue::from_str(entry.content_disposition.trim())
+                .map_err(|_| "invalid content_disposition header".to_string())?,
+        )
+    };
+
+    // Pre-flight regular file and size check before issuing HTTP requests.
+    {
+        let (_f, initial_len) = open_regular_file_nofollow(&target)?;
+        if initial_len != entry.size_bytes {
+            return Err(format!(
+                "file size mismatch: expected {}, got {}",
+                entry.size_bytes, initial_len
+            ));
+        }
+    }
+
+    let expected_size = entry.size_bytes;
+    let mut last_err = String::new();
+    for attempt in 0..=max_retries {
+        if attempt > 0 {
+            let mult = 1u32.checked_shl((attempt - 1).min(10) as u32).unwrap_or(1024);
+            let delay = retry_base_backoff.saturating_mul(mult);
+            tokio::time::sleep(delay).await;
+        }
+
+        // Re-open with O_NOFOLLOW and verify size on every attempt.
+        let (file, open_len) = open_regular_file_nofollow(&target)?;
+        if open_len != expected_size {
+            return Err(format!(
+                "file size mismatch: expected {}, got {}",
+                expected_size, open_len
+            ));
+        }
+
+        let (tx, rx) = mpsc::channel::<Result<Vec<u8>, io::Error>>(8);
+        let producer = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let mut f = file;
+            let mut buf = vec![0u8; IO_CHUNK];
+            let mut read_total: u64 = 0;
+            loop {
+                let n = match f.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        let msg = format!("file read error: {}", e.kind());
+                        let _ = tx.blocking_send(Err(io::Error::new(e.kind(), msg.clone())));
+                        return Err(msg);
+                    }
+                };
+                if n == 0 {
+                    break;
+                }
+                read_total = read_total.saturating_add(n as u64);
+                if read_total > expected_size {
+                    let msg = "file size changed during upload".to_string();
+                    let _ = tx.blocking_send(Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        msg.clone(),
+                    )));
+                    return Err(msg);
+                }
+                if tx.blocking_send(Ok(buf[..n].to_vec())).is_err() {
+                    return Err("upload stream closed early".to_string());
+                }
+            }
+            let after_len = f.metadata().map(|m| m.len()).ok();
+            if read_total != expected_size || after_len != Some(expected_size) {
+                let msg = "file size changed during upload".to_string();
+                let _ = tx.blocking_send(Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    msg.clone(),
+                )));
+                return Err(msg);
+            }
+            Ok(())
+        });
+
+        let body_stream =
+            futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|i| (i, rx)) });
+
+        let mut req = client
+            .put(&entry.upload_url)
+            .header(reqwest::header::CONTENT_TYPE, content_type_val.clone())
+            .header(reqwest::header::CONTENT_LENGTH, expected_size)
+            .body(reqwest::Body::wrap_stream(body_stream));
+        if let Some(ref disp) = content_disposition_val {
+            req = req.header(reqwest::header::CONTENT_DISPOSITION, disp.clone());
+        }
+
+        let send_res = req.send().await;
+        match send_res {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_redirection() {
+                    producer.abort();
+                    return Err("artifact upload: HTTP redirect rejected".to_string());
+                }
+                let prod_res = producer
+                    .await
+                    .map_err(|_| "artifact upload producer task failed".to_string())?;
+                if let Err(pe) = prod_res {
+                    if pe.contains("file size changed") {
+                        return Err(pe);
+                    }
+                    last_err = pe;
+                    continue;
+                }
+                if status.is_success() {
+                    return Ok(());
+                }
+                let err_msg = format!("artifact upload: HTTP {}", status.as_u16());
+                let retryable = status.is_server_error()
+                    || status == reqwest::StatusCode::REQUEST_TIMEOUT
+                    || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+                if !retryable {
+                    return Err(err_msg);
+                }
+                last_err = err_msg;
+            }
+            Err(e) => {
+                if e.is_redirect() {
+                    producer.abort();
+                    return Err("artifact upload: HTTP redirect rejected".to_string());
+                }
+                let prod_res = producer.await.ok();
+                if let Some(Err(ref pe)) = prod_res {
+                    if pe.contains("file size changed") {
+                        return Err(pe.clone());
+                    }
+                }
+                let retryable = e.is_timeout() || e.is_connect() || e.is_body();
+                let err_msg = sanitize_reqwest_error("artifact upload", &e);
+                if !retryable {
+                    return Err(err_msg);
+                }
+                last_err = err_msg;
+            }
+        }
+    }
+    Err(if last_err.is_empty() {
+        "artifact upload failed after retries".to_string()
+    } else {
+        last_err
+    })
 }
 
 pub fn list_job_outputs(outputs_dir: &Path, rel_subpath: &str) -> Result<Vec<ArtifactEntry>, String> {
@@ -1128,6 +1817,399 @@ mod tests {
         if let Ok(meta) = fs::metadata(&tmp_zip) {
             assert!(meta.len() <= 4096, "temp zip should never grow past max_bytes");
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    async fn read_http_request(sock: &mut tokio::net::TcpStream) -> (String, String, Vec<u8>) {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let header_end = loop {
+            let n = sock.read(&mut tmp).await.unwrap();
+            if n == 0 {
+                break None;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break Some(pos + 4);
+            }
+        };
+        let Some(end) = header_end else {
+            return (String::new(), String::new(), Vec::new());
+        };
+        let header_text = String::from_utf8_lossy(&buf[..end]).into_owned();
+        let first_line = header_text.lines().next().unwrap_or("").to_string();
+        let content_length = header_text
+            .lines()
+            .find_map(|l| {
+                let lower = l.to_ascii_lowercase();
+                lower
+                    .strip_prefix("content-length:")
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+            })
+            .unwrap_or(0);
+        let mut body = buf[end..].to_vec();
+        while body.len() < content_length {
+            let n = sock.read(&mut tmp).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&tmp[..n]);
+        }
+        body.truncate(content_length);
+        (first_line, header_text, body)
+    }
+
+    fn try_create_file_symlink(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(target, link).is_ok()
+        }
+    }
+
+    #[tokio::test]
+    async fn presigned_bundle_download_verifies_sha_and_rejects_redirect_and_auth_leak() {
+        let payload = b"hello presigned cos bundle payload".to_vec();
+        let good_sha = hex::encode(Sha256::digest(&payload));
+        let bad_sha = "0".repeat(64);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload_srv = payload.clone();
+        let server = tokio::spawn(async move {
+            // Request 1: valid 200 OK
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (_line, headers, _body) = read_http_request(&mut sock).await;
+            let lower = headers.to_ascii_lowercase();
+            assert!(!lower.contains("x-node-id:"), "must not leak X-Node-ID to presigned URL");
+            assert!(!lower.contains("authorization:"), "must not leak Authorization to presigned URL");
+            let resp_hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                payload_srv.len()
+            );
+            sock.write_all(resp_hdr.as_bytes()).await.unwrap();
+            sock.write_all(&payload_srv).await.unwrap();
+            let _ = sock.shutdown().await;
+
+            // Request 2: SHA mismatch (same 200 OK body)
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut sock).await;
+            let resp_hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                payload_srv.len()
+            );
+            sock.write_all(resp_hdr.as_bytes()).await.unwrap();
+            sock.write_all(&payload_srv).await.unwrap();
+            let _ = sock.shutdown().await;
+
+            // Request 3: 302 redirect (must be rejected)
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut sock).await;
+            sock.write_all(
+                b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/evil\r\nContent-Length: 0\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            let _ = sock.shutdown().await;
+
+            // Request 4: 403 error with secret query param (must not leak URL)
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut sock).await;
+            sock.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            let _ = sock.shutdown().await;
+        });
+
+        let dir = make_temp_dir("presigned-dl");
+        let secret_url = format!("http://{}/bucket/b1.zip?q-signature=SUPERSECRET123", addr);
+
+        // 1. Success
+        let ok_dest = dir.join("ok.zip");
+        let (got_sha, got_size) =
+            download_presigned_bundle_streaming(&secret_url, &good_sha, &ok_dest, 1024 * 1024)
+                .await
+                .unwrap();
+        assert_eq!(got_sha, good_sha);
+        assert_eq!(got_size, payload.len() as u64);
+        assert_eq!(fs::read(&ok_dest).unwrap(), payload);
+        assert!(verify_cached_bundle_sha256(&ok_dest, &good_sha).unwrap());
+        assert!(!verify_cached_bundle_sha256(&ok_dest, &bad_sha).unwrap());
+
+        // 2. SHA-256 mismatch cleans up .part and does not write dest
+        let bad_dest = dir.join("bad.zip");
+        let err = download_presigned_bundle_streaming(&secret_url, &bad_sha, &bad_dest, 1024 * 1024)
+            .await
+            .unwrap_err();
+        assert!(err.contains("SHA-256 mismatch"), "unexpected error: {}", err);
+        assert!(!err.contains("SUPERSECRET123"), "URL leaked in error: {}", err);
+        assert!(!bad_dest.exists());
+
+        // 3. Redirect rejected without leaking URL
+        let redir_dest = dir.join("redir.zip");
+        let err =
+            download_presigned_bundle_streaming(&secret_url, &good_sha, &redir_dest, 1024 * 1024)
+                .await
+                .unwrap_err();
+        assert!(err.contains("redirect rejected"), "unexpected error: {}", err);
+        assert!(!err.contains("SUPERSECRET123"), "URL leaked in error: {}", err);
+        assert!(!redir_dest.exists());
+
+        // 4. 403 does not leak query signature
+        let deny_dest = dir.join("deny.zip");
+        let err =
+            download_presigned_bundle_streaming(&secret_url, &good_sha, &deny_dest, 1024 * 1024)
+                .await
+                .unwrap_err();
+        assert!(err.contains("403"), "unexpected error: {}", err);
+        assert!(!err.contains("SUPERSECRET123"), "URL leaked in error: {}", err);
+
+        // No leftover .part files
+        let leftover: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+            .collect();
+        assert!(leftover.is_empty());
+
+        let _ = server.await;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_outputs_manifest_truncates_and_skips_symlinks() {
+        let dir = make_temp_dir("manifest");
+        let outputs = dir.join("outputs");
+        fs::create_dir_all(outputs.join("sub")).unwrap();
+        let outside = dir.join("outside.txt");
+        fs::write(&outside, b"secret").unwrap();
+        fs::write(outputs.join("a.txt"), b"alpha").unwrap();
+        fs::write(outputs.join("sub/b.png"), b"pngdata").unwrap();
+        fs::write(outputs.join("page.html"), b"<script>alert(1)</script>").unwrap();
+
+        let symlink_created = try_create_file_symlink(&outside, &outputs.join("leak.txt"));
+
+        // Non-truncated scan
+        let scan = scan_outputs_manifest(&outputs, 10);
+        assert!(!scan.truncated);
+        assert_eq!(scan.file_count, 3);
+        assert_eq!(scan.manifest.len(), 3);
+        assert_eq!(scan.manifest[0].path, "a.txt");
+        assert_eq!(scan.manifest[0].size_bytes, 5);
+        assert_eq!(scan.manifest[0].mime_type, "text/plain");
+        assert_eq!(
+            scan.manifest[0].sha256,
+            hex::encode(Sha256::digest(b"alpha"))
+        );
+        // Active HTML must stay application/octet-stream
+        let html_entry = scan.manifest.iter().find(|e| e.path == "page.html").unwrap();
+        assert_eq!(html_entry.mime_type, "application/octet-stream");
+        if symlink_created {
+            assert!(scan.manifest.iter().all(|e| e.path != "leak.txt"));
+        }
+
+        // Truncation cap: 3 files > cap of 2 => truncated = true, manifest emptied
+        let trunc = scan_outputs_manifest(&outputs, 2);
+        assert!(trunc.truncated);
+        assert_eq!(trunc.file_count, 3);
+        assert!(trunc.manifest.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn presigned_put_batch_retries_reports_progress_and_rejects_redirect() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let dir = make_temp_dir("put-batch");
+        let outputs = dir.join("outputs");
+        fs::create_dir_all(outputs.join("nested")).unwrap();
+        fs::write(outputs.join("ok.txt"), b"hello").unwrap();
+        fs::write(outputs.join("nested/retry.bin"), b"retry-me!").unwrap();
+        fs::write(outputs.join("redir.bin"), b"nope").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let retry_hits = Arc::new(AtomicUsize::new(0));
+        let retry_hits_srv = retry_hits.clone();
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let rh = retry_hits_srv.clone();
+                tokio::spawn(async move {
+                    let (line, headers, body) = read_http_request(&mut sock).await;
+                    let lower = headers.to_ascii_lowercase();
+                    assert!(!lower.contains("x-node-id:"));
+                    assert!(!lower.contains("authorization:"));
+
+                    if line.contains("/ok.txt") {
+                        assert_eq!(body, b"hello");
+                        assert!(lower.contains("content-type: text/plain"));
+                        assert!(lower.contains("content-disposition: attachment"));
+                        sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                            .await
+                            .unwrap();
+                    } else if line.contains("/retry.bin") {
+                        let attempt = rh.fetch_add(1, Ordering::SeqCst);
+                        if attempt < 2 {
+                            sock.write_all(
+                                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n",
+                            )
+                            .await
+                            .unwrap();
+                        } else {
+                            assert_eq!(body, b"retry-me!");
+                            sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                                .await
+                                .unwrap();
+                        }
+                    } else if line.contains("/redir.bin") {
+                        sock.write_all(
+                            b"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:1/steal\r\nContent-Length: 0\r\n\r\n",
+                        )
+                        .await
+                        .unwrap();
+                    } else {
+                        sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                            .await
+                            .unwrap();
+                    }
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let (ptx, mut prx) = mpsc::channel(16);
+        let batch = vec![
+            ArchiveArtifactFile {
+                rel_path: "ok.txt".to_string(),
+                upload_url: format!("http://{}/ok.txt?sig=SECRET_A", addr),
+                size_bytes: 5,
+                content_type: "text/plain".to_string(),
+                content_disposition: "attachment".to_string(),
+            },
+            ArchiveArtifactFile {
+                rel_path: "nested/retry.bin".to_string(),
+                upload_url: format!("http://{}/retry.bin?sig=SECRET_B", addr),
+                size_bytes: 9,
+                content_type: "application/octet-stream".to_string(),
+                content_disposition: "attachment".to_string(),
+            },
+            ArchiveArtifactFile {
+                rel_path: "redir.bin".to_string(),
+                upload_url: format!("http://{}/redir.bin?sig=SECRET_C", addr),
+                size_bytes: 4,
+                content_type: "application/octet-stream".to_string(),
+                content_disposition: "attachment".to_string(),
+            },
+            ArchiveArtifactFile {
+                rel_path: "../escape.txt".to_string(),
+                upload_url: format!("http://{}/escape?sig=SECRET_D", addr),
+                size_bytes: 4,
+                content_type: "application/octet-stream".to_string(),
+                content_disposition: String::new(),
+            },
+        ];
+
+        let res = upload_archive_batch(
+            &outputs,
+            batch,
+            DEFAULT_ARCHIVE_CONCURRENCY,
+            3,
+            Duration::from_millis(10),
+            Some(ptx),
+        )
+        .await;
+
+        assert!(!res.ok);
+        assert_eq!(res.uploaded_files, 2);
+        assert_eq!(retry_hits.load(Ordering::SeqCst), 3);
+        assert_eq!(res.failed_files.len(), 2);
+
+        let redir_err = res
+            .failed_files
+            .iter()
+            .find(|f| f.rel_path == "redir.bin")
+            .unwrap();
+        assert!(redir_err.error.contains("redirect rejected"));
+        assert!(!redir_err.error.contains("SECRET_C"));
+
+        let trav_err = res
+            .failed_files
+            .iter()
+            .find(|f| f.rel_path == "../escape.txt")
+            .unwrap();
+        assert!(trav_err.error.contains("traversal"));
+
+        let mut progress_events = Vec::new();
+        while let Ok(p) = prx.try_recv() {
+            progress_events.push(p);
+        }
+        assert_eq!(progress_events.len(), 2);
+        let last = progress_events.last().unwrap();
+        assert_eq!(last.uploaded_files, 2);
+        assert_eq!(last.total_files, 4);
+        assert_eq!(last.uploaded_bytes, 14);
+        assert_eq!(last.total_bytes, 22);
+
+        server.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn presigned_put_rejects_size_mismatch_and_symlink() {
+        let dir = make_temp_dir("put-checks");
+        let outputs = dir.join("outputs");
+        fs::create_dir_all(&outputs).unwrap();
+        let outside = dir.join("outside.txt");
+        fs::write(&outside, b"12345").unwrap();
+        fs::write(outputs.join("real.txt"), b"12345").unwrap();
+        let has_symlink = try_create_file_symlink(&outside, &outputs.join("link.txt"));
+
+        let mut files = vec![ArchiveArtifactFile {
+            rel_path: "real.txt".to_string(),
+            upload_url: "http://127.0.0.1:1/never".to_string(),
+            size_bytes: 99,
+            content_type: "text/plain".to_string(),
+            content_disposition: String::new(),
+        }];
+        if has_symlink {
+            files.push(ArchiveArtifactFile {
+                rel_path: "link.txt".to_string(),
+                upload_url: "http://127.0.0.1:1/never".to_string(),
+                size_bytes: 5,
+                content_type: "text/plain".to_string(),
+                content_disposition: String::new(),
+            });
+        }
+
+        let res = upload_archive_batch(&outputs, files, 3, 0, Duration::from_millis(1), None).await;
+        assert!(!res.ok);
+        assert_eq!(res.uploaded_files, 0);
+        assert!(res
+            .failed_files
+            .iter()
+            .find(|f| f.rel_path == "real.txt")
+            .unwrap()
+            .error
+            .contains("size mismatch"));
+        if has_symlink {
+            assert!(res
+                .failed_files
+                .iter()
+                .find(|f| f.rel_path == "link.txt")
+                .unwrap()
+                .error
+                .contains("symlink"));
+        }
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
