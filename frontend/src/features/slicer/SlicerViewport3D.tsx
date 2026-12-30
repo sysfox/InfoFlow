@@ -20,7 +20,7 @@ import {
 export type CameraViewPreset = "iso" | "top" | "front" | "back" | "left" | "right" | "bottom" | "fit";
 
 export interface SlicerViewportRef {
-  capturePlateThumbnail: () => Promise<Uint8Array | undefined>;
+  capturePlateThumbnail: (size?: { width: number; height: number }) => Promise<Uint8Array | undefined>;
   resetCamera: (view: CameraViewPreset) => void;
 }
 
@@ -371,7 +371,7 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
     const shiftHeldRef = useRef(false);
 
     useImperativeHandle(ref, () => ({
-      capturePlateThumbnail: async () => {
+      capturePlateThumbnail: async (size) => {
         const ctx = threeRef.current;
         if (!ctx) return undefined;
         const { renderer, scene, camera, modelGroup, previewGroup, gizmo, selectionBox, layFaceMesh, layFaceArrow } = ctx;
@@ -390,21 +390,22 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
         layFaceArrow.visible = false;
         renderer.render(scene, camera);
         let dataUrl: string;
-        const thumbSize = 256;
+        const thumbW = Math.max(1, Math.round(size?.width ?? 256));
+        const thumbH = Math.max(1, Math.round(size?.height ?? 256));
         const offscreen = document.createElement("canvas");
-        offscreen.width = thumbSize;
-        offscreen.height = thumbSize;
+        offscreen.width = thumbW;
+        offscreen.height = thumbH;
         const offCtx = offscreen.getContext("2d");
         if (offCtx) {
           offCtx.fillStyle = "#0f172a";
-          offCtx.fillRect(0, 0, thumbSize, thumbSize);
+          offCtx.fillRect(0, 0, thumbW, thumbH);
           const src = renderer.domElement;
-          const sw = src.width || thumbSize;
-          const sh = src.height || thumbSize;
-          const scale = Math.min(thumbSize / sw, thumbSize / sh);
+          const sw = src.width || thumbW;
+          const sh = src.height || thumbH;
+          const scale = Math.min(thumbW / sw, thumbH / sh);
           const dw = sw * scale;
           const dh = sh * scale;
-          offCtx.drawImage(src, (thumbSize - dw) / 2, (thumbSize - dh) / 2, dw, dh);
+          offCtx.drawImage(src, (thumbW - dw) / 2, (thumbH - dh) / 2, dw, dh);
           dataUrl = offscreen.toDataURL("image/png");
         } else {
           dataUrl = renderer.domElement.toDataURL("image/png");

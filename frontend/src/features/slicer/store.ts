@@ -115,12 +115,12 @@ export function useSlicerWorkbench(opts: {
   const [mode, setMode] = useState<"prepare" | "preview">("prepare");
   const [transformMode, setTransformMode] = useState<TransformMode>("translate");
   const [selectedPrinterId, setSelectedPrinterId] = useState<string>(initialPrinterId ?? "");
-  const [printerProfile, setPrinterProfile] = useState<PrinterProfile>(() =>
+  const [printerProfileState, setPrinterProfileState] = useState<PrinterProfile>(() =>
     BUILTIN_PRINTER_PROFILES.find((p) => p.modelId === "P1S") ?? BUILTIN_PRINTER_PROFILES[0]
   );
-  const [bedPlateType, setBedPlateType] = useState<BedPlateType>("textured_pei");
+  const [bedPlateTypeState, setBedPlateTypeState] = useState<BedPlateType>("textured_pei");
 
-  const [filaments, setFilaments] = useState<FilamentProfile[]>(() => [
+  const [filamentsState, setFilamentsState] = useState<FilamentProfile[]>(() => [
     {
       ...BUILTIN_FILAMENT_PROFILES[0],
       id: "slot_0",
@@ -136,9 +136,14 @@ export function useSlicerWorkbench(opts: {
     },
   ]);
 
-  const [processProfile, setProcessProfile] = useState<ProcessProfile>(() =>
+  const [processProfileState, setProcessProfileState] = useState<ProcessProfile>(() =>
     cloneProcess(BUILTIN_PROCESS_PROFILES[3])
   );
+
+  const printerProfile = printerProfileState;
+  const bedPlateType = bedPlateTypeState;
+  const filaments = filamentsState;
+  const processProfile = processProfileState;
 
   const [plates, setPlates] = useState<PlateInfo[]>([{ index: 0, name: "Plate 1" }]);
   const [activePlateIndex, setActivePlateIndex] = useState<number>(0);
@@ -199,7 +204,7 @@ export function useSlicerWorkbench(opts: {
     if (found) {
       initAppliedRef.current = true;
       setSelectedPrinterId(found.id);
-      setPrinterProfile(matchPrinterProfile(found.brand, found.model));
+      setPrinterProfileState(matchPrinterProfile(found.brand, found.model));
     }
   }, [initialPrinterId, printers]);
 
@@ -281,6 +286,42 @@ export function useSlicerWorkbench(opts: {
       return next;
     });
   }, []);
+
+  const invalidateAllSlices = useCallback(() => {
+    setSliceResults((prev) => (prev.size === 0 ? prev : new Map()));
+  }, []);
+
+  const setPrinterProfile = useCallback(
+    (next: PrinterProfile | ((prev: PrinterProfile) => PrinterProfile)) => {
+      setPrinterProfileState(next);
+      invalidateAllSlices();
+    },
+    [invalidateAllSlices]
+  );
+
+  const setBedPlateType = useCallback(
+    (next: BedPlateType | ((prev: BedPlateType) => BedPlateType)) => {
+      setBedPlateTypeState(next);
+      invalidateAllSlices();
+    },
+    [invalidateAllSlices]
+  );
+
+  const setFilaments = useCallback(
+    (next: FilamentProfile[] | ((prev: FilamentProfile[]) => FilamentProfile[])) => {
+      setFilamentsState(next);
+      invalidateAllSlices();
+    },
+    [invalidateAllSlices]
+  );
+
+  const setProcessProfile = useCallback(
+    (next: ProcessProfile | ((prev: ProcessProfile) => ProcessProfile)) => {
+      setProcessProfileState(next);
+      invalidateAllSlices();
+    },
+    [invalidateAllSlices]
+  );
 
   const importFiles = useCallback(async (fileList: File[]): Promise<string[]> => {
     const warnings: string[] = [];
@@ -614,6 +655,7 @@ export function useSlicerWorkbench(opts: {
               printer: printerProfile,
               filaments,
               process: processProfile,
+              bedPlateType,
               thumbnailPng,
               skipGcode: true,
             },
@@ -621,13 +663,17 @@ export function useSlicerWorkbench(opts: {
           );
         }
 
+        const taggedOutput: PlateSliceOutput = {
+          ...output,
+          bedPlateType,
+        };
         setSliceResults((prev) => {
           const next = new Map(prev);
-          next.set(activePlateIndex, output);
+          next.set(activePlateIndex, taggedOutput);
           return next;
         });
         setMode("preview");
-        return output;
+        return taggedOutput;
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         setSliceError(msg);
@@ -637,7 +683,7 @@ export function useSlicerWorkbench(opts: {
         setSliceProgress(null);
       }
     },
-    [activeComputeNode, activePlateIndex, activeWorker, directWorkerTokens, filaments, objects, printerProfile, processProfile, rawFilesByObjId, wsId]
+    [activeComputeNode, activePlateIndex, activeWorker, bedPlateType, directWorkerTokens, filaments, objects, printerProfile, processProfile, rawFilesByObjId, wsId]
   );
 
   const cancelSlice = useCallback(() => {
@@ -706,5 +752,6 @@ export function useSlicerWorkbench(opts: {
     runSlice,
     cancelSlice,
     invalidatePlateSlice,
+    invalidateAllSlices,
   };
 }

@@ -304,14 +304,14 @@ export function SlicerPage() {
   };
 
   const handleSlice = async () => {
-    const thumb = await viewportRef.current?.capturePlateThumbnail();
+    const thumb = await viewportRef.current?.capturePlateThumbnail(wb.printerProfile.thumbnailSpec?.[0]);
     await wb.runSlice(thumb);
   };
 
   const handleExport = async () => {
     if (!wb.activeSlice) return;
     try {
-      const thumb = await viewportRef.current?.capturePlateThumbnail();
+      const thumb = await viewportRef.current?.capturePlateThumbnail(wb.printerProfile.thumbnailSpec?.[0]);
       const packed = await packagePlateInWorker({
         plate: wb.activeSlice,
         printer: wb.printerProfile,
@@ -410,21 +410,18 @@ export function SlicerPage() {
           printerProfile={wb.printerProfile}
           onChangePrinterProfile={(pr) => {
             wb.setPrinterProfile(pr);
-            wb.invalidatePlateSlice(wb.activePlateIndex);
           }}
           bedPlateType={wb.bedPlateType}
           onChangeBedPlateType={wb.setBedPlateType}
           filaments={wb.filaments}
           onChangeFilaments={(next) => {
             wb.setFilaments(next);
-            wb.invalidatePlateSlice(wb.activePlateIndex);
           }}
           onSyncAms={() => void handleSyncAms()}
           syncingAms={syncingAms}
           processProfile={wb.processProfile}
           onChangeProcessProfile={(next) => {
             wb.setProcessProfile(next);
-            wb.invalidatePlateSlice(wb.activePlateIndex);
           }}
           customPresets={customPresets}
           onSavePreset={(name) => savePresetMutation.mutate(name)}
@@ -673,7 +670,11 @@ export function SlicerPage() {
           printerProfile={wb.printerProfile}
           filaments={wb.filaments}
           processProfile={wb.processProfile}
-          captureThumbnail={() => viewportRef.current?.capturePlateThumbnail() ?? Promise.resolve(undefined)}
+          bedPlateType={wb.bedPlateType}
+          captureThumbnail={() =>
+            viewportRef.current?.capturePlateThumbnail(wb.printerProfile.thumbnailSpec?.[0]) ??
+            Promise.resolve(undefined)
+          }
           onSent={(msg) => setFeedback(msg)}
         />
       )}

@@ -246,7 +246,7 @@ describe("slicerCore & packager", () => {
     expect(gcodeText.startsWith("; HEADER_BLOCK_START")).toBe(true);
     expect(gcodeText).not.toContain("; thumbnail begin");
     expect(files["Metadata/plate_1.gcode.md5"]).toBeDefined();
-    expect(strFromU8(files["Metadata/plate_1.gcode.md5"])).toBe(md5String(out.gcode).toUpperCase());
+    expect(strFromU8(files["Metadata/plate_1.gcode.md5"])).toBe(md5String(out.gcode).toLowerCase());
     expect(files["Metadata/plate_1.png"][0]).toBe(0x89);
     expect(files["Metadata/plate_1.png"][1]).toBe(0x50); // PNG magic
     expect(files["Metadata/plate_1_small.png"]).toBeDefined();
@@ -334,7 +334,7 @@ describe("slicerCore & packager", () => {
     expect(deferredGcode).toContain("; HEADER_BLOCK_START");
     const archive = packageBambu3mf([{ ...merged, gcode: deferredGcode }], printer, [fil0], processBase);
     const files = unzipSync(archive);
-    expect(strFromU8(files["Metadata/plate_1.gcode.md5"])).toBe(md5String(deferredGcode).toUpperCase());
+    expect(strFromU8(files["Metadata/plate_1.gcode.md5"])).toBe(md5String(deferredGcode).toLowerCase());
   });
 });
 

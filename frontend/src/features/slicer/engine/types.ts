@@ -90,6 +90,22 @@ export interface PrinterProfile {
   endGcode: string;
   layerChangeGcode: string;
   toolChangeGcode: string;
+  gcodeFlavor?: "marlin" | "marlin2" | "klipper";
+  origin?: "center" | "bottom-left";
+  hasChamberHeater?: boolean;
+  hasAuxFan?: boolean;
+  bedExcludeArea?: { x0: number; y0: number; x1: number; y1: number };
+  defaultAccelLimitMmS2?: number;
+  maxTravelAccelMmS2?: number;
+  maxSpeedXYMmS?: number;
+  maxVolumetricSpeedMm3S?: number;
+  thumbnailSpec?: { width: number; height: number; format: "PNG" }[];
+  supportsExcludeObject?: boolean;
+  arcFittingDefault?: boolean;
+  nozzleVolumeMm3?: number;
+  texturedPeiZOffsetMm?: number;
+  supportsPressureAdvance?: boolean;
+  extruderCount?: number;
 }
 
 export type FilamentCategory =
@@ -120,6 +136,14 @@ export interface FilamentProfile {
   fanMaxPct: number;
   retractionMm: number;
   retractionSpeedMmS: number;
+  maxVolumetricSpeedMm3S?: number;
+  pressureAdvance?: number;
+  overhangFanSpeedPct?: number;
+  overhangFanThresholdPct?: number;
+  closeFanFirstLayers?: number;
+  minLayerTimeS?: number;
+  slowDownMinSpeedMmS?: number;
+  auxFanSpeedPct?: number;
 }
 
 export interface ProcessQualitySettings {
@@ -180,6 +204,34 @@ export interface ProcessProfile {
   speed: ProcessSpeedSettings;
   support: ProcessSupportSettings;
   others: ProcessOtherSettings;
+  // Role-based line widths (mm)
+  initialLayerLineWidth?: number;
+  innerWallLineWidth?: number;
+  sparseInfillLineWidth?: number;
+  topSurfaceLineWidth?: number;
+  internalSolidInfillLineWidth?: number;
+  supportLineWidth?: number;
+  // Extended speeds, bridging & overhangs
+  initialLayerInfillSpeedMmS?: number;
+  bridgeSpeedMmS?: number;
+  bridgeFlowRatio?: number;
+  overhangSpeedsMmS?: [number, number, number, number];
+  enableOverhangSpeed?: boolean;
+  // Compensation & retraction/wipe
+  elephantFootCompMm?: number;
+  wipeOnRetract?: boolean;
+  wipeDistanceMm?: number;
+  // Per-role accelerations (mm/s²)
+  outerWallAccelMmS2?: number;
+  topSurfaceAccelMmS2?: number;
+  initialLayerAccelMmS2?: number;
+  travelAccelMmS2?: number;
+  // Motion / firmware output flags
+  enableArcFitting?: boolean;
+  arcResolutionMm?: number;
+  useRelativeE?: boolean;
+  scarfSeam?: boolean;
+  excludeObject?: boolean;
 }
 
 export interface BBox3D {
@@ -282,6 +334,7 @@ export interface PlateSliceOutput {
   objectsMeta: PlateObjectMeta[];
   bedWidth: number;
   bedDepth: number;
+  bedPlateType?: BedPlateType;
   rawArchive?: Uint8Array;
 }
 
@@ -291,6 +344,7 @@ export interface SlicePlateInput {
   printer: PrinterProfile;
   filaments: FilamentProfile[];
   process: ProcessProfile;
+  bedPlateType?: BedPlateType;
   thumbnailPng?: Uint8Array;
   /** When true, skips G-code string formatting during slicing (generated on demand during export/send). */
   skipGcode?: boolean;
