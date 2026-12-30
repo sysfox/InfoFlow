@@ -19,12 +19,13 @@ import (
 )
 
 const (
-	maxTitleLen       = 200
-	maxPromptLen      = 2000
-	maxCronLen        = 100
-	maxParticipants   = 500
-	maxResponseBody   = 10000
-	dateLayout        = "2006-01-02"
+	maxTitleLen         = 200
+	maxPromptLen        = 2000
+	maxCronLen          = 100
+	maxParticipants     = 500
+	maxResponseBody     = 10000
+	maxCheckinsListCap  = 500
+	dateLayout          = "2006-01-02"
 )
 
 var validMoods = map[string]bool{
@@ -65,6 +66,29 @@ type checkinAccess struct {
 	canAdmin bool
 }
 
+func computeProjectCheckinAccess(wsRole string, pa auth.ProjectAccess, isCreator bool) checkinAccess {
+	isManager := auth.IsWorkspaceManager(wsRole)
+	return checkinAccess{
+		wsRole:   wsRole,
+		canRead:  pa.CanRead,
+		canWrite: pa.CanWrite,
+		canAdmin: isManager || pa.CanAdmin || (pa.CanWrite && isCreator),
+	}
+}
+
+func computeWorkspaceCheckinAccess(wsRole string, isCreator bool) (checkinAccess, bool) {
+	if wsRole == auth.RoleGuest {
+		return checkinAccess{}, false
+	}
+	isManager := auth.IsWorkspaceManager(wsRole)
+	return checkinAccess{
+		wsRole:   wsRole,
+		canRead:  true,
+		canWrite: true,
+		canAdmin: isManager || isCreator,
+	}, true
+}
+
 func (h *Handler) fetchCheckinAndAccess(ctx context.Context, wsID, checkinID, userID uuid.UUID) (Checkin, checkinAccess, error) {
 	var ci Checkin
 	err := h.db.QueryRow(ctx, `
@@ -93,30 +117,24 @@ func (h *Handler) fetchCheckinAndAccess(ctx context.Context, wsID, checkinID, us
 	if err != nil {
 		return Checkin{}, checkinAccess{}, err
 	}
-	isManager := auth.IsWorkspaceManager(wsRole)
 	isCreator := ci.CreatedBy != nil && *ci.CreatedBy == userID
 
 	if ci.ProjectID != nil {
 		pa, err := auth.GetProjectAccess(ctx, h.db, wsID, *ci.ProjectID, userID)
 		if err != nil {
-			return Checkin{}, checkinAccess{}, httpx.NotFound("check-in not found")
+			var apiErr *httpx.APIError
+			if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+				return Checkin{}, checkinAccess{}, httpx.NotFound("check-in not found")
+			}
+			return Checkin{}, checkinAccess{}, err
 		}
-		return ci, checkinAccess{
-			wsRole:   wsRole,
-			canRead:  pa.CanRead,
-			canWrite: pa.CanWrite,
-			canAdmin: isManager || pa.CanAdmin || isCreator,
-		}, nil
+		return ci, computeProjectCheckinAccess(wsRole, pa, isCreator), nil
 	}
-	if wsRole == auth.RoleGuest {
+	acc, ok := computeWorkspaceCheckinAccess(wsRole, isCreator)
+	if !ok {
 		return Checkin{}, checkinAccess{}, httpx.NotFound("check-in not found")
 	}
-	return ci, checkinAccess{
-		wsRole:   wsRole,
-		canRead:  true,
-		canWrite: true,
-		canAdmin: isManager || isCreator,
-	}, nil
+	return ci, acc, nil
 }
 
 func (h *Handler) validateParticipants(ctx context.Context, wsID uuid.UUID, raw []uuid.UUID) ([]uuid.UUID, error) {
@@ -185,6 +203,9 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		projFilter = &pid
 	}
 
+	limit, offset := httpx.ParsePagination(r, maxCheckinsListCap, maxCheckinsListCap)
+	guestOnlyProjects := wsRole == auth.RoleGuest
+
 	rows, err := h.db.Query(r.Context(), `
 		SELECT c.id, c.workspace_id, c.project_id, c.title, c.prompt, c.schedule_cron,
 		       c.participant_ids, c.is_enabled, c.created_by,
@@ -193,8 +214,10 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		FROM checkins c
 		WHERE c.workspace_id = $1
 		  AND ($2::uuid IS NULL OR c.project_id = $2)
+		  AND ($3::bool = FALSE OR c.project_id IS NOT NULL)
 		ORDER BY c.is_enabled DESC, c.created_at DESC
-	`, wsID, projFilter)
+		LIMIT $4 OFFSET $5
+	`, wsID, projFilter, guestOnlyProjects, limit, offset)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -351,7 +374,6 @@ type updateCheckinRequest struct {
 	Prompt         *string     `json:"prompt"`
 	ScheduleCron   *string     `json:"schedule_cron"`
 	ParticipantIDs []uuid.UUID `json:"participant_ids"`
-	HasParts       bool        `json:"-"`
 	IsEnabled      *bool       `json:"is_enabled"`
 }
 
