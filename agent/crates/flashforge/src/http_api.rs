@@ -17,6 +17,9 @@ use crate::models::{GcodeListResponse, HttpEnvelope, MaterialMapping, PrinterDet
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const EXPECT_CONTINUE_TIMEOUT: Duration = Duration::from_secs(1);
+// Matches libcurl default threshold verified on Flash Studio Desktop 1.7.24:
+// absent on 36,900 B upload (16 lines), present on 1,303,702 B upload (17 lines).
+const EXPECT_CONTINUE_THRESHOLD: usize = 1024 * 1024;
 const MAX_UPLOAD_RESP_BYTES: usize = 4 * 1024 * 1024;
 static BOUNDARY_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -943,11 +946,15 @@ impl HttpApiClient {
             head.push_str(val);
             head.push_str("\r\n");
         }
+        let use_expect_continue = content_length >= EXPECT_CONTINUE_THRESHOLD;
         head.push_str(&format!("Content-Length: {content_length}\r\n"));
         head.push_str(&format!(
             "Content-Type: multipart/form-data; boundary={boundary}\r\n"
         ));
-        head.push_str("Expect: 100-continue\r\n\r\n");
+        if use_expect_continue {
+            head.push_str("Expect: 100-continue\r\n");
+        }
+        head.push_str("\r\n");
 
         let url = format!("{}/uploadGcode", self.base_url);
         let (status, text) = tokio::time::timeout(REQUEST_TIMEOUT, async {
@@ -965,53 +972,55 @@ impl HttpApiClient {
                 .await
                 .map_err(|e| PrinterError::Http(format!("POST {url}: {e}")))?;
 
-            // Wait up to 1s for `HTTP/1.1 100 Continue` or an early final response (e.g.
-            // `HTTP/1.1 200 OK` with `code: 2 Printer is busy`). On timeout, send body anyway
-            // (standard libcurl behavior).
-            let mut early_buf = Vec::new();
-            let mut early_tmp = [0u8; 1024];
-            let deadline = tokio::time::Instant::now() + EXPECT_CONTINUE_TIMEOUT;
+            // For large uploads (>= 1 MiB, matching libcurl), wait up to 1s for
+            // `HTTP/1.1 100 Continue` or an early final response (e.g. `code: 2 Printer is busy`).
             let mut prefetched = Vec::new();
-            loop {
-                let remain = deadline.saturating_duration_since(tokio::time::Instant::now());
-                if remain.is_zero() {
-                    break;
-                }
-                match tokio::time::timeout(remain, stream.read(&mut early_tmp)).await {
-                    Ok(Ok(0)) => {
-                        return Err(PrinterError::Http(format!(
-                            "POST {url}: connection closed before response headers"
-                        )));
+            if use_expect_continue {
+                let mut early_buf = Vec::new();
+                let mut early_tmp = [0u8; 1024];
+                let deadline = tokio::time::Instant::now() + EXPECT_CONTINUE_TIMEOUT;
+                loop {
+                    let remain = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if remain.is_zero() {
+                        break;
                     }
-                    Ok(Ok(n)) => {
-                        early_buf.extend_from_slice(&early_tmp[..n]);
-                        if let Some(hdr_end) = early_buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                            let status_line = String::from_utf8_lossy(&early_buf[..hdr_end])
-                                .lines()
-                                .next()
-                                .unwrap_or("")
-                                .to_string();
-                            let code = status_line
-                                .split_whitespace()
-                                .nth(1)
-                                .and_then(|s| s.parse::<u16>().ok());
-                            if code == Some(100) {
-                                prefetched = early_buf.split_off(hdr_end + 4);
+                    match tokio::time::timeout(remain, stream.read(&mut early_tmp)).await {
+                        Ok(Ok(0)) => {
+                            return Err(PrinterError::Http(format!(
+                                "POST {url}: connection closed before response headers"
+                            )));
+                        }
+                        Ok(Ok(n)) => {
+                            early_buf.extend_from_slice(&early_tmp[..n]);
+                            if let Some(hdr_end) = early_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                let status_line = String::from_utf8_lossy(&early_buf[..hdr_end])
+                                    .lines()
+                                    .next()
+                                    .unwrap_or("")
+                                    .to_string();
+                                let code = status_line
+                                    .split_whitespace()
+                                    .nth(1)
+                                    .and_then(|s| s.parse::<u16>().ok());
+                                if code == Some(100) {
+                                    prefetched = early_buf.split_off(hdr_end + 4);
+                                    break;
+                                }
+                                let (st, raw_body) =
+                                    read_http_response_bytes(&mut stream, &url, &early_buf).await?;
+                                return Ok((st, String::from_utf8_lossy(&raw_body).into_owned()));
+                            }
+                            if early_buf.len() > 8192 {
+                                prefetched = early_buf;
                                 break;
                             }
-                            let (st, raw_body) =
-                                read_http_response_bytes(&mut stream, &url, &early_buf).await?;
-                            return Ok((st, String::from_utf8_lossy(&raw_body).into_owned()));
                         }
-                        if early_buf.len() > 8192 {
-                            prefetched = early_buf;
-                            break;
+                        Ok(Err(e)) => {
+                            return Err(PrinterError::Http(format!("POST {url}: {e}")));
                         }
+                        Err(_) => break,
                     }
-                    Ok(Err(e)) => {
-                        return Err(PrinterError::Http(format!("POST {url}: {e}")));
-                    }
-                    Err(_) => break,
                 }
             }
 

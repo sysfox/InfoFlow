@@ -405,7 +405,7 @@ async fn raw_wire_upload_gcode_matches_flashnetwork_verbatim() {
 
     let server = tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();
-        // Wait only for headers first (Expect: 100-continue).
+        // Small uploads (< 1 MiB) omit `Expect: 100-continue` (matching Flash Studio 1.7.24).
         let mut head_bytes = Vec::new();
         let mut tmp = [0u8; 4096];
         let hdr_end = loop {
@@ -418,7 +418,7 @@ async fn raw_wire_upload_gcode_matches_flashnetwork_verbatim() {
         };
         let head = String::from_utf8(head_bytes[..hdr_end].to_vec()).unwrap();
         let lines: Vec<&str> = head.split("\r\n").collect();
-        assert_eq!(lines.len(), 17, "expected exact 17 lines (incl. request line):\n{head}");
+        assert_eq!(lines.len(), 16, "expected exact 16 lines (incl. request line, no Expect):\n{head}");
         assert_eq!(lines[0], "POST /uploadGcode HTTP/1.1");
         assert!(lines[1].starts_with("Host: "));
         assert_eq!(lines[2], "Accept: */*");
@@ -448,11 +448,7 @@ async fn raw_wire_upload_gcode_matches_flashnetwork_verbatim() {
             boundary.starts_with("------------------------") && boundary.len() == 46,
             "unexpected libcurl-style boundary: {boundary}"
         );
-        assert_eq!(lines[16], "Expect: 100-continue");
-
-        // Reply `HTTP/1.1 100 Continue`, then read exact Content-Length body.
-        sock.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await.unwrap();
-        sock.flush().await.unwrap();
+        assert!(!head.contains("Expect:"), "small upload must omit Expect header:\n{head}");
 
         let mut raw_body = head_bytes.split_off(hdr_end + 4);
         while raw_body.len() < cl {
@@ -525,8 +521,10 @@ async fn upload_gcode_defaults_tool_cnt_0_and_handles_early_200_busy_on_expect_c
     });
 
     let cli = HttpApiClient::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port, "SN", "CC").unwrap();
+    // Large upload (>= 1 MiB) emits `Expect: 100-continue` and handles early 200 busy.
+    let large_payload = vec![b' '; 1024 * 1024];
     let err = cli
-        .upload_gcode("busy.gcode", b"G28\n", &PrintOptions::default(), None)
+        .upload_gcode("busy.gcode", &large_payload, &PrintOptions::default(), None)
         .await
         .unwrap_err();
     match err {

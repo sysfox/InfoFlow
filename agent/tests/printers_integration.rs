@@ -1049,7 +1049,7 @@ async fn flashforge_wire_headers_and_official_control_payloads() {
 
     let reqs = captured.lock().unwrap();
     // Verify raw /uploadGcode header block matches captured official Flash Studio Desktop traffic:
-    // Accept: */*, 11 camelCase Name:value headers, Content-Length before Content-Type, Expect: 100-continue, no Connection: close.
+    // Accept: */*, 11 camelCase Name:value headers, Content-Length before Content-Type, no Expect (< 1 MiB), no Connection: close.
     let (up_hdrs, _) = reqs
         .iter()
         .find(|(h, _)| h.starts_with("POST /uploadGcode "))
@@ -1063,7 +1063,10 @@ async fn flashforge_wire_headers_and_official_control_payloads() {
         })
         .collect();
     assert_eq!(hdr_map.get("Accept").map(String::as_str), Some("*/*"), "headers: {up_hdrs}");
-    assert_eq!(hdr_map.get("Expect").map(String::as_str), Some("100-continue"), "headers: {up_hdrs}");
+    assert!(
+        !hdr_map.keys().any(|k| k.eq_ignore_ascii_case("expect")),
+        "small upload (< 1 MiB) must omit Expect header: {up_hdrs}"
+    );
     assert!(
         !hdr_map.keys().any(|k| k.eq_ignore_ascii_case("connection")),
         "must not send Connection: close header: {up_hdrs}"
