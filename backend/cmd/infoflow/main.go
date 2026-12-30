@@ -315,7 +315,7 @@ func runServe() {
 	startWorker(otaSvc.StartScheduler)
 	startWorker(computeH.StartScheduler)
 
-	mcpH := mcp.NewHandler(dbMgr, computeH, cfg.SigningSecret, cfg.PublicURL)
+	mcpH := mcp.NewHandler(dbMgr, computeH, cfg.SigningSecret, cfg.PublicURL).WithBroker(broker)
 
 	handler := router.NewWithRuntime(cfg, dbMgr, rdb, store, router.RuntimeDeps{
 		Sessions:                sessions,
