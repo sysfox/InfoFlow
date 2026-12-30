@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/config"
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
+	"github.com/infoflow/infoflow/backend/internal/modules/admin"
 	"github.com/infoflow/infoflow/backend/internal/modules/compute"
 	"github.com/infoflow/infoflow/backend/internal/modules/mcp"
 	"github.com/infoflow/infoflow/backend/internal/modules/node"
@@ -31,6 +33,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/infoflow/infoflow/backend/internal/telemetry"
 	"github.com/infoflow/infoflow/backend/internal/webui"
+	"github.com/redis/go-redis/v9"
 )
 
 func main() {
@@ -66,8 +69,14 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "migrate-storage":
+			if err := runMigrateStorageCLI(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "migrate-storage error: %v\n", err)
+				os.Exit(1)
+			}
+			return
 		default:
-			fmt.Fprintf(os.Stderr, "unknown command: %s (expected serve|version|migrate|db|backup|report)\n", os.Args[1])
+			fmt.Fprintf(os.Stderr, "unknown command: %s (expected serve|version|migrate|db|backup|report|migrate-storage)\n", os.Args[1])
 			os.Exit(1)
 		}
 	}
@@ -119,6 +128,7 @@ func connectDBWithRetry(ctx context.Context, cfg *config.Config) (*db.Manager, e
 }
 
 func runServe() {
+	signingSecretPersistent := strings.TrimSpace(os.Getenv("INFOFLOW_SIGNING_SECRET")) != ""
 	cfg, err := config.Load()
 	if err != nil {
 		slog.Error("invalid configuration", "err", err)
@@ -232,6 +242,40 @@ func runServe() {
 		os.Exit(1)
 	}
 
+	var storageRedis *redis.Client
+	if cfg.RedisURL != "" {
+		if rOpt, parseErr := redis.ParseURL(cfg.RedisURL); parseErr == nil {
+			storageRedis = redis.NewClient(rOpt)
+			defer func() { _ = storageRedis.Close() }()
+		} else {
+			slog.Warn("invalid redis URL for storage settings sync; relying on DB polling", "err", parseErr)
+		}
+	}
+	storageMgr, err := storage.NewDynamicManager(storage.ManagerConfig{
+		Repo:                 storage.NewPGSettingsRepo(dbMgr),
+		LocalRoot:            cfg.UploadDir,
+		SigningSecret:        cfg.SigningSecret,
+		AllowPrivateEndpoint: cfg.S3AllowPrivateEndpoint,
+		Redis:                storageRedis,
+		Logger:               slog.Default(),
+	})
+	if err != nil {
+		slog.Error("failed to initialize dynamic storage manager", "err", err)
+		os.Exit(1)
+	}
+	if err := storageMgr.Reload(ctx); err != nil {
+		slog.Warn("failed to load initial storage settings from database; falling back to local mode", "err", err)
+	}
+	backupSvc.WithExternalObjectCounter(func(cctx context.Context) int64 {
+		usage, _ := storageMgr.UsageSummary(cctx)
+		var total int64
+		for _, n := range usage {
+			total += n
+		}
+		return total
+	})
+	startWorker(storageMgr.StartSyncLoop)
+
 	nodeH := node.NewHandler(dbMgr, rdb, broker, node.Options{
 		ReleasesDir:    cfg.AgentReleasesDir,
 		MaxBinaryMB:    cfg.AgentMaxBinaryMB,
@@ -251,6 +295,7 @@ func runServe() {
 		PublicURL:     cfg.PublicURL,
 		SigningSecret: cfg.SigningSecret,
 	})
+	computeH.WithStorage(storageMgr)
 	computeH.WithReleaseVersionResolver(nodeH.LatestAvailableVersionForTarget)
 	nodeH.WithComputeMessageHandler(computeH.HandleAgentMessage)
 	nodeH.WithComputeLifecycleHooks(
@@ -273,15 +318,18 @@ func runServe() {
 	mcpH := mcp.NewHandler(dbMgr, computeH, cfg.SigningSecret, cfg.PublicURL)
 
 	handler := router.NewWithRuntime(cfg, dbMgr, rdb, store, router.RuntimeDeps{
-		Sessions:      sessions,
-		Broker:        broker,
-		Backup:        backupSvc,
-		HTTPCollector: httpCollector,
-		Reporter:      reporter,
-		Nodes:         nodeH,
-		Compute:       computeH,
-		MCP:           mcpH,
-		OTA:           otaSvc,
+		Sessions:                sessions,
+		Broker:                  broker,
+		Backup:                  backupSvc,
+		HTTPCollector:           httpCollector,
+		Reporter:                reporter,
+		Nodes:                   nodeH,
+		Compute:                 computeH,
+		MCP:                     mcpH,
+		OTA:                     otaSvc,
+		Storage:                 storageMgr,
+		LocalStorage:            storageMgr.LocalDriver(),
+		SigningSecretPersistent: signingSecretPersistent,
 	})
 	srv := &http.Server{
 		Addr:              cfg.Addr,
@@ -631,6 +679,56 @@ func runReportCLI(args []string) error {
 	}
 	fmt.Print(stored.SummaryMarkdown)
 	return nil
+}
+
+func runMigrateStorageCLI(args []string) error {
+	fs := flag.NewFlagSet("migrate-storage", flag.ContinueOnError)
+	dryRun := fs.Bool("dry-run", false, "preview attachments to migrate without uploading")
+	deleteLocal := fs.Bool("delete-local", false, "delete local files after verified S3 upload and DB update")
+	concurrency := fs.Int("concurrency", 4, "concurrent upload workers (1-16)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel})))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	defer cancel()
+
+	mgr, err := newDBManager(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer mgr.Close()
+
+	storageMgr, err := storage.NewDynamicManager(storage.ManagerConfig{
+		Repo:                 storage.NewPGSettingsRepo(mgr),
+		LocalRoot:            cfg.UploadDir,
+		SigningSecret:        cfg.SigningSecret,
+		AllowPrivateEndpoint: cfg.S3AllowPrivateEndpoint,
+		Logger:               slog.Default(),
+	})
+	if err != nil {
+		return err
+	}
+	if err := storageMgr.Reload(ctx); err != nil {
+		return fmt.Errorf("load storage settings: %w", err)
+	}
+
+	report, err := storage.MigrateLocalAttachments(ctx, storageMgr, storageMgr.LocalDriver(), admin.NewPGAttachmentMigrationStore(mgr), storage.MigrateOptions{
+		DryRun:      *dryRun,
+		DeleteLocal: *deleteLocal,
+		Concurrency: *concurrency,
+		MaxBytes:    cfg.MaxUploadBytes(),
+	})
+	if report != nil {
+		_ = printJSON(report)
+	}
+	return err
 }
 
 func printJSON(v any) error {

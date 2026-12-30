@@ -63,36 +63,38 @@ type ManifestEntry struct {
 
 // Manifest describes the full contents of an InfoFlow .tar.gz backup archive.
 type Manifest struct {
-	FormatVersion  string          `json:"format_version"`
-	BackupID       string          `json:"backup_id"`
-	CreatedAt      time.Time       `json:"created_at"`
-	TriggerType    string          `json:"trigger_type"`
-	SchemaVersion  string          `json:"schema_version"`
-	DBNode         string          `json:"db_node"`
-	IncludeUploads bool            `json:"include_uploads"`
-	Note           string          `json:"note,omitempty"`
-	Tables         []ManifestEntry `json:"tables"`
-	Uploads        []ManifestEntry `json:"uploads"`
+	FormatVersion   string          `json:"format_version"`
+	BackupID        string          `json:"backup_id"`
+	CreatedAt       time.Time       `json:"created_at"`
+	TriggerType     string          `json:"trigger_type"`
+	SchemaVersion   string          `json:"schema_version"`
+	DBNode          string          `json:"db_node"`
+	IncludeUploads  bool            `json:"include_uploads"`
+	ExternalS3Count int64           `json:"external_s3_count,omitempty"`
+	Note            string          `json:"note,omitempty"`
+	Tables          []ManifestEntry `json:"tables"`
+	Uploads         []ManifestEntry `json:"uploads"`
 }
 
 // Record represents a backup stored on disk and/or tracked in backup_records.
 type Record struct {
-	ID             uuid.UUID        `json:"id"`
-	Filename       string           `json:"filename"`
-	TriggerType    string           `json:"trigger_type"`
-	Status         string           `json:"status"`
-	SizeBytes      int64            `json:"size_bytes"`
-	ChecksumSHA256 string           `json:"checksum_sha256"`
-	SchemaVersion  string           `json:"schema_version"`
-	DBNode         string           `json:"db_node"`
-	IncludeUploads bool             `json:"include_uploads"`
-	UploadCount    int              `json:"upload_count"`
-	TableCounts    map[string]int64 `json:"table_counts"`
-	Note           string           `json:"note,omitempty"`
-	ErrorMessage   string           `json:"error_message,omitempty"`
-	StartedAt      time.Time        `json:"started_at"`
-	CompletedAt    *time.Time       `json:"completed_at,omitempty"`
-	OnDisk         bool             `json:"on_disk"`
+	ID              uuid.UUID        `json:"id"`
+	Filename        string           `json:"filename"`
+	TriggerType     string           `json:"trigger_type"`
+	Status          string           `json:"status"`
+	SizeBytes       int64            `json:"size_bytes"`
+	ChecksumSHA256  string           `json:"checksum_sha256"`
+	SchemaVersion   string           `json:"schema_version"`
+	DBNode          string           `json:"db_node"`
+	IncludeUploads  bool             `json:"include_uploads"`
+	UploadCount     int              `json:"upload_count"`
+	ExternalS3Count int64            `json:"external_s3_count,omitempty"`
+	TableCounts     map[string]int64 `json:"table_counts"`
+	Note            string           `json:"note,omitempty"`
+	ErrorMessage    string           `json:"error_message,omitempty"`
+	StartedAt       time.Time        `json:"started_at"`
+	CompletedAt     *time.Time       `json:"completed_at,omitempty"`
+	OnDisk          bool             `json:"on_disk"`
 }
 
 // CreateOptions overrides defaults for an individual backup run.
@@ -130,24 +132,27 @@ type RestoreResult struct {
 
 // Summary provides a compact snapshot for reports and overview dashboards.
 type Summary struct {
-	Enabled         bool       `json:"enabled"`
-	BackupDir       string     `json:"backup_dir"`
-	TotalArchives   int        `json:"total_archives"`
-	TotalSizeBytes  int64      `json:"total_size_bytes"`
-	LastBackupAt    *time.Time `json:"last_backup_at,omitempty"`
-	LastStatus      string     `json:"last_status,omitempty"`
-	LastFilename    string     `json:"last_filename,omitempty"`
-	LastError       string     `json:"last_error,omitempty"`
-	Interval        string     `json:"interval,omitempty"`
-	Jitter          string     `json:"jitter,omitempty"`
-	RetentionCount  int        `json:"retention_count"`
-	RetentionDays   int        `json:"retention_days"`
+	Enabled          bool       `json:"enabled"`
+	BackupDir        string     `json:"backup_dir"`
+	TotalArchives    int        `json:"total_archives"`
+	TotalSizeBytes   int64      `json:"total_size_bytes"`
+	ExternalS3Count  int64      `json:"external_s3_count,omitempty"`
+	ExternalS3Notice string     `json:"external_s3_notice,omitempty"`
+	LastBackupAt     *time.Time `json:"last_backup_at,omitempty"`
+	LastStatus       string     `json:"last_status,omitempty"`
+	LastFilename     string     `json:"last_filename,omitempty"`
+	LastError        string     `json:"last_error,omitempty"`
+	Interval         string     `json:"interval,omitempty"`
+	Jitter           string     `json:"jitter,omitempty"`
+	RetentionCount   int        `json:"retention_count"`
+	RetentionDays    int        `json:"retention_days"`
 }
 
 // Service manages backup creation, verification, restoration, listing, pruning, and scheduling.
 type Service struct {
-	db   *db.Manager
-	opts Options
+	db              *db.Manager
+	opts            Options
+	externalCounter func(context.Context) int64
 
 	opMu sync.Mutex
 
@@ -157,6 +162,26 @@ type Service struct {
 	lastFilename string
 	lastError    string
 	nowFn        func() time.Time
+}
+
+// WithExternalObjectCounter registers an optional callback reporting the count of objects
+// stored externally (e.g. S3/COS) that are excluded from local backup archives.
+func (s *Service) WithExternalObjectCounter(fn func(context.Context) int64) *Service {
+	s.externalCounter = fn
+	return s
+}
+
+func (s *Service) countExternalObjects(ctx context.Context) int64 {
+	if s.externalCounter == nil {
+		return 0
+	}
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	n := s.externalCounter(cctx)
+	if n < 0 {
+		return 0
+	}
+	return n
 }
 
 // NewService creates a backup Service and ensures backupDir exists.
@@ -385,6 +410,11 @@ func (s *Service) CreateBackup(ctx context.Context, createOpts CreateOptions) (*
 		}
 		manifest.Uploads = uploadEntries
 		rec.UploadCount = len(uploadEntries)
+	}
+
+	if extCount := s.countExternalObjects(ctx); extCount > 0 {
+		manifest.ExternalS3Count = extCount
+		rec.ExternalS3Count = extCount
 	}
 
 	// 3. Write manifest.json inside archive.
@@ -1122,6 +1152,11 @@ func (s *Service) Summary() Summary {
 				sum.TotalSizeBytes += info.Size()
 			}
 		}
+	}
+
+	if extCount := s.countExternalObjects(context.Background()); extCount > 0 {
+		sum.ExternalS3Count = extCount
+		sum.ExternalS3Notice = fmt.Sprintf("%d object(s) stored in external S3/COS are not included in local backup archives", extCount)
 	}
 
 	s.stateMu.RLock()

@@ -248,3 +248,21 @@ func TestNextDelayJitter(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalObjectCounterInSummary(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := NewService(nil, Options{BackupDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sumEmpty := svc.Summary()
+	if sumEmpty.ExternalS3Count != 0 || sumEmpty.ExternalS3Notice != "" {
+		t.Fatalf("expected zero external count without counter, got %+v", sumEmpty)
+	}
+
+	svc.WithExternalObjectCounter(func(_ context.Context) int64 { return 42 })
+	sum := svc.Summary()
+	if sum.ExternalS3Count != 42 || !strings.Contains(sum.ExternalS3Notice, "42") {
+		t.Fatalf("expected ExternalS3Count=42 with notice, got %+v", sum)
+	}
+}

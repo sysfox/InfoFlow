@@ -19,32 +19,54 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/ota"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
+	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/infoflow/infoflow/backend/internal/telemetry"
 	"github.com/jackc/pgx/v5"
 )
 
 // Handler exposes protected operational endpoints under /api/v1/admin/*.
 type Handler struct {
-	db       *db.Manager
-	redis    *redisx.Client
-	backup   *backup.Service
-	reporter *telemetry.Reporter
-	ota      *ota.Service
+	db                      *db.Manager
+	redis                   *redisx.Client
+	backup                  *backup.Service
+	reporter                *telemetry.Reporter
+	ota                     *ota.Service
+	storage                 storage.Service
+	localStorage            storage.LocalObjectAccess
+	signingSecretPersistent bool
+	maxUploadBytes          int64
+	migration               *migrationRunner
 }
 
 // NewHandler constructs an admin operations Handler.
 func NewHandler(dbMgr *db.Manager, rdb *redisx.Client, backupSvc *backup.Service, reporter *telemetry.Reporter) *Handler {
 	return &Handler{
-		db:       dbMgr,
-		redis:    rdb,
-		backup:   backupSvc,
-		reporter: reporter,
+		db:        dbMgr,
+		redis:     rdb,
+		backup:    backupSvc,
+		reporter:  reporter,
+		migration: newMigrationRunner(),
 	}
 }
 
 // WithOTA attaches the sub-node agent OTA service.
 func (h *Handler) WithOTA(svc *ota.Service) *Handler {
 	h.ota = svc
+	return h
+}
+
+// WithStorage attaches the unified object storage service, local file reader for migrations,
+// and whether INFOFLOW_SIGNING_SECRET is explicitly persisted in the environment.
+func (h *Handler) WithStorage(svc storage.Service, local storage.LocalObjectAccess, signingSecretPersistent bool) *Handler {
+	h.storage = svc
+	h.localStorage = local
+	h.signingSecretPersistent = signingSecretPersistent
+	return h
+}
+
+// WithMaxUploadBytes sets the attachment max upload size passed to background migrations.
+func (h *Handler) WithMaxUploadBytes(maxBytes int64) *Handler {
+	h.maxUploadBytes = maxBytes
 	return h
 }
 

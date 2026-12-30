@@ -38,15 +38,18 @@ import (
 
 // RuntimeDeps bundles optional background services wired into the HTTP router.
 type RuntimeDeps struct {
-	Sessions      *auth.SessionStore
-	Broker        *realtime.Broker
-	Backup        *backup.Service
-	HTTPCollector *telemetry.HTTPCollector
-	Reporter      *telemetry.Reporter
-	Nodes         *node.Handler
-	Compute       *compute.Handler
-	MCP           http.Handler
-	OTA           *ota.Service
+	Sessions                *auth.SessionStore
+	Broker                  *realtime.Broker
+	Backup                  *backup.Service
+	HTTPCollector           *telemetry.HTTPCollector
+	Reporter                *telemetry.Reporter
+	Nodes                   *node.Handler
+	Compute                 *compute.Handler
+	MCP                     http.Handler
+	OTA                     *ota.Service
+	Storage                 storage.Service
+	LocalStorage            storage.LocalObjectAccess
+	SigningSecretPersistent bool
 }
 
 func New(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, store storage.ObjectStore) http.Handler {
@@ -89,18 +92,21 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 		TTL:    cfg.SessionTTL,
 	}
 	authenticator := auth.NewAuthenticator(sessions, pool, cfg.CORSOrigins).WithCookieSecure(cfg.CookieSecure)
-	adminH := admin.NewHandler(pool, rdb, deps.Backup, deps.Reporter).WithOTA(deps.OTA)
+	adminH := admin.NewHandler(pool, rdb, deps.Backup, deps.Reporter).
+		WithOTA(deps.OTA).
+		WithStorage(deps.Storage, deps.LocalStorage, deps.SigningSecretPersistent).
+		WithMaxUploadBytes(cfg.MaxUploadBytes())
 
 	sysH := system.NewHandler(pool, rdb, cfg.AllowRegistration, cfg.ServeUI, cfg.ReadyRequireRedis)
 	authH := authmod.NewHandler(pool, rdb, sessions, cookieCfg, cfg.AllowRegistration)
 	tokenH := token.NewHandler(pool)
-	wsH := workspace.NewHandler(pool, rdb, sessions, cookieCfg, broker).WithStorage(store)
-	projH := project.NewHandler(pool, rdb, broker).WithStorage(store)
-	issueH := issue.NewHandler(pool, broker).WithRedis(rdb).WithStorage(store)
+	wsH := workspace.NewHandler(pool, rdb, sessions, cookieCfg, broker).WithStorage(store).WithStorageService(deps.Storage)
+	projH := project.NewHandler(pool, rdb, broker).WithStorage(store).WithStorageService(deps.Storage)
+	issueH := issue.NewHandler(pool, broker).WithRedis(rdb).WithStorage(store).WithStorageService(deps.Storage)
 	cycleH := cycle.NewHandler(pool, broker)
 	modH := module.NewHandler(pool, broker)
-	pageH := page.NewHandler(pool, broker).WithStorage(store)
-	attH := attachment.NewHandler(pool, store, cfg.SigningSecret, cfg.MaxUploadBytes())
+	pageH := page.NewHandler(pool, broker).WithStorage(store).WithStorageService(deps.Storage)
+	attH := attachment.NewHandler(pool, store, cfg.SigningSecret, cfg.MaxUploadBytes()).WithStorageService(deps.Storage)
 	searchH := search.NewHandler(pool)
 	slicerH := slicer.NewHandler(pool, cfg.SigningSecret)
 	nodeH := deps.Nodes
@@ -123,6 +129,9 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			PublicURL:     cfg.PublicURL,
 			SigningSecret: cfg.SigningSecret,
 		})
+		if deps.Storage != nil {
+			computeH.WithStorage(deps.Storage)
+		}
 	}
 	slicerH.WithCompute(nodeH.Hub(), computeH.Transfers())
 
@@ -364,6 +373,11 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			pr.Get("/workspaces/{wsId}/compute/nodes/{nodeId}/envs/operations/{opId}/stream", computeH.StreamEnvOpSSE)
 			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/compute/nodes/{nodeId}/envs/operations/{opId}/cancel", computeH.CancelEnvOp)
 
+			pr.Get("/workspaces/{wsId}/compute/bundles", computeH.ListWorkspaceBundles)
+			pr.Post("/workspaces/{wsId}/compute/bundles/init", computeH.InitS3Bundle)
+			pr.Post("/workspaces/{wsId}/compute/bundles/{bundleId}/complete", computeH.CompleteS3Bundle)
+			pr.Delete("/workspaces/{wsId}/compute/bundles/{bundleId}", computeH.DeleteS3Bundle)
+
 			pr.Get("/workspaces/{wsId}/compute/jobs", computeH.ListJobs)
 			pr.Post("/workspaces/{wsId}/compute/jobs", computeH.SubmitJob)
 			pr.Get("/workspaces/{wsId}/compute/jobs/{jobId}", computeH.GetJob)
@@ -375,6 +389,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			pr.Get("/workspaces/{wsId}/compute/jobs/{jobId}/artifacts/preview", computeH.PreviewArtifact)
 			pr.Get("/workspaces/{wsId}/compute/jobs/{jobId}/artifacts/download", computeH.DownloadArtifact)
 			pr.Get("/workspaces/{wsId}/compute/jobs/{jobId}/artifacts/archive", computeH.DownloadArtifactArchive)
+			pr.Post("/workspaces/{wsId}/compute/jobs/{jobId}/artifacts/archive/retry", computeH.RetryArtifactArchive)
 
 			// 3D Printer management (proxied over sub-node agents)
 			pr.Get("/workspaces/{wsId}/printers", nodeH.ListPrinters)
@@ -438,6 +453,11 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 				adm.With(auth.RequireSessionOnly).Patch("/agent-ota/settings", adminH.UpdateAgentOTASettings)
 				adm.With(auth.RequireSessionOnly).Post("/agent-ota/check", adminH.CheckAgentOTA)
 				adm.With(auth.RequireSessionOnly).Post("/agent-ota/sync", adminH.SyncAgentReleases)
+				adm.Get("/storage/settings", adminH.GetStorageSettings)
+				adm.With(auth.RequireSessionOnly).Patch("/storage/settings", adminH.UpdateStorageSettings)
+				adm.With(auth.RequireSessionOnly).Post("/storage/test", adminH.TestStorageConnection)
+				adm.With(auth.RequireSessionOnly).Post("/storage/migrate-local", adminH.StartStorageMigration)
+				adm.Get("/storage/migrate-local", adminH.GetStorageMigrationStatus)
 			})
 		})
 	})

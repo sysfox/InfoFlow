@@ -220,6 +220,16 @@ func TestRouterAuthAndPublicGuards(t *testing.T) {
 			{http.MethodGet, "/api/v1/admin/migrations"},
 			{http.MethodGet, "/api/v1/admin/backups"},
 			{http.MethodPost, "/api/v1/admin/backups"},
+			{http.MethodGet, "/api/v1/admin/storage/settings"},
+			{http.MethodPatch, "/api/v1/admin/storage/settings"},
+			{http.MethodPost, "/api/v1/admin/storage/test"},
+			{http.MethodPost, "/api/v1/admin/storage/migrate-local"},
+			{http.MethodGet, "/api/v1/admin/storage/migrate-local"},
+			{http.MethodGet, "/api/v1/workspaces/" + wsID + "/compute/bundles"},
+			{http.MethodPost, "/api/v1/workspaces/" + wsID + "/compute/bundles/init"},
+			{http.MethodPost, "/api/v1/workspaces/" + wsID + "/compute/bundles/" + uuid.New().String() + "/complete"},
+			{http.MethodDelete, "/api/v1/workspaces/" + wsID + "/compute/bundles/" + uuid.New().String()},
+			{http.MethodPost, "/api/v1/workspaces/" + wsID + "/compute/jobs/" + uuid.New().String() + "/artifacts/archive/retry"},
 		}
 		for _, tc := range protected {
 			req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(`{}`))
@@ -339,6 +349,16 @@ func TestRouterNewAndRouteRegistration(t *testing.T) {
 		"POST /api/v1/admin/backups",
 		"GET /api/v1/admin/metrics/live",
 		"GET /api/v1/admin/reports",
+		"GET /api/v1/admin/storage/settings",
+		"PATCH /api/v1/admin/storage/settings",
+		"POST /api/v1/admin/storage/test",
+		"POST /api/v1/admin/storage/migrate-local",
+		"GET /api/v1/admin/storage/migrate-local",
+		"GET /api/v1/workspaces/{wsId}/compute/bundles",
+		"POST /api/v1/workspaces/{wsId}/compute/bundles/init",
+		"POST /api/v1/workspaces/{wsId}/compute/bundles/{bundleId}/complete",
+		"DELETE /api/v1/workspaces/{wsId}/compute/bundles/{bundleId}",
+		"POST /api/v1/workspaces/{wsId}/compute/jobs/{jobId}/artifacts/archive/retry",
 	}
 	for _, rKey := range required {
 		if !seen[rKey] {
