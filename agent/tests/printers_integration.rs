@@ -1102,14 +1102,16 @@ async fn flashforge_wire_headers_and_official_control_payloads() {
     assert_eq!(ctrl_payloads[5]["payload"]["args"]["axis"], "E");
     assert_eq!(ctrl_payloads[5]["payload"]["args"]["delta"], 40.0);
 
-    // Also verify multipart part omits Content-Type (curl_formadd exact match)
+    // Verify multipart gcodeFile part includes Content-Type: application/octet-stream (FlashNetwork.dll 0x303550 / live v5.2.1)
     let (_, up_body) = reqs
         .iter()
         .find(|(h, _)| h.starts_with("POST /uploadGcode "))
         .unwrap();
     assert!(
-        !up_body.to_ascii_lowercase().contains("content-type:"),
-        "multipart gcodeFile part must omit Content-Type: {up_body}"
+        up_body.contains(
+            "Content-Disposition: form-data; name=\"gcodeFile\"; filename=\"wire.gcode\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        ),
+        "multipart gcodeFile part missing Content-Type: application/octet-stream: {up_body:?}"
     );
 }
 
