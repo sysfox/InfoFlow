@@ -1210,6 +1210,31 @@ async fn handle_rpc(rt: Arc<ComputeRuntime>, req: RpcRequest) -> RpcResponse {
                 "cuda_version": caps.cuda_version,
             }))
         }
+        "compute.config_update" => {
+            let Some(raw) = payload.get("global_max_concurrency") else {
+                return RpcResponse::err("global_max_concurrency is required");
+            };
+            let Some(val) = raw.as_i64() else {
+                return RpcResponse::err("global_max_concurrency must be an integer between 1 and 64");
+            };
+            if !(1..=64).contains(&val) {
+                return RpcResponse::err("global_max_concurrency must be between 1 and 64");
+            }
+            let conc = val as i32;
+            let save_res = {
+                let mut g = rt.cfg.write().await;
+                g.global_max_concurrency = conc;
+                g.normalize();
+                g.save_atomic(&rt.config_path)
+            };
+            if let Err(e) = save_res {
+                return RpcResponse::err(e);
+            }
+            rt.push_config_report().await;
+            RpcResponse::success(json!({
+                "global_max_concurrency": conc,
+            }))
+        }
         "compute.env_set_readonly" => {
             let allow = rt.cfg.read().await.allow_remote_env_manage;
             if !allow {
@@ -1676,6 +1701,81 @@ mod tests {
         assert_eq!(a.get("failed_files").and_then(|v| v.as_array()).unwrap().len(), 0);
 
         let _ = server.await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn config_update_rpc_validates_and_persists_global_max_concurrency() {
+        let root = std::env::temp_dir().join(format!(
+            "infoflow-cfg-update-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let cfg_path = root.join("config.toml");
+
+        let mut cfg = ComputeAgentConfig::default();
+        cfg.master_url = "https://panel.example.com".to_string();
+        cfg.node_id = "node-1".to_string();
+        cfg.data_root = root.to_string_lossy().into_owned();
+        cfg.global_max_concurrency = 1;
+        let rt = Arc::new(ComputeRuntime::new(cfg, cfg_path.clone()));
+
+        let (tx, mut rx) = mpsc::channel::<Envelope>(8);
+        *rt.out_tx.write().await = Some(tx);
+
+        let call = |payload: serde_json::Value| {
+            let rt = rt.clone();
+            async move {
+                handle_rpc(
+                    rt,
+                    RpcRequest {
+                        op: "compute.config_update".to_string(),
+                        payload: Some(payload),
+                    },
+                )
+                .await
+            }
+        };
+
+        // Missing field rejected
+        let r_missing = call(json!({})).await;
+        assert!(!r_missing.ok);
+
+        // Out of range rejected
+        let r_low = call(json!({ "global_max_concurrency": 0 })).await;
+        assert!(!r_low.ok);
+        let r_high = call(json!({ "global_max_concurrency": 65 })).await;
+        assert!(!r_high.ok);
+
+        // Non-integer rejected
+        let r_float = call(json!({ "global_max_concurrency": 2.5 })).await;
+        assert!(!r_float.ok);
+
+        // Valid value saved to memory, disk, and pushed as compute.config
+        let r_ok = call(json!({ "global_max_concurrency": 4 })).await;
+        assert!(r_ok.ok, "unexpected error: {:?}", r_ok.error);
+        assert_eq!(
+            r_ok.payload
+                .as_ref()
+                .and_then(|v| v.get("global_max_concurrency"))
+                .and_then(|v| v.as_i64()),
+            Some(4)
+        );
+        assert_eq!(rt.cfg.read().await.global_max_concurrency, 4);
+
+        let reloaded = ComputeAgentConfig::load(&cfg_path).unwrap();
+        assert_eq!(reloaded.global_max_concurrency, 4);
+
+        let env = rx.recv().await.expect("expected compute.config push");
+        assert_eq!(env.msg_type, "compute.config");
+        assert_eq!(
+            env.payload
+                .as_ref()
+                .and_then(|v| v.get("global_max_concurrency"))
+                .and_then(|v| v.as_i64()),
+            Some(4)
+        );
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }
