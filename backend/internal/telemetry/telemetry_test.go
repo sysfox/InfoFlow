@@ -126,3 +126,81 @@ func TestReportMarkdownAndWebhookSignature(t *testing.T) {
 		t.Fatalf("signature mismatch: got %q want %q", gotSig, wantSig)
 	}
 }
+
+func TestComputePeriodWindowAndIsScheduleDue(t *testing.T) {
+	now := time.Date(2026, 12, 30, 3, 15, 0, 0, time.UTC) // Wednesday
+
+	dailyKey, dStart, dEnd, _ := ComputePeriodWindow(PeriodDaily, now)
+	if dailyKey != "daily:2026-12-29" {
+		t.Fatalf("unexpected daily key: %q", dailyKey)
+	}
+	if !dStart.Equal(time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)) || !dEnd.Equal(time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("unexpected daily window: %v -> %v", dStart, dEnd)
+	}
+
+	weeklyKey, wStart, wEnd, _ := ComputePeriodWindow(PeriodWeekly, now)
+	if !strings.HasPrefix(weeklyKey, "weekly:2026-W") {
+		t.Fatalf("unexpected weekly key: %q", weeklyKey)
+	}
+	if wEnd.Sub(wStart) != 7*24*time.Hour {
+		t.Fatalf("weekly window must be 7 days, got %v", wEnd.Sub(wStart))
+	}
+
+	monthlyKey, mStart, mEnd, _ := ComputePeriodWindow(PeriodMonthly, now)
+	if monthlyKey != "monthly:2026-11" {
+		t.Fatalf("unexpected monthly key: %q", monthlyKey)
+	}
+	if mStart.Day() != 1 || mEnd.Day() != 1 || mEnd.Month() != time.December {
+		t.Fatalf("unexpected monthly window: %v -> %v", mStart, mEnd)
+	}
+
+	cfg := DefaultScheduleSettings()
+	due, key, _, _, _ := IsScheduleDue(cfg, now)
+	if !due || key != "daily:2026-12-29" {
+		t.Fatalf("expected daily schedule due at 03:15 UTC, got due=%v key=%q", due, key)
+	}
+
+	// Already completed this period -> NOT due.
+	cfg.LastPeriodKey = "daily:2026-12-29"
+	cfg.LastStatus = ReportStatusCompleted
+	if due, _, _, _, _ := IsScheduleDue(cfg, now); due {
+		t.Fatal("expected already completed period not to be due")
+	}
+
+	// Before configured hour -> NOT due.
+	cfg.LastPeriodKey = ""
+	if due, _, _, _, _ := IsScheduleDue(cfg, time.Date(2026, 12, 30, 1, 59, 0, 0, time.UTC)); due {
+		t.Fatal("expected schedule before run_hour_utc not to be due")
+	}
+
+	// Disabled -> NOT due.
+	cfg.Enabled = false
+	if due, _, _, _, _ := IsScheduleDue(cfg, now); due {
+		t.Fatal("expected disabled schedule not to be due")
+	}
+
+	// Validation bounds
+	if err := ValidateScheduleSettings(ScheduleSettings{PeriodType: "hourly", RunHourUTC: 2, RetentionDays: 30, RunDayOfMonth: 1}); err == nil {
+		t.Fatal("expected invalid period_type error")
+	}
+	if err := ValidateScheduleSettings(ScheduleSettings{PeriodType: PeriodMonthly, RunHourUTC: 2, RetentionDays: 30, RunDayOfMonth: 31}); err == nil {
+		t.Fatal("expected day_of_month > 28 error")
+	}
+}
+
+func TestManualReportConcurrencyGuard(t *testing.T) {
+	rep := NewReporter(ReportOptions{}, NewLogStats(), NewHTTPCollector(100*time.Millisecond), nil, nil, nil, nil)
+	rep.manualRunning.Store(true)
+	_, err := rep.GenerateReport(context.Background(), GenerateOptions{Trigger: ReportTriggerManual})
+	if err != ErrReportAlreadyRunning {
+		t.Fatalf("expected ErrReportAlreadyRunning, got %v", err)
+	}
+	rep.manualRunning.Store(false)
+	stored, err := rep.GenerateReport(context.Background(), GenerateOptions{Trigger: ReportTriggerManual})
+	if err != nil {
+		t.Fatalf("expected manual report to succeed, got %v", err)
+	}
+	if stored.Status != ReportStatusCompleted || stored.PeriodType != PeriodManual {
+		t.Fatalf("unexpected stored report: %+v", stored)
+	}
+}
