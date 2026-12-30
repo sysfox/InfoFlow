@@ -267,23 +267,53 @@ func TestNodeControlPlane_AuthCodesAgentWSRPCTerminalAlertsMonitorsRevocation(t 
 		"name":      "web-dup",
 	})
 
-	// Create a second auth code, revoke it, and verify enrollment is rejected with AUTH_CODE_REVOKED.
+	// Create a second auth code, delete it, and verify it is removed from the list and rejected on enroll.
 	var code2 struct {
 		Code     string               `json:"code"`
 		AuthCode node.NodeAuthCodeDTO `json:"auth_code"`
 	}
 	owner.Client.mustJSON(t, http.StatusCreated, http.MethodPost, wsPath+"/nodes/auth-codes", map[string]any{
-		"label": "to-revoke", "max_uses": 5,
+		"label": "to-delete", "max_uses": 5,
 	}, &code2)
 	owner.Client.mustJSON(t, http.StatusNoContent, http.MethodDelete, wsPath+"/nodes/auth-codes/"+code2.AuthCode.ID.String(), nil, nil)
-	env.newClient().expectError(t, http.StatusForbidden, "AUTH_CODE_REVOKED", http.MethodPost, "/api/v1/agent/enroll", map[string]any{
+	env.newClient().expectError(t, http.StatusForbidden, "INVALID_AUTH_CODE", http.MethodPost, "/api/v1/agent/enroll", map[string]any{
 		"auth_code": code2.Code,
-		"name":      "revoked-attempt",
+		"name":      "deleted-attempt",
 	})
+	var afterDeleteCodes []node.NodeAuthCodeDTO
+	owner.Client.mustJSON(t, http.StatusOK, http.MethodGet, wsPath+"/nodes/auth-codes", nil, &afterDeleteCodes)
+	for _, c := range afterDeleteCodes {
+		if c.ID == code2.AuthCode.ID {
+			t.Fatalf("expected deleted auth code %s to be removed from list", code2.AuthCode.ID)
+		}
+	}
 	env.newClient().expectError(t, http.StatusForbidden, "INVALID_AUTH_CODE", http.MethodPost, "/api/v1/agent/enroll", map[string]any{
 		"auth_code": "ifac_completely_bogus_code",
 		"name":      "bogus",
 	})
+
+	// Deleting a legacy pre-revoked auth code record must also succeed and remove it cleanly.
+	var legacyCode struct {
+		Code     string               `json:"code"`
+		AuthCode node.NodeAuthCodeDTO `json:"auth_code"`
+	}
+	owner.Client.mustJSON(t, http.StatusCreated, http.MethodPost, wsPath+"/nodes/auth-codes", map[string]any{
+		"label": "legacy-revoked", "max_uses": 2,
+	}, &legacyCode)
+	if _, err := env.pool.Exec(t.Context(), `UPDATE node_auth_codes SET revoked_at = NOW() WHERE id = $1`, legacyCode.AuthCode.ID); err != nil {
+		t.Fatalf("mark legacy auth code revoked: %v", err)
+	}
+	env.newClient().expectError(t, http.StatusForbidden, "AUTH_CODE_REVOKED", http.MethodPost, "/api/v1/agent/enroll", map[string]any{
+		"auth_code": legacyCode.Code,
+		"name":      "revoked-attempt",
+	})
+	owner.Client.mustJSON(t, http.StatusNoContent, http.MethodDelete, wsPath+"/nodes/auth-codes/"+legacyCode.AuthCode.ID.String(), nil, nil)
+	owner.Client.mustJSON(t, http.StatusOK, http.MethodGet, wsPath+"/nodes/auth-codes", nil, &afterDeleteCodes)
+	for _, c := range afterDeleteCodes {
+		if c.ID == legacyCode.AuthCode.ID {
+			t.Fatalf("expected deleted legacy revoked auth code %s to be removed from list", legacyCode.AuthCode.ID)
+		}
+	}
 
 	// Create a 3rd auth code and enroll node 2 (for cross-node terminal ticket isolation check).
 	var code3 struct {

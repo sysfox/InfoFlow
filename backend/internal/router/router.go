@@ -425,7 +425,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			pr.Get("/workspaces/{wsId}/nodes", nodeH.ListNodes)
 			pr.Get("/workspaces/{wsId}/nodes/auth-codes", nodeH.ListAuthCodes)
 			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/nodes/auth-codes", nodeH.CreateAuthCode)
-			pr.With(auth.RequireSessionOnly).Delete("/workspaces/{wsId}/nodes/auth-codes/{codeId}", nodeH.RevokeAuthCode)
+			pr.With(auth.RequireSessionOnly).Delete("/workspaces/{wsId}/nodes/auth-codes/{codeId}", nodeH.DeleteAuthCode)
 
 			pr.Post("/workspaces/{wsId}/nodes/exec/batch", nodeH.BatchExec)
 			pr.Post("/workspaces/{wsId}/nodes/update/batch", nodeH.BatchUpdate)

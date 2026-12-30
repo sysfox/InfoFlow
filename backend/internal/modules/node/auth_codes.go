@@ -187,8 +187,10 @@ func (h *Handler) ListAuthCodes(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteList(w, http.StatusOK, list, int64(len(list)), len(list), 0)
 }
 
-// RevokeAuthCode revokes an authorization code so it cannot be used for future enrollments.
-func (h *Handler) RevokeAuthCode(w http.ResponseWriter, r *http.Request) {
+// DeleteAuthCode permanently deletes an authorization code record (active, expired,
+// exhausted, or previously revoked) so it can no longer be used for future enrollments.
+// Enrolled nodes are unaffected because nodes.auth_code_id uses ON DELETE SET NULL.
+func (h *Handler) DeleteAuthCode(w http.ResponseWriter, r *http.Request) {
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
 	if err != nil {
 		httpx.WriteError(w, err)
@@ -200,18 +202,21 @@ func (h *Handler) RevokeAuthCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
+	if _, err := requireWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 
-	var label string
+	var (
+		label      string
+		codePrefix string
+		wasRevoked bool
+	)
 	err = h.db.QueryRow(r.Context(), `
-		UPDATE node_auth_codes
-		SET revoked_at = COALESCE(revoked_at, NOW())
+		DELETE FROM node_auth_codes
 		WHERE id = $1 AND workspace_id = $2
-		RETURNING label
-	`, codeID, wsID).Scan(&label)
+		RETURNING label, code_prefix, (revoked_at IS NOT NULL)
+	`, codeID, wsID).Scan(&label, &codePrefix, &wasRevoked)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.WriteError(w, httpx.NotFound("auth code not found"))
@@ -221,8 +226,10 @@ func (h *Handler) RevokeAuthCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.recordAudit(r.Context(), wsID, nil, &p.UserID, "auth_code.revoke", label, map[string]any{
-		"code_id": codeID.String(),
+	h.recordAudit(r.Context(), wsID, nil, &p.UserID, "auth_code.delete", label, map[string]any{
+		"code_id":     codeID.String(),
+		"code_prefix": codePrefix,
+		"was_revoked": wasRevoked,
 	}, httpx.ClientIP(r))
 
 	w.WriteHeader(http.StatusNoContent)
