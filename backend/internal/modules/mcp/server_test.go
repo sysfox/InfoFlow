@@ -512,13 +512,21 @@ func TestMCPInitializeAndListTools(t *testing.T) {
 	sort.Strings(gotNames)
 
 	wantNames := []string{
+		"accept_intake",
 		"cancel_compute_job",
 		"get_compute_artifact_download_url",
 		"get_compute_job",
 		"get_compute_job_logs",
 		"get_compute_node_queue",
+		"get_project_insights",
 		"list_compute_job_artifacts",
 		"list_compute_nodes",
+		"list_entity_links",
+		"list_inbox",
+		"list_intake",
+		"list_my_issues",
+		"list_page_backlinks",
+		"mark_inbox_read",
 		"read_compute_artifact_text",
 		"submit_compute_job",
 	}
