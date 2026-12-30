@@ -3,8 +3,11 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
+  Calendar,
   Columns3,
   Filter,
+  GanttChart,
+  LayoutGrid,
   List,
   Plus,
   Search,
@@ -39,6 +42,7 @@ import { IssueDetailDrawer } from "./IssueDetailDrawer";
 import { KanbanView } from "./KanbanView";
 import { ListView } from "./ListView";
 import { TableView } from "./TableView";
+import { CalendarView, GalleryView, TimelineView } from "./views";
 import { SavedViewsBar, type SavedView } from "../my-issues";
 import {
   PRIORITY_OPTIONS,
@@ -63,7 +67,16 @@ function readStoredView(projId?: string): IssueViewMode {
   if (!projId) return "board";
   try {
     const val = localStorage.getItem(`${VIEW_STORAGE_PREFIX}${projId}`);
-    if (val === "board" || val === "list" || val === "table") return val;
+    if (
+      val === "board" ||
+      val === "list" ||
+      val === "table" ||
+      val === "timeline" ||
+      val === "calendar" ||
+      val === "gallery"
+    ) {
+      return val;
+    }
   } catch {
     // ignore storage errors
   }
@@ -131,6 +144,7 @@ function computeOptimisticPosition(afterPos: string, beforePos: string): string 
 
 export function ProjectIssuesPage() {
   const { t } = useTranslation(["issues", "common"]);
+  const { t: tMyIssues } = useTranslation("myIssues");
   const { wsId = "", projId = "" } = useParams<{ wsId: string; projId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
@@ -138,15 +152,23 @@ export function ProjectIssuesPage() {
   const selectedIssueId = searchParams.get("issue");
   const viewParam = searchParams.get("view") as IssueViewMode | null;
 
+  const isValidView = (v: string | null): v is IssueViewMode =>
+    v === "board" ||
+    v === "list" ||
+    v === "table" ||
+    v === "timeline" ||
+    v === "calendar" ||
+    v === "gallery";
+
   const [viewMode, setViewMode] = useState<IssueViewMode>(() => {
-    if (viewParam === "board" || viewParam === "list" || viewParam === "table") {
+    if (isValidView(viewParam)) {
       return viewParam;
     }
     return readStoredView(projId);
   });
 
   useEffect(() => {
-    if (viewParam === "board" || viewParam === "list" || viewParam === "table") {
+    if (isValidView(viewParam)) {
       setViewMode(viewParam);
     } else if (projId) {
       setViewMode(readStoredView(projId));
@@ -644,6 +666,9 @@ export function ProjectIssuesPage() {
                   { id: "board", label: t("issues:page.views.board"), icon: Columns3 },
                   { id: "list", label: t("issues:page.views.list"), icon: List },
                   { id: "table", label: t("issues:page.views.table"), icon: Table2 },
+                  { id: "timeline", label: tMyIssues("views.types.timeline"), icon: GanttChart },
+                  { id: "calendar", label: tMyIssues("views.types.calendar"), icon: Calendar },
+                  { id: "gallery", label: tMyIssues("views.types.gallery"), icon: LayoutGrid },
                 ] as const
               ).map(({ id, label, icon: Icon }) => {
                 const active = viewMode === id;
@@ -815,7 +840,14 @@ export function ProjectIssuesPage() {
                 setCycleFilter(typeof f.cycle_id === "string" ? f.cycle_id : "");
                 setModuleFilter(typeof f.module_id === "string" ? f.module_id : "");
                 setSearchInput(typeof f.q === "string" ? f.q : "");
-                if (view.view_type === "board" || view.view_type === "list" || view.view_type === "table") {
+                if (
+                  view.view_type === "board" ||
+                  view.view_type === "list" ||
+                  view.view_type === "table" ||
+                  view.view_type === "timeline" ||
+                  view.view_type === "calendar" ||
+                  view.view_type === "gallery"
+                ) {
                   handleViewChange(view.view_type);
                 }
               }}
@@ -950,6 +982,38 @@ export function ProjectIssuesPage() {
                 onSelectIssue={openIssueDrawer}
                 onCreateIssueInState={(stateId) => openCreateModal(stateId)}
               />
+            ) : viewMode === "timeline" ? (
+              <div className="h-full overflow-auto p-3 sm:p-4">
+                <TimelineView
+                  issues={issues}
+                  states={states}
+                  canWrite={canWrite}
+                  onSelectIssue={(issue) => openIssueDrawer(issue.id)}
+                  onUpdateDates={(issueId, patch) =>
+                    quickUpdateMutation.mutate({ issueId, payload: patch })
+                  }
+                />
+              </div>
+            ) : viewMode === "calendar" ? (
+              <div className="h-full overflow-auto p-3 sm:p-4">
+                <CalendarView
+                  issues={issues}
+                  states={states}
+                  canWrite={canWrite}
+                  onSelectIssue={(issue) => openIssueDrawer(issue.id)}
+                  onUpdateDueDate={(issueId, dueDate) =>
+                    quickUpdateMutation.mutate({ issueId, payload: { due_date: dueDate } })
+                  }
+                />
+              </div>
+            ) : viewMode === "gallery" ? (
+              <div className="h-full overflow-auto p-3 sm:p-4">
+                <GalleryView
+                  issues={issues}
+                  states={states}
+                  onSelectIssue={(issue) => openIssueDrawer(issue.id)}
+                />
+              </div>
             ) : (
               <TableView
                 states={states}
