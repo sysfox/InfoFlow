@@ -122,14 +122,19 @@ export function WorkspaceOverviewPage() {
           <div className="flex items-center gap-2 shrink-0">
             <Link
               to={`/w/${wsId}/settings`}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-subtle bg-surface-1 px-3 text-12 font-medium text-secondary hover:text-primary hover:border-strong transition-colors"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-subtle bg-surface-1 px-3 text-12 font-medium whitespace-nowrap text-secondary hover:text-primary hover:border-strong transition-colors"
             >
-              <Settings className="h-3.5 w-3.5" />
+              <Settings className="h-3.5 w-3.5 shrink-0" />
               <span>{t("nav.settings")}</span>
             </Link>
             {canAccessWorkspaceTools && (
-              <Button variant="primary" size="sm" onClick={() => setCreateProjectOpen(true)}>
-                <Plus className="h-3.5 w-3.5" />
+              <Button
+                variant="primary"
+                size="sm"
+                className="h-8 px-3 shrink-0"
+                onClick={() => setCreateProjectOpen(true)}
+              >
+                <Plus className="h-3.5 w-3.5 shrink-0" />
                 <span>{t("nav.newProject")}</span>
               </Button>
             )}
