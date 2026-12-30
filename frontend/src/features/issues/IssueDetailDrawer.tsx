@@ -75,6 +75,11 @@ import {
   sortStatesByPosition,
 } from "./issueMeta";
 import {
+  IssueChecklistPanel,
+  IssueRelationsPanel,
+  IssueWatchButton,
+} from "./components";
+import {
   issueQueryKeys,
   type AttachmentSummary,
   type Cycle,
@@ -735,6 +740,13 @@ export function IssueDetailDrawer({
 
             <div className="flex items-center gap-1 shrink-0">
               {issue && (
+                <IssueWatchButton
+                  workspaceId={wsId}
+                  projectId={projId}
+                  issueId={issue.id}
+                />
+              )}
+              {issue && (
                 <Button
                   variant="ghost"
                   size="icon"
@@ -1050,6 +1062,31 @@ export function IssueDetailDrawer({
                   <p className="text-12 text-tertiary">{t("issues:drawer.noSubIssues")}</p>
                 )}
               </section>
+
+              {/* Checklist Section */}
+              <div className="border-t border-subtle pt-5">
+                <IssueChecklistPanel
+                  workspaceId={wsId}
+                  projectId={projId}
+                  issueId={issue.id}
+                  canWrite={canWrite}
+                />
+              </div>
+
+              {/* Relations Section */}
+              <div className="border-t border-subtle pt-5">
+                <IssueRelationsPanel
+                  workspaceId={wsId}
+                  projectId={projId}
+                  issueId={issue.id}
+                  canWrite={canWrite}
+                  onNavigateIssue={(targetProjId, targetIssueId) => {
+                    if (targetProjId === projId && onSelectIssue) {
+                      onSelectIssue(targetIssueId);
+                    }
+                  }}
+                />
+              </div>
 
               {/* Attachments Section */}
               <section

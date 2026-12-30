@@ -34,10 +34,12 @@ import {
   updateIssue,
 } from "./api";
 import { CreateIssueModal } from "./CreateIssueModal";
+import { BulkActionBar } from "./components";
 import { IssueDetailDrawer } from "./IssueDetailDrawer";
 import { KanbanView } from "./KanbanView";
 import { ListView } from "./ListView";
 import { TableView } from "./TableView";
+import { SavedViewsBar, type SavedView } from "../my-issues";
 import {
   PRIORITY_OPTIONS,
   getPriorityMeta,
@@ -178,6 +180,8 @@ export function ProjectIssuesPage() {
   // Create Modal state
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createDefaultStateId, setCreateDefaultStateId] = useState<string | null>(null);
+  const [activeViewId, setActiveViewId] = useState<string | null>(null);
+  const [bulkSelectedIds, setBulkSelectedIds] = useState<string[]>([]);
   const [createParent, setCreateParent] = useState<{ id: string; identifier: string } | null>(null);
 
   // Inline transient feedback toast
@@ -781,6 +785,60 @@ export function ProjectIssuesPage() {
           </div>
         )}
 
+        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-subtle/50">
+          <div className="min-w-0 flex-1">
+            <SavedViewsBar
+              workspaceId={wsId}
+              projectId={projId}
+              activeViewId={activeViewId}
+              defaultViewType={viewMode}
+              currentFilters={{
+                state_id: stateFilter || undefined,
+                priority: priorityFilter || undefined,
+                assignee_id: assigneeFilter || undefined,
+                label_id: labelFilter || undefined,
+                cycle_id: cycleFilter || undefined,
+                module_id: moduleFilter || undefined,
+                q: searchInput.trim() || undefined,
+              }}
+              onSelectView={(view: SavedView | null) => {
+                if (!view) {
+                  setActiveViewId(null);
+                  return;
+                }
+                setActiveViewId(view.id);
+                const f = view.filters ?? {};
+                setStateFilter(typeof f.state_id === "string" ? f.state_id : "");
+                setPriorityFilter(typeof f.priority === "string" ? (f.priority as IssuePriority) : "");
+                setAssigneeFilter(typeof f.assignee_id === "string" ? f.assignee_id : "");
+                setLabelFilter(typeof f.label_id === "string" ? f.label_id : "");
+                setCycleFilter(typeof f.cycle_id === "string" ? f.cycle_id : "");
+                setModuleFilter(typeof f.module_id === "string" ? f.module_id : "");
+                setSearchInput(typeof f.q === "string" ? f.q : "");
+                if (view.view_type === "board" || view.view_type === "list" || view.view_type === "table") {
+                  handleViewChange(view.view_type);
+                }
+              }}
+            />
+          </div>
+          {canWrite && issues.length > 0 && (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="shrink-0"
+              onClick={() =>
+                setBulkSelectedIds((prev) =>
+                  prev.length === issues.length ? [] : issues.slice(0, 200).map((i) => i.id)
+                )
+              }
+            >
+              {bulkSelectedIds.length > 0
+                ? t("common:actions.clear")
+                : t("common:actions.select")}
+            </Button>
+          )}
+        </div>
+
         {/* Active Filter Chips */}
         {activeChips.length > 0 && (
           <div className="if-scroll-fade-x flex items-center gap-1.5 overflow-x-auto scrollbar-none pr-6 sm:pr-0 sm:flex-wrap">
@@ -923,6 +981,22 @@ export function ProjectIssuesPage() {
           </div>
         )}
       </main>
+
+      {canWrite && (
+        <BulkActionBar
+          workspaceId={wsId}
+          projectId={projId}
+          selectedIssueIds={bulkSelectedIds}
+          states={states}
+          members={members}
+          cycles={cycles}
+          modules={modules}
+          onClearSelection={() => setBulkSelectedIds([])}
+          onSuccess={() => {
+            void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issuesRoot(wsId, projId) });
+          }}
+        />
+      )}
 
       {/* Issue Detail Slide-Over Drawer (driven by ?issue= query param) */}
       <IssueDetailDrawer
