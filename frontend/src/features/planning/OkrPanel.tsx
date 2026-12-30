@@ -358,7 +358,7 @@ export function OkrPanel({ workspaceId, projectId, canWrite = true }: OkrPanelPr
                 id="okr-kr-metric"
                 value={krMetric}
                 onChange={(e) => setKrMetric(e.target.value as KeyResultMetricType)}
-                className="h-9 w-full rounded-md border border-subtle bg-surface-1 px-2 text-sm text-primary"
+                className="h-9 w-full rounded-md border border-subtle bg-surface-1 px-2 text-13 text-primary"
               >
                 {(["number", "percentage", "currency", "boolean"] as const).map((m) => (
                   <option key={m} value={m}>

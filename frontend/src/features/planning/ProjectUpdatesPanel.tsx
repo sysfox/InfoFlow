@@ -169,7 +169,7 @@ export function ProjectUpdatesPanel({
               id="project-update-health"
               value={health}
               onChange={(e) => setHealth(e.target.value as ProjectHealth)}
-              className="h-9 w-full rounded-md border border-subtle bg-surface-1 px-2 text-sm text-primary"
+              className="h-9 w-full rounded-md border border-subtle bg-surface-1 px-2 text-13 text-primary"
             >
               {(["on_track", "at_risk", "off_track"] as const).map((h) => (
                 <option key={h} value={h}>

@@ -281,7 +281,7 @@ export function InitiativesPage() {
                 id="initiative-status"
                 value={status}
                 onChange={(e) => setStatus(e.target.value as InitiativeStatus)}
-                className="h-9 w-full rounded-md border border-subtle bg-surface-1 px-2 text-sm text-primary"
+                className="h-9 w-full rounded-md border border-subtle bg-surface-1 px-2 text-13 text-primary"
               >
                 {(
                   ["planned", "in_progress", "at_risk", "completed", "cancelled"] as const
@@ -337,7 +337,7 @@ export function InitiativesPage() {
             aria-label={t("initiatives.attachProject")}
             value={linkProjId}
             onChange={(e) => setLinkProjId(e.target.value)}
-            className="h-9 w-full rounded-md border border-subtle bg-surface-1 px-2 text-sm text-primary"
+            className="h-9 w-full rounded-md border border-subtle bg-surface-1 px-2 text-13 text-primary"
           >
             <option value="">--</option>
             {projects.map((p) => (
