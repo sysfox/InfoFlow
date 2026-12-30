@@ -13,10 +13,52 @@ use tokio::sync::{broadcast, watch, Mutex};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::mqtt::commands;
+use crate::mqtt::commands::{
+    self, AmsChangeFilamentParams, AmsDryingParams, AmsFilamentSettingParams, AmsUserSettingParams,
+    ExtrusionCaliGetParams, ExtrusionCaliSelParams, ExtrusionCaliSetFilament,
+    ExtrusionCaliSetLegacyParams,
+};
 use crate::mqtt::state::{BambuStateMerger, RECONNECT_PUSHALL_COOLDOWN};
 use crate::mqtt::types::BambuPrinterState;
 use crate::tls::{cloud_tls_config, insecure_lan_tls_config};
+
+/// Initial MQTT `sequence_id` value matching `BambuStudio.dll` RVA `0x6a3d298`.
+pub const INITIAL_SEQUENCE_ID: u64 = 20000;
+
+/// Return the MQTT publish QoS matching `BambuStudio.dll` (`publish_json` `0x2880850` `r8d`).
+///
+/// The 13 proven `qos=1` commands use `QoS::AtLeastOnce`; all others use `QoS::AtMostOnce`.
+pub fn command_qos(payload: &Value) -> QoS {
+    let cmd = payload
+        .get("print")
+        .or_else(|| payload.get("info"))
+        .or_else(|| payload.get("system"))
+        .or_else(|| payload.get("pushing"))
+        .or_else(|| payload.get("xcam"))
+        .or_else(|| payload.get("upgrade"))
+        .or_else(|| payload.get("camera"))
+        .and_then(|obj| obj.get("command"))
+        .and_then(Value::as_str);
+    match cmd {
+        Some(
+            "get_version"
+            | "pause"
+            | "resume"
+            | "stop"
+            | "skip_objects"
+            | "set_nozzle_temp"
+            | "set_ctt"
+            | "select_extruder"
+            | "buzzer_ctrl"
+            | "refresh_nozzle"
+            | "close_air_filt"
+            | "ignore"
+            | "idle_ignore"
+            | "command_dont_remind_next_time",
+        ) => QoS::AtLeastOnce,
+        _ => QoS::AtMostOnce,
+    }
+}
 
 /// Connection configuration for Bambu Lab MQTT over TLS (`TCP 8883`).
 #[derive(Debug, Clone)]
@@ -97,7 +139,7 @@ impl BambuMqttClient {
         let cooldown = config.pushall_cooldown;
         Self {
             config,
-            seq: Arc::new(AtomicU64::new(1)),
+            seq: Arc::new(AtomicU64::new(INITIAL_SEQUENCE_ID)),
             client: Mutex::new(None),
             task: Mutex::new(None),
             merger: Arc::new(Mutex::new(BambuStateMerger::new(cooldown))),
@@ -108,7 +150,8 @@ impl BambuMqttClient {
         }
     }
 
-    fn next_seq(&self) -> u64 {
+    /// Return the next sequence ID without sending a command.
+    pub fn next_seq(&self) -> u64 {
         self.seq.fetch_add(1, Ordering::Relaxed)
     }
 
@@ -272,14 +315,21 @@ impl BambuMqttClient {
         self.merger.lock().await.snapshot()
     }
 
+    /// Publish a command using the QoS derived from [`command_qos`] (`retain = false`).
     pub async fn publish_command(&self, payload: Value) -> Result<()> {
+        let qos = command_qos(&payload);
+        self.publish_with_qos(payload, qos).await
+    }
+
+    /// Publish a command payload with an explicit MQTT QoS (`retain = false`).
+    pub async fn publish_with_qos(&self, payload: Value, qos: QoS) -> Result<()> {
         let guard = self.client.lock().await;
         let client = guard
             .as_ref()
             .ok_or_else(|| PrinterError::Mqtt("MQTT client not connected".into()))?;
         let bytes = serde_json::to_vec(&payload)?;
         client
-            .publish(self.config.request_topic(), QoS::AtMostOnce, false, bytes)
+            .publish(self.config.request_topic(), qos, false, bytes)
             .await
             .map_err(|e| PrinterError::Mqtt(format!("publish failed: {e}")))
     }
@@ -307,7 +357,7 @@ impl BambuMqttClient {
     }
 
     pub async fn get_version(&self) -> Result<()> {
-        self.publish_command(commands::get_version(self.next_seq()))
+        self.publish_with_qos(commands::get_version(self.next_seq()), QoS::AtLeastOnce)
             .await
     }
 
@@ -386,26 +436,82 @@ impl BambuMqttClient {
         options: &PrintOptions,
         md5: &str,
     ) -> Result<()> {
+        self.start_project_file_with_params(filename, options, md5, 1, "auto")
+            .await
+    }
+
+    pub async fn start_project_file_with_params(
+        &self,
+        filename: &str,
+        options: &PrintOptions,
+        md5: &str,
+        plate_idx: u32,
+        bed_type: &str,
+    ) -> Result<()> {
         let seq = self.next_seq();
-        let payload = commands::project_file(seq, filename, options, md5);
+        let payload =
+            commands::project_file_with_params(seq, filename, options, md5, plate_idx, bed_type);
         self.publish_project_file_checked(seq, payload).await
     }
 
     pub async fn pause(&self) -> Result<()> {
-        self.publish_command(commands::pause(self.next_seq())).await
+        self.publish_with_qos(commands::pause(self.next_seq()), QoS::AtLeastOnce)
+            .await
     }
 
     pub async fn resume(&self) -> Result<()> {
-        self.publish_command(commands::resume(self.next_seq())).await
+        self.publish_with_qos(commands::resume(self.next_seq()), QoS::AtLeastOnce)
+            .await
     }
 
     pub async fn stop(&self) -> Result<()> {
-        self.publish_command(commands::stop(self.next_seq())).await
+        self.publish_with_qos(commands::stop(self.next_seq()), QoS::AtLeastOnce)
+            .await
+    }
+
+    pub async fn set_nozzle_temp_cmd(&self, extruder_index: i32, target_temp: i32) -> Result<()> {
+        self.publish_with_qos(
+            commands::set_nozzle_temp_cmd(self.next_seq(), extruder_index, target_temp),
+            QoS::AtLeastOnce,
+        )
+        .await
+    }
+
+    pub async fn set_bed_temp_cmd(&self, temp: i32) -> Result<()> {
+        self.publish_with_qos(
+            commands::set_bed_temp_cmd(self.next_seq(), temp),
+            QoS::AtMostOnce,
+        )
+        .await
+    }
+
+    pub async fn set_ctt_cmd(&self, ctt_val: i32) -> Result<()> {
+        self.publish_with_qos(
+            commands::set_ctt_cmd(self.next_seq(), ctt_val),
+            QoS::AtLeastOnce,
+        )
+        .await
+    }
+
+    pub async fn set_fan_cmd(&self, fan_index: i32, speed: i32) -> Result<()> {
+        self.publish_with_qos(
+            commands::set_fan_cmd(self.next_seq(), fan_index, speed),
+            QoS::AtMostOnce,
+        )
+        .await
     }
 
     pub async fn gcode_line(&self, gcode: &str) -> Result<()> {
-        self.publish_command(commands::gcode_line(self.next_seq(), gcode))
-            .await
+        self.gcode_line_with_user(gcode, "").await
+    }
+
+    pub async fn gcode_line_with_user(&self, gcode: &str, user_id: &str) -> Result<()> {
+        self.publish_command(commands::gcode_line_with_user(
+            self.next_seq(),
+            gcode,
+            user_id,
+        ))
+        .await
     }
 
     pub async fn set_speed_level(&self, level: u8) -> Result<()> {
@@ -416,6 +522,13 @@ impl BambuMqttClient {
     pub async fn set_light(&self, node: &str, mode: &str) -> Result<()> {
         self.publish_command(commands::ledctrl(self.next_seq(), node, mode))
             .await
+    }
+
+    /// Emit `ledctrl` for both `"chamber_light"` and `"chamber_light2"` back-to-back,
+    /// matching `BambuStudio.dll` caller `0x352e8e0`.
+    pub async fn set_chamber_lights_pair(&self, mode: &str) -> Result<()> {
+        self.set_light("chamber_light", mode).await?;
+        self.set_light("chamber_light2", mode).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -442,9 +555,23 @@ impl BambuMqttClient {
         .await
     }
 
+    pub async fn set_ams_filament_with_params(
+        &self,
+        params: &AmsFilamentSettingParams,
+    ) -> Result<()> {
+        self.publish_command(commands::ams_filament_setting_with_params(
+            self.next_seq(),
+            params,
+        ))
+        .await
+    }
+
     pub async fn skip_objects(&self, obj_ids: &[u32]) -> Result<()> {
-        self.publish_command(commands::skip_objects(self.next_seq(), obj_ids))
-            .await
+        self.publish_with_qos(
+            commands::skip_objects(self.next_seq(), obj_ids),
+            QoS::AtLeastOnce,
+        )
+        .await
     }
 
     pub async fn start_ams_drying(
@@ -461,6 +588,14 @@ impl BambuMqttClient {
             temp_c,
             hours,
             rotate_tray,
+        ))
+        .await
+    }
+
+    pub async fn ams_filament_drying(&self, params: &AmsDryingParams) -> Result<()> {
+        self.publish_command(commands::ams_filament_drying_with_params(
+            self.next_seq(),
+            params,
         ))
         .await
     }
@@ -489,6 +624,25 @@ impl BambuMqttClient {
         .await
     }
 
+    pub async fn xcam_control_full(
+        &self,
+        module_name: &str,
+        control: bool,
+        enable: bool,
+        print_halt: bool,
+        halt_print_sensitivity: Option<&str>,
+    ) -> Result<()> {
+        self.publish_command(commands::xcam_control_full(
+            self.next_seq(),
+            module_name,
+            control,
+            enable,
+            print_halt,
+            halt_print_sensitivity,
+        ))
+        .await
+    }
+
     pub async fn stop_ams_drying(&self, ams_id: u8) -> Result<()> {
         self.publish_command(commands::ams_filament_drying(
             self.next_seq(),
@@ -502,8 +656,20 @@ impl BambuMqttClient {
     }
 
     pub async fn ams_control(&self, param: &str) -> Result<()> {
-        self.publish_command(commands::ams_control(self.next_seq(), param))
-            .await
+        self.ams_control_with_options(param, false).await
+    }
+
+    pub async fn ams_control_with_options(
+        &self,
+        param: &str,
+        mc_remind_disable: bool,
+    ) -> Result<()> {
+        self.publish_command(commands::ams_control_with_options(
+            self.next_seq(),
+            param,
+            mc_remind_disable,
+        ))
+        .await
     }
 
     pub async fn ams_user_setting(
@@ -521,6 +687,14 @@ impl BambuMqttClient {
         .await
     }
 
+    pub async fn ams_user_setting_with_params(&self, params: &AmsUserSettingParams) -> Result<()> {
+        self.publish_command(commands::ams_user_setting_with_params(
+            self.next_seq(),
+            params,
+        ))
+        .await
+    }
+
     pub async fn ams_change_filament(
         &self,
         target_tray: u8,
@@ -532,6 +706,17 @@ impl BambuMqttClient {
             target_tray,
             curr_temp,
             tar_temp,
+        ))
+        .await
+    }
+
+    pub async fn ams_change_filament_with_params(
+        &self,
+        params: &AmsChangeFilamentParams,
+    ) -> Result<()> {
+        self.publish_command(commands::ams_change_filament_with_params(
+            self.next_seq(),
+            params,
         ))
         .await
     }
@@ -560,8 +745,36 @@ impl BambuMqttClient {
             .await
     }
 
+    /// Emit one separate `print_option` MQTT message per populated flag, matching `BambuStudio.dll`.
+    pub async fn set_print_options_split(&self, options: &PrinterOptions) -> Result<()> {
+        let msgs = commands::print_option_messages(|| self.next_seq(), options);
+        for msg in msgs {
+            self.publish_with_qos(msg, QoS::AtMostOnce).await?;
+        }
+        Ok(())
+    }
+
     pub async fn extrusion_cali_get(&self, nozzle_diameter: f32) -> Result<()> {
         self.publish_command(commands::extrusion_cali_get(
+            self.next_seq(),
+            nozzle_diameter,
+        ))
+        .await
+    }
+
+    pub async fn extrusion_cali_get_with_params(
+        &self,
+        params: &ExtrusionCaliGetParams,
+    ) -> Result<()> {
+        self.publish_command(commands::extrusion_cali_get_with_params(
+            self.next_seq(),
+            params,
+        ))
+        .await
+    }
+
+    pub async fn extrusion_cali_get_result(&self, nozzle_diameter: f32) -> Result<()> {
+        self.publish_command(commands::extrusion_cali_get_result(
             self.next_seq(),
             nozzle_diameter,
         ))
@@ -577,9 +790,44 @@ impl BambuMqttClient {
         .await
     }
 
+    pub async fn extrusion_cali_sel_with_params(
+        &self,
+        params: &ExtrusionCaliSelParams,
+    ) -> Result<()> {
+        self.publish_command(commands::extrusion_cali_sel_with_params(
+            self.next_seq(),
+            params,
+        ))
+        .await
+    }
+
     pub async fn extrusion_cali_set(&self, profile: &ExtrusionCalibrationProfile) -> Result<()> {
         self.publish_command(commands::extrusion_cali_set(self.next_seq(), profile))
             .await
+    }
+
+    pub async fn extrusion_cali_set_legacy(
+        &self,
+        params: &ExtrusionCaliSetLegacyParams,
+    ) -> Result<()> {
+        self.publish_command(commands::extrusion_cali_set_legacy(
+            self.next_seq(),
+            params,
+        ))
+        .await
+    }
+
+    pub async fn extrusion_cali_set_multi(
+        &self,
+        nozzle_diameter: f32,
+        filaments: &[ExtrusionCaliSetFilament],
+    ) -> Result<()> {
+        self.publish_command(commands::extrusion_cali_set_multi(
+            self.next_seq(),
+            nozzle_diameter,
+            filaments,
+        ))
+        .await
     }
 
     pub async fn confirm_upgrade(&self, module: &str, version: &str) -> Result<()> {
@@ -592,6 +840,23 @@ impl BambuMqttClient {
             .await
     }
 
+    pub async fn start_upgrade(
+        &self,
+        url: &str,
+        module: &str,
+        version: &str,
+        src_id: i32,
+    ) -> Result<()> {
+        self.publish_command(commands::upgrade_start(
+            self.next_seq(),
+            url,
+            module,
+            version,
+            src_id,
+        ))
+        .await
+    }
+
     pub async fn start_project_file_dual(
         &self,
         filename: &str,
@@ -599,8 +864,29 @@ impl BambuMqttClient {
         ams_mapping2: &[(u8, u8)],
         md5: &str,
     ) -> Result<()> {
+        self.start_project_file_dual_with_params(filename, options, ams_mapping2, md5, 1, "auto")
+            .await
+    }
+
+    pub async fn start_project_file_dual_with_params(
+        &self,
+        filename: &str,
+        options: &PrintOptions,
+        ams_mapping2: &[(u8, u8)],
+        md5: &str,
+        plate_idx: u32,
+        bed_type: &str,
+    ) -> Result<()> {
         let seq = self.next_seq();
-        let payload = commands::project_file_dual(seq, filename, options, ams_mapping2, md5);
+        let payload = commands::project_file_dual_with_params(
+            seq,
+            filename,
+            options,
+            ams_mapping2,
+            md5,
+            plate_idx,
+            bed_type,
+        );
         self.publish_project_file_checked(seq, payload).await
     }
 }

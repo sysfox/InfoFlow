@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
 
 use md5::{Digest, Md5};
@@ -13,8 +14,37 @@ pub struct ThreeMfMetadata {
     pub thumbnail_png: Option<Vec<u8>>,
     /// Object `(id, name)` entries extracted from `Metadata/plate_1.json` if present.
     pub object_ids: Vec<(u32, String)>,
-    /// Lowercase hex MD5 digest of the archive bytes (used in MQTT `project_file.md5`).
+    /// Object `(id, name)` entries keyed by 1-based plate index (`Metadata/plate_<N>.json`).
+    pub plate_objects: BTreeMap<u32, Vec<(u32, String)>>,
+    /// Uppercase hex MD5 digests extracted from `Metadata/plate_<N>.gcode.md5`, keyed by 1-based plate index.
+    pub plate_md5s: BTreeMap<u32, String>,
+    /// Lowercase hex MD5 digest of the archive bytes (fallback only; prefer `plate_md5(idx)`).
     pub md5_hex: String,
+}
+
+impl ThreeMfMetadata {
+    /// Return the uppercase hex MD5 for `Metadata/plate_<plate_idx>.gcode.md5` if present.
+    pub fn plate_md5(&self, plate_idx: u32) -> Option<&str> {
+        self.plate_md5s.get(&plate_idx).map(String::as_str)
+    }
+
+    /// Return the effective MD5 for `project_file.md5`: prefers the plate G-code MD5,
+    /// falling back to the archive digest only when absent.
+    pub fn effective_md5(&self, plate_idx: u32) -> &str {
+        self.plate_md5(plate_idx).unwrap_or(&self.md5_hex)
+    }
+
+    /// Return sorted 1-based plate indices discovered in the archive.
+    pub fn plate_indices(&self) -> Vec<u32> {
+        let mut indices: Vec<u32> = self
+            .plates
+            .iter()
+            .filter_map(|p| parse_plate_index(p, ".gcode"))
+            .collect();
+        indices.sort_unstable();
+        indices.dedup();
+        indices
+    }
 }
 
 /// Compute lowercase hex MD5 digest of arbitrary bytes.
@@ -27,8 +57,55 @@ pub fn md5_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Inspect a `.gcode.3mf` zip archive in memory to extract plate paths, thumbnail PNG,
-/// object IDs (for `skip_objects`), and MD5 checksum.
+fn parse_plate_index(name: &str, suffix: &str) -> Option<u32> {
+    let rest = name.strip_prefix("Metadata/plate_")?.strip_suffix(suffix)?;
+    if rest.is_empty() || !rest.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse::<u32>().ok().filter(|&n| n >= 1)
+}
+
+/// Extract `Metadata/plate_<plate_idx>.png` thumbnail bytes from a `.gcode.3mf` archive.
+pub fn extract_plate_thumbnail(bytes: &[u8], plate_idx: u32) -> Result<Option<Vec<u8>>> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|e| PrinterError::Protocol(format!("invalid .3mf archive: {e}")))?;
+    let target = format!("Metadata/plate_{}.png", plate_idx.max(1));
+    let result = match archive.by_name(&target) {
+        Ok(mut entry) => {
+            let mut buf = Vec::new();
+            entry.read_to_end(&mut buf)?;
+            Ok(Some(buf))
+        }
+        Err(zip::result::ZipError::FileNotFound) => Ok(None),
+        Err(e) => Err(PrinterError::Protocol(format!("3mf thumbnail read error: {e}"))),
+    };
+    result
+}
+
+/// Extract `Metadata/plate_<plate_idx>.gcode.md5` (trimmed uppercase hex) from a `.gcode.3mf` archive.
+pub fn extract_plate_md5(bytes: &[u8], plate_idx: u32) -> Result<Option<String>> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|e| PrinterError::Protocol(format!("invalid .3mf archive: {e}")))?;
+    let target = format!("Metadata/plate_{}.gcode.md5", plate_idx.max(1));
+    let result = match archive.by_name(&target) {
+        Ok(mut entry) => {
+            let mut text = String::new();
+            entry.read_to_string(&mut text)?;
+            let trimmed = text.trim().to_ascii_uppercase();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed))
+            }
+        }
+        Err(zip::result::ZipError::FileNotFound) => Ok(None),
+        Err(e) => Err(PrinterError::Protocol(format!("3mf plate md5 read error: {e}"))),
+    };
+    result
+}
+
+/// Inspect a `.gcode.3mf` zip archive in memory to extract plate paths, per-plate MD5s,
+/// plate-1 thumbnail PNG, per-plate object IDs (for `skip_objects`), and archive MD5 fallback.
 pub fn inspect_3mf(bytes: &[u8]) -> Result<ThreeMfMetadata> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| PrinterError::Protocol(format!("invalid .3mf archive: {e}")))?;
@@ -36,31 +113,45 @@ pub fn inspect_3mf(bytes: &[u8]) -> Result<ThreeMfMetadata> {
     let mut plates = Vec::new();
     let mut thumbnail_png = None;
     let mut object_ids = Vec::new();
+    let mut plate_objects: BTreeMap<u32, Vec<(u32, String)>> = BTreeMap::new();
+    let mut plate_md5s: BTreeMap<u32, String> = BTreeMap::new();
 
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
             .map_err(|e| PrinterError::Protocol(format!("3mf entry read error: {e}")))?;
         let name = entry.name().to_string();
-        if name.starts_with("Metadata/plate_") && name.ends_with(".gcode") {
+        if parse_plate_index(&name, ".gcode").is_some() {
             plates.push(name);
+        } else if let Some(idx) = parse_plate_index(&name, ".gcode.md5") {
+            let mut text = String::new();
+            entry.read_to_string(&mut text)?;
+            let trimmed = text.trim().to_ascii_uppercase();
+            if !trimmed.is_empty() {
+                plate_md5s.insert(idx, trimmed);
+            }
         } else if name == "Metadata/plate_1.png" && thumbnail_png.is_none() {
             let mut buf = Vec::new();
             entry.read_to_end(&mut buf)?;
             thumbnail_png = Some(buf);
-        } else if name == "Metadata/plate_1.json" {
+        } else if let Some(idx) = parse_plate_index(&name, ".json") {
             let mut text = String::new();
             entry.read_to_string(&mut text)?;
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
                 if let Some(objs) = val.get("bbox_objects").and_then(|v| v.as_array()) {
+                    let mut parsed = Vec::new();
                     for o in objs {
                         if let (Some(id), Some(n)) = (
                             o.get("id").and_then(|v| v.as_u64()),
                             o.get("name").and_then(|v| v.as_str()),
                         ) {
-                            object_ids.push((id as u32, n.to_string()));
+                            parsed.push((id as u32, n.to_string()));
                         }
                     }
+                    if idx == 1 {
+                        object_ids = parsed.clone();
+                    }
+                    plate_objects.insert(idx, parsed);
                 }
             }
         }
@@ -71,6 +162,8 @@ pub fn inspect_3mf(bytes: &[u8]) -> Result<ThreeMfMetadata> {
         plates,
         thumbnail_png,
         object_ids,
+        plate_objects,
+        plate_md5s,
         md5_hex: md5_hex(bytes),
     })
 }
@@ -89,19 +182,64 @@ mod tests {
             let mut zw = ZipWriter::new(&mut cursor);
             let opts = SimpleFileOptions::default();
             zw.start_file("Metadata/plate_1.gcode", opts).unwrap();
-            zw.write_all(b"; gcode").unwrap();
+            zw.write_all(b"; gcode 1").unwrap();
+            zw.start_file("Metadata/plate_1.gcode.md5", opts).unwrap();
+            zw.write_all(b"0123456789abcdef0123456789abcdef\n").unwrap();
+            zw.start_file("Metadata/plate_2.gcode", opts).unwrap();
+            zw.write_all(b"; gcode 2").unwrap();
+            zw.start_file("Metadata/plate_2.gcode.md5", opts).unwrap();
+            zw.write_all(b"fedcba9876543210fedcba9876543210").unwrap();
             zw.start_file("Metadata/plate_1.png", opts).unwrap();
-            zw.write_all(b"\x89PNGdemo").unwrap();
+            zw.write_all(b"\x89PNGdemo1").unwrap();
+            zw.start_file("Metadata/plate_2.png", opts).unwrap();
+            zw.write_all(b"\x89PNGdemo2").unwrap();
             zw.start_file("Metadata/plate_1.json", opts).unwrap();
             zw.write_all(br#"{"bbox_objects":[{"id":7,"name":"Benchy"}]}"#)
+                .unwrap();
+            zw.start_file("Metadata/plate_2.json", opts).unwrap();
+            zw.write_all(br#"{"bbox_objects":[{"id":9,"name":"Cube"}]}"#)
                 .unwrap();
             zw.finish().unwrap();
         }
         let data = cursor.into_inner();
         let meta = inspect_3mf(&data).unwrap();
-        assert_eq!(meta.plates, vec!["Metadata/plate_1.gcode"]);
-        assert_eq!(meta.thumbnail_png.as_deref(), Some(b"\x89PNGdemo".as_slice()));
+        assert_eq!(
+            meta.plates,
+            vec!["Metadata/plate_1.gcode", "Metadata/plate_2.gcode"]
+        );
+        assert_eq!(meta.plate_indices(), vec![1, 2]);
+        assert_eq!(
+            meta.plate_md5(1),
+            Some("0123456789ABCDEF0123456789ABCDEF")
+        );
+        assert_eq!(
+            meta.plate_md5(2),
+            Some("FEDCBA9876543210FEDCBA9876543210")
+        );
+        assert_eq!(
+            meta.effective_md5(1),
+            "0123456789ABCDEF0123456789ABCDEF"
+        );
+        assert_ne!(meta.effective_md5(1), meta.md5_hex);
+        assert_eq!(
+            meta.thumbnail_png.as_deref(),
+            Some(b"\x89PNGdemo1".as_slice())
+        );
+        assert_eq!(
+            extract_plate_thumbnail(&data, 2).unwrap().as_deref(),
+            Some(b"\x89PNGdemo2".as_slice())
+        );
+        assert_eq!(extract_plate_thumbnail(&data, 3).unwrap(), None);
+        assert_eq!(
+            extract_plate_md5(&data, 2).unwrap().as_deref(),
+            Some("FEDCBA9876543210FEDCBA9876543210")
+        );
+        assert_eq!(extract_plate_md5(&data, 3).unwrap(), None);
         assert_eq!(meta.object_ids, vec![(7, "Benchy".to_string())]);
+        assert_eq!(
+            meta.plate_objects.get(&2).unwrap(),
+            &vec![(9, "Cube".to_string())]
+        );
         assert_eq!(meta.md5_hex.len(), 32);
     }
 }

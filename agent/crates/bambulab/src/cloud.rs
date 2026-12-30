@@ -1,9 +1,55 @@
 use printer_core::{PrintTaskRecord, PrinterError, Result};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::mqtt::BambuMqttConfig;
+
+/// Default official Bambu Studio client identity headers (`BambuStudio.dll` 02.09.02.62, `0x2547b90`).
+pub const DEFAULT_CLIENT_TYPE: &str = "slicer";
+pub const DEFAULT_CLIENT_NAME: &str = "BambuStudio";
+pub const DEFAULT_CLIENT_VERSION: &str = "02.09.02.62";
+pub const DEFAULT_OS_TYPE: &str = "windows";
+pub const DEFAULT_OS_VERSION: &str = "10.0.22631";
+pub const DEFAULT_DEVICE_ID: &str = "00000000-0000-0000-0000-000000000000";
+pub const DEFAULT_LANGUAGE: &str = "en-US";
+pub const DEFAULT_USER_AGENT: &str = "BBL-Slicer/v02.09.02.62";
+
+/// Build the default Bambu Lab cloud HTTP identity headers (all 7 `X-BBL-*` headers + `User-Agent`).
+pub fn default_client_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(USER_AGENT, HeaderValue::from_static(DEFAULT_USER_AGENT));
+    headers.insert(
+        HeaderName::from_static("x-bbl-client-type"),
+        HeaderValue::from_static(DEFAULT_CLIENT_TYPE),
+    );
+    headers.insert(
+        HeaderName::from_static("x-bbl-client-name"),
+        HeaderValue::from_static(DEFAULT_CLIENT_NAME),
+    );
+    headers.insert(
+        HeaderName::from_static("x-bbl-client-version"),
+        HeaderValue::from_static(DEFAULT_CLIENT_VERSION),
+    );
+    headers.insert(
+        HeaderName::from_static("x-bbl-os-type"),
+        HeaderValue::from_static(DEFAULT_OS_TYPE),
+    );
+    headers.insert(
+        HeaderName::from_static("x-bbl-os-version"),
+        HeaderValue::from_static(DEFAULT_OS_VERSION),
+    );
+    headers.insert(
+        HeaderName::from_static("x-bbl-device-id"),
+        HeaderValue::from_static(DEFAULT_DEVICE_ID),
+    );
+    headers.insert(
+        HeaderName::from_static("x-bbl-language"),
+        HeaderValue::from_static(DEFAULT_LANGUAGE),
+    );
+    headers
+}
 
 /// Bambu Lab cloud region endpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,10 +112,14 @@ pub struct BambuCloudClient {
 
 impl BambuCloudClient {
     pub fn new(region: BambuRegion) -> Self {
+        let client = Client::builder()
+            .default_headers(default_client_headers())
+            .build()
+            .unwrap_or_else(|_| Client::new());
         Self {
             region,
             base_url: region.api_base().to_string(),
-            client: Client::new(),
+            client,
             access_token: None,
         }
     }

@@ -11,6 +11,105 @@ use crate::ftps::BambuFtpsClient;
 use crate::models::{BambuModel, CameraProtocol};
 use crate::mqtt::{BambuMqttClient, BambuMqttConfig};
 
+/// Default XYZ jog feedrate (mm/min) passed by `BambuStudio.dll` (`0xbb8`).
+pub const DEFAULT_JOG_FEEDRATE_XYZ: f32 = 3000.0;
+/// Default E-axis jog feedrate (mm/min) passed by `BambuStudio.dll` (`0x384`).
+pub const DEFAULT_JOG_FEEDRATE_E: f32 = 900.0;
+
+/// Format nozzle temperature G-code matching `BambuStudio.dll` (`"M104 S%1%\n"`).
+///
+/// Note: `M104 T{i}` is absent from `BambuStudio.dll` (`0x28644e0` uses `M104 S%1%\n`);
+/// dual-extruder targeting in official clients uses structured `print.set_nozzle_temp`
+/// via [`BambuMqttClient::set_nozzle_temp_cmd`].
+pub fn format_nozzle_gcode(dual_extruder: bool, extruder_index: usize, temp_c: f32) -> String {
+    let temp = temp_c.round() as i32;
+    if dual_extruder {
+        format!("M104 T{extruder_index} S{temp}\n")
+    } else {
+        format!("M104 S{temp}\n")
+    }
+}
+
+/// Format bed temperature G-code matching `BambuStudio.dll` (`"M140 S%1%\n"`).
+pub fn format_bed_gcode(temp_c: f32) -> String {
+    format!("M140 S{}\n", temp_c.round() as i32)
+}
+
+/// Format active chamber temperature G-code (`M141 S{t}\n`).
+///
+/// Note: `M141` is legacy G-code and was not found as a literal in `BambuStudio.dll` 02.09.02.62;
+/// trailing `\n` matches `M140`/`M104` termination. Newer models may use `set_ctt`/`set_airduct`.
+pub fn format_chamber_gcode(temp_c: f32) -> String {
+    format!("M141 S{}\n", temp_c.round() as i32)
+}
+
+/// Format fan speed G-code matching `BambuStudio.dll` (`"M106 P%1% S%2% \n"`).
+pub fn format_fan_gcode(p_idx: u8, percent: u8) -> String {
+    let pwm = ((percent.min(100) as u16) * 255 / 100) as u8;
+    format!("M106 P{p_idx} S{pwm} \n")
+}
+
+/// Format homing G-code matching `BambuStudio.dll` (`"G28 \n"` / `"G28 X\n"`).
+pub fn format_home_gcode(axes: &[Axis]) -> String {
+    let mut s = String::from("G28");
+    let mut pushed = false;
+    for a in axes {
+        match a {
+            Axis::X => {
+                s.push_str(" X");
+                pushed = true;
+            }
+            Axis::Y => {
+                s.push_str(" Y");
+                pushed = true;
+            }
+            Axis::Z => {
+                s.push_str(" Z");
+                pushed = true;
+            }
+            Axis::E => {}
+        }
+    }
+    if !pushed {
+        s.push(' ');
+    }
+    s.push('\n');
+    s
+}
+
+/// Format jog G-code matching `BambuStudio.dll` templates:
+/// - XYZ: `"M211 S \nM211 X1 Y1 Z1\nM1002 push_ref_mode\nG91 \nG1 %s%0.1f F%d\nM1002 pop_ref_mode\nM211 R\n"`
+/// - E: `"M83 \nG0 %s%0.1f F%d\n"`
+pub fn format_jog_gcode(axis: Axis, distance_mm: f32, feedrate_mm_per_min: f32) -> String {
+    let f = feedrate_mm_per_min.round() as i32;
+    match axis {
+        Axis::E => format!("M83 \nG0 E{distance_mm:.1} F{f}\n"),
+        Axis::X | Axis::Y | Axis::Z => {
+            let ch = match axis {
+                Axis::X => 'X',
+                Axis::Y => 'Y',
+                Axis::Z => 'Z',
+                Axis::E => unreachable!(),
+            };
+            format!(
+                "M211 S \nM211 X1 Y1 Z1\nM1002 push_ref_mode\nG91 \nG1 {ch}{distance_mm:.1} F{f}\nM1002 pop_ref_mode\nM211 R\n"
+            )
+        }
+    }
+}
+
+/// Resolve the MD5 hex digest for `project_file.md5`: prefers `Metadata/plate_<plate_idx>.gcode.md5`
+/// inside `.3mf` archives, falling back to hashing `data` only when unavailable.
+pub fn resolve_upload_md5(filename: &str, data: &[u8], plate_idx: u32) -> String {
+    let is_zip = filename.to_ascii_lowercase().ends_with(".3mf") || data.starts_with(b"PK\x03\x04");
+    if is_zip {
+        if let Ok(Some(plate_md5)) = crate::threemf::extract_plate_md5(data, plate_idx.max(1)) {
+            return plate_md5;
+        }
+    }
+    crate::threemf::md5_hex(data).to_ascii_uppercase()
+}
+
 /// Unified Bambu Lab client combining MQTT over TLS (`8883`), Implicit FTPS (`990`),
 /// and model-appropriate camera helpers (`6000` TLS-JPEG or `322` RTSPS).
 pub struct BambuClient {
@@ -129,18 +228,12 @@ impl PrinterClient for BambuClient {
     }
 
     async fn set_nozzle_temp(&self, extruder_index: usize, temp_c: f32) -> Result<()> {
-        let cmd = if self.model.supports_dual_extruder() {
-            format!("M104 T{extruder_index} S{}", temp_c.round() as i32)
-        } else {
-            format!("M104 S{}", temp_c.round() as i32)
-        };
+        let cmd = format_nozzle_gcode(self.model.supports_dual_extruder(), extruder_index, temp_c);
         self.mqtt.gcode_line(&cmd).await
     }
 
     async fn set_bed_temp(&self, temp_c: f32) -> Result<()> {
-        self.mqtt
-            .gcode_line(&format!("M140 S{}", temp_c.round() as i32))
-            .await
+        self.mqtt.gcode_line(&format_bed_gcode(temp_c)).await
     }
 
     async fn set_chamber_temp(&self, temp_c: f32) -> Result<()> {
@@ -150,13 +243,10 @@ impl PrinterClient for BambuClient {
                 self.model
             )));
         }
-        self.mqtt
-            .gcode_line(&format!("M141 S{}", temp_c.round() as i32))
-            .await
+        self.mqtt.gcode_line(&format_chamber_gcode(temp_c)).await
     }
 
     async fn set_fan_speed(&self, target: FanTarget, percent: u8) -> Result<()> {
-        let pwm = ((percent.min(100) as u16) * 255 / 100) as u8;
         let p_idx = match target {
             FanTarget::PartCooling => 1,
             FanTarget::Auxiliary => 2,
@@ -167,43 +257,23 @@ impl PrinterClient for BambuClient {
                 )))
             }
         };
-        self.mqtt
-            .gcode_line(&format!("M106 P{p_idx} S{pwm}"))
-            .await
+        self.mqtt.gcode_line(&format_fan_gcode(p_idx, percent)).await
     }
 
+    /// Toggle the chamber lights (`"chamber_light"` and `"chamber_light2"` back-to-back),
+    /// matching `BambuStudio.dll` caller `0x352e8e0` and live A1 `01.09.00.00` verification.
     async fn set_light(&self, on: bool) -> Result<()> {
         self.mqtt
-            .set_light("chamber_light", if on { "on" } else { "off" })
+            .set_chamber_lights_pair(if on { "on" } else { "off" })
             .await
     }
 
     async fn home(&self, axes: &[Axis]) -> Result<()> {
-        let cmd = if axes.is_empty() {
-            "G28".to_string()
-        } else {
-            let mut s = String::from("G28");
-            for a in axes {
-                match a {
-                    Axis::X => s.push_str(" X"),
-                    Axis::Y => s.push_str(" Y"),
-                    Axis::Z => s.push_str(" Z"),
-                    Axis::E => {}
-                }
-            }
-            s
-        };
-        self.mqtt.gcode_line(&cmd).await
+        self.mqtt.gcode_line(&format_home_gcode(axes)).await
     }
 
     async fn jog(&self, axis: Axis, distance_mm: f32, feedrate_mm_per_min: f32) -> Result<()> {
-        let ch = match axis {
-            Axis::X => 'X',
-            Axis::Y => 'Y',
-            Axis::Z => 'Z',
-            Axis::E => 'E',
-        };
-        let gcode = format!("G91\nG1 {ch}{distance_mm:.3} F{feedrate_mm_per_min:.0}\nG90");
+        let gcode = format_jog_gcode(axis, distance_mm, feedrate_mm_per_min);
         self.mqtt.gcode_line(&gcode).await
     }
 
@@ -229,7 +299,7 @@ impl PrinterClient for BambuClient {
         };
         self.ftps.upload_file(&remote, data).await?;
         if options.start_immediately {
-            let md5 = crate::threemf::md5_hex(data).to_ascii_uppercase();
+            let md5 = resolve_upload_md5(filename, data, 1);
             let url = self.project_file_url(&remote);
             self.mqtt.start_project_file(&url, options, &md5).await?;
         }
@@ -242,7 +312,16 @@ impl PrinterClient for BambuClient {
     }
 
     async fn fetch_thumbnail(&self, filename: &str) -> Result<Vec<u8>> {
-        self.ftps.download_file(filename).await
+        let data = self.ftps.download_file(filename).await?;
+        if filename.to_ascii_lowercase().ends_with(".3mf") {
+            if let Some(png) = crate::threemf::extract_plate_thumbnail(&data, 1)? {
+                return Ok(png);
+            }
+            return Err(PrinterError::Protocol(format!(
+                "no Metadata/plate_1.png thumbnail found in {filename}"
+            )));
+        }
+        Ok(data)
     }
 
     async fn material_status(&self) -> Result<Option<MaterialSystemStatus>> {

@@ -19,10 +19,15 @@ pub const SSDP_MULTICAST_ADDR: Ipv4Addr = Ipv4Addr::new(239, 255, 255, 250);
 /// SSDP NT/ST target identifying Bambu Lab 3D printers.
 pub const BAMBU_SSDP_NT: &str = "urn:bambulab-com:device:3dprinter:1";
 
-/// Build an SSDP `M-SEARCH` datagram targeting Bambu Lab printers.
+/// Build an SSDP `M-SEARCH` datagram targeting Bambu Lab printers on the secondary port (`1990`).
 pub fn build_msearch_packet() -> Vec<u8> {
+    build_msearch_packet_for_port(SSDP_PORT_SECONDARY)
+}
+
+/// Build an SSDP `M-SEARCH` datagram with `HOST:` matching the target UDP port (`1990` or `2021`).
+pub fn build_msearch_packet_for_port(port: u16) -> Vec<u8> {
     format!(
-        "M-SEARCH * HTTP/1.1\r\nHOST: {SSDP_MULTICAST_ADDR}:{SSDP_PORT_SECONDARY}\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: {BAMBU_SSDP_NT}\r\n\r\n"
+        "M-SEARCH * HTTP/1.1\r\nHOST: {SSDP_MULTICAST_ADDR}:{port}\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: {BAMBU_SSDP_NT}\r\n\r\n"
     )
     .into_bytes()
 }
@@ -194,10 +199,15 @@ pub async fn discover_printers(timeout: Duration) -> Result<Vec<DiscoveredPrinte
         }
     }
 
-    let msearch = build_msearch_packet();
     let targets = [
-        SocketAddr::V4(SocketAddrV4::new(SSDP_MULTICAST_ADDR, SSDP_PORT_SECONDARY)),
-        SocketAddr::V4(SocketAddrV4::new(SSDP_MULTICAST_ADDR, SSDP_PORT_PRIMARY)),
+        (
+            SocketAddr::V4(SocketAddrV4::new(SSDP_MULTICAST_ADDR, SSDP_PORT_SECONDARY)),
+            build_msearch_packet_for_port(SSDP_PORT_SECONDARY),
+        ),
+        (
+            SocketAddr::V4(SocketAddrV4::new(SSDP_MULTICAST_ADDR, SSDP_PORT_PRIMARY)),
+            build_msearch_packet_for_port(SSDP_PORT_PRIMARY),
+        ),
     ];
 
     let probe_ips: Vec<Ipv4Addr> = if ifaces.is_empty() {
@@ -208,8 +218,8 @@ pub async fn discover_printers(timeout: Duration) -> Result<Vec<DiscoveredPrinte
 
     for iface_ip in probe_ips {
         if let Ok(probe_sock) = bind_msearch_socket(iface_ip) {
-            for target in &targets {
-                let _ = probe_sock.send_to(&msearch, *target).await;
+            for (target, msearch) in &targets {
+                let _ = probe_sock.send_to(msearch, *target).await;
             }
             sockets.push(probe_sock);
         }
@@ -296,6 +306,14 @@ DevName.bambu.com: 3DP-039-1367\r\n\
         assert_eq!(p.ip, IpAddr::V4(Ipv4Addr::new(192, 168, 31, 178)));
         assert_eq!(p.serial.as_deref(), Some("03900D6A1521136"));
         assert_eq!(p.model.as_deref(), Some("N2S"));
+    }
+
+    #[test]
+    fn builds_msearch_packet_matching_target_port() {
+        let p1990 = String::from_utf8(build_msearch_packet_for_port(SSDP_PORT_SECONDARY)).unwrap();
+        assert!(p1990.contains("HOST: 239.255.255.250:1990\r\n"));
+        let p2021 = String::from_utf8(build_msearch_packet_for_port(SSDP_PORT_PRIMARY)).unwrap();
+        assert!(p2021.contains("HOST: 239.255.255.250:2021\r\n"));
     }
 
     #[test]
