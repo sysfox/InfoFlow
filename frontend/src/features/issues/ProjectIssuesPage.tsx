@@ -21,6 +21,7 @@ import {
   Button,
   EmptyState,
   PageSkeleton,
+  Select,
   Skeleton,
   SkeletonBoard,
   SkeletonRow,
@@ -716,11 +717,11 @@ export function ProjectIssuesPage() {
         {/* Filter Controls Row */}
         {filtersOpen && (
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 pt-1.5 border-t border-subtle/70">
-            <select
+            <Select
               aria-label={t("issues:page.filterByState")}
               value={stateFilter}
               onChange={(e) => setStateFilter(e.target.value)}
-              className="h-8 sm:h-7 w-full sm:w-auto rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
+              className="h-8 sm:h-7 w-full sm:w-auto bg-layer-1 px-2"
             >
               <option value="">{t("issues:page.allStates")}</option>
               {states.map((s) => (
@@ -728,13 +729,13 @@ export function ProjectIssuesPage() {
                   {s.name}
                 </option>
               ))}
-            </select>
+            </Select>
 
-            <select
+            <Select
               aria-label={t("issues:page.filterByPriority")}
               value={priorityFilter}
               onChange={(e) => setPriorityFilter(e.target.value as IssuePriority | "")}
-              className="h-8 sm:h-7 w-full sm:w-auto rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
+              className="h-8 sm:h-7 w-full sm:w-auto bg-layer-1 px-2"
             >
               <option value="">{t("issues:page.allPriorities")}</option>
               {PRIORITY_OPTIONS.map((p) => (
@@ -742,13 +743,13 @@ export function ProjectIssuesPage() {
                   {t(p.labelKey)}
                 </option>
               ))}
-            </select>
+            </Select>
 
-            <select
+            <Select
               aria-label={t("issues:page.filterByAssignee")}
               value={assigneeFilter}
               onChange={(e) => setAssigneeFilter(e.target.value)}
-              className="h-8 sm:h-7 w-full sm:w-auto rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
+              className="h-8 sm:h-7 w-full sm:w-auto bg-layer-1 px-2"
             >
               <option value="">{t("issues:page.allAssignees")}</option>
               <option value="unassigned">{t("issues:page.unassigned")}</option>
@@ -757,13 +758,13 @@ export function ProjectIssuesPage() {
                   {m.name}
                 </option>
               ))}
-            </select>
+            </Select>
 
-            <select
+            <Select
               aria-label={t("issues:page.filterByLabel")}
               value={labelFilter}
               onChange={(e) => setLabelFilter(e.target.value)}
-              className="h-8 sm:h-7 w-full sm:w-auto rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
+              className="h-8 sm:h-7 w-full sm:w-auto bg-layer-1 px-2"
             >
               <option value="">{t("issues:page.allLabels")}</option>
               {labels.map((l) => (
@@ -771,14 +772,14 @@ export function ProjectIssuesPage() {
                   {l.name}
                 </option>
               ))}
-            </select>
+            </Select>
 
             {cycles.length > 0 && (
-              <select
+              <Select
                 aria-label={t("issues:page.filterByCycle")}
                 value={cycleFilter}
                 onChange={(e) => setCycleFilter(e.target.value)}
-                className="h-8 sm:h-7 w-full sm:w-auto rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
+                className="h-8 sm:h-7 w-full sm:w-auto bg-layer-1 px-2"
               >
                 <option value="">{t("issues:page.allCycles")}</option>
                 {cycles.map((c) => (
@@ -786,15 +787,15 @@ export function ProjectIssuesPage() {
                     {c.name}
                   </option>
                 ))}
-              </select>
+              </Select>
             )}
 
             {modules.length > 0 && (
-              <select
+              <Select
                 aria-label={t("issues:page.filterByModule")}
                 value={moduleFilter}
                 onChange={(e) => setModuleFilter(e.target.value)}
-                className="h-8 sm:h-7 w-full sm:w-auto rounded-md border border-subtle bg-layer-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
+                className="h-8 sm:h-7 w-full sm:w-auto bg-layer-1 px-2"
               >
                 <option value="">{t("issues:page.allModules")}</option>
                 {modules.map((m) => (
@@ -802,7 +803,7 @@ export function ProjectIssuesPage() {
                     {m.name}
                   </option>
                 ))}
-              </select>
+              </Select>
             )}
 
             {activeFilterCount > 0 && (

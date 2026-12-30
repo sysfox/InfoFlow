@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Link2, Plus, Trash2 } from "lucide-react";
 import { api } from "../../../api/client";
 import type { IssuePriority, StateGroup } from "../../../types/api";
-import { Badge, Button, Input, Spinner, cn } from "../../../components/ui";
+import { Badge, Button, Input, Select, Spinner, cn } from "../../../components/ui";
 import { PriorityIcon, StateGroupIcon } from "../issueMeta";
 
 type TFn = (key: string, opts?: Record<string, unknown>) => string;
@@ -225,18 +225,18 @@ export function IssueRelationsPanel({
 
       {canWrite && (
         <form onSubmit={handleSubmit} className="flex flex-wrap items-center gap-1.5">
-          <select
+          <Select
             aria-label={t("relations.title")}
             value={relationType}
             onChange={(e) => setRelationType(e.target.value as IssueRelationType)}
-            className="h-8 rounded-md border border-subtle bg-surface-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
+            className="h-8 shrink-0 px-2"
           >
             {RELATION_TYPES.map((rt) => (
               <option key={rt} value={rt}>
                 {t(`relations.types.${rt}`)}
               </option>
             ))}
-          </select>
+          </Select>
           <div className="min-w-[160px] flex-1">
             <Input
               placeholder={t("relations.targetPlaceholder")}
