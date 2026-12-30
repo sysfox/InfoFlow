@@ -1,0 +1,33 @@
+{
+  "title": "白板",
+  "newBoard": "新建白板",
+  "titlePlaceholder": "白板标题",
+  "empty": "暂无白板",
+  "untitled": "未命名白板",
+  "tools": {
+    "select": "选择",
+    "pan": "平移",
+    "sticky": "便签",
+    "rect": "矩形",
+    "ellipse": "椭圆",
+    "text": "文本",
+    "arrow": "箭头"
+  },
+  "actions": {
+    "undo": "撤销",
+    "redo": "重做",
+    "zoomIn": "放大",
+    "zoomOut": "缩小",
+    "resetZoom": "重置视图",
+    "save": "保存",
+    "saving": "保存中...",
+    "saved": "已保存",
+    "deleteSelected": "删除",
+    "convertToIssue": "转为任务",
+    "back": "返回白板列表"
+  },
+  "errors": {
+    "loadFailed": "加载白板失败",
+    "saveFailed": "保存白板失败"
+  }
+}

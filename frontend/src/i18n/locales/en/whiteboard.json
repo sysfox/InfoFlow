@@ -1,0 +1,33 @@
+{
+  "title": "Whiteboards",
+  "newBoard": "New whiteboard",
+  "titlePlaceholder": "Board title",
+  "empty": "No whiteboards",
+  "untitled": "Untitled whiteboard",
+  "tools": {
+    "select": "Select",
+    "pan": "Pan",
+    "sticky": "Sticky note",
+    "rect": "Rectangle",
+    "ellipse": "Ellipse",
+    "text": "Text",
+    "arrow": "Arrow"
+  },
+  "actions": {
+    "undo": "Undo",
+    "redo": "Redo",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out",
+    "resetZoom": "Reset view",
+    "save": "Save",
+    "saving": "Saving...",
+    "saved": "Saved",
+    "deleteSelected": "Delete",
+    "convertToIssue": "Convert to issue",
+    "back": "Back to boards"
+  },
+  "errors": {
+    "loadFailed": "Failed to load whiteboards",
+    "saveFailed": "Failed to save whiteboard"
+  }
+}
