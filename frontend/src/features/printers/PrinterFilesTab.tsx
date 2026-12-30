@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Download, Eye, FileBox, Play, RefreshCw, Trash2, Upload } from "lucide-react";
 import { printersApi } from "./api";
 import { DEFAULT_PRINT_OPTIONS } from "./constants";
+import { OptionSwitchRow } from "./PrinterControls";
 import type { AmsMapping2Entry, ManagedPrinter, PrinterFileEntry, PrintOptions, ThreeMfMetadata } from "./types";
 import { Button, cn, Input, Modal, Spinner } from "../../components/ui";
 
@@ -189,7 +190,7 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
             </Button>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-12">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-12">
             {(
               [
                 ["bed_leveling", "bedLeveling"],
@@ -200,15 +201,13 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
                 ["use_material_system", "useMaterialSystem"],
               ] as const
             ).map(([field, key]) => (
-              <label key={field} className="flex items-center gap-1.5 text-secondary">
-                <input
-                  type="checkbox"
-                  checked={options[field]}
-                  disabled={disabled}
-                  onChange={(e) => setOptions((prev) => ({ ...prev, [field]: e.target.checked }))}
-                />
-                <span>{t(`printers:files.${key}`)}</span>
-              </label>
+              <OptionSwitchRow
+                key={field}
+                checked={options[field]}
+                disabled={disabled}
+                label={t(`printers:files.${key}`)}
+                onChange={(checked) => setOptions((prev) => ({ ...prev, [field]: checked }))}
+              />
             ))}
           </div>
 
@@ -270,7 +269,7 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {isBambu && (
-              <div className="inline-flex rounded-lg border border-subtle bg-layer-1 p-0.5 text-12">
+              <div role="group" aria-label={t("printers:files.title")} className="inline-flex rounded-lg border border-subtle bg-layer-1 p-0.5 text-12">
                 {(
                   [
                     ["/", "dirRoot"],
@@ -281,6 +280,7 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
                   <button
                     key={d}
                     type="button"
+                    aria-pressed={dir === d}
                     onClick={() => setDir(d)}
                     className={cn(
                       "px-2.5 py-1 rounded transition-colors",
@@ -380,7 +380,7 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
         }
       >
         <div className="space-y-3 text-12">
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {(
               [
                 ["bed_leveling", "bedLeveling"],
@@ -391,14 +391,12 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
                 ["use_material_system", "useMaterialSystem"],
               ] as const
             ).map(([field, key]) => (
-              <label key={field} className="flex items-center gap-1.5 text-secondary">
-                <input
-                  type="checkbox"
-                  checked={options[field]}
-                  onChange={(e) => setOptions((prev) => ({ ...prev, [field]: e.target.checked }))}
-                />
-                <span>{t(`printers:files.${key}`)}</span>
-              </label>
+              <OptionSwitchRow
+                key={field}
+                checked={options[field]}
+                label={t(`printers:files.${key}`)}
+                onChange={(checked) => setOptions((prev) => ({ ...prev, [field]: checked }))}
+              />
             ))}
           </div>
           <Input label={t("printers:files.materialMappingLabel")} value={mappingStr} onChange={(e) => setMappingStr(e.target.value)} />

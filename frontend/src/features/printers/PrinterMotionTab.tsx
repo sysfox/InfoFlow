@@ -52,16 +52,17 @@ export function PrinterMotionTab({ printer, canManage, onCommand }: PrinterMotio
         <div className="flex flex-wrap items-center gap-3">
           <div className="space-y-1">
             <span className="text-11 text-tertiary">{t("motion.stepLabel")}</span>
-            <div className="flex gap-1.5">
+            <div role="group" aria-label={t("motion.stepLabel")} className="flex gap-1.5">
               {STEPS.map((s) => (
                 <button
                   key={s}
                   type="button"
+                  aria-pressed={step === s}
                   onClick={() => setStep(s)}
                   className={cn(
                     "if-touch-target min-w-10 h-9 sm:h-8 sm:min-w-0 px-2.5 py-1 rounded text-12 font-code border transition-colors",
                     step === s
-                      ? "border-accent-primary bg-accent-subtle text-accent-primary"
+                      ? "border-accent-primary bg-accent-subtle text-accent-primary font-semibold"
                       : "border-subtle bg-layer-1 text-secondary hover:text-primary"
                   )}
                 >

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Camera, Copy, Download, Play, Square, Video } from "lucide-react";
 import { printersApi } from "./api";
+import { TriStateToggle } from "./PrinterControls";
 import type { ManagedPrinter, PrinterCameraInfo } from "./types";
 import { Button } from "../../components/ui";
 
@@ -30,6 +31,7 @@ export function PrinterCameraPanel({
   const [frameSrc, setFrameSrc] = useState<string>("");
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
+  const [ffStreamOn, setFfStreamOn] = useState<boolean | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const blobUrlRef = useRef<string>("");
@@ -257,13 +259,18 @@ export function PrinterCameraPanel({
       )}
 
       {isFlashForge && canManage && printer.node_connected && (
-        <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant="ghost" onClick={() => void onCommand("set_camera_stream", { open: true })}>
-            {t("camera.ffStreamOn")}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => void onCommand("set_camera_stream", { open: false })}>
-            {t("camera.ffStreamOff")}
-          </Button>
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-subtle bg-layer-1 px-3 py-2 text-12">
+          <span className="text-secondary">{t("camera.title")}</span>
+          <TriStateToggle
+            value={ffStreamOn}
+            onLabel={t("camera.ffStreamOn")}
+            offLabel={t("camera.ffStreamOff")}
+            label={t("camera.title")}
+            onChange={(next) => {
+              setFfStreamOn(next);
+              void onCommand("set_camera_stream", { open: next });
+            }}
+          />
         </div>
       )}
 

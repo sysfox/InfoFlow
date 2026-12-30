@@ -1,12 +1,14 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AlertTriangle, Fan, Lightbulb, Pause, Play, Square, Thermometer } from "lucide-react";
+import { AlertTriangle, Fan, Flame, Gauge, Lightbulb, Pause, Play, Power, Square, Thermometer } from "lucide-react";
 import {
   BAMBU_SPEED_LEVELS,
   formatPrinterDuration,
+  normalizePrinterState,
   TEMP_PRESETS,
 } from "./constants";
 import { PrinterCameraPanel } from "./PrinterCameraPanel";
+import { RangeSlider, ToggleChip, ToggleSwitch } from "./PrinterControls";
 import type { HmsDecodedAlert, ManagedPrinter, PrinterCameraInfo, PrinterStatus } from "./types";
 import { Badge, Button, cn, Input } from "../../components/ui";
 
@@ -18,6 +20,14 @@ interface PrinterOverviewTabProps {
   hmsDecoded?: HmsDecodedAlert[];
   canManage: boolean;
   onCommand: (action: string, params?: Record<string, unknown>) => Promise<void>;
+}
+
+function resolveBambuSpeedLevel(speedPct?: number | null): number | null {
+  if (speedPct === undefined || speedPct === null || speedPct <= 0) return null;
+  if (speedPct <= 65) return 1;
+  if (speedPct <= 112) return 2;
+  if (speedPct <= 145) return 3;
+  return 4;
 }
 
 export function PrinterOverviewTab({
@@ -37,16 +47,55 @@ export function PrinterOverviewTab({
   const [nozzle1Input, setNozzle1Input] = useState("220");
   const [bedInput, setBedInput] = useState("60");
   const [chamberInput, setChamberInput] = useState("45");
-  const [ffSpeedPct, setFfSpeedPct] = useState("100");
+  const [ffSpeedDraft, setFfSpeedDraft] = useState<number | null>(null);
   const [zOffsetInput, setZOffsetInput] = useState("0.05");
   const [skipIdsInput, setSkipIdsInput] = useState("");
-  const [fanPart, setFanPart] = useState(0);
-  const [fanAux, setFanAux] = useState(0);
-  const [fanChamber, setFanChamber] = useState(0);
+  const [fanPartDraft, setFanPartDraft] = useState<number | null>(null);
+  const [fanAuxDraft, setFanAuxDraft] = useState<number | null>(null);
+  const [fanChamberDraft, setFanChamberDraft] = useState<number | null>(null);
+  const [lightOverride, setLightOverride] = useState<boolean | null>(null);
+  const [lightFlashing, setLightFlashing] = useState(false);
+  const [speedLevelOverride, setSpeedLevelOverride] = useState<number | null>(null);
+  const [circulationMode, setCirculationMode] = useState<"internal" | "external" | null>(null);
+  const [clearFanOn, setClearFanOn] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    setFanPartDraft(null);
+    setFanAuxDraft(null);
+    setFanChamberDraft(null);
+    setFfSpeedDraft(null);
+    setLightOverride(null);
+    setLightFlashing(false);
+    setSpeedLevelOverride(null);
+    setCirculationMode(null);
+    setClearFanOn(null);
+  }, [printer.id]);
+
+  // Clear local optimistic overrides once matching telemetry arrives
+  useEffect(() => {
+    if (lightOverride !== null && status?.light_on === lightOverride) {
+      setLightOverride(null);
+    }
+  }, [status?.light_on, lightOverride]);
+
+  useEffect(() => {
+    if (speedLevelOverride !== null && resolveBambuSpeedLevel(status?.speed_percent) === speedLevelOverride) {
+      setSpeedLevelOverride(null);
+    }
+  }, [status?.speed_percent, speedLevelOverride]);
 
   const pct = status?.progress_percent ?? 0;
+  const stateKey = normalizePrinterState(status?.state);
+  const isPrinting = stateKey === "printing";
+  const isPaused = stateKey === "paused";
   const nozzle0 = status?.nozzle_temps?.[0];
   const nozzle1 = status?.nozzle_temps?.[1];
+  const lightOn = lightOverride ?? Boolean(status?.light_on);
+  const lightKnown = lightOverride !== null || typeof status?.light_on === "boolean";
+  const liveSpeedPct = status?.speed_percent ?? null;
+  const activeSpeedLevel = speedLevelOverride ?? resolveBambuSpeedLevel(liveSpeedPct);
+  const ffSpeedValue = ffSpeedDraft ?? (liveSpeedPct && liveSpeedPct > 0 ? liveSpeedPct : 100);
+  const ffSpeedDirty = ffSpeedDraft !== null && ffSpeedDraft !== liveSpeedPct;
 
   const handleSkipObjects = () => {
     const ids = skipIdsInput
@@ -74,14 +123,24 @@ export function PrinterOverviewTab({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-14 font-semibold text-primary">{t("overview.jobTitle")}</h3>
             <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant="secondary" disabled={disabled} onClick={() => void onCommand("pause")}>
-                <Pause className="h-3.5 w-3.5" />
+              <ToggleChip
+                active={isPaused}
+                tone="warning"
+                disabled={disabled}
+                icon={<Pause className="h-3.5 w-3.5" />}
+                onClick={() => void onCommand("pause")}
+              >
                 {t("overview.pause")}
-              </Button>
-              <Button size="sm" variant="primary" disabled={disabled} onClick={() => void onCommand("resume")}>
-                <Play className="h-3.5 w-3.5" />
+              </ToggleChip>
+              <ToggleChip
+                active={isPrinting}
+                tone="accent"
+                disabled={disabled}
+                icon={<Play className="h-3.5 w-3.5" />}
+                onClick={() => void onCommand("resume")}
+              >
                 {t("overview.resume")}
-              </Button>
+              </ToggleChip>
               <Button
                 size="sm"
                 variant="danger"
@@ -110,7 +169,10 @@ export function PrinterOverviewTab({
             </div>
             <div className="h-2 rounded-full bg-layer-2 overflow-hidden">
               <div
-                className="h-full bg-accent-primary rounded-full transition-[width] duration-150 ease-linear"
+                className={cn(
+                  "h-full rounded-full transition-[width] duration-150 ease-linear",
+                  isPaused ? "bg-warning-primary" : "bg-accent-primary"
+                )}
                 style={{ width: `${Math.min(100, pct)}%` }}
               />
             </div>
@@ -130,38 +192,64 @@ export function PrinterOverviewTab({
           {/* Speed & Z-offset / Skip Objects */}
           <div className="pt-3 border-t border-subtle grid grid-cols-1 md:grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <span className="text-12 font-medium text-secondary">{t("overview.speedTitle")}</span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-12 font-medium text-secondary">
+                  <Gauge className="h-3.5 w-3.5 text-tertiary" />
+                  {t("overview.speedTitle")}
+                </span>
+                <span className="font-code text-11 tabular-nums text-primary">
+                  {liveSpeedPct !== null ? `${liveSpeedPct}%` : "-"}
+                </span>
+              </div>
               {isBambu ? (
-                <div className="flex flex-wrap gap-1.5">
+                <div role="group" aria-label={t("overview.speedTitle")} className="flex flex-wrap gap-1.5">
                   {BAMBU_SPEED_LEVELS.map((sp) => (
-                    <Button
+                    <ToggleChip
                       key={sp.level}
-                      size="sm"
-                      variant="secondary"
+                      active={activeSpeedLevel === sp.level}
                       disabled={disabled}
-                      onClick={() => void onCommand("set_speed_level", { level: sp.level })}
+                      onClick={() => {
+                        setSpeedLevelOverride(sp.level);
+                        void onCommand("set_speed_level", { level: sp.level });
+                      }}
                     >
                       {t(
                         `overview.speed${sp.key.charAt(0).toUpperCase()}${sp.key.slice(1)}` as "overview.speedStandard"
                       )}
-                    </Button>
+                    </ToggleChip>
                   ))}
                 </div>
               ) : (
                 <div className="flex items-center gap-2">
-                  <Input
+                  <RangeSlider
+                    min={10}
+                    max={300}
+                    value={ffSpeedValue}
+                    disabled={disabled}
+                    ariaLabel={t("overview.speedTitle")}
+                    onChange={(v) => setFfSpeedDraft(v)}
+                    onCommit={(v) => {
+                      setFfSpeedDraft(v);
+                      void onCommand("set_speed_adjust", { percent: v });
+                    }}
+                  />
+                  <input
                     type="number"
                     min={10}
                     max={300}
-                    value={ffSpeedPct}
-                    onChange={(e) => setFfSpeedPct(e.target.value)}
+                    className="w-16 h-8 rounded border border-subtle bg-layer-1 px-2 text-12 font-code text-primary tabular-nums"
+                    value={ffSpeedValue}
+                    onChange={(e) => setFfSpeedDraft(Number(e.target.value) || 100)}
                     disabled={disabled}
                   />
                   <Button
                     size="sm"
-                    variant="secondary"
+                    variant={ffSpeedDirty ? "primary" : "secondary"}
                     disabled={disabled}
-                    onClick={() => void onCommand("set_speed_adjust", { percent: Number(ffSpeedPct) || 100 })}
+                    onClick={() => {
+                      void onCommand("set_speed_adjust", { percent: ffSpeedValue });
+                      setFfSpeedDraft(null);
+                    }}
                   >
                     {t("overview.setTemp")}
                   </Button>
@@ -239,6 +327,11 @@ export function PrinterOverviewTab({
             setInputVal={setNozzle0Input}
             disabled={disabled}
             setLabel={t("overview.setTemp")}
+            heatingLabel={t("overview.heating")}
+            activeLabel={t("overview.targetActive")}
+            idleLabel={t("overview.idle")}
+            onLabel={t("overview.heaterOn")}
+            offLabel={t("overview.heaterOff")}
             onSet={(v) => void onCommand("set_nozzle_temp", { extruder_index: 0, temp_c: v })}
           />
           {nozzle1 && (
@@ -250,6 +343,11 @@ export function PrinterOverviewTab({
               setInputVal={setNozzle1Input}
               disabled={disabled}
               setLabel={t("overview.setTemp")}
+              heatingLabel={t("overview.heating")}
+              activeLabel={t("overview.targetActive")}
+              idleLabel={t("overview.idle")}
+              onLabel={t("overview.heaterOn")}
+              offLabel={t("overview.heaterOff")}
               onSet={(v) => void onCommand("set_nozzle_temp", { extruder_index: 1, temp_c: v })}
             />
           )}
@@ -261,6 +359,11 @@ export function PrinterOverviewTab({
             setInputVal={setBedInput}
             disabled={disabled}
             setLabel={t("overview.setTemp")}
+            heatingLabel={t("overview.heating")}
+            activeLabel={t("overview.targetActive")}
+            idleLabel={t("overview.idle")}
+            onLabel={t("overview.heaterOn")}
+            offLabel={t("overview.heaterOff")}
             onSet={(v) => void onCommand("set_bed_temp", { temp_c: v })}
           />
           <TempRow
@@ -271,26 +374,38 @@ export function PrinterOverviewTab({
             setInputVal={setChamberInput}
             disabled={disabled}
             setLabel={t("overview.setTemp")}
+            heatingLabel={t("overview.heating")}
+            activeLabel={t("overview.targetActive")}
+            idleLabel={t("overview.idle")}
+            onLabel={t("overview.heaterOn")}
+            offLabel={t("overview.heaterOff")}
             onSet={(v) => void onCommand("set_chamber_temp", { temp_c: v })}
           />
 
           <div className="pt-2 border-t border-subtle space-y-1.5">
             <span className="text-11 text-tertiary">{t("overview.presetsLabel")}</span>
-            <div className="flex flex-wrap gap-1.5">
-              {TEMP_PRESETS.map((p) => (
-                <Button
-                  key={p.id}
-                  size="sm"
-                  variant="ghost"
-                  disabled={disabled}
-                  onClick={() => {
-                    void onCommand("set_nozzle_temp", { extruder_index: 0, temp_c: p.nozzle });
-                    void onCommand("set_bed_temp", { temp_c: p.bed });
-                  }}
-                >
-                  {p.label}
-                </Button>
-              ))}
+            <div role="group" aria-label={t("overview.presetsLabel")} className="flex flex-wrap gap-1.5">
+              {TEMP_PRESETS.map((p) => {
+                const matches =
+                  nozzle0 !== undefined &&
+                  status?.bed_temp !== undefined &&
+                  Math.round(nozzle0.target) === p.nozzle &&
+                  Math.round(status.bed_temp.target) === p.bed;
+                return (
+                  <ToggleChip
+                    key={p.id}
+                    active={matches}
+                    tone={p.id === "cooldown" ? "accent" : "warning"}
+                    disabled={disabled}
+                    onClick={() => {
+                      void onCommand("set_nozzle_temp", { extruder_index: 0, temp_c: p.nozzle });
+                      void onCommand("set_bed_temp", { temp_c: p.bed });
+                    }}
+                  >
+                    {p.label}
+                  </ToggleChip>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -298,66 +413,132 @@ export function PrinterOverviewTab({
         {/* Lighting & Fans */}
         <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
           <div className="flex items-center gap-2">
-            <Lightbulb className="h-4 w-4 text-accent-primary" />
+            <Lightbulb className={cn("h-4 w-4", lightOn ? "text-warning-primary" : "text-accent-primary")} />
             <h3 className="text-14 font-semibold text-primary">{t("overview.lightAndFansTitle")}</h3>
           </div>
 
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-12 text-secondary">{t("overview.chamberLight")}</span>
-            <div className="flex gap-1">
-              <Button size="sm" variant={status?.light_on ? "primary" : "secondary"} disabled={disabled} onClick={() => void onCommand("set_light", { on: true })}>
-                {t("overview.lightOn")}
-              </Button>
-              <Button size="sm" variant={status?.light_on === false ? "primary" : "secondary"} disabled={disabled} onClick={() => void onCommand("set_light", { on: false })}>
-                {t("overview.lightOff")}
-              </Button>
+          <div
+            className={cn(
+              "flex items-center justify-between gap-2 rounded-lg border px-3 py-2 transition-colors",
+              lightOn ? "border-warning-subtle bg-warning-subtle/30" : "border-subtle bg-layer-1"
+            )}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Lightbulb className={cn("h-4 w-4 shrink-0", lightOn ? "text-warning-primary" : "text-tertiary")} />
+              <span className="text-12 font-medium text-primary truncate">{t("overview.chamberLight")}</span>
+              <Badge variant={lightOn ? "warning" : "neutral"}>
+                {lightFlashing
+                  ? t("overview.lightFlash")
+                  : lightKnown
+                    ? lightOn
+                      ? t("overview.lightOn")
+                      : t("overview.lightOff")
+                    : "-"}
+              </Badge>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
               {isBambu && (
-                <Button size="sm" variant="ghost" disabled={disabled} onClick={() => void onCommand("ledctrl", { node: "chamber_light", mode: "flashing" })}>
+                <ToggleChip
+                  active={lightFlashing}
+                  tone="warning"
+                  disabled={disabled}
+                  onClick={() => {
+                    const nextFlash = !lightFlashing;
+                    setLightFlashing(nextFlash);
+                    if (nextFlash) {
+                      setLightOverride(true);
+                      void onCommand("ledctrl", { node: "chamber_light", mode: "flashing" });
+                    } else {
+                      void onCommand("set_light", { on: lightOn });
+                    }
+                  }}
+                >
                   {t("overview.lightFlash")}
-                </Button>
+                </ToggleChip>
               )}
+              <ToggleSwitch
+                checked={lightOn}
+                tone="warning"
+                disabled={disabled}
+                label={t("overview.lightToggle")}
+                onChange={(next) => {
+                  setLightFlashing(false);
+                  setLightOverride(next);
+                  void onCommand("set_light", { on: next });
+                }}
+              />
             </div>
           </div>
 
-          <div className="pt-2 border-t border-subtle space-y-2">
+          <div className="pt-2 border-t border-subtle space-y-2.5">
             <FanRow
               label={t("overview.fanPart")}
               current={status?.fans?.part_cooling_percent}
-              value={fanPart}
-              setValue={setFanPart}
+              draft={fanPartDraft}
+              setDraft={setFanPartDraft}
               disabled={disabled}
               setLabel={t("overview.setTemp")}
+              toggleLabel={t("overview.fanToggle", { label: t("overview.fanPart") })}
+              pendingLabel={t("overview.pending")}
               onApply={(pct) => void onCommand("set_fan_speed", { target: "part_cooling", percent: pct })}
             />
             <FanRow
               label={t("overview.fanAux")}
               current={status?.fans?.aux_percent}
-              value={fanAux}
-              setValue={setFanAux}
+              draft={fanAuxDraft}
+              setDraft={setFanAuxDraft}
               disabled={disabled}
               setLabel={t("overview.setTemp")}
+              toggleLabel={t("overview.fanToggle", { label: t("overview.fanAux") })}
+              pendingLabel={t("overview.pending")}
               onApply={(pct) => void onCommand("set_fan_speed", { target: "auxiliary", percent: pct })}
             />
             <FanRow
               label={t("overview.fanChamber")}
               current={status?.fans?.chamber_percent}
-              value={fanChamber}
-              setValue={setFanChamber}
+              draft={fanChamberDraft}
+              setDraft={setFanChamberDraft}
               disabled={disabled}
               setLabel={t("overview.setTemp")}
+              toggleLabel={t("overview.fanToggle", { label: t("overview.fanChamber") })}
+              pendingLabel={t("overview.pending")}
               onApply={(pct) => void onCommand("set_fan_speed", { target: "chamber", percent: pct })}
             />
             {!isBambu && (
               <div className="flex flex-wrap gap-1.5 pt-1">
-                <Button size="sm" variant="ghost" disabled={disabled} onClick={() => void onCommand("set_circulation", { internal_open: true, external_open: false })}>
+                <ToggleChip
+                  active={circulationMode === "internal"}
+                  disabled={disabled}
+                  onClick={() => {
+                    const next = circulationMode === "internal" ? null : "internal";
+                    setCirculationMode(next);
+                    void onCommand("set_circulation", { internal_open: next === "internal", external_open: false });
+                  }}
+                >
                   {t("overview.fanInternal")}
-                </Button>
-                <Button size="sm" variant="ghost" disabled={disabled} onClick={() => void onCommand("set_circulation", { internal_open: false, external_open: true })}>
+                </ToggleChip>
+                <ToggleChip
+                  active={circulationMode === "external"}
+                  disabled={disabled}
+                  onClick={() => {
+                    const next = circulationMode === "external" ? null : "external";
+                    setCirculationMode(next);
+                    void onCommand("set_circulation", { internal_open: false, external_open: next === "external" });
+                  }}
+                >
                   {t("overview.fanExternal")}
-                </Button>
-                <Button size="sm" variant="ghost" disabled={disabled} onClick={() => void onCommand("set_clear_fan", { open: true })}>
+                </ToggleChip>
+                <ToggleChip
+                  active={Boolean(clearFanOn)}
+                  disabled={disabled}
+                  onClick={() => {
+                    const next = !clearFanOn;
+                    setClearFanOn(next);
+                    void onCommand("set_clear_fan", { open: next });
+                  }}
+                >
                   {t("overview.clearFan")}
-                </Button>
+                </ToggleChip>
               </div>
             )}
           </div>
@@ -420,6 +601,11 @@ function TempRow({
   setInputVal,
   disabled,
   setLabel,
+  heatingLabel,
+  activeLabel,
+  idleLabel,
+  onLabel,
+  offLabel,
   onSet,
 }: {
   label: string;
@@ -429,28 +615,78 @@ function TempRow({
   setInputVal: (v: string) => void;
   disabled: boolean;
   setLabel: string;
+  heatingLabel: string;
+  activeLabel: string;
+  idleLabel: string;
+  onLabel: string;
+  offLabel: string;
   onSet: (val: number) => void;
 }) {
+  const isTargetOn = target !== undefined && target > 0;
+  const isHeating = isTargetOn && current !== undefined && current < target - 2;
+  const progressPct =
+    isTargetOn && current !== undefined && target > 0
+      ? Math.min(100, Math.max(0, (current / target) * 100))
+      : 0;
+  const parsedInput = Number(inputVal) || 0;
+  const isDirty = target !== undefined && Math.round(parsedInput) !== Math.round(target);
+
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 text-12">
-      <div className="min-w-0">
-        <div className="text-secondary">{label}</div>
-        <div className="font-code text-primary">
-          {current !== undefined ? `${current.toFixed(1)}°C` : "-"} / {target !== undefined ? `${target.toFixed(0)}°C` : "-"}
+    <div
+      className={cn(
+        "rounded-lg border px-2.5 py-2 space-y-1.5 text-12 transition-colors",
+        isTargetOn ? "border-warning-subtle bg-warning-subtle/20" : "border-subtle bg-layer-1"
+      )}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex items-center gap-1.5">
+            <Flame className={cn("h-3.5 w-3.5 shrink-0", isHeating ? "text-warning-primary" : isTargetOn ? "text-accent-primary" : "text-tertiary")} />
+            <span className="font-medium text-primary truncate">{label}</span>
+            <Badge variant={isHeating ? "warning" : isTargetOn ? "accent" : "neutral"}>
+              {isHeating ? heatingLabel : isTargetOn ? activeLabel : idleLabel}
+            </Badge>
+          </div>
+          <div className="font-code text-primary tabular-nums">
+            {current !== undefined ? `${current.toFixed(1)}°C` : "-"}
+            <span className="text-tertiary"> / {target !== undefined ? `${target.toFixed(0)}°C` : "-"}</span>
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <input
+            type="number"
+            aria-label={label}
+            className="w-16 h-8 rounded border border-subtle bg-surface-1 px-2 text-12 font-code text-primary tabular-nums"
+            value={inputVal}
+            onChange={(e) => setInputVal(e.target.value)}
+            disabled={disabled}
+          />
+          <Button size="sm" variant={isDirty ? "primary" : "secondary"} disabled={disabled} onClick={() => onSet(parsedInput)}>
+            {setLabel}
+          </Button>
+          <ToggleChip
+            active={isTargetOn}
+            tone="warning"
+            disabled={disabled}
+            title={isTargetOn ? offLabel : onLabel}
+            icon={<Power className="h-3 w-3" />}
+            onClick={() => onSet(isTargetOn ? 0 : parsedInput || 60)}
+          >
+            {isTargetOn ? offLabel : onLabel}
+          </ToggleChip>
         </div>
       </div>
-      <div className="flex items-center gap-1.5">
-        <input
-          type="number"
-          className="w-16 h-9 sm:h-8 rounded border border-subtle bg-layer-1 px-2 text-12 font-code text-primary"
-          value={inputVal}
-          onChange={(e) => setInputVal(e.target.value)}
-          disabled={disabled}
-        />
-        <Button size="sm" variant="secondary" disabled={disabled} onClick={() => onSet(Number(inputVal) || 0)}>
-          {setLabel}
-        </Button>
-      </div>
+      {isTargetOn && (
+        <div className="h-1 rounded-full bg-layer-2 overflow-hidden">
+          <div
+            className={cn(
+              "h-full rounded-full transition-[width] duration-200",
+              isHeating ? "bg-warning-primary" : "bg-accent-primary"
+            )}
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -458,38 +694,93 @@ function TempRow({
 function FanRow({
   label,
   current,
-  value,
-  setValue,
+  draft,
+  setDraft,
   disabled,
   setLabel,
+  toggleLabel,
+  pendingLabel,
   onApply,
 }: {
   label: string;
   current?: number | null;
-  value: number;
-  setValue: (v: number) => void;
+  draft: number | null;
+  setDraft: (v: number | null) => void;
   disabled: boolean;
   setLabel: string;
+  toggleLabel: string;
+  pendingLabel: string;
   onApply: (pct: number) => void;
 }) {
+  const lastNonZeroRef = useRef<number>(100);
+  const livePct = current ?? null;
+  if (livePct !== null && livePct > 0) {
+    lastNonZeroRef.current = livePct;
+  }
+
+  const displayValue = draft ?? livePct ?? 0;
+  const isOn = displayValue > 0;
+  const isDirty = draft !== null && livePct !== null && draft !== livePct;
+
+  useEffect(() => {
+    if (draft !== null && livePct !== null && Math.abs(draft - livePct) <= 1) {
+      setDraft(null);
+    }
+  }, [livePct, draft, setDraft]);
+
   return (
-    <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 text-12">
-      <div className="flex items-center gap-1.5 min-w-0 w-24 shrink-0">
-        <Fan className={cn("h-3.5 w-3.5 text-tertiary shrink-0", (current ?? 0) > 0 && "text-accent-primary")} />
-        <span className="truncate text-secondary">{label}</span>
+    <div
+      className={cn(
+        "rounded-lg border px-2.5 py-2 space-y-2 text-12 transition-colors",
+        isOn ? "border-accent-subtle bg-accent-subtle/20" : "border-subtle bg-layer-1"
+      )}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Fan
+            className={cn(
+              "h-3.5 w-3.5 shrink-0",
+              isOn ? "text-accent-primary motion-safe:animate-spin" : "text-tertiary"
+            )}
+          />
+          <span className="truncate font-medium text-primary">{label}</span>
+          <span className="font-code text-11 tabular-nums text-secondary">
+            {livePct !== null ? `${livePct}%` : "-"}
+          </span>
+          {isDirty && <Badge variant="warning">{pendingLabel}</Badge>}
+        </div>
+        <ToggleSwitch
+          size="sm"
+          checked={isOn}
+          disabled={disabled}
+          label={toggleLabel}
+          onChange={(next) => {
+            const target = next ? Math.max(25, lastNonZeroRef.current || 100) : 0;
+            setDraft(target);
+            onApply(target);
+          }}
+        />
       </div>
-      <div className="flex items-center gap-2 flex-1 min-w-[140px]">
-        <input
-          type="range"
+      <div className="flex items-center gap-2">
+        <RangeSlider
           min={0}
           max={100}
-          value={value}
-          onChange={(e) => setValue(Number(e.target.value))}
+          value={displayValue}
           disabled={disabled}
-          className="flex-1 min-w-[80px]"
+          ariaLabel={label}
+          onChange={(v) => setDraft(v)}
+          onCommit={(v) => {
+            setDraft(v);
+            onApply(v);
+          }}
         />
-        <span className="w-9 text-right font-code text-primary shrink-0">{value}%</span>
-        <Button size="sm" variant="ghost" disabled={disabled} onClick={() => onApply(value)}>
+        <span className="w-10 text-right font-code tabular-nums text-primary shrink-0">{displayValue}%</span>
+        <Button
+          size="sm"
+          variant={isDirty ? "primary" : "ghost"}
+          disabled={disabled}
+          onClick={() => onApply(displayValue)}
+        >
           {setLabel}
         </Button>
       </div>

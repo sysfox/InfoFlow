@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Layers, Wind } from "lucide-react";
 import { normalizeHexColor } from "./constants";
+import { OptionSwitchRow, ToggleChip } from "./PrinterControls";
 import type { FilamentSlot, ManagedPrinter, PrinterStatus } from "./types";
 import { Badge, Button, cn, Input, Modal } from "../../components/ui";
 
@@ -32,6 +33,8 @@ export function PrinterMaterialTab({ printer, status, canManage, onCommand }: Pr
   const [dryTemp, setDryTemp] = useState("55");
   const [dryHours, setDryHours] = useState("8");
   const [rotateTray, setRotateTray] = useState(true);
+  const [amsControlState, setAmsControlState] = useState<"pause" | "resume" | null>(null);
+  const [dryingActive, setDryingActive] = useState<boolean | null>(null);
 
   // FlashForge IPD dual-station raw JSON
   const [ipdPayload, setIpdPayload] = useState("{}");
@@ -150,26 +153,46 @@ export function PrinterMaterialTab({ printer, status, canManage, onCommand }: Pr
           <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
             <h3 className="text-14 font-semibold text-primary">{t("material.amsControlTitle")}</h3>
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="secondary" disabled={disabled} onClick={() => void onCommand("ams_control", { param: "pause" })}>
+              <ToggleChip
+                active={amsControlState === "pause"}
+                tone="warning"
+                disabled={disabled}
+                onClick={() => {
+                  setAmsControlState("pause");
+                  void onCommand("ams_control", { param: "pause" });
+                }}
+              >
                 {t("material.amsPause")}
-              </Button>
-              <Button size="sm" variant="secondary" disabled={disabled} onClick={() => void onCommand("ams_control", { param: "resume" })}>
+              </ToggleChip>
+              <ToggleChip
+                active={amsControlState === "resume"}
+                tone="accent"
+                disabled={disabled}
+                onClick={() => {
+                  setAmsControlState("resume");
+                  void onCommand("ams_control", { param: "resume" });
+                }}
+              >
                 {t("material.amsResume")}
-              </Button>
+              </ToggleChip>
               <Button size="sm" variant="secondary" disabled={disabled} onClick={() => void onCommand("ams_control", { param: "reset" })}>
                 {t("material.amsReset")}
               </Button>
             </div>
             <div className="pt-2 border-t border-subtle space-y-2">
               <Input label={t("material.amsId")} type="number" value={amsId} onChange={(e) => setAmsId(e.target.value)} disabled={disabled} />
-              <label className="flex items-center gap-2 text-12 text-secondary">
-                <input type="checkbox" checked={startupRead} onChange={(e) => setStartupRead(e.target.checked)} disabled={disabled} />
-                <span>{t("material.startupRead")}</span>
-              </label>
-              <label className="flex items-center gap-2 text-12 text-secondary">
-                <input type="checkbox" checked={trayRead} onChange={(e) => setTrayRead(e.target.checked)} disabled={disabled} />
-                <span>{t("material.trayRead")}</span>
-              </label>
+              <OptionSwitchRow
+                checked={startupRead}
+                onChange={setStartupRead}
+                disabled={disabled}
+                label={t("material.startupRead")}
+              />
+              <OptionSwitchRow
+                checked={trayRead}
+                onChange={setTrayRead}
+                disabled={disabled}
+                label={t("material.trayRead")}
+              />
               <Button
                 size="sm"
                 variant="primary"
@@ -197,34 +220,40 @@ export function PrinterMaterialTab({ printer, status, canManage, onCommand }: Pr
               <Input label={t("material.dryingTemp")} type="number" value={dryTemp} onChange={(e) => setDryTemp(e.target.value)} disabled={disabled} />
               <Input label={t("material.dryingHours")} type="number" value={dryHours} onChange={(e) => setDryHours(e.target.value)} disabled={disabled} />
             </div>
-            <label className="flex items-center gap-2 text-12 text-secondary">
-              <input type="checkbox" checked={rotateTray} onChange={(e) => setRotateTray(e.target.checked)} disabled={disabled} />
-              <span>{t("material.rotateTray")}</span>
-            </label>
+            <OptionSwitchRow
+              checked={rotateTray}
+              onChange={setRotateTray}
+              disabled={disabled}
+              label={t("material.rotateTray")}
+            />
             <div className="flex gap-2">
-              <Button
-                size="sm"
-                variant="primary"
+              <ToggleChip
+                active={dryingActive === true}
+                tone="warning"
                 disabled={disabled}
-                onClick={() =>
+                onClick={() => {
+                  setDryingActive(true);
                   void onCommand("start_ams_drying", {
                     ams_id: Number(amsId) || 0,
                     temp_c: Number(dryTemp) || 55,
                     hours: Number(dryHours) || 8,
                     rotate_tray: rotateTray,
-                  })
-                }
+                  });
+                }}
               >
                 {t("material.startDrying")}
-              </Button>
-              <Button
-                size="sm"
-                variant="danger"
+              </ToggleChip>
+              <ToggleChip
+                active={dryingActive === false}
+                tone="accent"
                 disabled={disabled}
-                onClick={() => void onCommand("stop_ams_drying", { ams_id: Number(amsId) || 0 })}
+                onClick={() => {
+                  setDryingActive(false);
+                  void onCommand("stop_ams_drying", { ams_id: Number(amsId) || 0 });
+                }}
               >
                 {t("material.stopDrying")}
-              </Button>
+              </ToggleChip>
             </div>
           </div>
         </div>

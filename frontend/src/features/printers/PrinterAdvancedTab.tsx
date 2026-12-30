@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Cpu, Save, Settings, ShieldCheck, Wrench } from "lucide-react";
 import { printersApi } from "./api";
 import { BAMBU_MODELS, CALIBRATION_FLAGS, FLASHFORGE_MODELS, XCAM_MODULES } from "./constants";
+import { OptionSwitchRow, ToggleChip, TriStateToggle } from "./PrinterControls";
 import type { ManagedPrinter } from "./types";
 import { Button, Input } from "../../components/ui";
 
@@ -37,8 +38,17 @@ export function PrinterAdvancedTab({
   const [trayId, setTrayId] = useState("0");
   const [caliIdx, setCaliIdx] = useState("0");
 
-  // XCam sensitivity
+  // XCam sensitivity & detection toggle states (null = unset/unknown from telemetry)
   const [xcamSens, setXcamSens] = useState<"low" | "medium" | "high">("medium");
+  const [xcamState, setXcamState] = useState<Record<string, boolean | null>>({});
+  const [ffFirstLayerOn, setFfFirstLayerOn] = useState<boolean | null>(null);
+  const [ffPlateDetectOn, setFfPlateDetectOn] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    setXcamState({});
+    setFfFirstLayerOn(null);
+    setFfPlateDetectOn(null);
+  }, [printer.id]);
 
   // Runtime Options
   const [autoRecovery, setAutoRecovery] = useState(true);
@@ -141,17 +151,15 @@ export function PrinterAdvancedTab({
             <Wrench className="h-4 w-4 text-accent-primary" />
             <h3 className="text-14 font-semibold text-primary">{t("advanced.calibrationTitle")}</h3>
           </div>
-          <div className="grid grid-cols-2 gap-2 text-12">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-12">
             {CALIBRATION_FLAGS.map((f) => (
-              <label key={f.key} className="flex items-center gap-1.5 text-secondary">
-                <input
-                  type="checkbox"
-                  checked={(caliMask & f.bit) !== 0}
-                  disabled={disabled}
-                  onChange={() => toggleBit(f.bit)}
-                />
-                <span>{t(`advanced.${f.key}`)}</span>
-              </label>
+              <OptionSwitchRow
+                key={f.key}
+                checked={(caliMask & f.bit) !== 0}
+                disabled={disabled}
+                label={t(`advanced.${f.key}`)}
+                onChange={() => toggleBit(f.bit)}
+              />
             ))}
           </div>
           <Button size="sm" variant="primary" disabled={disabled || caliMask === 0} onClick={() => void onCommand("run_calibration", { option_bitmask: caliMask })}>
@@ -200,58 +208,80 @@ export function PrinterAdvancedTab({
             <h3 className="text-14 font-semibold text-primary">{t("advanced.aiTitle")}</h3>
           </div>
           {isBambu && (
-            <select
-              className="h-7 rounded border border-subtle bg-layer-1 px-2 text-11 text-primary"
-              value={xcamSens}
-              disabled={disabled}
-              onChange={(e) => setXcamSens(e.target.value as "low" | "medium" | "high")}
-            >
-              <option value="low">{t("advanced.sensLow")}</option>
-              <option value="medium">{t("advanced.sensMedium")}</option>
-              <option value="high">{t("advanced.sensHigh")}</option>
-            </select>
+            <div role="group" aria-label={t("advanced.sensitivity")} className="flex items-center gap-1">
+              {(
+                [
+                  ["low", "sensLow"],
+                  ["medium", "sensMedium"],
+                  ["high", "sensHigh"],
+                ] as const
+              ).map(([val, key]) => (
+                <ToggleChip
+                  key={val}
+                  active={xcamSens === val}
+                  disabled={disabled}
+                  className="h-7 px-2 text-11"
+                  onClick={() => setXcamSens(val)}
+                >
+                  {t(`advanced.${key}`)}
+                </ToggleChip>
+              ))}
+            </div>
           )}
         </div>
 
         {isBambu ? (
           <div className="space-y-1.5 text-12">
             {XCAM_MODULES.map((m) => (
-              <div key={m.id} className="flex items-center justify-between rounded bg-layer-1 px-2.5 py-1.5">
-                <span className="text-primary">{t(`advanced.${m.key}`)}</span>
-                <div className="flex gap-1">
-                  <Button size="sm" variant="secondary" disabled={disabled} onClick={() => void onCommand("xcam_control", { module_name: m.id, enable: true, sensitivity: xcamSens })}>
-                    {t("advanced.enable")}
-                  </Button>
-                  <Button size="sm" variant="ghost" disabled={disabled} onClick={() => void onCommand("xcam_control", { module_name: m.id, enable: false })}>
-                    {t("advanced.disable")}
-                  </Button>
-                </div>
+              <div key={m.id} className="flex items-center justify-between gap-2 rounded-lg border border-subtle bg-layer-1 px-2.5 py-1.5">
+                <span className="text-primary truncate">{t(`advanced.${m.key}`)}</span>
+                <TriStateToggle
+                  value={xcamState[m.id] ?? null}
+                  disabled={disabled}
+                  label={t(`advanced.${m.key}`)}
+                  onLabel={t("advanced.enable")}
+                  offLabel={t("advanced.disable")}
+                  onChange={(enable) => {
+                    setXcamState((prev) => ({ ...prev, [m.id]: enable }));
+                    void onCommand("xcam_control", {
+                      module_name: m.id,
+                      enable,
+                      ...(enable ? { sensitivity: xcamSens } : {}),
+                    });
+                  }}
+                />
               </div>
             ))}
           </div>
         ) : (
           <div className="space-y-2 text-12">
-            <div className="flex items-center justify-between rounded bg-layer-1 px-2.5 py-2">
-              <span className="text-primary">{t("advanced.ffFirstLayer")}</span>
-              <div className="flex gap-1">
-                <Button size="sm" variant="secondary" disabled={disabled} onClick={() => void onCommand("set_first_layer_detect", { open: true })}>
-                  {t("advanced.enable")}
-                </Button>
-                <Button size="sm" variant="ghost" disabled={disabled} onClick={() => void onCommand("set_first_layer_detect", { open: false })}>
-                  {t("advanced.disable")}
-                </Button>
-              </div>
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-subtle bg-layer-1 px-2.5 py-2">
+              <span className="text-primary truncate">{t("advanced.ffFirstLayer")}</span>
+              <TriStateToggle
+                value={ffFirstLayerOn}
+                disabled={disabled}
+                label={t("advanced.ffFirstLayer")}
+                onLabel={t("advanced.enable")}
+                offLabel={t("advanced.disable")}
+                onChange={(open) => {
+                  setFfFirstLayerOn(open);
+                  void onCommand("set_first_layer_detect", { open });
+                }}
+              />
             </div>
-            <div className="flex items-center justify-between rounded bg-layer-1 px-2.5 py-2">
-              <span className="text-primary">{t("advanced.ffPlateDetect")}</span>
-              <div className="flex gap-1">
-                <Button size="sm" variant="secondary" disabled={disabled} onClick={() => void onCommand("set_plate_detect", { open: true })}>
-                  {t("advanced.enable")}
-                </Button>
-                <Button size="sm" variant="ghost" disabled={disabled} onClick={() => void onCommand("set_plate_detect", { open: false })}>
-                  {t("advanced.disable")}
-                </Button>
-              </div>
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-subtle bg-layer-1 px-2.5 py-2">
+              <span className="text-primary truncate">{t("advanced.ffPlateDetect")}</span>
+              <TriStateToggle
+                value={ffPlateDetectOn}
+                disabled={disabled}
+                label={t("advanced.ffPlateDetect")}
+                onLabel={t("advanced.enable")}
+                offLabel={t("advanced.disable")}
+                onChange={(open) => {
+                  setFfPlateDetectOn(open);
+                  void onCommand("set_plate_detect", { open });
+                }}
+              />
             </div>
           </div>
         )}
@@ -265,27 +295,12 @@ export function PrinterAdvancedTab({
         </div>
         {isBambu ? (
           <>
-            <div className="grid grid-cols-2 gap-2 text-12">
-              <label className="flex items-center gap-1.5 text-secondary">
-                <input type="checkbox" checked={autoRecovery} onChange={(e) => setAutoRecovery(e.target.checked)} disabled={disabled} />
-                <span>{t("advanced.autoRecovery")}</span>
-              </label>
-              <label className="flex items-center gap-1.5 text-secondary">
-                <input type="checkbox" checked={tangleDetect} onChange={(e) => setTangleDetect(e.target.checked)} disabled={disabled} />
-                <span>{t("advanced.tangleDetect")}</span>
-              </label>
-              <label className="flex items-center gap-1.5 text-secondary">
-                <input type="checkbox" checked={soundEnable} onChange={(e) => setSoundEnable(e.target.checked)} disabled={disabled} />
-                <span>{t("advanced.soundEnable")}</span>
-              </label>
-              <label className="flex items-center gap-1.5 text-secondary">
-                <input type="checkbox" checked={autoSwitch} onChange={(e) => setAutoSwitch(e.target.checked)} disabled={disabled} />
-                <span>{t("advanced.autoSwitch")}</span>
-              </label>
-              <label className="flex items-center gap-1.5 text-secondary">
-                <input type="checkbox" checked={airPurification} onChange={(e) => setAirPurification(e.target.checked)} disabled={disabled} />
-                <span>{t("advanced.airPurification")}</span>
-              </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-12">
+              <OptionSwitchRow checked={autoRecovery} onChange={setAutoRecovery} disabled={disabled} label={t("advanced.autoRecovery")} />
+              <OptionSwitchRow checked={tangleDetect} onChange={setTangleDetect} disabled={disabled} label={t("advanced.tangleDetect")} />
+              <OptionSwitchRow checked={soundEnable} onChange={setSoundEnable} disabled={disabled} label={t("advanced.soundEnable")} />
+              <OptionSwitchRow checked={autoSwitch} onChange={setAutoSwitch} disabled={disabled} label={t("advanced.autoSwitch")} />
+              <OptionSwitchRow checked={airPurification} onChange={setAirPurification} disabled={disabled} label={t("advanced.airPurification")} />
             </div>
             <Button
               size="sm"
@@ -327,10 +342,12 @@ export function PrinterAdvancedTab({
           </>
         ) : (
           <div className="space-y-2">
-            <label className="flex items-center gap-2 text-12 text-secondary">
-              <input type="checkbox" checked={autoShutdown} onChange={(e) => setAutoShutdown(e.target.checked)} disabled={disabled} />
-              <span>{t("advanced.autoShutdown")}</span>
-            </label>
+            <OptionSwitchRow
+              checked={autoShutdown}
+              onChange={setAutoShutdown}
+              disabled={disabled}
+              label={t("advanced.autoShutdown")}
+            />
             <Input label={t("advanced.shutdownDelayMin")} type="number" value={shutdownDelay} onChange={(e) => setShutdownDelay(e.target.value)} disabled={disabled} />
             <Button
               size="sm"

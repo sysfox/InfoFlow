@@ -879,6 +879,74 @@ progress.if-progress::-moz-progress-bar {
   border-radius: 9999px;
 }
 
+/* Styled range slider with live filled track */
+input[type="range"].if-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    var(--if-range-color, var(--bg-accent-primary)) 0%,
+    var(--if-range-color, var(--bg-accent-primary)) var(--if-range-pct, 0%),
+    var(--bg-layer-2) var(--if-range-pct, 0%),
+    var(--bg-layer-2) 100%
+  );
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"].if-range:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+input[type="range"].if-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--bg-surface-1);
+  border: 2px solid var(--if-range-color, var(--bg-accent-primary));
+  box-shadow: var(--shadow-raised-100);
+  transition: transform var(--dur-fast) var(--ease-out-expo),
+    box-shadow var(--dur-fast) var(--ease-out-expo);
+}
+
+input[type="range"].if-range:not(:disabled):hover::-webkit-slider-thumb {
+  transform: scale(1.1);
+}
+
+input[type="range"].if-range:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px var(--border-accent-subtle);
+}
+
+input[type="range"].if-range::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--bg-surface-1);
+  border: 2px solid var(--if-range-color, var(--bg-accent-primary));
+  box-shadow: var(--shadow-raised-100);
+  transition: transform var(--dur-fast) var(--ease-out-expo),
+    box-shadow var(--dur-fast) var(--ease-out-expo);
+}
+
+input[type="range"].if-range:not(:disabled):hover::-moz-range-thumb {
+  transform: scale(1.1);
+}
+
+input[type="range"].if-range:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 3px var(--border-accent-subtle);
+}
+
+input[type="range"].if-range::-moz-range-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: transparent;
+}
+
 .if-prose {
   color: var(--txt-primary);
   font-size: var(--text-14);
