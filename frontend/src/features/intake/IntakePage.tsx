@@ -552,7 +552,7 @@ export function IntakePage() {
                   aria-label={t("fields.priority")}
                   value={formPriority}
                   onChange={(e) => setFormPriority(e.target.value as IntakePriority)}
-                  className="h-8 min-w-0 flex-1 rounded-md border border-subtle bg-surface-1 px-2.5 text-12 leading-normal text-primary outline-none focus:border-accent-strong"
+                  className="h-8 min-w-0 flex-1 rounded-md border border-subtle bg-surface-1 px-2.5 py-0 text-12 text-primary outline-none focus:border-accent-strong"
                 >
                   {PRIORITIES.map((p) => (
                     <option key={p} value={p}>

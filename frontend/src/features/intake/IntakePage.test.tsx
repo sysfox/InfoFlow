@@ -121,7 +121,8 @@ describe("IntakePage", () => {
     expect(within(dialog).getByLabelText("Form name")).toBeInTheDocument();
     const prioritySelect = within(dialog).getByLabelText("Priority");
     expect(prioritySelect).toBeInTheDocument();
-    expect(prioritySelect).toHaveClass("h-8", "leading-normal");
+    expect(prioritySelect).toHaveClass("h-8");
+    expect(prioritySelect).not.toHaveClass("leading-normal");
     expect(prioritySelect).not.toHaveClass("leading-none");
   });
 
