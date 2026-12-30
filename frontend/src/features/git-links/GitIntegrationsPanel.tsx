@@ -194,7 +194,7 @@ export function GitIntegrationsPanel({
               aria-label={t("providerLabel")}
               value={provider}
               onChange={(e) => setProvider(e.target.value as GitProvider)}
-              className="w-full rounded-md border border-subtle bg-canvas px-2.5 py-2 text-13 text-primary"
+              className="h-8 w-full rounded-md border border-subtle bg-canvas px-2.5 py-0 text-13 text-primary"
             >
               {PROVIDERS.map((p) => (
                 <option key={p} value={p}>

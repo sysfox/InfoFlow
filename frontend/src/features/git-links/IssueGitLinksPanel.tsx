@@ -125,7 +125,7 @@ export function IssueGitLinksPanel({
               aria-label={t("kindLabel")}
               value={kind}
               onChange={(e) => setKind(e.target.value as GitLinkKind)}
-              className="rounded-md border border-subtle bg-surface-1 px-2 py-1.5 text-12 text-primary"
+              className="h-8 rounded-md border border-subtle bg-surface-1 px-2 py-0 text-12 text-primary"
             >
               {KINDS.map((k) => (
                 <option key={k} value={k}>
