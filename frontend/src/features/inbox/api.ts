@@ -3,7 +3,6 @@ import { api } from "../../api/client";
 import type {
   InboxListResult,
   InboxQueryParams,
-  InboxTFn,
   NotificationItem,
   UpdateNotificationPayload,
 } from "./types";
@@ -76,7 +75,6 @@ export function isSafeInternalUrl(url?: string | null): boolean {
   return url.startsWith("/") && !url.startsWith("//");
 }
 
-export function useInboxT(): InboxTFn {
-  const { t } = useTranslation("inbox" as never);
-  return t as unknown as InboxTFn;
+export function useInboxT() {
+  return useTranslation("inbox").t;
 }

@@ -69,5 +69,3 @@ export interface UpdateNotificationPayload {
   is_archived?: boolean;
   snoozed_until?: string | null;
 }
-
-export type InboxTFn = (key: string, opts?: Record<string, unknown>) => string;

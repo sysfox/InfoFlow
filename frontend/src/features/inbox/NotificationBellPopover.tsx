@@ -24,6 +24,7 @@ export function NotificationBellPopover({ workspaceId, className }: Notification
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const inboxQuery = useQuery({
@@ -37,15 +38,19 @@ export function NotificationBellPopover({ workspaceId, className }: Notification
     mutationFn: (item: NotificationItem) =>
       updateNotification(workspaceId, item.id, { is_read: true }),
     onSuccess: () => {
+      setActionError(null);
       void queryClient.invalidateQueries({ queryKey: inboxKeys.all(workspaceId) });
     },
+    onError: () => setActionError(t("errors.updateFailed")),
   });
 
   const readAllMutation = useMutation({
     mutationFn: () => markAllNotificationsRead(workspaceId),
     onSuccess: () => {
+      setActionError(null);
       void queryClient.invalidateQueries({ queryKey: inboxKeys.all(workspaceId) });
     },
+    onError: () => setActionError(t("errors.updateFailed")),
   });
 
   useEffect(() => {
@@ -83,7 +88,10 @@ export function NotificationBellPopover({ workspaceId, className }: Notification
     <div ref={containerRef} className={cn("relative inline-flex", className)}>
       <button
         type="button"
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => {
+          setActionError(null);
+          setOpen((prev) => !prev);
+        }}
         aria-label={t("bellAria")}
         aria-expanded={open}
         aria-haspopup="menu"
@@ -131,6 +139,15 @@ export function NotificationBellPopover({ workspaceId, className }: Notification
               </Button>
             )}
           </div>
+
+          {actionError && (
+            <div
+              role="alert"
+              className="border-b border-danger-subtle bg-danger-subtle px-3 py-1.5 text-11 text-danger-primary"
+            >
+              {actionError}
+            </div>
+          )}
 
           <div className="max-h-80 overflow-y-auto scrollbar-sm divide-y divide-subtle">
             {inboxQuery.isLoading ? (

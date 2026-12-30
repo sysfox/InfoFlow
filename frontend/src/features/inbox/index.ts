@@ -1,4 +1,3 @@
-export { InboxPage } from "./InboxPage";
 export { NotificationBellPopover, type NotificationBellPopoverProps } from "./NotificationBellPopover";
 export {
   fetchInbox,
