@@ -66,11 +66,14 @@ describe("McpGuideCard", () => {
     await user.click(within(tablist).getByRole("tab", { name: "cURL" }));
     expect(screen.getByRole("tabpanel")).toHaveTextContent('"method":"tools/list"');
 
-    // Expand tools summary and verify all 17 tools are listed
-    await user.click(screen.getByText("Available tools (17)"));
+    // Expand tools summary and verify all 20 tools are listed
+    await user.click(screen.getByText("Available tools (20)"));
     for (const toolName of [
       "list_compute_nodes",
       "get_compute_node_queue",
+      "upload_compute_bundle",
+      "create_compute_bundle_upload_url",
+      "complete_compute_bundle_upload",
       "submit_compute_job",
       "get_compute_job",
       "get_compute_job_logs",
@@ -98,6 +101,6 @@ describe("McpGuideCard", () => {
     expect(screen.getByText("MCP 接入指引")).toBeInTheDocument();
     expect(screen.getByText("服务端点")).toBeInTheDocument();
     expect(screen.getByText("工作区 ID")).toBeInTheDocument();
-    expect(screen.getByText("可用工具（17）")).toBeInTheDocument();
+    expect(screen.getByText("可用工具（20）")).toBeInTheDocument();
   });
 });

@@ -116,6 +116,9 @@ const MCP_CLIENTS: readonly McpClientSpec[] = [
 const COMPUTE_TOOLS = [
   "list_compute_nodes",
   "get_compute_node_queue",
+  "upload_compute_bundle",
+  "create_compute_bundle_upload_url",
+  "complete_compute_bundle_upload",
   "submit_compute_job",
   "get_compute_job",
   "get_compute_job_logs",
