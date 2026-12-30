@@ -116,6 +116,8 @@ export interface SlashMarkdownEditorProps {
   onChange: (next: string) => void;
   readOnly?: boolean;
   showToc?: boolean;
+  ariaLabel?: string;
+  placeholder?: string;
   textareaRef?: RefObject<HTMLTextAreaElement | null>;
   onCreateIssueFromSelection?: (selectedText: string) => void;
   onPageLinkTrigger?: (query: string) => void;
@@ -128,6 +130,8 @@ export function SlashMarkdownEditor({
   onChange,
   readOnly = false,
   showToc = true,
+  ariaLabel,
+  placeholder,
   textareaRef: externalTextareaRef,
   onCreateIssueFromSelection,
   onPageLinkTrigger,
@@ -270,7 +274,8 @@ export function SlashMarkdownEditor({
           onChange={handleChange}
           onKeyDown={handleKeyDown}
           onSelect={handleSelect}
-          placeholder={t("editor.placeholder")}
+          aria-label={ariaLabel}
+          placeholder={placeholder ?? t("editor.placeholder")}
           rows={18}
           className={cn(
             "w-full rounded-xl border border-subtle bg-surface-1 p-4 font-mono text-13 leading-relaxed text-primary",

@@ -1308,6 +1308,12 @@ export function PagesPage() {
                     readOnly={!canEditCurrent}
                     showToc={effectiveMode === "edit"}
                     textareaRef={textareaRef}
+                    ariaLabel={t("editor.bodyAria")}
+                    placeholder={
+                      canEditCurrent
+                        ? t("editor.bodyPlaceholderEditable")
+                        : t("editor.bodyPlaceholderReadonly")
+                    }
                   />
                 </div>
               )}
