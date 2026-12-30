@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { CalendarDays, ChevronLeft, ChevronRight, Plus, Trash2 } from "lucide-react";
 import { Button, EmptyState, Input, Modal, Spinner, cn } from "../../components/ui";
 import {
@@ -33,6 +34,7 @@ type Tab = "planner" | "workload";
 export function PlannerPage() {
   const { wsId = "" } = useParams<{ wsId: string }>();
   const t = usePlannerT();
+  const { i18n } = useTranslation("planner");
   const qc = useQueryClient();
   const [tab, setTab] = useState<Tab>("planner");
   const [weekStart, setWeekStart] = useState(() => startOfWeek(new Date()));
@@ -46,12 +48,17 @@ export function PlannerPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const days = useMemo(() => {
+    const formatter = new Intl.DateTimeFormat(i18n.language || "en", {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+    });
     return Array.from({ length: 7 }, (_, i) => {
       const d = new Date(weekStart);
       d.setDate(d.getDate() + i);
-      return { date: d, key: toIsoDate(d), label: d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) };
+      return { date: d, key: toIsoDate(d), label: formatter.format(d) };
     });
-  }, [weekStart]);
+  }, [weekStart, i18n.language]);
 
   const startIso = `${days[0].key}T00:00:00Z`;
   const endIso = `${days[6].key}T23:59:59Z`;
@@ -183,15 +190,15 @@ export function PlannerPage() {
                 key={day.key}
                 className="flex min-h-40 flex-col rounded-lg border border-subtle bg-surface-1 p-2.5 space-y-2"
               >
-                <div className="flex items-center justify-between text-xs font-medium text-secondary">
-                  <span>{day.label}</span>
+                <div className="flex items-center justify-between gap-1 text-xs font-medium text-secondary">
+                  <span className="min-w-0 truncate">{day.label}</span>
                   <button
                     type="button"
                     onClick={() => {
                       setDate(day.key);
                       setOpen(true);
                     }}
-                    className="text-tertiary hover:text-primary"
+                    className="shrink-0 rounded p-0.5 text-tertiary hover:text-primary"
                     aria-label={t("blocks.new")}
                   >
                     <Plus className="h-3.5 w-3.5" />

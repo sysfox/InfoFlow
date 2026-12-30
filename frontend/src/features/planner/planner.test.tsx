@@ -135,4 +135,13 @@ describe("PlannerPage", () => {
     expect(screen.getByLabelText("Start time")).toBeInTheDocument();
     expect(screen.getByLabelText("End time")).toBeInTheDocument();
   });
+
+  it("formats day column headers using active i18n language", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(okJson([]));
+    render(wrapRouter(<PlannerPage />));
+
+    expect(await screen.findByText(/Mon/)).toBeInTheDocument();
+    expect(screen.getByText(/Sun/)).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/\d+月\d+日/);
+  });
 });

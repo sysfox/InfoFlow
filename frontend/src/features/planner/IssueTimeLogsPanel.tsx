@@ -98,48 +98,52 @@ export function IssueTimeLogsPanel({
       )}
 
       {canWrite && (
-        <form onSubmit={handleSubmit} className="grid grid-cols-2 gap-2 sm:grid-cols-12">
-          <Input
-            type="number"
-            min={1}
-            max={14400}
-            value={minutes}
-            onChange={(e) => setMinutes(e.target.value)}
-            aria-label={t("timeLogs.minutes")}
-            placeholder={t("timeLogs.minutes")}
-            className="sm:col-span-2"
-          />
-          <Input
-            type="date"
-            value={loggedDate}
-            onChange={(e) => setLoggedDate(e.target.value)}
-            aria-label={t("timeLogs.date")}
-            className="sm:col-span-3"
-          />
-          <Input
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            aria-label={t("timeLogs.note")}
-            placeholder={t("timeLogs.note")}
-            className="col-span-2 sm:col-span-4"
-          />
-          <label className="flex items-center gap-1.5 text-xs text-secondary sm:col-span-1">
-            <input
-              type="checkbox"
-              checked={billable}
-              onChange={(e) => setBillable(e.target.checked)}
+        <form onSubmit={handleSubmit} className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              type="number"
+              min={1}
+              max={14400}
+              value={minutes}
+              onChange={(e) => setMinutes(e.target.value)}
+              aria-label={t("timeLogs.minutes")}
+              placeholder={t("timeLogs.minutes")}
+              className="w-24 shrink-0"
             />
-            <span className="truncate">{t("timeLogs.billable")}</span>
-          </label>
-          <Button
-            type="submit"
-            size="sm"
-            disabled={addMut.isPending}
-            className="sm:col-span-2"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            {t("timeLogs.add")}
-          </Button>
+            <Input
+              type="date"
+              value={loggedDate}
+              onChange={(e) => setLoggedDate(e.target.value)}
+              aria-label={t("timeLogs.date")}
+              className="w-36 shrink-0"
+            />
+            <label className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs text-secondary">
+              <input
+                type="checkbox"
+                checked={billable}
+                onChange={(e) => setBillable(e.target.checked)}
+              />
+              <span>{t("timeLogs.billable")}</span>
+            </label>
+          </div>
+          <div className="flex items-center gap-2">
+            <Input
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              aria-label={t("timeLogs.note")}
+              placeholder={t("timeLogs.note")}
+              className="min-w-0 flex-1"
+            />
+            <Button
+              type="submit"
+              size="sm"
+              disabled={addMut.isPending}
+              className="shrink-0 whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {t("timeLogs.add")}
+            </Button>
+          </div>
         </form>
       )}
 
