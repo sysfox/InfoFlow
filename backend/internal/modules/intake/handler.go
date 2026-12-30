@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -18,16 +19,92 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/infoflow/infoflow/backend/internal/modules/issue"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
+	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/jackc/pgx/v5"
 )
 
+const (
+	publicIntakeIPRateLimitPerMin    = 10
+	publicIntakeTokenRateLimitPerMin = 30
+)
+
 type Handler struct {
-	db     *db.Manager
-	broker *realtime.Broker
+	db              *db.Manager
+	broker          *realtime.Broker
+	redis           *redisx.Client
+	fallbackOnce    sync.Once
+	fallbackLimiter httpx.RateLimiter
 }
 
 func NewHandler(db *db.Manager, broker *realtime.Broker) *Handler {
 	return &Handler{db: db, broker: broker}
+}
+
+// WithRedis attaches an optional Redis client (with bounded in-memory fallback) for rate limiting.
+func (h *Handler) WithRedis(rdb *redisx.Client) *Handler {
+	h.redis = rdb
+	return h
+}
+
+func (h *Handler) publicRateLimiter() httpx.RateLimiter {
+	if h.redis != nil {
+		return h.redis
+	}
+	h.fallbackOnce.Do(func() {
+		if c, err := redisx.ConnectOptional(context.Background(), "", redisx.Options{}); err == nil {
+			h.fallbackLimiter = c
+		}
+	})
+	return h.fallbackLimiter
+}
+
+func (h *Handler) checkPublicSubmitRateLimit(w http.ResponseWriter, r *http.Request, keySuffix string, limit int64) error {
+	lim := h.publicRateLimiter()
+	if lim == nil {
+		return nil
+	}
+	allowed, err := lim.AllowFixedWindow(r.Context(), "if:rl:intake_public:"+keySuffix, limit, time.Minute)
+	if err != nil {
+		// AllowFixedWindow falls back to bounded in-memory on Redis outages.
+		return nil
+	}
+	if !allowed {
+		w.Header().Set("Retry-After", "60")
+		return httpx.TooManyRequests("too many submissions, please try again later")
+	}
+	return nil
+}
+
+const activeWorkspaceMemberSQL = `
+	SELECT EXISTS(
+		SELECT 1
+		FROM workspace_members wm
+		JOIN users u ON u.id = wm.user_id
+		WHERE wm.workspace_id = $1 AND wm.user_id = $2 AND u.is_active = TRUE
+	)
+`
+
+func validateActiveProjectAssignee(
+	ctx context.Context,
+	q interface {
+		QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	},
+	checkProjectAccess func(ctx context.Context, wsID, projID, userID uuid.UUID) error,
+	wsID, projID, assigneeID uuid.UUID,
+) error {
+	var isActiveMember bool
+	if err := q.QueryRow(ctx, activeWorkspaceMemberSQL, wsID, assigneeID).Scan(&isActiveMember); err != nil {
+		return err
+	}
+	if !isActiveMember {
+		return httpx.BadRequest("INVALID_ASSIGNEE", "assignee must be an active workspace member")
+	}
+	if checkProjectAccess != nil {
+		if err := checkProjectAccess(ctx, wsID, projID, assigneeID); err != nil {
+			return httpx.BadRequest("INVALID_ASSIGNEE", "assignee must have access to this project")
+		}
+	}
+	return nil
 }
 
 // RegisterRoutes mounts authenticated intake queue, summary, and form management endpoints.
@@ -435,6 +512,16 @@ func (h *Handler) Accept(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	if req.AssigneeID != nil {
+		if err := validateActiveProjectAssignee(ctx, h.db, func(ctx context.Context, wsID, projID, userID uuid.UUID) error {
+			_, err := auth.GetProjectAccess(ctx, h.db, wsID, projID, userID)
+			return err
+		}, wsID, projID, *req.AssigneeID); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+	}
+
 	tx, err := h.db.Begin(ctx)
 	if err != nil {
 		httpx.WriteError(w, err)
@@ -538,20 +625,6 @@ func (h *Handler) Accept(w http.ResponseWriter, r *http.Request) {
 				httpx.WriteError(w, err)
 				return
 			}
-		}
-	}
-
-	if req.AssigneeID != nil {
-		var isMember bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id = $1 AND user_id = $2)
-		`, wsID, *req.AssigneeID).Scan(&isMember); err != nil {
-			httpx.WriteError(w, err)
-			return
-		}
-		if !isMember {
-			httpx.WriteError(w, httpx.BadRequest("INVALID_ASSIGNEE", "assignee must be a workspace member"))
-			return
 		}
 	}
 
@@ -1592,7 +1665,15 @@ func (h *Handler) SubmitPublicForm(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.NotFound("intake form not found"))
 		return
 	}
+	if err := h.checkPublicSubmitRateLimit(w, r, "ip:"+httpx.ClientIP(r), publicIntakeIPRateLimitPerMin); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 	hash := auth.HashToken(rawToken)
+	if err := h.checkPublicSubmitRateLimit(w, r, "tok:"+hash, publicIntakeTokenRateLimitPerMin); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxPublicBodySize)
 	var req publicSubmitRequest
