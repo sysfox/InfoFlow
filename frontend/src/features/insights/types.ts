@@ -21,8 +21,15 @@ export interface BurndownPoint {
 export interface CycleBurndown {
   cycle_id: string;
   cycle_name?: string;
+  status?: string;
   start_date?: string | null;
   end_date?: string | null;
+  current_total_issues?: number;
+  current_completed_issues?: number;
+  current_cancelled_issues?: number;
+  current_started_issues?: number;
+  current_total_points?: number;
+  current_completed_points?: number;
   snapshots: CycleSnapshot[];
   points?: BurndownPoint[];
   ideal?: { date: string; remaining_issues: number; remaining_points?: number }[];
@@ -62,11 +69,16 @@ export interface CfdPoint {
 }
 
 export interface ProjectInsights {
+  project_id?: string;
   total_issues: number;
+  open_issues?: number;
+  completed_issues?: number;
   overdue_count: number;
   blocked_count: number;
-  avg_cycle_time_days: number | null;
-  avg_lead_time_days: number | null;
+  avg_cycle_time_hours?: number | null;
+  avg_lead_time_hours?: number | null;
+  avg_cycle_time_days?: number | null;
+  avg_lead_time_days?: number | null;
   state_distribution: DistributionEntry[];
   priority_distribution: DistributionEntry[];
   cfd: CfdPoint[];

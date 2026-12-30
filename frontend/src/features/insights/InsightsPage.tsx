@@ -11,6 +11,21 @@ import { VelocityCard } from "./VelocityCard";
 import { RolloverModal } from "./RolloverModal";
 import type { DistributionEntry } from "./types";
 
+function formatDurationDays(
+  hours: number | null | undefined,
+  days: number | null | undefined,
+  completedIssues?: number
+): string {
+  if (typeof days === "number" && Number.isFinite(days)) {
+    return days.toFixed(1);
+  }
+  if (typeof hours === "number" && Number.isFinite(hours)) {
+    if (completedIssues === 0 && hours === 0) return "—";
+    return (hours / 24).toFixed(1);
+  }
+  return "—";
+}
+
 function DistributionCard({
   title,
   entries,
@@ -72,7 +87,9 @@ export function InsightsPage() {
   });
 
   const activeCycleId = selectedCycleId || cycles.find((c) => c.status === "active")?.id || cycles[0]?.id || "";
-  const cfd = insights?.cfd ?? [];
+  const cfd = Array.isArray(insights?.cfd) ? insights.cfd : [];
+  const stateDistribution = Array.isArray(insights?.state_distribution) ? insights.state_distribution : [];
+  const priorityDistribution = Array.isArray(insights?.priority_distribution) ? insights.priority_distribution : [];
   const maxCfd = Math.max(
     1,
     ...cfd.map(
@@ -136,17 +153,19 @@ export function InsightsPage() {
               { label: t("kpis.blocked"), val: insights.blocked_count },
               {
                 label: t("kpis.avgCycleDays"),
-                val:
-                  insights.avg_cycle_time_days !== null
-                    ? insights.avg_cycle_time_days.toFixed(1)
-                    : "—",
+                val: formatDurationDays(
+                  insights.avg_cycle_time_hours,
+                  insights.avg_cycle_time_days,
+                  insights.completed_issues
+                ),
               },
               {
                 label: t("kpis.avgLeadDays"),
-                val:
-                  insights.avg_lead_time_days !== null
-                    ? insights.avg_lead_time_days.toFixed(1)
-                    : "—",
+                val: formatDurationDays(
+                  insights.avg_lead_time_hours,
+                  insights.avg_lead_time_days,
+                  insights.completed_issues
+                ),
               },
             ].map((kpi) => (
               <div
@@ -175,12 +194,12 @@ export function InsightsPage() {
           <div className="grid gap-4 md:grid-cols-2">
             <DistributionCard
               title={t("charts.stateDistribution")}
-              entries={insights.state_distribution ?? []}
+              entries={stateDistribution}
               emptyLabel={t("charts.noData")}
             />
             <DistributionCard
               title={t("charts.priorityDistribution")}
-              entries={insights.priority_distribution ?? []}
+              entries={priorityDistribution}
               emptyLabel={t("charts.noData")}
             />
           </div>

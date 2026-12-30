@@ -46,20 +46,33 @@ export function CycleBurndownCard({
     onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
+  const snapshots = Array.isArray(data?.snapshots) ? data.snapshots : [];
+  const idealPoints = Array.isArray(data?.ideal) ? data.ideal : [];
+  const rawPoints = Array.isArray(data?.points) ? data.points : [];
+  const safeNum = (v: unknown): number =>
+    typeof v === "number" && Number.isFinite(v) ? v : 0;
+
   const points =
-    data?.points && data.points.length > 0
-      ? data.points
-      : (data?.snapshots ?? []).map((s, idx, arr) => {
-          const maxTotal = arr[0]?.total_issues ?? s.total_issues;
-          const remaining = Math.max(0, s.total_issues - s.completed_issues - s.cancelled_issues);
-          const matchedIdeal = data?.ideal?.find((pt) => pt.date === s.snapshot_date);
+    rawPoints.length > 0
+      ? rawPoints.map((p) => ({
+          date: p.date ?? "",
+          remaining_issues: safeNum(p.remaining_issues),
+          ideal_remaining: safeNum(p.ideal_remaining),
+        }))
+      : snapshots.map((s, idx, arr) => {
+          const maxTotal = safeNum(arr[0]?.total_issues ?? s.total_issues);
+          const remaining = Math.max(
+            0,
+            safeNum(s.total_issues) - safeNum(s.completed_issues) - safeNum(s.cancelled_issues)
+          );
+          const matchedIdeal = idealPoints.find((pt) => pt.date === s.snapshot_date);
           const ideal = matchedIdeal
-            ? matchedIdeal.remaining_issues
+            ? safeNum(matchedIdeal.remaining_issues)
             : arr.length <= 1
               ? maxTotal
               : Math.max(0, maxTotal * (1 - idx / (arr.length - 1)));
           return {
-            date: s.snapshot_date,
+            date: s.snapshot_date ?? "",
             remaining_issues: remaining,
             ideal_remaining: Number(ideal.toFixed(1)),
           };

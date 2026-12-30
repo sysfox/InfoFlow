@@ -20,10 +20,16 @@ export function VelocityCard({ workspaceId, projectId }: VelocityCardProps) {
     enabled: Boolean(workspaceId && projectId),
   });
 
-  const maxVal = Math.max(1, ...items.map((v) => Math.max(v.total_issues, v.completed_issues)));
+  const safeItems = Array.isArray(items) ? items : [];
+  const safeNum = (v: unknown): number =>
+    typeof v === "number" && Number.isFinite(v) ? v : 0;
+  const maxVal = Math.max(
+    1,
+    ...safeItems.map((v) => Math.max(safeNum(v.total_issues), safeNum(v.completed_issues)))
+  );
   const innerW = W - PAD.left - PAD.right;
   const innerH = H - PAD.top - PAD.bottom;
-  const groupW = items.length > 0 ? innerW / items.length : innerW;
+  const groupW = safeItems.length > 0 ? innerW / safeItems.length : innerW;
   const barW = Math.min(20, Math.max(6, groupW * 0.32));
 
   return (
@@ -47,7 +53,7 @@ export function VelocityCard({ workspaceId, projectId }: VelocityCardProps) {
             </Button>
           }
         />
-      ) : items.length === 0 ? (
+      ) : safeItems.length === 0 ? (
         <EmptyState icon={<BarChart3 className="h-5 w-5" />} title={t("velocity.empty")} />
       ) : (
         <div className="space-y-2">
@@ -68,10 +74,13 @@ export function VelocityCard({ workspaceId, projectId }: VelocityCardProps) {
             >
               {maxVal}
             </text>
-            {items.map((item, i) => {
+            {safeItems.map((item, i) => {
               const cx = PAD.left + groupW * i + groupW / 2;
-              const plannedH = (item.total_issues / maxVal) * innerH;
-              const doneH = (item.completed_issues / maxVal) * innerH;
+              const planned = safeNum(item.total_issues);
+              const completed = safeNum(item.completed_issues);
+              const name = item.name ?? "";
+              const plannedH = (planned / maxVal) * innerH;
+              const doneH = (completed / maxVal) * innerH;
               return (
                 <g key={item.cycle_id}>
                   <rect
@@ -82,7 +91,7 @@ export function VelocityCard({ workspaceId, projectId }: VelocityCardProps) {
                     rx={2}
                     fill="var(--bg-layer-2)"
                   >
-                    <title>{`${item.name} (${t("velocity.planned")}): ${item.total_issues}`}</title>
+                    <title>{`${name} (${t("velocity.planned")}): ${planned}`}</title>
                   </rect>
                   <rect
                     x={cx + 1}
@@ -92,7 +101,7 @@ export function VelocityCard({ workspaceId, projectId }: VelocityCardProps) {
                     rx={2}
                     fill="var(--bg-success-primary)"
                   >
-                    <title>{`${item.name} (${t("velocity.completed")}): ${item.completed_issues}`}</title>
+                    <title>{`${name} (${t("velocity.completed")}): ${completed}`}</title>
                   </rect>
                   <text
                     x={cx}
@@ -101,7 +110,7 @@ export function VelocityCard({ workspaceId, projectId }: VelocityCardProps) {
                     fontSize={10}
                     fill="var(--txt-tertiary)"
                   >
-                    {item.name.slice(0, 10)}
+                    {name.slice(0, 10)}
                   </text>
                 </g>
               );

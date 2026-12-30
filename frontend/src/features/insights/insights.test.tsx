@@ -78,6 +78,135 @@ describe("insights components", () => {
     expect(screen.getByRole("combobox", { name: "Cycle" })).toBeInTheDocument();
   });
 
+  it("InsightsPage renders real backend hours-based payload without crashing", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith("/insights")) {
+        return Promise.resolve(
+          okJson({
+            project_id: "p-1",
+            total_issues: 3,
+            open_issues: 2,
+            completed_issues: 1,
+            overdue_count: 0,
+            blocked_count: 1,
+            avg_lead_time_hours: 72,
+            avg_cycle_time_hours: 36,
+            state_distribution: [
+              { key: "started", label: "started", count: 1 },
+              { key: "completed", label: "completed", count: 1 },
+            ],
+            priority_distribution: [{ key: "high", label: "high", count: 2 }],
+            cfd: [
+              {
+                date: "2026-12-30",
+                backlog: 0,
+                unstarted: 1,
+                started: 1,
+                completed: 1,
+                cancelled: 0,
+              },
+            ],
+          })
+        );
+      }
+      if (url.endsWith("/cycles/velocity")) {
+        return Promise.resolve(
+          okJson({
+            cycles: [
+              {
+                cycle_id: "c-1",
+                name: "Sprint 1",
+                status: "active",
+                start_date: "2026-12-01",
+                end_date: "2026-12-14",
+                total_issues: 5,
+                completed_issues: 2,
+                cancelled_issues: 0,
+                total_points: 10,
+                completed_points: 4,
+              },
+            ],
+            avg_completed_issues: 2,
+            avg_completed_points: 4,
+          })
+        );
+      }
+      if (url.endsWith("/burndown")) {
+        return Promise.resolve(
+          okJson({
+            cycle_id: "c-1",
+            cycle_name: "Sprint 1",
+            status: "active",
+            start_date: "2026-12-01",
+            end_date: "2026-12-14",
+            current_total_issues: 5,
+            current_completed_issues: 2,
+            current_cancelled_issues: 0,
+            current_started_issues: 2,
+            current_total_points: 10,
+            current_completed_points: 4,
+            snapshots: [
+              {
+                id: "s-1",
+                cycle_id: "c-1",
+                snapshot_date: "2026-12-01",
+                total_issues: 5,
+                completed_issues: 0,
+                cancelled_issues: 0,
+                started_issues: 2,
+                total_points: 10,
+                completed_points: 0,
+                created_at: "2026-12-01T00:00:00Z",
+              },
+            ],
+            ideal: [{ date: "2026-12-01", remaining_issues: 5, remaining_points: 10 }],
+          })
+        );
+      }
+      if (url.endsWith("/cycles")) {
+        return Promise.resolve(
+          okJson([{ id: "c-1", name: "Sprint 1", status: "active" }])
+        );
+      }
+      return Promise.resolve(okJson([]));
+    });
+
+    render(wrapRouter(<InsightsPage />));
+    expect(await screen.findByText("Avg cycle time (d)")).toBeInTheDocument();
+    expect(screen.getByText("1.5")).toBeInTheDocument();
+    expect(screen.getByText("3.0")).toBeInTheDocument();
+    expect(screen.getByText("Avg lead time (d)")).toBeInTheDocument();
+  });
+
+  it("InsightsPage displays em-dash when completed_issues is 0 and hours are 0", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith("/insights")) {
+        return Promise.resolve(
+          okJson({
+            project_id: "p-1",
+            total_issues: 2,
+            open_issues: 2,
+            completed_issues: 0,
+            overdue_count: 0,
+            blocked_count: 0,
+            avg_lead_time_hours: 0,
+            avg_cycle_time_hours: 0,
+            state_distribution: [],
+            priority_distribution: [],
+            cfd: [],
+          })
+        );
+      }
+      return Promise.resolve(okJson([]));
+    });
+
+    render(wrapRouter(<InsightsPage />));
+    expect(await screen.findByText("Avg cycle time (d)")).toBeInTheDocument();
+    expect(screen.getAllByText("—")).toHaveLength(2);
+  });
+
   it("CycleBurndownCard renders error UI and snapshot mutation error", async () => {
     const user = userEvent.setup();
     vi.spyOn(globalThis, "fetch")
