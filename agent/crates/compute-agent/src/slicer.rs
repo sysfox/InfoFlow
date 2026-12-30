@@ -80,6 +80,12 @@ struct SliceRpcPayload {
     #[serde(default)]
     filename: String,
     #[serde(default)]
+    brand: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    arrange: Option<bool>,
+    #[serde(default)]
     settings: Value,
     input_transfer_url: String,
     output_transfer_url: String,
@@ -413,6 +419,231 @@ pub fn detect_orcaslicer(data_root: &Path, override_bin: &str) -> ComputeSlicerI
         version: String::new(),
         path: String::new(),
     }
+}
+
+fn normalize_slicer_brand(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
+        "bambulab" | "bambu" | "bambu_lab" | "bbl" => "bambulab",
+        "flashforge" | "ff" => "flashforge",
+        _ => "",
+    }
+}
+
+/// Returns locally installed headless CLI candidate paths for proprietary vendor slicers
+/// (`orca-flashforge` / Flash Studio Desktop and `bambu-studio`). Never downloads or launches GUIs.
+fn vendor_cli_candidates(brand: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    match brand {
+        "flashforge" => {
+            #[cfg(windows)]
+            {
+                for name in ["orca-flashforge.exe", "Orca-Flashforge.exe"] {
+                    if let Some(p) = find_in_path(name) {
+                        out.push(p);
+                    }
+                }
+                for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
+                    if let Ok(base) = std::env::var(env_key) {
+                        for dir in [
+                            PathBuf::from(&base)
+                                .join("Flashforge")
+                                .join("Flash Studio Desktop"),
+                            PathBuf::from(&base).join("Orca-Flashforge"),
+                        ] {
+                            for exe in ["orca-flashforge.exe", "Orca-Flashforge.exe"] {
+                                let p = dir.join(exe);
+                                if p.is_file() {
+                                    out.push(p);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+                    for dir in [
+                        PathBuf::from(&local_app)
+                            .join("Programs")
+                            .join("Orca-Flashforge"),
+                        PathBuf::from(&local_app)
+                            .join("Programs")
+                            .join("Flash Studio Desktop"),
+                    ] {
+                        for exe in ["orca-flashforge.exe", "Orca-Flashforge.exe"] {
+                            let p = dir.join(exe);
+                            if p.is_file() {
+                                out.push(p);
+                            }
+                        }
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                for name in ["orca-flashforge", "Orca-Flashforge"] {
+                    if let Some(p) = find_in_path(name) {
+                        out.push(p);
+                    }
+                }
+                for abs in [
+                    "/usr/bin/orca-flashforge",
+                    "/usr/local/bin/orca-flashforge",
+                    "/opt/orca-flashforge/orca-flashforge",
+                ] {
+                    let p = PathBuf::from(abs);
+                    if p.is_file() {
+                        out.push(p);
+                    }
+                }
+                if let Ok(home) = std::env::var("HOME") {
+                    let p = PathBuf::from(home)
+                        .join(".local")
+                        .join("bin")
+                        .join("orca-flashforge");
+                    if p.is_file() {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        "bambulab" => {
+            #[cfg(windows)]
+            {
+                for name in ["bambu-studio.exe", "BambuStudio.exe"] {
+                    if let Some(p) = find_in_path(name) {
+                        out.push(p);
+                    }
+                }
+                for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
+                    if let Ok(base) = std::env::var(env_key) {
+                        for exe in ["bambu-studio.exe", "BambuStudio.exe"] {
+                            let p = PathBuf::from(&base).join("Bambu Studio").join(exe);
+                            if p.is_file() {
+                                out.push(p);
+                            }
+                        }
+                    }
+                }
+                if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+                    for exe in ["bambu-studio.exe", "BambuStudio.exe"] {
+                        let p = PathBuf::from(&local_app)
+                            .join("Programs")
+                            .join("Bambu Studio")
+                            .join(exe);
+                        if p.is_file() {
+                            out.push(p);
+                        }
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                for name in ["bambu-studio", "BambuStudio"] {
+                    if let Some(p) = find_in_path(name) {
+                        out.push(p);
+                    }
+                }
+                for abs in [
+                    "/usr/bin/bambu-studio",
+                    "/usr/local/bin/bambu-studio",
+                    "/opt/bambu-studio/bambu-studio",
+                ] {
+                    let p = PathBuf::from(abs);
+                    if p.is_file() {
+                        out.push(p);
+                    }
+                }
+                if let Ok(home) = std::env::var("HOME") {
+                    let p = PathBuf::from(home)
+                        .join(".local")
+                        .join("bin")
+                        .join("bambu-studio");
+                    if p.is_file() {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn detect_vendor_slicer_in_candidates(
+    engine: &str,
+    candidates: Vec<PathBuf>,
+) -> Option<ComputeSlicerInfo> {
+    for bin in candidates {
+        if !bin.is_file() {
+            continue;
+        }
+        if let Some(version) = read_adjacent_manifest_version(&bin) {
+            return Some(ComputeSlicerInfo {
+                available: true,
+                engine: engine.to_string(),
+                version,
+                path: bin.to_string_lossy().into_owned(),
+            });
+        }
+        #[cfg(windows)]
+        {
+            return Some(ComputeSlicerInfo {
+                available: true,
+                engine: engine.to_string(),
+                version: "installed".to_string(),
+                path: bin.to_string_lossy().into_owned(),
+            });
+        }
+        #[cfg(not(windows))]
+        {
+            if let Some(version) = probe_version(&bin) {
+                return Some(ComputeSlicerInfo {
+                    available: true,
+                    engine: engine.to_string(),
+                    version,
+                    path: bin.to_string_lossy().into_owned(),
+                });
+            }
+        }
+    }
+    None
+}
+
+/// Detects the best slicer CLI for a job: explicit override > OrcaSlicer (primary managed CLI)
+/// > matching-brand local CLI (`orca-flashforge` / `bambu-studio`) > other local vendor CLI.
+pub fn detect_slicer_for_brand(
+    data_root: &Path,
+    override_bin: &str,
+    brand: &str,
+) -> ComputeSlicerInfo {
+    if !override_bin.trim().is_empty() {
+        return detect_orcaslicer(data_root, override_bin);
+    }
+    let orca = detect_orcaslicer(data_root, "");
+    if orca.available {
+        return orca;
+    }
+
+    let norm = normalize_slicer_brand(brand);
+    let ordered: &[(&str, &str)] = match norm {
+        "flashforge" => &[
+            ("flashforge", "orca-flashforge"),
+            ("bambulab", "bambu-studio"),
+        ],
+        "bambulab" => &[
+            ("bambulab", "bambu-studio"),
+            ("flashforge", "orca-flashforge"),
+        ],
+        _ => &[
+            ("flashforge", "orca-flashforge"),
+            ("bambulab", "bambu-studio"),
+        ],
+    };
+    for (b, engine) in ordered {
+        if let Some(info) = detect_vendor_slicer_in_candidates(engine, vendor_cli_candidates(b)) {
+            return info;
+        }
+    }
+    orca
 }
 
 /// Selects the best official OrcaSlicer release asset URL for the given `(os, arch)`.
@@ -976,6 +1207,7 @@ fn translate_gcode_for_orca(
     bd: &str,
     bh: &str,
     fil_type: &str,
+    pei_z: &str,
 ) -> String {
     let mut out = template.to_string();
     for (needle, replacement) in [
@@ -988,7 +1220,10 @@ fn translate_gcode_for_orca(
         ("{bed_depth}", bd),
         ("{bed_height}", bh),
         ("{filament_type}", fil_type),
+        ("{pei_z}", pei_z),
         ("{layer_count}", "[total_layer_count]"),
+        ("{layer_z}", "[layer_z]"),
+        ("{layer}", "{layer_num+1}"),
         ("{layer_num}", "[layer_num]"),
         ("{previous_extruder}", "[previous_extruder]"),
         ("{next_extruder}", "[next_extruder]"),
@@ -1000,245 +1235,1427 @@ fn translate_gcode_for_orca(
     out
 }
 
-/// Generates minimal valid OrcaSlicer `machine.json`, `process.json`, and `filament.json`
-/// profile files so headless CLI slicing always has `G92 E0` in `layer_change_gcode` and
-/// honors workbench parameters.
+#[derive(Debug, Clone)]
+struct MachineSpec {
+    brand: &'static str,
+    gcode_flavor: &'static str,
+    relative_e: bool,
+    thumbnails: Option<&'static str>,
+    thumbnails_format: Option<&'static str>,
+    exclude_object: bool,
+    safe_accel_cap: Option<f64>,
+    max_accel_xy: Option<f64>,
+    max_accel_travel: Option<f64>,
+    bed_exclude_area: Option<Vec<&'static str>>,
+    single_extruder_multi_material: bool,
+    fix_dims: Option<(f64, f64, f64, f64, f64, f64)>, // (old_w, old_d, old_h, new_w, new_d, new_h)
+}
+
+fn compact_key(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn resolve_machine_spec(
+    printer: Option<&Value>,
+    brand_hint: &str,
+    model_hint: &str,
+) -> MachineSpec {
+    let raw_brand = printer
+        .and_then(|p| p.get("brand"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(brand_hint);
+
+    let model_candidates = [
+        model_hint,
+        printer
+            .and_then(|p| p.get("modelId"))
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        printer
+            .and_then(|p| p.get("modelCode"))
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        printer
+            .and_then(|p| p.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        printer
+            .and_then(|p| p.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    ];
+    let combined = compact_key(&model_candidates.join(" "));
+    let primary_model = model_candidates
+        .iter()
+        .map(|s| compact_key(s))
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
+
+    let mut brand = normalize_slicer_brand(raw_brand);
+    if brand.is_empty() {
+        if combined.contains("flashforge")
+            || combined.contains("adventurer")
+            || combined.contains("ad5m")
+            || combined.contains("ad5x")
+            || combined.contains("ad3")
+            || combined.contains("ad4")
+            || combined.contains("guider")
+            || combined.contains("creator5")
+        {
+            brand = "flashforge";
+        } else if combined.contains("bambu")
+            || combined.contains("x1c")
+            || combined.contains("x1e")
+            || combined.contains("p1p")
+            || combined.contains("p1s")
+            || combined.contains("p2s")
+            || combined.contains("a1mini")
+            || combined.contains("h2d")
+            || combined.contains("h2s")
+            || combined.contains("h2c")
+            || combined.contains("x2d")
+            || matches!(
+                primary_model.as_str(),
+                "x1" | "blp001" | "blp002" | "c11" | "c12" | "c13" | "n1" | "n2s" | "n7" | "a1"
+                    | "o1d" | "o1e" | "o1s" | "o1c"
+            )
+        {
+            brand = "bambulab";
+        }
+    }
+
+    let has = |needle: &str| primary_model == needle || combined.contains(needle);
+
+    if brand == "flashforge" {
+        // Legacy Marlin Flashforge models
+        if has("adventurer3") || primary_model == "ad3" || combined.contains("ffad3") {
+            return MachineSpec {
+                brand: "flashforge",
+                gcode_flavor: "marlin",
+                relative_e: false,
+                thumbnails: Some("80x60/PNG"),
+                thumbnails_format: Some("PNG"),
+                exclude_object: false,
+                safe_accel_cap: None,
+                max_accel_xy: Some(500.0),
+                max_accel_travel: Some(500.0),
+                bed_exclude_area: None,
+                single_extruder_multi_material: false,
+                fix_dims: None,
+            };
+        }
+        if has("adventurer4") || primary_model == "ad4" || combined.contains("ffad4") {
+            return MachineSpec {
+                brand: "flashforge",
+                gcode_flavor: "marlin",
+                relative_e: false,
+                thumbnails: None,
+                thumbnails_format: None,
+                exclude_object: false,
+                safe_accel_cap: None,
+                max_accel_xy: None,
+                max_accel_travel: None,
+                bed_exclude_area: None,
+                single_extruder_multi_material: false,
+                fix_dims: None,
+            };
+        }
+        if has("guider2s") || primary_model == "g2s" || has("guider2") {
+            return MachineSpec {
+                brand: "flashforge",
+                gcode_flavor: "marlin",
+                relative_e: false,
+                thumbnails: None,
+                thumbnails_format: None,
+                exclude_object: false,
+                safe_accel_cap: None,
+                max_accel_xy: Some(200.0),
+                max_accel_travel: Some(200.0),
+                bed_exclude_area: None,
+                single_extruder_multi_material: false,
+                fix_dims: None,
+            };
+        }
+        // Modern Klipper Flashforge models
+        if has("guider3ultra") || primary_model == "g3u" {
+            return MachineSpec {
+                brand: "flashforge",
+                gcode_flavor: "klipper",
+                relative_e: true,
+                thumbnails: Some("140x110/PNG"),
+                thumbnails_format: Some("PNG"),
+                exclude_object: false,
+                safe_accel_cap: None,
+                max_accel_xy: Some(20000.0),
+                max_accel_travel: Some(20000.0),
+                bed_exclude_area: None,
+                single_extruder_multi_material: false,
+                fix_dims: Some((330.0, 330.0, 600.0, 300.0, 330.0, 600.0)),
+            };
+        }
+        if has("guider4") || primary_model == "g4" || primary_model == "g4p" {
+            return MachineSpec {
+                brand: "flashforge",
+                gcode_flavor: "klipper",
+                relative_e: true,
+                thumbnails: Some("140x110/PNG"),
+                thumbnails_format: Some("PNG"),
+                exclude_object: true,
+                safe_accel_cap: None,
+                max_accel_xy: Some(30000.0),
+                max_accel_travel: Some(30000.0),
+                bed_exclude_area: None,
+                single_extruder_multi_material: true,
+                fix_dims: Some((300.0, 300.0, 350.0, 300.0, 300.0, 300.0)),
+            };
+        }
+        if has("creator5") || primary_model == "c5" || primary_model == "c5p" {
+            return MachineSpec {
+                brand: "flashforge",
+                gcode_flavor: "klipper",
+                relative_e: true,
+                thumbnails: Some("140x110/PNG"),
+                thumbnails_format: Some("PNG"),
+                exclude_object: false,
+                safe_accel_cap: None,
+                max_accel_xy: Some(30000.0),
+                max_accel_travel: Some(30000.0),
+                bed_exclude_area: None,
+                single_extruder_multi_material: false,
+                fix_dims: Some((250.0, 250.0, 250.0, 256.0, 256.0, 256.0)),
+            };
+        }
+        if has("ad5x") {
+            return MachineSpec {
+                brand: "flashforge",
+                gcode_flavor: "klipper",
+                relative_e: true,
+                thumbnails: Some("140x110/PNG"),
+                thumbnails_format: Some("PNG"),
+                exclude_object: true,
+                safe_accel_cap: None,
+                max_accel_xy: Some(20000.0),
+                max_accel_travel: Some(20000.0),
+                bed_exclude_area: None,
+                single_extruder_multi_material: true,
+                fix_dims: None,
+            };
+        }
+        // AD5M, 5M Pro, A5, and other modern Flashforge default to Klipper
+        return MachineSpec {
+            brand: "flashforge",
+            gcode_flavor: "klipper",
+            relative_e: true,
+            thumbnails: Some("140x110/PNG"),
+            thumbnails_format: Some("PNG"),
+            exclude_object: false,
+            safe_accel_cap: None,
+            max_accel_xy: Some(20000.0),
+            max_accel_travel: Some(20000.0),
+            bed_exclude_area: None,
+            single_extruder_multi_material: false,
+            fix_dims: None,
+        };
+    }
+
+    if brand == "bambulab" {
+        let is_a1_family = has("a1mini")
+            || primary_model == "n1"
+            || primary_model == "a1"
+            || primary_model == "n2s"
+            || combined.contains("bambua1")
+            || combined.contains("bambulaba1");
+        let is_x1_p1 = has("x1c")
+            || has("x1e")
+            || has("p1s")
+            || has("p1p")
+            || matches!(
+                primary_model.as_str(),
+                "x1" | "blp001" | "blp002" | "c11" | "c12" | "c13"
+            )
+            || combined.contains("bambux1")
+            || combined.contains("bambulabx1");
+        let max_travel = if has("p2s") || primary_model == "n7" {
+            10000.0
+        } else {
+            9000.0
+        };
+        return MachineSpec {
+            brand: "bambulab",
+            gcode_flavor: "marlin",
+            relative_e: true,
+            thumbnails: None,
+            thumbnails_format: None,
+            exclude_object: false,
+            safe_accel_cap: is_a1_family.then_some(6000.0),
+            max_accel_xy: Some(if is_a1_family { 6000.0 } else { 20000.0 }),
+            max_accel_travel: Some(if is_a1_family { 6000.0 } else { max_travel }),
+            bed_exclude_area: is_x1_p1.then(|| vec!["0x0", "18x0", "18x28", "0x28"]),
+            single_extruder_multi_material: true,
+            fix_dims: None,
+        };
+    }
+
+    // Generic / explicit override
+    let explicit_flavor = printer
+        .and_then(|p| p.get("gcodeFlavor").or_else(|| p.get("gcode_flavor")))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+    let flavor = match explicit_flavor.as_deref() {
+        Some("klipper") => "klipper",
+        Some("marlin") => "marlin",
+        Some("marlin2") => "marlin2",
+        Some("reprapfirmware") => "reprapfirmware",
+        Some("reprap") => "reprap",
+        _ => "marlin2",
+    };
+    let relative_e = printer
+        .and_then(|p| p.get("useRelativeE").or_else(|| p.get("use_relative_e_distances")))
+        .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s == "1" || s.eq_ignore_ascii_case("true"))))
+        .unwrap_or(true);
+    MachineSpec {
+        brand: "",
+        gcode_flavor: flavor,
+        relative_e,
+        thumbnails: None,
+        thumbnails_format: None,
+        exclude_object: false,
+        safe_accel_cap: None,
+        max_accel_xy: None,
+        max_accel_travel: None,
+        bed_exclude_area: None,
+        single_extruder_multi_material: false,
+        fix_dims: None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BedPlateKind {
+    CoolPlate,
+    EngineeringPlate,
+    HotPlate,
+    TexturedPlate,
+}
+
+impl BedPlateKind {
+    fn from_raw(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "cool_plate" | "cool" | "cool plate" => Self::CoolPlate,
+            "engineering_plate" | "engineering" | "eng_plate" | "engineering plate" => {
+                Self::EngineeringPlate
+            }
+            "hot_plate" | "high_temp_plate" | "smooth_pei" | "smooth_pei_plate"
+            | "high temp plate" | "hot plate" => Self::HotPlate,
+            _ => Self::TexturedPlate,
+        }
+    }
+
+    fn orca_curr_bed_type(self) -> &'static str {
+        match self {
+            Self::CoolPlate => "Cool Plate",
+            Self::EngineeringPlate => "Engineering Plate",
+            Self::HotPlate => "High Temp Plate",
+            Self::TexturedPlate => "Textured PEI Plate",
+        }
+    }
+}
+
+fn resolve_bed_plate_type(settings: &Value) -> BedPlateKind {
+    let raw = settings
+        .get("bedPlateType")
+        .or_else(|| settings.get("bed_plate_type"))
+        .or_else(|| {
+            settings.get("process").and_then(|p| {
+                p.get("bedPlateType")
+                    .or_else(|| p.get("bed_plate_type"))
+                    .or_else(|| p.get("curr_bed_type"))
+            })
+        })
+        .or_else(|| {
+            settings
+                .get("printer")
+                .and_then(|p| p.get("bedPlateType").or_else(|| p.get("bed_plate_type")))
+        })
+        .and_then(Value::as_str)
+        .unwrap_or("textured_plate");
+    BedPlateKind::from_raw(raw)
+}
+
+fn opt_f64(obj: Option<&Value>, keys: &[&str], min: f64, max: f64) -> Option<f64> {
+    let o = obj?;
+    for k in keys {
+        if let Some(v) = o.get(*k) {
+            let num = v
+                .as_f64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().trim_end_matches('%').parse::<f64>().ok()));
+            if let Some(n) = num {
+                if n.is_finite() && (min..=max).contains(&n) {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn opt_bool(obj: Option<&Value>, keys: &[&str]) -> Option<bool> {
+    let o = obj?;
+    for k in keys {
+        if let Some(v) = o.get(*k) {
+            if let Some(b) = v.as_bool() {
+                return Some(b);
+            }
+            if let Some(s) = v.as_str() {
+                match s.trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" => return Some(true),
+                    "0" | "false" | "no" => return Some(false),
+                    _ => {}
+                }
+            }
+            if let Some(i) = v.as_i64() {
+                return Some(i != 0);
+            }
+        }
+    }
+    None
+}
+
+fn opt_str<'a>(obj: Option<&'a Value>, keys: &[&str]) -> Option<&'a str> {
+    let o = obj?;
+    for k in keys {
+        if let Some(s) = o.get(*k).and_then(Value::as_str) {
+            let t = s.trim();
+            if !t.is_empty() {
+                return Some(t);
+            }
+        }
+    }
+    None
+}
+
+fn sanitize_hex_color(raw: Option<&str>) -> String {
+    let Some(s) = raw else {
+        return "#FFFFFF".to_string();
+    };
+    let trimmed = s.trim().trim_start_matches('#');
+    if (trimmed.len() == 6 || trimmed.len() == 8)
+        && trimmed.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        format!("#{}", trimmed[..6].to_ascii_uppercase())
+    } else {
+        "#FFFFFF".to_string()
+    }
+}
+
+fn clamp_accel_value(val: f64, cap: Option<f64>) -> f64 {
+    match cap {
+        Some(limit) => val.min(limit),
+        None => val,
+    }
+}
+
+/// Generates OrcaSlicer/Orca-Flashforge/Bambu-compatible `machine.json`, `process.json`,
+/// and `filament.json` profile files with vendor-accurate `gcode_flavor`, machine limits,
+/// plate-specific bed temperatures, parallel multi-filament arrays, and full process fidelity.
 pub fn write_orca_profile_files(
     tmp_dir: &Path,
     settings: &Value,
 ) -> Result<(PathBuf, PathBuf, PathBuf), String> {
-    let printer = settings.get("printer");
-    let bed_w = printer
-        .and_then(|p| p.get("bedWidth"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (50.0..=1000.0).contains(v))
-        .unwrap_or(256.0);
-    let bed_d = printer
-        .and_then(|p| p.get("bedDepth"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (50.0..=1000.0).contains(v))
-        .unwrap_or(256.0);
-    let bed_h = printer
-        .and_then(|p| p.get("bedHeight"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (50.0..=1000.0).contains(v))
-        .unwrap_or(256.0);
-    let nozzle_d = printer
-        .and_then(|p| p.get("nozzleDiameter"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (0.1..=2.0).contains(v))
-        .unwrap_or(0.4);
+    write_orca_profile_files_with_hints(tmp_dir, settings, "", "")
+}
 
-    let fil0 = settings
+/// Same as [`write_orca_profile_files`], additionally accepting FormData/RPC `brand` and `model`
+/// hints when older payloads omit them inside `settings.printer`.
+pub fn write_orca_profile_files_with_hints(
+    tmp_dir: &Path,
+    settings: &Value,
+    brand_hint: &str,
+    model_hint: &str,
+) -> Result<(PathBuf, PathBuf, PathBuf), String> {
+    let printer = settings.get("printer");
+    let spec = resolve_machine_spec(printer, brand_hint, model_hint);
+    let plate_kind = resolve_bed_plate_type(settings);
+
+    let has_bed_w = opt_f64(printer, &["bedWidth", "bed_width"], 50.0, 1000.0);
+    let has_bed_d = opt_f64(printer, &["bedDepth", "bed_depth"], 50.0, 1000.0);
+    let has_bed_h = opt_f64(printer, &["bedHeight", "bed_height"], 50.0, 1000.0);
+    let mut bed_w = has_bed_w.unwrap_or(256.0);
+    let mut bed_d = has_bed_d.unwrap_or(256.0);
+    let mut bed_h = has_bed_h.unwrap_or(256.0);
+    if let Some((old_w, old_d, old_h, new_w, new_d, new_h)) = spec.fix_dims {
+        let dims_missing = has_bed_w.is_none() && has_bed_d.is_none() && has_bed_h.is_none();
+        let dims_stale = (bed_w - old_w).abs() < 1e-6
+            && (bed_d - old_d).abs() < 1e-6
+            && (bed_h - old_h).abs() < 1e-6;
+        if dims_missing || dims_stale {
+            bed_w = new_w;
+            bed_d = new_d;
+            bed_h = new_h;
+        }
+    }
+    let nozzle_d = opt_f64(printer, &["nozzleDiameter", "nozzle_diameter"], 0.1, 2.0).unwrap_or(0.4);
+
+    // Collect ALL filaments (fallback to 1 default PLA if missing/empty).
+    let raw_filaments: Vec<Value> = settings
         .get("filaments")
         .and_then(Value::as_array)
-        .and_then(|arr| arr.first());
-    let fil_type = fil0
-        .and_then(|f| f.get("material"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| {
-            !s.is_empty()
-                && s.len() <= 32
-                && !s.contains(['\r', '\n', '{', '}', '[', ']'])
-        })
-        .unwrap_or("PLA");
-    let nozzle_temp = fil0
-        .and_then(|f| f.get("nozzleTemp"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (150.0..=400.0).contains(v))
-        .unwrap_or(220.0);
-    let nozzle_temp_first = fil0
-        .and_then(|f| f.get("nozzleTempFirstLayer"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (150.0..=400.0).contains(v))
-        .unwrap_or(nozzle_temp);
-    let bed_temp = fil0
-        .and_then(|f| f.get("bedTemp"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (0.0..=150.0).contains(v))
-        .unwrap_or(60.0);
-    let bed_temp_first = fil0
-        .and_then(|f| f.get("bedTempFirstLayer"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (0.0..=150.0).contains(v))
-        .unwrap_or(bed_temp);
-    let chamber_temp = fil0
-        .and_then(|f| f.get("chamberTemp"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (0.0..=150.0).contains(v))
-        .unwrap_or(0.0);
-    let fil_density = fil0
-        .and_then(|f| f.get("densityGcm3"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (0.1..=20.0).contains(v))
-        .unwrap_or(1.24);
-    let fil_diameter = fil0
-        .and_then(|f| f.get("diameterMm"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (0.5..=5.0).contains(v))
-        .unwrap_or(1.75);
-    let fil_cost = fil0
-        .and_then(|f| f.get("costPerKg"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (0.0..=10000.0).contains(v))
-        .unwrap_or(20.0);
-    let fil_flow_ratio = fil0
-        .and_then(|f| f.get("flowRatio"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (0.5..=2.0).contains(v))
-        .unwrap_or(0.98);
+        .filter(|arr| !arr.is_empty())
+        .cloned()
+        .unwrap_or_else(|| vec![json!({})]);
+    let fil_count = raw_filaments.len();
+
+    let mut fil_type_arr = Vec::with_capacity(fil_count);
+    let mut fil_color_arr = Vec::with_capacity(fil_count);
+    let mut fil_density_arr = Vec::with_capacity(fil_count);
+    let mut fil_diameter_arr = Vec::with_capacity(fil_count);
+    let mut fil_cost_arr = Vec::with_capacity(fil_count);
+    let mut fil_flow_arr = Vec::with_capacity(fil_count);
+    let mut fil_nt_arr = Vec::with_capacity(fil_count);
+    let mut fil_ntf_arr = Vec::with_capacity(fil_count);
+    let mut fil_cool_arr = Vec::with_capacity(fil_count);
+    let mut fil_cool_f_arr = Vec::with_capacity(fil_count);
+    let mut fil_eng_arr = Vec::with_capacity(fil_count);
+    let mut fil_eng_f_arr = Vec::with_capacity(fil_count);
+    let mut fil_hot_arr = Vec::with_capacity(fil_count);
+    let mut fil_hot_f_arr = Vec::with_capacity(fil_count);
+    let mut fil_tex_arr = Vec::with_capacity(fil_count);
+    let mut fil_tex_f_arr = Vec::with_capacity(fil_count);
+    let mut fil_chamber_arr = Vec::with_capacity(fil_count);
+    let mut fil_fan_min_arr = Vec::with_capacity(fil_count);
+    let mut fil_fan_max_arr = Vec::with_capacity(fil_count);
+    let mut fil_close_fan_arr = Vec::with_capacity(fil_count);
+    let mut fil_overhang_fan_arr = Vec::with_capacity(fil_count);
+    let mut fil_overhang_thr_arr = Vec::with_capacity(fil_count);
+    let mut fil_slow_time_arr = Vec::with_capacity(fil_count);
+    let mut fil_slow_min_arr = Vec::with_capacity(fil_count);
+    let mut fil_mvs_arr = Vec::with_capacity(fil_count);
+    let mut fil_pa_arr = Vec::with_capacity(fil_count);
+    let mut fil_pa_en_arr = Vec::with_capacity(fil_count);
+    let mut fil_retract_len_arr = Vec::with_capacity(fil_count);
+    let mut fil_retract_spd_arr = Vec::with_capacity(fil_count);
+    let mut fil_zhop_arr = Vec::with_capacity(fil_count);
+
+    let mut has_close_fan = false;
+    let mut has_overhang_fan = false;
+    let mut has_overhang_thr = false;
+    let mut has_slow_time = false;
+    let mut has_slow_min = false;
+    let mut has_mvs = false;
+    let mut has_pa = false;
+    let mut has_retract_len = false;
+    let mut has_retract_spd = false;
+    let mut has_zhop = false;
+    let mut has_fan_min = false;
+    let mut has_fan_max = false;
+
+    let mut first_nt = "220".to_string();
+    let mut first_ntf = "220".to_string();
+    let mut first_bt = "60".to_string();
+    let mut first_btf = "60".to_string();
+    let mut first_ct = "0".to_string();
+    let mut first_type = "PLA".to_string();
+
+    for (idx, fil_val) in raw_filaments.iter().enumerate() {
+        let f = Some(fil_val);
+        let f_type = opt_str(f, &["material", "filament_type"])
+            .filter(|s| s.len() <= 32 && !s.contains(['\r', '\n', '{', '}', '[', ']']))
+            .unwrap_or("PLA");
+        let f_color = sanitize_hex_color(opt_str(f, &["color", "filament_colour"]));
+        let f_density = opt_f64(f, &["densityGcm3", "filament_density"], 0.1, 20.0).unwrap_or(1.24);
+        let f_diam = opt_f64(f, &["diameterMm", "filament_diameter"], 0.5, 5.0).unwrap_or(1.75);
+        let f_cost = opt_f64(f, &["costPerKg", "filament_cost"], 0.0, 10000.0).unwrap_or(20.0);
+        let f_flow = opt_f64(f, &["flowRatio", "filament_flow_ratio"], 0.5, 2.0).unwrap_or(0.98);
+        let f_nt = opt_f64(f, &["nozzleTemp", "nozzle_temperature"], 150.0, 400.0).unwrap_or(220.0);
+        let f_ntf = opt_f64(
+            f,
+            &["nozzleTempFirstLayer", "nozzle_temperature_initial_layer"],
+            150.0,
+            400.0,
+        )
+        .unwrap_or(f_nt);
+        let f_bt = opt_f64(f, &["bedTemp", "bed_temp"], 0.0, 150.0).unwrap_or(60.0);
+        let f_btf = opt_f64(f, &["bedTempFirstLayer", "bed_temp_initial_layer"], 0.0, 150.0)
+            .unwrap_or(f_bt);
+        let f_ct = opt_f64(f, &["chamberTemp", "chamber_temperature"], 0.0, 150.0).unwrap_or(0.0);
+
+        let cool_explicit = opt_f64(f, &["coolPlateTemp", "cool_plate_temp"], 0.0, 150.0);
+        let cool_f_explicit = opt_f64(
+            f,
+            &["coolPlateTempFirstLayer", "cool_plate_temp_initial_layer"],
+            0.0,
+            150.0,
+        )
+        .or(cool_explicit);
+        let eng_explicit = opt_f64(f, &["engPlateTemp", "eng_plate_temp"], 0.0, 150.0);
+        let eng_f_explicit = opt_f64(
+            f,
+            &["engPlateTempFirstLayer", "eng_plate_temp_initial_layer"],
+            0.0,
+            150.0,
+        )
+        .or(eng_explicit);
+        let hot_explicit = opt_f64(f, &["hotPlateTemp", "hot_plate_temp"], 0.0, 150.0);
+        let hot_f_explicit = opt_f64(
+            f,
+            &["hotPlateTempFirstLayer", "hot_plate_temp_initial_layer"],
+            0.0,
+            150.0,
+        )
+        .or(hot_explicit);
+        let tex_explicit = opt_f64(f, &["texturedPlateTemp", "textured_plate_temp"], 0.0, 150.0);
+        let tex_f_explicit = opt_f64(
+            f,
+            &[
+                "texturedPlateTempFirstLayer",
+                "textured_plate_temp_initial_layer",
+            ],
+            0.0,
+            150.0,
+        )
+        .or(tex_explicit);
+
+        let (cool_t, cool_ft) = match plate_kind {
+            BedPlateKind::CoolPlate => (cool_explicit.unwrap_or(f_bt), cool_f_explicit.unwrap_or(f_btf)),
+            _ => (cool_explicit.unwrap_or(0.0), cool_f_explicit.unwrap_or(0.0)),
+        };
+        let (eng_t, eng_ft) = match plate_kind {
+            BedPlateKind::EngineeringPlate => {
+                (eng_explicit.unwrap_or(f_bt), eng_f_explicit.unwrap_or(f_btf))
+            }
+            _ => (eng_explicit.unwrap_or(0.0), eng_f_explicit.unwrap_or(0.0)),
+        };
+        let (hot_t, hot_ft) = match plate_kind {
+            BedPlateKind::HotPlate => (hot_explicit.unwrap_or(f_bt), hot_f_explicit.unwrap_or(f_btf)),
+            _ => (hot_explicit.unwrap_or(0.0), hot_f_explicit.unwrap_or(0.0)),
+        };
+        let (tex_t, tex_ft) = match plate_kind {
+            BedPlateKind::TexturedPlate => {
+                (tex_explicit.unwrap_or(f_bt), tex_f_explicit.unwrap_or(f_btf))
+            }
+            _ => (tex_explicit.unwrap_or(0.0), tex_f_explicit.unwrap_or(0.0)),
+        };
+
+        let fan_min = opt_f64(f, &["fanMinPct", "fan_min_speed"], 0.0, 100.0);
+        if fan_min.is_some() {
+            has_fan_min = true;
+        }
+        let fan_max = opt_f64(f, &["fanMaxPct", "fan_max_speed"], 0.0, 100.0);
+        if fan_max.is_some() {
+            has_fan_max = true;
+        }
+        let close_fan = opt_f64(
+            f,
+            &["closeFanFirstLayers", "close_fan_the_first_x_layers"],
+            0.0,
+            20.0,
+        );
+        if close_fan.is_some() {
+            has_close_fan = true;
+        }
+        let ov_fan = opt_f64(f, &["overhangFanSpeed", "overhang_fan_speed"], 0.0, 100.0);
+        if ov_fan.is_some() {
+            has_overhang_fan = true;
+        }
+        let ov_thr = opt_f64(
+            f,
+            &["overhangFanThreshold", "overhang_fan_threshold"],
+            0.0,
+            100.0,
+        );
+        if ov_thr.is_some() {
+            has_overhang_thr = true;
+        }
+        let slow_time = opt_f64(
+            f,
+            &["slowDownLayerTime", "slow_down_layer_time"],
+            0.0,
+            60.0,
+        );
+        if slow_time.is_some() {
+            has_slow_time = true;
+        }
+        let slow_min = opt_f64(f, &["slowDownMinSpeed", "slow_down_min_speed"], 0.0, 300.0);
+        if slow_min.is_some() {
+            has_slow_min = true;
+        }
+        let mvs = opt_f64(
+            f,
+            &[
+                "maxVolumetricSpeed",
+                "maxVolumetricSpeedMm3S",
+                "filament_max_volumetric_speed",
+            ],
+            0.5,
+            100.0,
+        );
+        if mvs.is_some() {
+            has_mvs = true;
+        }
+        let pa = opt_f64(f, &["pressureAdvance", "pressure_advance"], 0.0, 2.0);
+        let pa_en_explicit = opt_bool(f, &["enablePressureAdvance", "enable_pressure_advance"]);
+        if pa.is_some() || pa_en_explicit.is_some() {
+            has_pa = true;
+        }
+        let pa_val = pa.unwrap_or(0.0);
+        let pa_enabled = pa_en_explicit.unwrap_or(pa_val > 0.0);
+
+        let ret_len = opt_f64(f, &["retractionMm", "filament_retraction_length"], 0.0, 15.0);
+        if ret_len.is_some() {
+            has_retract_len = true;
+        }
+        let ret_spd = opt_f64(
+            f,
+            &["retractionSpeedMmS", "filament_retraction_speed"],
+            1.0,
+            200.0,
+        );
+        if ret_spd.is_some() {
+            has_retract_spd = true;
+        }
+        let zhop = opt_f64(f, &["zHopMm", "filament_z_hop"], 0.0, 5.0);
+        if zhop.is_some() {
+            has_zhop = true;
+        }
+
+        if idx == 0 {
+            first_nt = format_num(f_nt);
+            first_ntf = format_num(f_ntf);
+            first_bt = format_num(f_bt);
+            first_btf = format_num(f_btf);
+            first_ct = format_num(f_ct);
+            first_type = f_type.to_string();
+        }
+
+        fil_type_arr.push(f_type.to_string());
+        fil_color_arr.push(f_color);
+        fil_density_arr.push(format_num(f_density));
+        fil_diameter_arr.push(format_num(f_diam));
+        fil_cost_arr.push(format_num(f_cost));
+        fil_flow_arr.push(format_num(f_flow));
+        fil_nt_arr.push(format_num(f_nt));
+        fil_ntf_arr.push(format_num(f_ntf));
+        fil_cool_arr.push(format_num(cool_t));
+        fil_cool_f_arr.push(format_num(cool_ft));
+        fil_eng_arr.push(format_num(eng_t));
+        fil_eng_f_arr.push(format_num(eng_ft));
+        fil_hot_arr.push(format_num(hot_t));
+        fil_hot_f_arr.push(format_num(hot_ft));
+        fil_tex_arr.push(format_num(tex_t));
+        fil_tex_f_arr.push(format_num(tex_ft));
+        fil_chamber_arr.push(format_num(f_ct));
+        fil_fan_min_arr.push(format_num(fan_min.unwrap_or(80.0)));
+        fil_fan_max_arr.push(format_num(fan_max.unwrap_or(100.0)));
+        fil_close_fan_arr.push(format_num(close_fan.unwrap_or(1.0).round()));
+        fil_overhang_fan_arr.push(format_num(ov_fan.unwrap_or(100.0)));
+        fil_overhang_thr_arr.push(format!("{}%", format_num(ov_thr.unwrap_or(50.0))));
+        fil_slow_time_arr.push(format_num(slow_time.unwrap_or(6.0)));
+        fil_slow_min_arr.push(format_num(slow_min.unwrap_or(20.0)));
+        fil_mvs_arr.push(format_num(mvs.unwrap_or(12.0)));
+        fil_pa_arr.push(format_num(pa_val));
+        fil_pa_en_arr.push(if pa_enabled { "1" } else { "0" }.to_string());
+        fil_retract_len_arr.push(format_num(ret_len.unwrap_or(0.8)));
+        fil_retract_spd_arr.push(format_num(ret_spd.unwrap_or(30.0)));
+        fil_zhop_arr.push(format_num(zhop.unwrap_or(0.4)));
+    }
 
     let bw = format_num(bed_w);
     let bd = format_num(bed_d);
     let bh = format_num(bed_h);
-    let nt = format_num(nozzle_temp);
-    let ntf = format_num(nozzle_temp_first);
-    let bt = format_num(bed_temp);
-    let btf = format_num(bed_temp_first);
-    let ct = format_num(chamber_temp);
 
-    let layer_change_gcode_raw = printer
-        .and_then(|p| p.get("layerChangeGcode"))
+    let layer_change_raw_opt = printer
+        .and_then(|p| p.get("layerChangeGcode").or_else(|| p.get("layer_change_gcode")))
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 4096 && s.to_ascii_uppercase().contains("G92 E0"))
-        .unwrap_or("G92 E0");
+        .filter(|s| !s.is_empty() && s.len() <= 4096);
+
+    // Do NOT force G92 E0 when using relative E or Klipper. Only require G92 E0 on absolute E machines.
+    let (layer_change_gcode, needs_layer_translate) = match layer_change_raw_opt {
+        Some(custom) => {
+            if !spec.relative_e && !custom.to_ascii_uppercase().contains("G92 E0") {
+                ("G92 E0", false)
+            } else {
+                (custom, true)
+            }
+        }
+        None => {
+            if spec.brand == "bambulab" {
+                ("M73 L{layer_num+1}\nM991 S0 P{layer_num}", false)
+            } else if spec.gcode_flavor == "klipper" {
+                (";AFTER_LAYER_CHANGE\n;[layer_z]", false)
+            } else if !spec.relative_e {
+                ("G92 E0", false)
+            } else {
+                (";BEFORE_LAYER_CHANGE\n;[layer_z]", false)
+            }
+        }
+    };
+    let before_layer_change_raw = if spec.gcode_flavor == "klipper" || spec.brand == "bambulab" {
+        Some(";BEFORE_LAYER_CHANGE\n;[layer_z]")
+    } else {
+        None
+    };
+
     let machine_start_gcode_raw = printer
-        .and_then(|p| p.get("startGcode"))
+        .and_then(|p| p.get("startGcode").or_else(|| p.get("machine_start_gcode")))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.len() <= 16384)
         .unwrap_or("G28\nG92 E0");
     let machine_end_gcode_raw = printer
-        .and_then(|p| p.get("endGcode"))
+        .and_then(|p| p.get("endGcode").or_else(|| p.get("machine_end_gcode")))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.len() <= 16384)
         .unwrap_or("M104 S0\nM140 S0");
 
-    let layer_change_gcode =
-        translate_gcode_for_orca(layer_change_gcode_raw, &nt, &ntf, &bt, &btf, &ct, &bw, &bd, &bh, fil_type);
-    let machine_start_gcode =
-        translate_gcode_for_orca(machine_start_gcode_raw, &nt, &ntf, &bt, &btf, &ct, &bw, &bd, &bh, fil_type);
-    let machine_end_gcode =
-        translate_gcode_for_orca(machine_end_gcode_raw, &nt, &ntf, &bt, &btf, &ct, &bw, &bd, &bh, fil_type);
+    let pei_z = if plate_kind == BedPlateKind::TexturedPlate {
+        format_num(
+            opt_f64(
+                printer,
+                &["texturedPeiZOffsetMm", "textured_pei_z_offset_mm"],
+                -0.5,
+                0.5,
+            )
+            .unwrap_or(0.0),
+        )
+    } else {
+        "0".to_string()
+    };
 
-    let machine_profile = json!({
-        "type": "machine",
-        "name": "InfoFlow Machine",
-        "from": "User",
-        "printable_area": ["0x0", format!("{}x0", bw), format!("{}x{}", bw, bd), format!("0x{}", bd)],
-        "printable_height": bh,
-        "nozzle_diameter": [format_num(nozzle_d)],
-        "gcode_flavor": "marlin2",
-        "use_relative_e_distances": "1",
-        "layer_change_gcode": layer_change_gcode,
-        "machine_start_gcode": machine_start_gcode,
-        "machine_end_gcode": machine_end_gcode,
-    });
+    let layer_change_gcode = if needs_layer_translate {
+        translate_gcode_for_orca(
+            layer_change_gcode,
+            &first_nt,
+            &first_ntf,
+            &first_bt,
+            &first_btf,
+            &first_ct,
+            &bw,
+            &bd,
+            &bh,
+            &first_type,
+            &pei_z,
+        )
+    } else {
+        layer_change_gcode.to_string()
+    };
+    let machine_start_gcode = translate_gcode_for_orca(
+        machine_start_gcode_raw,
+        &first_nt,
+        &first_ntf,
+        &first_bt,
+        &first_btf,
+        &first_ct,
+        &bw,
+        &bd,
+        &bh,
+        &first_type,
+        &pei_z,
+    );
+    let machine_end_gcode = translate_gcode_for_orca(
+        machine_end_gcode_raw,
+        &first_nt,
+        &first_ntf,
+        &first_bt,
+        &first_btf,
+        &first_ct,
+        &bw,
+        &bd,
+        &bh,
+        &first_type,
+        &pei_z,
+    );
 
+    let mut machine_map = serde_json::Map::new();
+    machine_map.insert("type".into(), json!("machine"));
+    machine_map.insert("name".into(), json!("InfoFlow Machine"));
+    machine_map.insert("from".into(), json!("User"));
+    machine_map.insert(
+        "printable_area".into(),
+        json!([
+            "0x0",
+            format!("{}x0", bw),
+            format!("{}x{}", bw, bd),
+            format!("0x{}", bd)
+        ]),
+    );
+    machine_map.insert("printable_height".into(), json!(bh));
+    machine_map.insert("nozzle_diameter".into(), json!([format_num(nozzle_d)]));
+    machine_map.insert("gcode_flavor".into(), json!(spec.gcode_flavor));
+    machine_map.insert(
+        "use_relative_e_distances".into(),
+        json!(if spec.relative_e { "1" } else { "0" }),
+    );
+    if let Some(before) = before_layer_change_raw {
+        machine_map.insert("before_layer_change_gcode".into(), json!(before));
+    }
+    machine_map.insert("layer_change_gcode".into(), json!(layer_change_gcode));
+    machine_map.insert("machine_start_gcode".into(), json!(machine_start_gcode));
+    machine_map.insert("machine_end_gcode".into(), json!(machine_end_gcode));
+    if let Some(thumbs) = spec.thumbnails {
+        machine_map.insert("thumbnails".into(), json!(thumbs));
+    }
+    if let Some(fmt) = spec.thumbnails_format {
+        machine_map.insert("thumbnails_format".into(), json!(fmt));
+    }
+    if spec.exclude_object {
+        machine_map.insert("exclude_object".into(), json!("1"));
+    }
+    if spec.single_extruder_multi_material {
+        machine_map.insert("single_extruder_multi_material".into(), json!("1"));
+    }
+    if let Some(excl) = spec.bed_exclude_area {
+        machine_map.insert("bed_exclude_area".into(), json!(excl));
+    }
+    if let Some(max_xy) = spec.max_accel_xy {
+        let s = format_num(max_xy);
+        machine_map.insert("machine_max_acceleration_x".into(), json!([s, s]));
+        machine_map.insert("machine_max_acceleration_y".into(), json!([s, s]));
+    }
+    if let Some(max_trv) = spec.max_accel_travel {
+        let s = format_num(max_trv);
+        machine_map.insert("machine_max_acceleration_travel".into(), json!([s, s]));
+    }
+    if let Some(cap) = spec.safe_accel_cap {
+        let s = format_num(cap);
+        machine_map.insert("machine_max_acceleration_x".into(), json!([s, s]));
+        machine_map.insert("machine_max_acceleration_y".into(), json!([s, s]));
+        machine_map.insert("machine_max_acceleration_travel".into(), json!([s, s]));
+    }
+    let machine_profile = Value::Object(machine_map);
+
+    // --- Process profile ---
     let proc_cfg = settings.get("process");
-    let layer_height = proc_cfg
-        .and_then(|p| p.get("quality"))
-        .and_then(|q| q.get("layerHeight"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (0.04..=1.2).contains(v))
+    let quality = proc_cfg.and_then(|p| p.get("quality"));
+    let strength = proc_cfg.and_then(|p| p.get("strength"));
+    let speed = proc_cfg.and_then(|p| p.get("speed"));
+    let accel = proc_cfg.and_then(|p| p.get("accel"));
+    let support = proc_cfg.and_then(|p| p.get("support"));
+    let others = proc_cfg.and_then(|p| p.get("others"));
+
+    let layer_height = opt_f64(quality, &["layerHeight", "layer_height"], 0.04, 1.2)
+        .or_else(|| opt_f64(proc_cfg, &["layer_height"], 0.04, 1.2))
         .unwrap_or(0.2);
-    let first_layer_height = proc_cfg
-        .and_then(|p| p.get("quality"))
-        .and_then(|q| q.get("firstLayerHeight"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (0.04..=1.2).contains(v))
-        .unwrap_or(layer_height);
-    let infill_pct = proc_cfg
-        .and_then(|p| p.get("strength"))
-        .and_then(|s| s.get("infillDensityPct"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (0.0..=100.0).contains(v))
-        .unwrap_or(15.0);
-    let wall_loops = proc_cfg
-        .and_then(|p| p.get("strength"))
-        .and_then(|s| s.get("wallLoops"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (1.0..=20.0).contains(v))
+    let first_layer_height = opt_f64(
+        quality,
+        &["firstLayerHeight", "initial_layer_print_height"],
+        0.04,
+        1.2,
+    )
+    .or_else(|| opt_f64(proc_cfg, &["initial_layer_print_height"], 0.04, 1.2))
+    .unwrap_or(layer_height);
+    let infill_pct = opt_f64(
+        strength,
+        &["infillDensityPct", "sparse_infill_density"],
+        0.0,
+        100.0,
+    )
+    .or_else(|| opt_f64(proc_cfg, &["sparse_infill_density"], 0.0, 100.0))
+    .unwrap_or(15.0);
+    let wall_loops = opt_f64(strength, &["wallLoops", "wall_loops"], 1.0, 20.0)
+        .or_else(|| opt_f64(proc_cfg, &["wall_loops"], 1.0, 20.0))
         .map(|v| v.round() as u32)
         .unwrap_or(2);
-    let top_shell_layers = proc_cfg
-        .and_then(|p| p.get("strength"))
-        .and_then(|s| s.get("topShellLayers"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (0.0..=30.0).contains(v))
+    let top_shell_layers = opt_f64(strength, &["topShellLayers", "top_shell_layers"], 0.0, 30.0)
+        .or_else(|| opt_f64(proc_cfg, &["top_shell_layers"], 0.0, 30.0))
         .map(|v| v.round() as u32);
-    let bottom_shell_layers = proc_cfg
-        .and_then(|p| p.get("strength"))
-        .and_then(|s| s.get("bottomShellLayers"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && (0.0..=30.0).contains(v))
-        .map(|v| v.round() as u32);
-    let support_enabled = proc_cfg
-        .and_then(|p| p.get("support"))
-        .and_then(|s| s.get("enabled"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let support_type_raw = proc_cfg
-        .and_then(|p| p.get("support"))
-        .and_then(|s| s.get("type"))
-        .and_then(Value::as_str)
-        .unwrap_or("normal");
-    let support_type = if support_type_raw.eq_ignore_ascii_case("tree") {
-        "tree(auto)"
-    } else {
-        "normal(auto)"
-    };
+    let bottom_shell_layers = opt_f64(
+        strength,
+        &["bottomShellLayers", "bottom_shell_layers"],
+        0.0,
+        30.0,
+    )
+    .or_else(|| opt_f64(proc_cfg, &["bottom_shell_layers"], 0.0, 30.0))
+    .map(|v| v.round() as u32);
 
     let mut process_map = serde_json::Map::new();
     process_map.insert("type".into(), json!("process"));
     process_map.insert("name".into(), json!("InfoFlow Process"));
     process_map.insert("from".into(), json!("User"));
+    process_map.insert(
+        "curr_bed_type".into(),
+        json!(plate_kind.orca_curr_bed_type()),
+    );
     process_map.insert("layer_height".into(), json!(format_num(layer_height)));
     process_map.insert(
         "initial_layer_print_height".into(),
         json!(format_num(first_layer_height)),
     );
+
+    // Line widths
+    for (out_key, keys) in [
+        ("line_width", &["lineWidth", "line_width"][..]),
+        (
+            "outer_wall_line_width",
+            &["outerWallLineWidth", "outer_wall_line_width"][..],
+        ),
+        (
+            "inner_wall_line_width",
+            &["innerWallLineWidth", "inner_wall_line_width"][..],
+        ),
+        (
+            "initial_layer_line_width",
+            &["initialLayerLineWidth", "initial_layer_line_width"][..],
+        ),
+        (
+            "sparse_infill_line_width",
+            &["sparseInfillLineWidth", "infillLineWidth", "sparse_infill_line_width"][..],
+        ),
+        (
+            "top_surface_line_width",
+            &["topSurfaceLineWidth", "top_surface_line_width"][..],
+        ),
+    ] {
+        if let Some(v) = opt_f64(quality, keys, 0.1, 3.0)
+            .or_else(|| opt_f64(proc_cfg, &[out_key], 0.1, 3.0))
+        {
+            process_map.insert(out_key.into(), json!(format_num(v)));
+        }
+    }
+
+    // Quality misc
+    if let Some(seam) = opt_str(quality, &["seamPosition", "seam_position"])
+        .or_else(|| opt_str(proc_cfg, &["seam_position"]))
+    {
+        let mapped = match seam.to_ascii_lowercase().as_str() {
+            "aligned" | "back" | "nearest" | "random" => seam.to_ascii_lowercase(),
+            _ => "aligned".to_string(),
+        };
+        process_map.insert("seam_position".into(), json!(mapped));
+    }
+    if let Some(ef) = opt_f64(
+        quality,
+        &["elephantFootCompensation", "elefant_foot_compensation"],
+        0.0,
+        2.0,
+    )
+    .or_else(|| opt_f64(proc_cfg, &["elefant_foot_compensation"], 0.0, 2.0))
+    {
+        process_map.insert("elefant_foot_compensation".into(), json!(format_num(ef)));
+    }
+    if let Some(arc) = opt_bool(quality, &["enableArcFitting", "enable_arc_fitting"])
+        .or_else(|| opt_bool(proc_cfg, &["enable_arc_fitting"]))
+    {
+        process_map.insert(
+            "enable_arc_fitting".into(),
+            json!(if arc { "1" } else { "0" }),
+        );
+    }
+
+    // Strength
     process_map.insert(
         "sparse_infill_density".into(),
         json!(format!("{}%", format_num(infill_pct))),
     );
     process_map.insert("wall_loops".into(), json!(wall_loops.to_string()));
+    if let Some(order) = opt_str(strength, &["wallOrder", "wallSequence", "wall_sequence"])
+        .or_else(|| opt_str(proc_cfg, &["wall_sequence"]))
+    {
+        let mapped = match order.to_ascii_lowercase().replace('-', "_").as_str() {
+            "inner_first" | "inner wall/outer wall" => Some("inner wall/outer wall"),
+            "outer_first" | "outer wall/inner wall" => Some("outer wall/inner wall"),
+            "inner_outer_inner" | "inner_outer_inner_wall" | "inner-outer-inner wall" => {
+                Some("inner-outer-inner wall")
+            }
+            _ => None,
+        };
+        if let Some(ws) = mapped {
+            process_map.insert("wall_sequence".into(), json!(ws));
+        }
+    }
+    if let Some(pattern) = opt_str(strength, &["infillPattern", "sparse_infill_pattern"])
+        .or_else(|| opt_str(proc_cfg, &["sparse_infill_pattern"]))
+    {
+        let p_low = pattern.to_ascii_lowercase();
+        let valid = matches!(
+            p_low.as_str(),
+            "grid"
+                | "rectilinear"
+                | "alignedrectilinear"
+                | "gyroid"
+                | "honeycomb"
+                | "3dhoneycomb"
+                | "lightning"
+                | "cubic"
+                | "crosshatch"
+                | "monotonic"
+                | "monotonicline"
+                | "concentric"
+                | "hilbertcurve"
+                | "archimedeanchords"
+        );
+        if valid {
+            process_map.insert("sparse_infill_pattern".into(), json!(p_low));
+        }
+    }
     if let Some(top) = top_shell_layers {
         process_map.insert("top_shell_layers".into(), json!(top.to_string()));
     }
     if let Some(bot) = bottom_shell_layers {
         process_map.insert("bottom_shell_layers".into(), json!(bot.to_string()));
     }
+
+    // Speeds
+    for (out_key, keys) in [
+        ("outer_wall_speed", &["outerWallMmS", "outerWall", "outer_wall_speed"][..]),
+        ("inner_wall_speed", &["innerWallMmS", "innerWall", "inner_wall_speed"][..]),
+        ("sparse_infill_speed", &["infillMmS", "infill", "sparse_infill_speed"][..]),
+        (
+            "internal_solid_infill_speed",
+            &["solidInfillMmS", "solidInfill", "topBottomMmS", "internal_solid_infill_speed"][..],
+        ),
+        (
+            "top_surface_speed",
+            &["topSurfaceMmS", "topSurface", "topBottomMmS", "top_surface_speed"][..],
+        ),
+        (
+            "initial_layer_speed",
+            &["firstLayerMmS", "initialLayerMmS", "initialLayer", "initial_layer_speed"][..],
+        ),
+        ("travel_speed", &["travelMmS", "travel", "travel_speed"][..]),
+        ("bridge_speed", &["bridgeMmS", "bridge", "bridge_speed"][..]),
+        ("support_speed", &["supportMmS", "support", "support_speed"][..]),
+        (
+            "overhang_1_4_speed",
+            &["overhang1_4MmS", "overhang_1_4", "overhang_1_4_speed"][..],
+        ),
+        (
+            "overhang_2_4_speed",
+            &["overhang2_4MmS", "overhang_2_4", "overhang_2_4_speed"][..],
+        ),
+        (
+            "overhang_3_4_speed",
+            &["overhang3_4MmS", "overhang_3_4", "overhang_3_4_speed"][..],
+        ),
+        (
+            "overhang_4_4_speed",
+            &["overhang4_4MmS", "overhang_4_4", "overhang_4_4_speed"][..],
+        ),
+    ] {
+        let min_spd = if out_key.starts_with("overhang_") { 0.0 } else { 1.0 };
+        if let Some(v) = opt_f64(speed, keys, min_spd, 2000.0)
+            .or_else(|| opt_f64(proc_cfg, &[out_key], min_spd, 2000.0))
+        {
+            process_map.insert(out_key.into(), json!(format_num(v)));
+        }
+    }
+
+    // Accelerations (clamped to cli_safe_acceleration_* for Bambu A1 / A1 mini)
+    let default_accel = opt_f64(accel, &["defaultMmS2", "default", "default_acceleration"], 100.0, 50000.0)
+        .or_else(|| opt_f64(speed, &["defaultAccelMmS2", "default_acceleration"], 100.0, 50000.0))
+        .or_else(|| opt_f64(proc_cfg, &["default_acceleration"], 100.0, 50000.0))
+        .or(spec.safe_accel_cap);
+    if let Some(v) = default_accel {
+        process_map.insert(
+            "default_acceleration".into(),
+            json!(format_num(clamp_accel_value(v, spec.safe_accel_cap))),
+        );
+    }
+    for (out_key, keys) in [
+        (
+            "outer_wall_acceleration",
+            &["outerWallMmS2", "outerWall", "outer_wall", "outer_wall_acceleration"][..],
+        ),
+        (
+            "top_surface_acceleration",
+            &["topSurfaceMmS2", "topSurface", "top_surface", "top_surface_acceleration"][..],
+        ),
+        (
+            "initial_layer_acceleration",
+            &["initialLayerMmS2", "initialLayer", "initial_layer", "initial_layer_acceleration"][..],
+        ),
+        (
+            "travel_acceleration",
+            &["travelMmS2", "travel", "travel_acceleration"][..],
+        ),
+    ] {
+        let raw = opt_f64(accel, keys, 100.0, 50000.0)
+            .or_else(|| opt_f64(proc_cfg, &[out_key], 100.0, 50000.0));
+        let final_val = match (raw, out_key, spec.safe_accel_cap) {
+            (Some(v), _, cap) => Some(clamp_accel_value(v, cap)),
+            (None, "travel_acceleration", Some(cap)) => Some(cap),
+            _ => None,
+        };
+        if let Some(v) = final_val {
+            process_map.insert(out_key.into(), json!(format_num(v)));
+        }
+    }
+
+    // Support
+    let support_enabled = opt_bool(support, &["enabled", "enable_support"])
+        .or_else(|| opt_bool(proc_cfg, &["enable_support"]))
+        .unwrap_or(false);
+    let support_type_raw = opt_str(support, &["type", "support_type"])
+        .or_else(|| opt_str(proc_cfg, &["support_type"]))
+        .unwrap_or("normal");
+    let support_type = match support_type_raw.to_ascii_lowercase().as_str() {
+        "tree" | "tree(auto)" => "tree(auto)",
+        "tree(manual)" => "tree(manual)",
+        "normal(manual)" => "normal(manual)",
+        _ => "normal(auto)",
+    };
     process_map.insert(
         "enable_support".into(),
         json!(if support_enabled { "1" } else { "0" }),
     );
     process_map.insert("support_type".into(), json!(support_type));
+    if let Some(style) = opt_str(support, &["style", "support_style"])
+        .or_else(|| opt_str(proc_cfg, &["support_style"]))
+    {
+        let s_low = style.to_ascii_lowercase();
+        if matches!(
+            s_low.as_str(),
+            "default" | "grid" | "snug" | "organic" | "tree_slim" | "tree_strong" | "tree_hybrid"
+        ) {
+            process_map.insert("support_style".into(), json!(s_low));
+        }
+    }
+    if let Some(v) = opt_f64(
+        support,
+        &["overhangAngleDeg", "thresholdAngle", "support_threshold_angle"],
+        1.0,
+        89.0,
+    )
+    .or_else(|| opt_f64(proc_cfg, &["support_threshold_angle"], 1.0, 89.0))
+    {
+        process_map.insert("support_threshold_angle".into(), json!(format_num(v.round())));
+    }
+    if let Some(v) = opt_f64(
+        support,
+        &["zGapMm", "topZDistance", "support_top_z_distance"],
+        0.0,
+        2.0,
+    )
+    .or_else(|| opt_f64(proc_cfg, &["support_top_z_distance"], 0.0, 2.0))
+    {
+        process_map.insert("support_top_z_distance".into(), json!(format_num(v)));
+    }
+    if let Some(v) = opt_f64(
+        support,
+        &[
+            "interfaceLayers",
+            "interfaceTopLayers",
+            "support_interface_top_layers",
+        ],
+        0.0,
+        10.0,
+    )
+    .or_else(|| opt_f64(proc_cfg, &["support_interface_top_layers"], 0.0, 10.0))
+    {
+        process_map.insert(
+            "support_interface_top_layers".into(),
+            json!(format_num(v.round())),
+        );
+    }
+    if let Some(v) = opt_f64(
+        support,
+        &["xyGapMm", "xyDistance", "support_object_xy_distance"],
+        0.0,
+        5.0,
+    )
+    .or_else(|| opt_f64(proc_cfg, &["support_object_xy_distance"], 0.0, 5.0))
+    {
+        process_map.insert("support_object_xy_distance".into(), json!(format_num(v)));
+    }
+
+    // Others: adhesion, z-hop, wipe, prime tower, flush matrix
+    if let Some(adh) = opt_str(others, &["adhesion"]) {
+        match adh.to_ascii_lowercase().as_str() {
+            "none" => {
+                process_map.insert("brim_type".into(), json!("no_brim"));
+                process_map.insert("skirt_loops".into(), json!("0"));
+            }
+            "brim" => {
+                process_map.insert("brim_type".into(), json!("outer_only"));
+            }
+            "skirt" => {
+                process_map.insert("brim_type".into(), json!("no_brim"));
+            }
+            "raft" => {
+                process_map.insert("brim_type".into(), json!("no_brim"));
+            }
+            _ => {}
+        }
+    }
+    if let Some(bt) = opt_str(others, &["brimType", "brim_type"])
+        .or_else(|| opt_str(proc_cfg, &["brim_type"]))
+    {
+        let b_low = bt.to_ascii_lowercase();
+        if matches!(
+            b_low.as_str(),
+            "no_brim" | "outer_only" | "inner_only" | "outer_and_inner" | "auto_brim" | "brim_ears"
+        ) {
+            process_map.insert("brim_type".into(), json!(b_low));
+        }
+    }
+    if let Some(v) = opt_f64(others, &["brimWidthMm", "brim_width"], 0.0, 50.0)
+        .or_else(|| opt_f64(proc_cfg, &["brim_width"], 0.0, 50.0))
+    {
+        process_map.insert("brim_width".into(), json!(format_num(v)));
+    }
+    if let Some(v) = opt_f64(others, &["skirtLoops", "skirt_loops"], 0.0, 20.0)
+        .or_else(|| opt_f64(proc_cfg, &["skirt_loops"], 0.0, 20.0))
+    {
+        process_map.insert("skirt_loops".into(), json!(format_num(v.round())));
+    }
+    if let Some(v) = opt_f64(others, &["skirtDistanceMm", "skirt_distance"], 0.0, 50.0)
+        .or_else(|| opt_f64(proc_cfg, &["skirt_distance"], 0.0, 50.0))
+    {
+        process_map.insert("skirt_distance".into(), json!(format_num(v)));
+    }
+    if let Some(v) = opt_f64(others, &["raftLayers", "raft_layers"], 0.0, 20.0)
+        .or_else(|| opt_f64(proc_cfg, &["raft_layers"], 0.0, 20.0))
+    {
+        process_map.insert("raft_layers".into(), json!(format_num(v.round())));
+    }
+    if let Some(v) = opt_f64(others, &["zHopMm", "z_hop"], 0.0, 5.0)
+        .or_else(|| opt_f64(proc_cfg, &["z_hop"], 0.0, 5.0))
+    {
+        process_map.insert("z_hop".into(), json!(format_num(v)));
+    }
+    if let Some(zt) = opt_str(others, &["zHopTypes", "zHopType", "z_hop_types"])
+        .or_else(|| opt_str(proc_cfg, &["z_hop_types"]))
+    {
+        let valid = matches!(
+            zt,
+            "Auto Lift" | "Normal Lift" | "Slope Lift" | "Spiral Lift"
+        );
+        if valid {
+            process_map.insert("z_hop_types".into(), json!(zt));
+        }
+    }
+    if let Some(w) = opt_bool(others, &["wipe"]).or_else(|| opt_bool(proc_cfg, &["wipe"])) {
+        process_map.insert("wipe".into(), json!(if w { "1" } else { "0" }));
+    }
+    if let Some(wd) = opt_f64(others, &["wipeDistanceMm", "wipe_distance"], 0.0, 20.0)
+        .or_else(|| opt_f64(proc_cfg, &["wipe_distance"], 0.0, 20.0))
+    {
+        process_map.insert("wipe_distance".into(), json!(format_num(wd)));
+    }
+    if let Some(pt) = opt_bool(others, &["wipeTowerEnabled", "enable_prime_tower"])
+        .or_else(|| opt_bool(proc_cfg, &["enable_prime_tower"]))
+    {
+        process_map.insert(
+            "enable_prime_tower".into(),
+            json!(if pt { "1" } else { "0" }),
+        );
+    }
+    if let Some(pw) = opt_f64(others, &["wipeTowerWidthMm", "prime_tower_width"], 5.0, 150.0)
+        .or_else(|| opt_f64(proc_cfg, &["prime_tower_width"], 5.0, 150.0))
+    {
+        process_map.insert("prime_tower_width".into(), json!(format_num(pw)));
+    }
+
+    // Flush volumes matrix (explicit matrix or N×N diagonal-zero matrix from flushVolumeMm3)
+    if let Some(mat) = others
+        .and_then(|o| o.get("flushVolumesMatrix").or_else(|| o.get("flush_volumes_matrix")))
+        .or_else(|| proc_cfg.and_then(|p| p.get("flush_volumes_matrix")))
+        .and_then(Value::as_array)
+    {
+        let vals: Vec<String> = mat
+            .iter()
+            .filter_map(|v| {
+                v.as_f64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+            })
+            .filter(|v| v.is_finite() && (0.0..=1200.0).contains(v))
+            .map(format_num)
+            .collect();
+        let expected_len = fil_count.max(1) * fil_count.max(1);
+        if vals.len() == expected_len {
+            process_map.insert("flush_volumes_matrix".into(), json!(vals));
+        }
+    } else if let Some(flush_v) = opt_f64(others, &["flushVolumeMm3", "flush_volume_mm3"], 0.0, 1200.0)
+    {
+        let n = fil_count.max(1);
+        let mut mat = Vec::with_capacity(n * n);
+        let fv_s = format_num(flush_v);
+        for i in 0..n {
+            for j in 0..n {
+                mat.push(if i == j { "0".to_string() } else { fv_s.clone() });
+            }
+        }
+        process_map.insert("flush_volumes_matrix".into(), json!(mat));
+    }
+
     let process_profile = Value::Object(process_map);
 
-    let filament_profile = json!({
-        "type": "filament",
-        "name": "InfoFlow Filament",
-        "from": "User",
-        "filament_type": [fil_type],
-        "filament_density": [format_num(fil_density)],
-        "filament_diameter": [format_num(fil_diameter)],
-        "filament_cost": [format_num(fil_cost)],
-        "filament_flow_ratio": [format_num(fil_flow_ratio)],
-        "nozzle_temperature": [nt],
-        "nozzle_temperature_initial_layer": [ntf],
-        "hot_plate_temp": [bt],
-        "hot_plate_temp_initial_layer": [btf],
-        "textured_plate_temp": [bt],
-        "textured_plate_temp_initial_layer": [btf],
-        "cool_plate_temp": [bt],
-        "cool_plate_temp_initial_layer": [btf],
-        "eng_plate_temp": [bt],
-        "eng_plate_temp_initial_layer": [btf],
-    });
+    // --- Filament profile (parallel JSON arrays for ALL filaments) ---
+    let mut fil_map = serde_json::Map::new();
+    fil_map.insert("type".into(), json!("filament"));
+    fil_map.insert("name".into(), json!("InfoFlow Filament"));
+    fil_map.insert("from".into(), json!("User"));
+    fil_map.insert("filament_type".into(), json!(fil_type_arr));
+    fil_map.insert("filament_colour".into(), json!(fil_color_arr));
+    fil_map.insert("filament_density".into(), json!(fil_density_arr));
+    fil_map.insert("filament_diameter".into(), json!(fil_diameter_arr));
+    fil_map.insert("filament_cost".into(), json!(fil_cost_arr));
+    fil_map.insert("filament_flow_ratio".into(), json!(fil_flow_arr));
+    fil_map.insert("nozzle_temperature".into(), json!(fil_nt_arr));
+    fil_map.insert("nozzle_temperature_initial_layer".into(), json!(fil_ntf_arr));
+    fil_map.insert("cool_plate_temp".into(), json!(fil_cool_arr));
+    fil_map.insert("cool_plate_temp_initial_layer".into(), json!(fil_cool_f_arr));
+    fil_map.insert("eng_plate_temp".into(), json!(fil_eng_arr));
+    fil_map.insert("eng_plate_temp_initial_layer".into(), json!(fil_eng_f_arr));
+    fil_map.insert("hot_plate_temp".into(), json!(fil_hot_arr));
+    fil_map.insert("hot_plate_temp_initial_layer".into(), json!(fil_hot_f_arr));
+    fil_map.insert("textured_plate_temp".into(), json!(fil_tex_arr));
+    fil_map.insert(
+        "textured_plate_temp_initial_layer".into(),
+        json!(fil_tex_f_arr),
+    );
+    fil_map.insert("chamber_temperature".into(), json!(fil_chamber_arr));
+    if has_fan_min {
+        fil_map.insert("fan_min_speed".into(), json!(fil_fan_min_arr));
+    }
+    if has_fan_max {
+        fil_map.insert("fan_max_speed".into(), json!(fil_fan_max_arr));
+    }
+    if has_close_fan {
+        fil_map.insert(
+            "close_fan_the_first_x_layers".into(),
+            json!(fil_close_fan_arr),
+        );
+    }
+    if has_overhang_fan {
+        fil_map.insert("overhang_fan_speed".into(), json!(fil_overhang_fan_arr));
+    }
+    if has_overhang_thr {
+        fil_map.insert("overhang_fan_threshold".into(), json!(fil_overhang_thr_arr));
+    }
+    if has_slow_time {
+        fil_map.insert("slow_down_layer_time".into(), json!(fil_slow_time_arr));
+    }
+    if has_slow_min {
+        fil_map.insert("slow_down_min_speed".into(), json!(fil_slow_min_arr));
+    }
+    if has_mvs {
+        fil_map.insert("filament_max_volumetric_speed".into(), json!(fil_mvs_arr));
+    }
+    if has_pa {
+        fil_map.insert("pressure_advance".into(), json!(fil_pa_arr));
+        fil_map.insert("enable_pressure_advance".into(), json!(fil_pa_en_arr));
+    }
+    if has_retract_len {
+        fil_map.insert(
+            "filament_retraction_length".into(),
+            json!(fil_retract_len_arr),
+        );
+    }
+    if has_retract_spd {
+        fil_map.insert(
+            "filament_retraction_speed".into(),
+            json!(fil_retract_spd_arr),
+        );
+    }
+    if has_zhop {
+        fil_map.insert("filament_z_hop".into(), json!(fil_zhop_arr));
+    }
+    let filament_profile = Value::Object(fil_map);
 
     let machine_path = tmp_dir.join("machine.json");
     let process_path = tmp_dir.join("process.json");
@@ -1534,47 +2951,219 @@ async fn run_orca_command_with_timeout(
     }
 }
 
-/// Converts JSON slicer process settings into safe, clamped OrcaSlicer CLI arguments.
-pub fn build_cli_override_args(settings: &Value) -> Vec<String> {
-    let mut args = Vec::new();
-    let Some(proc) = settings.get("process") else {
-        return args;
-    };
-    if let Some(lh) = proc
-        .get("quality")
-        .and_then(|q| q.get("layerHeight"))
-        .and_then(Value::as_f64)
-    {
-        if lh.is_finite() && (0.04..=1.2).contains(&lh) {
-            args.push(format!("--layer-height={}", lh));
+/// Resolves whether the CLI should auto-arrange objects on the plate.
+/// Defaults to `false` so pre-placed coordinates from InfoFlow are preserved.
+pub fn resolve_arrange_flag(req_arrange: Option<bool>, settings: &Value) -> bool {
+    req_arrange
+        .or_else(|| settings.get("arrange").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+/// Builds headless slicer CLI arguments, honoring `arrange` without blindly forcing `--arrange 1`.
+pub fn build_slice_cli_args(
+    machine_json: &Path,
+    process_json: &Path,
+    filament_json: &Path,
+    export_name: &str,
+    output_dir: &Path,
+    input_path: &Path,
+    arrange: bool,
+) -> Vec<String> {
+    vec![
+        "--slice".to_string(),
+        "0".to_string(),
+        "--arrange".to_string(),
+        if arrange { "1" } else { "0" }.to_string(),
+        "--load-settings".to_string(),
+        format!("{};{}", machine_json.display(), process_json.display()),
+        "--load-filaments".to_string(),
+        filament_json.display().to_string(),
+        "--export-3mf".to_string(),
+        export_name.to_string(),
+        "--outputdir".to_string(),
+        output_dir.display().to_string(),
+        input_path.display().to_string(),
+    ]
+}
+
+fn parse_duration_seconds(raw: &str) -> Option<u64> {
+    let mut total: u64 = 0;
+    let mut matched = false;
+    for tok in raw.split_whitespace() {
+        if let Some(num) = tok.strip_suffix('d') {
+            total = total.saturating_add(num.parse::<u64>().ok()?.saturating_mul(86400));
+            matched = true;
+        } else if let Some(num) = tok.strip_suffix('h') {
+            total = total.saturating_add(num.parse::<u64>().ok()?.saturating_mul(3600));
+            matched = true;
+        } else if let Some(num) = tok.strip_suffix('m') {
+            total = total.saturating_add(num.parse::<u64>().ok()?.saturating_mul(60));
+            matched = true;
+        } else if let Some(num) = tok.strip_suffix('s') {
+            total = total.saturating_add(num.parse::<u64>().ok()?);
+            matched = true;
         }
     }
-    if let Some(density) = proc
-        .get("strength")
-        .and_then(|s| s.get("infillDensityPct"))
-        .and_then(Value::as_f64)
-    {
-        if density.is_finite() && (0.0..=100.0).contains(&density) {
-            args.push(format!("--sparse-infill-density={}%", density));
+    matched.then_some(total)
+}
+
+fn extract_gcode_comment_stats(text: &str, stats: &mut serde_json::Map<String, Value>) {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with(';') {
+            continue;
+        }
+        let body = trimmed.trim_start_matches(';').trim();
+        if !stats.contains_key("layerCount") {
+            if let Some(rest) = body.strip_prefix("total layer number:") {
+                if let Ok(n) = rest.trim().parse::<u64>() {
+                    stats.insert("layerCount".into(), json!(n));
+                }
+            }
+        }
+        if !stats.contains_key("estimatedSeconds") {
+            if let Some(idx) = body.find("estimated printing time") {
+                if let Some(eq) = body[idx..].find('=') {
+                    if let Some(sec) = parse_duration_seconds(&body[idx + eq + 1..]) {
+                        stats.insert("estimatedSeconds".into(), json!(sec));
+                    }
+                }
+            }
+        }
+        if !stats.contains_key("filamentWeightG") {
+            if let Some(rest) = body
+                .strip_prefix("total filament used [g] =")
+                .or_else(|| body.strip_prefix("filament used [g] ="))
+            {
+                let sum: f64 = rest
+                    .split(',')
+                    .filter_map(|p| p.trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .sum();
+                if sum > 0.0 {
+                    stats.insert("filamentWeightG".into(), json!((sum * 100.0).round() / 100.0));
+                }
+            }
+        }
+        if !stats.contains_key("filamentLengthMm") {
+            if let Some(rest) = body.strip_prefix("filament used [mm] =") {
+                let sum: f64 = rest
+                    .split(',')
+                    .filter_map(|p| p.trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .sum();
+                if sum > 0.0 {
+                    stats.insert(
+                        "filamentLengthMm".into(),
+                        json!((sum * 100.0).round() / 100.0),
+                    );
+                }
+            }
         }
     }
-    if let Some(walls) = proc
-        .get("strength")
-        .and_then(|s| s.get("wallLoops"))
-        .and_then(Value::as_f64)
-    {
-        if walls.is_finite() && (1.0..=20.0).contains(&walls) {
-            args.push(format!("--wall-loops={}", walls.round() as u32));
+}
+
+fn parse_xml_attr<'a>(fragment: &'a str, attr: &str) -> Option<&'a str> {
+    let needle = format!("{}=\"", attr);
+    let start = fragment.find(&needle)? + needle.len();
+    let end = fragment[start..].find('"')?;
+    Some(&fragment[start..start + end])
+}
+
+fn extract_slice_info_stats(xml: &str, stats: &mut serde_json::Map<String, Value>) {
+    for part in xml.split("<metadata").skip(1) {
+        let Some(tag_end) = part.find('>') else {
+            continue;
+        };
+        let attrs = &part[..tag_end];
+        let Some(key) = parse_xml_attr(attrs, "key") else {
+            continue;
+        };
+        let Some(val) = parse_xml_attr(attrs, "value") else {
+            continue;
+        };
+        match key {
+            "prediction" => {
+                if let Ok(sec) = val.trim().parse::<u64>() {
+                    stats.insert("estimatedSeconds".into(), json!(sec));
+                }
+            }
+            "weight" => {
+                if let Ok(w) = val.trim().parse::<f64>() {
+                    if w.is_finite() && w >= 0.0 {
+                        stats.insert("filamentWeightG".into(), json!((w * 100.0).round() / 100.0));
+                    }
+                }
+            }
+            "length" => {
+                if let Ok(l) = val.trim().parse::<f64>() {
+                    if l.is_finite() && l >= 0.0 {
+                        stats.insert("filamentLengthMm".into(), json!((l * 100.0).round() / 100.0));
+                    }
+                }
+            }
+            "layer_count" => {
+                if let Ok(n) = val.trim().parse::<u64>() {
+                    stats.insert("layerCount".into(), json!(n));
+                }
+            }
+            _ => {}
         }
     }
-    if let Some(sup) = proc
-        .get("support")
-        .and_then(|s| s.get("enabled"))
-        .and_then(Value::as_bool)
-    {
-        args.push(format!("--enable-support={}", if sup { 1 } else { 0 }));
+}
+
+fn parse_slice_output_stats(path: &Path, is_zip: bool) -> serde_json::Map<String, Value> {
+    let mut stats = serde_json::Map::new();
+    if is_zip {
+        let Ok(file) = fs::File::open(path) else {
+            return stats;
+        };
+        let Ok(mut archive) = zip::ZipArchive::new(file) else {
+            return stats;
+        };
+        if let Ok(entry) = archive.by_name("Metadata/slice_info.config") {
+            let mut xml = String::new();
+            let _ = std::io::Read::read_to_string(
+                &mut std::io::Read::take(entry, 128 * 1024),
+                &mut xml,
+            );
+            extract_slice_info_stats(&xml, &mut stats);
+        }
+        if !stats.contains_key("layerCount")
+            || !stats.contains_key("estimatedSeconds")
+            || !stats.contains_key("filamentWeightG")
+        {
+            if let Ok(entry) = archive.by_name("Metadata/plate_1.gcode") {
+                let mut head = String::new();
+                let _ = std::io::Read::read_to_string(
+                    &mut std::io::Read::take(entry, 32 * 1024),
+                    &mut head,
+                );
+                extract_gcode_comment_stats(&head, &mut stats);
+            }
+        }
+    } else {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut file) = fs::File::open(path) else {
+            return stats;
+        };
+        let mut head = String::new();
+        let _ = Read::by_ref(&mut file)
+            .take(32 * 1024)
+            .read_to_string(&mut head);
+        extract_gcode_comment_stats(&head, &mut stats);
+        if let Ok(len) = file.metadata().map(|m| m.len()) {
+            if len > 32 * 1024 {
+                let seek_pos = len.saturating_sub(16 * 1024);
+                if file.seek(SeekFrom::Start(seek_pos)).is_ok() {
+                    let mut tail = String::new();
+                    let _ = file.take(16 * 1024).read_to_string(&mut tail);
+                    extract_gcode_comment_stats(&tail, &mut stats);
+                }
+            }
+        }
     }
-    args
+    stats
 }
 
 fn find_slice_output(output_dir: &Path, preferred: &Path) -> Option<PathBuf> {
@@ -1613,6 +3202,7 @@ async fn upload_slice_output_streaming(
     file_path: &Path,
     size_bytes: u64,
     filename: &str,
+    stats_header: Option<&str>,
 ) -> Result<(), String> {
     let file = tokio::fs::File::open(file_path)
         .await
@@ -1642,6 +3232,11 @@ async fn upload_slice_output_streaming(
         .header("Content-Type", "application/octet-stream")
         .header("Content-Length", size_bytes.to_string())
         .body(Body::wrap_stream(stream));
+    if let Some(stats) = stats_header {
+        if !stats.is_empty() && stats.len() <= 4096 {
+            req = req.header("X-Slice-Stats", stats);
+        }
+    }
     if !node_token.is_empty() {
         req = req.header("Authorization", format!("Bearer {}", node_token));
     }
@@ -1697,9 +3292,32 @@ pub async fn execute_slice_rpc(rt: Arc<ComputeRuntime>, payload: Value) -> RpcRe
 
     let data_root = cfg.data_root_path();
     let orca_bin_cfg = cfg.orca_slicer_bin.clone();
-    let info = tokio::task::spawn_blocking(move || detect_orcaslicer(&data_root, &orca_bin_cfg))
-        .await
-        .unwrap_or_default();
+    let brand_hint = if !req.brand.trim().is_empty() {
+        req.brand.clone()
+    } else {
+        req.settings
+            .get("printer")
+            .and_then(|p| p.get("brand"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let model_hint = if !req.model.trim().is_empty() {
+        req.model.clone()
+    } else {
+        req.settings
+            .get("printer")
+            .and_then(|p| p.get("modelId").or_else(|| p.get("modelCode")))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let brand_for_detect = brand_hint.clone();
+    let info = tokio::task::spawn_blocking(move || {
+        detect_slicer_for_brand(&data_root, &orca_bin_cfg, &brand_for_detect)
+    })
+    .await
+    .unwrap_or_default();
     if !info.available {
         return RpcResponse::err(
             "OrcaSlicer is not installed on this compute node yet; install it from Compute Node Settings",
@@ -1750,7 +3368,8 @@ pub async fn execute_slice_rpc(rt: Arc<ComputeRuntime>, payload: Value) -> RpcRe
     }
 
     let (machine_json, process_json, filament_json) =
-        match write_orca_profile_files(&tmp_dir, &req.settings) {
+        match write_orca_profile_files_with_hints(&tmp_dir, &req.settings, &brand_hint, &model_hint)
+        {
             Ok(p) => p,
             Err(e) => return RpcResponse::err(e),
         };
@@ -1764,24 +3383,25 @@ pub async fn execute_slice_rpc(rt: Arc<ComputeRuntime>, payload: Value) -> RpcRe
     } else {
         DEFAULT_SLICE_TIMEOUT_SEC
     };
+    let arrange = resolve_arrange_flag(req.arrange, &req.settings);
+    let cli_args = build_slice_cli_args(
+        &machine_json,
+        &process_json,
+        &filament_json,
+        export_name,
+        &output_dir,
+        &input_path,
+        arrange,
+    );
 
-    let cli_args = vec![
-        "--slice".to_string(),
-        "0".to_string(),
-        "--arrange".to_string(),
-        "1".to_string(),
-        "--load-settings".to_string(),
-        format!("{};{}", machine_json.display(), process_json.display()),
-        "--load-filaments".to_string(),
-        filament_json.display().to_string(),
-        "--export-3mf".to_string(),
-        export_name.to_string(),
-        "--outputdir".to_string(),
-        output_dir.display().to_string(),
-        input_path.display().to_string(),
-    ];
-
-    info!(slice_id = %req.slice_id, bin = %info.path, file = %safe_name, "starting OrcaSlicer job");
+    info!(
+        slice_id = %req.slice_id,
+        engine = %info.engine,
+        bin = %info.path,
+        file = %safe_name,
+        arrange = arrange,
+        "starting slicer job"
+    );
     let (exit_code, stdout_bytes, stderr_bytes) = match run_orca_command_with_timeout(
         Path::new(&info.path),
         &cli_args,
@@ -1849,6 +3469,21 @@ pub async fn execute_slice_rpc(rt: Arc<ComputeRuntime>, payload: Value) -> RpcRe
         .unwrap_or(&safe_name);
     let out_filename = format!("{}{}", stem, out_ext);
 
+    let is_zip = out_ext == ".gcode.3mf";
+    let result_path_stats = result_path.clone();
+    let mut stats_map = tokio::task::spawn_blocking(move || {
+        parse_slice_output_stats(&result_path_stats, is_zip)
+    })
+    .await
+    .unwrap_or_default();
+    stats_map.insert("engine".into(), json!(info.engine));
+    stats_map.insert("version".into(), json!(info.version));
+    stats_map.insert("source".into(), json!("compute"));
+    stats_map.insert("filename".into(), json!(out_filename));
+    stats_map.insert("bytes".into(), json!(meta.len()));
+    let stats_val = Value::Object(stats_map);
+    let stats_header = serde_json::to_string(&stats_val).ok();
+
     if let Err(e) = upload_slice_output_streaming(
         &out_url,
         &cfg.node_id,
@@ -1856,18 +3491,14 @@ pub async fn execute_slice_rpc(rt: Arc<ComputeRuntime>, payload: Value) -> RpcRe
         &result_path,
         meta.len(),
         &out_filename,
+        stats_header.as_deref(),
     )
     .await
     {
         return RpcResponse::err(e);
     }
 
-    RpcResponse::success(json!({
-        "engine": "orcaslicer",
-        "version": info.version,
-        "filename": out_filename,
-        "bytes": meta.len(),
-    }))
+    RpcResponse::success(stats_val)
 }
 
 #[cfg(test)]
@@ -1981,31 +3612,25 @@ mod tests {
     }
 
     #[test]
-    fn builds_clamped_cli_override_args() {
-        let settings = json!({
-            "process": {
-                "quality": { "layerHeight": 0.2 },
-                "strength": { "infillDensityPct": 15, "wallLoops": 3 },
-                "support": { "enabled": true }
-            }
-        });
-        assert_eq!(
-            build_cli_override_args(&settings),
-            vec![
-                "--layer-height=0.2",
-                "--sparse-infill-density=15%",
-                "--wall-loops=3",
-                "--enable-support=1",
-            ]
-        );
+    fn builds_cli_args_respecting_arrange_flag() {
+        let m = Path::new("m.json");
+        let p = Path::new("p.json");
+        let f = Path::new("f.json");
+        let out = Path::new("out");
+        let inp = Path::new("in.stl");
 
-        let bad = json!({
-            "process": {
-                "quality": { "layerHeight": 99.0 },
-                "strength": { "infillDensityPct": -5, "wallLoops": 999 }
-            }
-        });
-        assert!(build_cli_override_args(&bad).is_empty());
+        assert!(!resolve_arrange_flag(None, &json!({})));
+        assert!(resolve_arrange_flag(Some(true), &json!({ "arrange": false })));
+        assert!(!resolve_arrange_flag(Some(false), &json!({ "arrange": true })));
+        assert!(resolve_arrange_flag(None, &json!({ "arrange": true })));
+
+        let default_args = build_slice_cli_args(m, p, f, "plate_1.gcode.3mf", out, inp, false);
+        let idx = default_args.iter().position(|a| a == "--arrange").unwrap();
+        assert_eq!(default_args[idx + 1], "0");
+
+        let arranged_args = build_slice_cli_args(m, p, f, "plate_1.gcode.3mf", out, inp, true);
+        let idx2 = arranged_args.iter().position(|a| a == "--arrange").unwrap();
+        assert_eq!(arranged_args[idx2 + 1], "1");
     }
 
     #[test]
@@ -2157,10 +3782,11 @@ mod tests {
         let p: Value = serde_json::from_slice(&fs::read(p_path).unwrap()).unwrap();
         let f: Value = serde_json::from_slice(&fs::read(f_path).unwrap()).unwrap();
 
-        assert_eq!(m["layer_change_gcode"], "G92 E0");
+        assert_eq!(m["layer_change_gcode"], "; no reset here");
         assert_eq!(m["printable_area"], json!(["0x0", "220x0", "220x220", "0x220"]));
         assert_eq!(m["nozzle_diameter"], json!(["0.6"]));
         assert_eq!(p["layer_height"], "0.24");
+        assert_eq!(p["curr_bed_type"], "Textured PEI Plate");
         assert_eq!(p["sparse_infill_density"], "25%");
         assert_eq!(p["wall_loops"], "4");
         assert_eq!(p["enable_support"], "1");
@@ -2171,8 +3797,356 @@ mod tests {
         assert_eq!(f["filament_cost"], json!(["24"]));
         assert_eq!(f["filament_flow_ratio"], json!(["0.95"]));
         assert_eq!(f["nozzle_temperature"], json!(["245"]));
-        assert_eq!(f["hot_plate_temp_initial_layer"], json!(["85"]));
+        assert_eq!(f["textured_plate_temp_initial_layer"], json!(["85"]));
+        assert_eq!(f["hot_plate_temp_initial_layer"], json!(["0"]));
+        assert_eq!(f["cool_plate_temp_initial_layer"], json!(["0"]));
+        assert_eq!(f["eng_plate_temp_initial_layer"], json!(["0"]));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maps_flashforge_modern_and_legacy_machine_specs_and_volumes() {
+        let dir =
+            std::env::temp_dir().join(format!("infoflow-slicer-ff-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        // AD5X: klipper, relE 1, 140x110/PNG, exclude_object 1, BEFORE/AFTER_LAYER_CHANGE
+        let (mp, _, _) = write_orca_profile_files_with_hints(
+            &dir,
+            &json!({ "printer": { "bedWidth": 220, "bedDepth": 220, "bedHeight": 220 } }),
+            "flashforge",
+            "Ad5x",
+        )
+        .unwrap();
+        let m: Value = serde_json::from_slice(&fs::read(mp).unwrap()).unwrap();
+        assert_eq!(m["gcode_flavor"], "klipper");
+        assert_eq!(m["use_relative_e_distances"], "1");
+        assert_eq!(m["thumbnails"], "140x110/PNG");
+        assert_eq!(m["exclude_object"], "1");
+        assert_eq!(m["before_layer_change_gcode"], ";BEFORE_LAYER_CHANGE\n;[layer_z]");
+        assert_eq!(m["layer_change_gcode"], ";AFTER_LAYER_CHANGE\n;[layer_z]");
+
+        // Guider 3 Ultra: stale 330x330x600 -> 300x330x600
+        let (mp, _, _) = write_orca_profile_files_with_hints(
+            &dir,
+            &json!({ "printer": { "bedWidth": 330, "bedDepth": 330, "bedHeight": 600 } }),
+            "flashforge",
+            "Guider3Ultra",
+        )
+        .unwrap();
+        let m: Value = serde_json::from_slice(&fs::read(mp).unwrap()).unwrap();
+        assert_eq!(m["gcode_flavor"], "klipper");
+        assert_eq!(m["printable_area"], json!(["0x0", "300x0", "300x330", "0x330"]));
+        assert_eq!(m["printable_height"], "600");
+
+        // Guider 4 Pro: stale 300x300x350 -> 300x300x300, exclude_object 1
+        let (mp, _, _) = write_orca_profile_files_with_hints(
+            &dir,
+            &json!({ "printer": { "bedWidth": 300, "bedDepth": 300, "bedHeight": 350 } }),
+            "flashforge",
+            "Guider4Pro",
+        )
+        .unwrap();
+        let m: Value = serde_json::from_slice(&fs::read(mp).unwrap()).unwrap();
+        assert_eq!(m["gcode_flavor"], "klipper");
+        assert_eq!(m["exclude_object"], "1");
+        assert_eq!(m["printable_height"], "300");
+
+        // Creator 5: stale 250x250x250 -> 256x256x256
+        let (mp, _, _) = write_orca_profile_files_with_hints(
+            &dir,
+            &json!({ "printer": { "bedWidth": 250, "bedDepth": 250, "bedHeight": 250 } }),
+            "flashforge",
+            "Creator5",
+        )
+        .unwrap();
+        let m: Value = serde_json::from_slice(&fs::read(mp).unwrap()).unwrap();
+        assert_eq!(m["gcode_flavor"], "klipper");
+        assert_eq!(m["printable_area"], json!(["0x0", "256x0", "256x256", "0x256"]));
+        assert_eq!(m["printable_height"], "256");
+
+        // Legacy Adventurer 3: marlin, relE 0, forces G92 E0
+        let (mp, _, _) = write_orca_profile_files_with_hints(
+            &dir,
+            &json!({ "printer": { "bedWidth": 150, "bedDepth": 150, "bedHeight": 150, "layerChangeGcode": "; no reset" } }),
+            "flashforge",
+            "Adventurer3",
+        )
+        .unwrap();
+        let m: Value = serde_json::from_slice(&fs::read(mp).unwrap()).unwrap();
+        assert_eq!(m["gcode_flavor"], "marlin");
+        assert_eq!(m["use_relative_e_distances"], "0");
+        assert_eq!(m["layer_change_gcode"], "G92 E0");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maps_bambu_machine_specs_and_enforces_a1_safe_accel_cap() {
+        let dir =
+            std::env::temp_dir().join(format!("infoflow-slicer-bambu-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let (mp, _, _) = write_orca_profile_files_with_hints(
+            &dir,
+            &json!({ "printer": { "brand": "bambulab", "modelId": "X1C" } }),
+            "",
+            "",
+        )
+        .unwrap();
+        let m: Value = serde_json::from_slice(&fs::read(mp).unwrap()).unwrap();
+        assert_eq!(m["gcode_flavor"], "marlin");
+        assert_eq!(m["use_relative_e_distances"], "1");
+        assert_eq!(m["bed_exclude_area"], json!(["0x0", "18x0", "18x28", "0x28"]));
+        assert_eq!(m["layer_change_gcode"], "M73 L{layer_num+1}\nM991 S0 P{layer_num}");
+
+        for model in ["A1", "A1Mini"] {
+            let (mp, pp, _) = write_orca_profile_files_with_hints(
+                &dir,
+                &json!({
+                    "printer": { "brand": "bambulab", "modelId": model },
+                    "process": {
+                        "accel": {
+                            "defaultMmS2": 12000,
+                            "outerWallMmS2": 8000,
+                            "travelMmS2": 10000
+                        }
+                    }
+                }),
+                "",
+                "",
+            )
+            .unwrap();
+            let m: Value = serde_json::from_slice(&fs::read(mp).unwrap()).unwrap();
+            let p: Value = serde_json::from_slice(&fs::read(pp).unwrap()).unwrap();
+            assert_eq!(m["machine_max_acceleration_x"], json!(["6000", "6000"]));
+            assert_eq!(m["machine_max_acceleration_y"], json!(["6000", "6000"]));
+            assert_eq!(m["machine_max_acceleration_travel"], json!(["6000", "6000"]));
+            assert_eq!(p["default_acceleration"], "6000");
+            assert_eq!(p["outer_wall_acceleration"], "6000");
+            assert_eq!(p["travel_acceleration"], "6000");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maps_bed_plate_type_to_matching_temp_keys_only() {
+        let dir =
+            std::env::temp_dir().join(format!("infoflow-slicer-plate-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        for (raw, active_key, label) in [
+            ("cool_plate", "cool_plate_temp", "Cool Plate"),
+            ("engineering_plate", "eng_plate_temp", "Engineering Plate"),
+            ("engineering", "eng_plate_temp", "Engineering Plate"),
+            ("hot_plate", "hot_plate_temp", "High Temp Plate"),
+            ("smooth_pei", "hot_plate_temp", "High Temp Plate"),
+            ("textured_plate", "textured_plate_temp", "Textured PEI Plate"),
+        ] {
+            let (_, pp, fp) = write_orca_profile_files(
+                &dir,
+                &json!({
+                    "bedPlateType": raw,
+                    "filaments": [{ "material": "PLA", "bedTemp": 60, "bedTempFirstLayer": 65 }]
+                }),
+            )
+            .unwrap();
+            let p: Value = serde_json::from_slice(&fs::read(pp).unwrap()).unwrap();
+            let f: Value = serde_json::from_slice(&fs::read(fp).unwrap()).unwrap();
+            assert_eq!(p["curr_bed_type"], label, "plate={raw}");
+            for k in ["cool_plate_temp", "eng_plate_temp", "hot_plate_temp", "textured_plate_temp"] {
+                let want = if k == active_key { "60" } else { "0" };
+                let want_init = if k == active_key { "65" } else { "0" };
+                assert_eq!(f[k], json!([want]), "plate={raw} key={k}");
+                assert_eq!(f[format!("{k}_initial_layer")], json!([want_init]), "plate={raw} key={k}_initial_layer");
+            }
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exports_full_multi_filament_arrays_and_process_fidelity() {
+        let dir =
+            std::env::temp_dir().join(format!("infoflow-slicer-multi-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let settings = json!({
+            "brand": "flashforge",
+            "bedPlateType": "textured_plate",
+            "printer": { "brand": "flashforge", "modelId": "Ad5x" },
+            "filaments": [
+                {
+                    "material": "PLA", "color": "#112233", "nozzleTemp": 220, "nozzleTempFirstLayer": 225,
+                    "bedTemp": 55, "bedTempFirstLayer": 60, "chamberTemp": 0,
+                    "densityGcm3": 1.24, "diameterMm": 1.75, "flowRatio": 0.98,
+                    "fanMinPct": 80, "fanMaxPct": 100, "closeFanFirstLayers": 1,
+                    "overhangFanSpeed": 100, "overhangFanThreshold": 50,
+                    "slowDownLayerTime": 6, "slowDownMinSpeed": 20,
+                    "maxVolumetricSpeed": 21, "pressureAdvance": 0.03,
+                    "retractionMm": 0.8, "retractionSpeedMmS": 30, "zHopMm": 0.4
+                },
+                {
+                    "material": "PETG", "color": "#445566", "nozzleTemp": 245, "nozzleTempFirstLayer": 250,
+                    "bedTemp": 75, "bedTempFirstLayer": 80, "chamberTemp": 35,
+                    "densityGcm3": 1.27, "diameterMm": 1.75, "flowRatio": 0.95,
+                    "fanMinPct": 30, "fanMaxPct": 60, "closeFanFirstLayers": 2,
+                    "overhangFanSpeed": 90, "overhangFanThreshold": 25,
+                    "slowDownLayerTime": 10, "slowDownMinSpeed": 15,
+                    "maxVolumetricSpeed": 15, "pressureAdvance": 0.0,
+                    "retractionMm": 1.0, "retractionSpeedMmS": 35, "zHopMm": 0.6
+                }
+            ],
+            "process": {
+                "quality": {
+                    "layerHeight": 0.2, "firstLayerHeight": 0.25,
+                    "lineWidth": 0.42, "outerWallLineWidth": 0.42, "innerWallLineWidth": 0.45,
+                    "initialLayerLineWidth": 0.5, "sparseInfillLineWidth": 0.45, "topSurfaceLineWidth": 0.42,
+                    "seamPosition": "aligned", "elephantFootCompensation": 0.15, "enableArcFitting": true
+                },
+                "strength": {
+                    "wallLoops": 3, "wallOrder": "inner_first", "infillDensityPct": 20,
+                    "infillPattern": "gyroid", "topShellLayers": 5, "bottomShellLayers": 3
+                },
+                "speed": {
+                    "outerWallMmS": 180, "innerWallMmS": 280, "infillMmS": 260,
+                    "solidInfillMmS": 240, "topSurfaceMmS": 180, "firstLayerMmS": 50,
+                    "travelMmS": 500, "bridgeMmS": 30, "supportMmS": 120,
+                    "overhang1_4MmS": 0, "overhang2_4MmS": 50, "overhang3_4MmS": 30, "overhang4_4MmS": 10
+                },
+                "accel": {
+                    "defaultMmS2": 10000, "outerWallMmS2": 5000, "topSurfaceMmS2": 2000,
+                    "initialLayerMmS2": 500, "travelMmS2": 10000
+                },
+                "support": {
+                    "enabled": true, "type": "tree", "style": "organic",
+                    "overhangAngleDeg": 30, "zGapMm": 0.2, "interfaceLayers": 2, "xyGapMm": 0.35
+                },
+                "others": {
+                    "adhesion": "brim", "brimWidthMm": 5, "skirtLoops": 0, "raftLayers": 0,
+                    "wipe": true, "wipeDistanceMm": 2, "zHopMm": 0.4, "zHopTypes": "Auto Lift",
+                    "wipeTowerEnabled": true, "wipeTowerWidthMm": 35, "flushVolumeMm3": 250
+                }
+            }
+        });
+
+        let (_, pp, fp) = write_orca_profile_files(&dir, &settings).unwrap();
+        let p: Value = serde_json::from_slice(&fs::read(pp).unwrap()).unwrap();
+        let f: Value = serde_json::from_slice(&fs::read(fp).unwrap()).unwrap();
+
+        // Parallel arrays of length 2
+        assert_eq!(f["filament_type"], json!(["PLA", "PETG"]));
+        assert_eq!(f["filament_colour"], json!(["#112233", "#445566"]));
+        assert_eq!(f["nozzle_temperature"], json!(["220", "245"]));
+        assert_eq!(f["nozzle_temperature_initial_layer"], json!(["225", "250"]));
+        assert_eq!(f["textured_plate_temp"], json!(["55", "75"]));
+        assert_eq!(f["chamber_temperature"], json!(["0", "35"]));
+        assert_eq!(f["fan_min_speed"], json!(["80", "30"]));
+        assert_eq!(f["fan_max_speed"], json!(["100", "60"]));
+        assert_eq!(f["close_fan_the_first_x_layers"], json!(["1", "2"]));
+        assert_eq!(f["overhang_fan_speed"], json!(["100", "90"]));
+        assert_eq!(f["overhang_fan_threshold"], json!(["50%", "25%"]));
+        assert_eq!(f["slow_down_layer_time"], json!(["6", "10"]));
+        assert_eq!(f["slow_down_min_speed"], json!(["20", "15"]));
+        assert_eq!(f["filament_max_volumetric_speed"], json!(["21", "15"]));
+        assert_eq!(f["pressure_advance"], json!(["0.03", "0"]));
+        assert_eq!(f["enable_pressure_advance"], json!(["1", "0"]));
+        assert_eq!(f["filament_retraction_length"], json!(["0.8", "1"]));
+        assert_eq!(f["filament_retraction_speed"], json!(["30", "35"]));
+        assert_eq!(f["filament_z_hop"], json!(["0.4", "0.6"]));
+
+        // Process fields
+        assert_eq!(p["inner_wall_line_width"], "0.45");
+        assert_eq!(p["initial_layer_line_width"], "0.5");
+        assert_eq!(p["wall_sequence"], "inner wall/outer wall");
+        assert_eq!(p["sparse_infill_pattern"], "gyroid");
+        assert_eq!(p["seam_position"], "aligned");
+        assert_eq!(p["elefant_foot_compensation"], "0.15");
+        assert_eq!(p["enable_arc_fitting"], "1");
+        assert_eq!(p["outer_wall_speed"], "180");
+        assert_eq!(p["overhang_2_4_speed"], "50");
+        assert_eq!(p["overhang_4_4_speed"], "10");
+        assert_eq!(p["bridge_speed"], "30");
+        assert_eq!(p["default_acceleration"], "10000");
+        assert_eq!(p["outer_wall_acceleration"], "5000");
+        assert_eq!(p["top_surface_acceleration"], "2000");
+        assert_eq!(p["initial_layer_acceleration"], "500");
+        assert_eq!(p["travel_acceleration"], "10000");
+        assert_eq!(p["support_style"], "organic");
+        assert_eq!(p["support_threshold_angle"], "30");
+        assert_eq!(p["support_top_z_distance"], "0.2");
+        assert_eq!(p["support_interface_top_layers"], "2");
+        assert_eq!(p["support_object_xy_distance"], "0.35");
+        assert_eq!(p["brim_type"], "outer_only");
+        assert_eq!(p["brim_width"], "5");
+        assert_eq!(p["wipe"], "1");
+        assert_eq!(p["wipe_distance"], "2");
+        assert_eq!(p["z_hop"], "0.4");
+        assert_eq!(p["z_hop_types"], "Auto Lift");
+        assert_eq!(p["enable_prime_tower"], "1");
+        assert_eq!(p["prime_tower_width"], "35");
+        assert_eq!(p["flush_volumes_matrix"], json!(["0", "250", "250", "0"]));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_slice_output_stats_from_gcode_and_3mf() {
+        let dir =
+            std::env::temp_dir().join(format!("infoflow-slicer-stats-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let gcode_path = dir.join("out.gcode");
+        fs::write(
+            &gcode_path,
+            "; total layer number: 120\n; filament used [mm] = 1000.5, 200.25\n; filament used [g] = 3.2, 0.8\n; estimated printing time (normal mode) = 1h 2m 3s\nG28\n",
+        )
+        .unwrap();
+        let gstats = parse_slice_output_stats(&gcode_path, false);
+        assert_eq!(gstats["layerCount"], json!(120));
+        assert_eq!(gstats["estimatedSeconds"], json!(3723));
+        assert_eq!(gstats["filamentWeightG"], json!(4.0));
+        assert_eq!(gstats["filamentLengthMm"], json!(1200.75));
+
+        let zip_path = dir.join("out.gcode.3mf");
+        {
+            let f = fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            zw.start_file("Metadata/slice_info.config", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zw.write_all(
+                br#"<config><plate><metadata key="prediction" value="5400"/><metadata key="weight" value="18.75"/><metadata key="layer_count" value="210"/></plate></config>"#,
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        let zstats = parse_slice_output_stats(&zip_path, true);
+        assert_eq!(zstats["estimatedSeconds"], json!(5400));
+        assert_eq!(zstats["filamentWeightG"], json!(18.75));
+        assert_eq!(zstats["layerCount"], json!(210));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_vendor_cli_candidates_without_spawning() {
+        let dir =
+            std::env::temp_dir().join(format!("infoflow-slicer-vendor-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join(if cfg!(windows) {
+            "orca-flashforge.exe"
+        } else {
+            "orca-flashforge"
+        });
+        fs::write(&fake, b"not-a-real-binary").unwrap();
+        let found = detect_vendor_slicer_in_candidates("orca-flashforge", vec![fake.clone()])
+            .expect("should detect candidate file");
+        assert!(found.available);
+        assert_eq!(found.engine, "orca-flashforge");
+        assert_eq!(PathBuf::from(found.path), fake);
+        assert!(detect_vendor_slicer_in_candidates("bambu-studio", vec![dir.join("missing")]).is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2244,6 +4218,53 @@ mod tests {
         let f: Value = serde_json::from_slice(&fs::read(f_path).unwrap()).unwrap();
         assert_eq!(f["filament_type"], json!(["PLA"]));
         assert_eq!(m["layer_change_gcode"], "G92 E0 ; PLA");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn translates_extended_placeholders_and_guards_flush_matrix_length() {
+        let dir =
+            std::env::temp_dir().join(format!("infoflow-slicer-ext-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let settings = json!({
+            "bedPlateType": "textured_pei",
+            "printer": {
+                "brand": "bambulab",
+                "modelId": "X1C",
+                "texturedPeiZOffsetMm": -0.04,
+                "startGcode": "G29.1 Z{pei_z}",
+                "layerChangeGcode": "M73 L{layer}\nM991 S0 P{layer_num}\n;Z={layer_z}\nM73 L{layer_num+1}"
+            },
+            "filaments": [{ "material": "PLA" }, { "material": "PETG" }],
+            "process": {
+                "others": {
+                    "flushVolumesMatrix": [0, 300, 99999] // 1 invalid -> len 2 != 2*2=4 -> omitted
+                }
+            }
+        });
+        let (m_path, p_path, _f_path) = write_orca_profile_files(&dir, &settings).unwrap();
+        let m: Value = serde_json::from_slice(&fs::read(m_path).unwrap()).unwrap();
+        let p: Value = serde_json::from_slice(&fs::read(p_path).unwrap()).unwrap();
+        assert_eq!(m["machine_start_gcode"], "G29.1 Z-0.04");
+        assert_eq!(
+            m["layer_change_gcode"],
+            "M73 L{layer_num+1}\nM991 S0 P[layer_num]\n;Z=[layer_z]\nM73 L{layer_num+1}"
+        );
+        assert!(p.get("flush_volumes_matrix").is_none());
+
+        // G4P and C5 travel accel aligned with frontend profiles.ts (30000)
+        for model in ["Guider4Pro", "Creator5"] {
+            let (mp, _, _) = write_orca_profile_files_with_hints(
+                &dir,
+                &json!({ "printer": { "brand": "flashforge", "modelId": model } }),
+                "",
+                "",
+            )
+            .unwrap();
+            let mm: Value = serde_json::from_slice(&fs::read(mp).unwrap()).unwrap();
+            assert_eq!(mm["machine_max_acceleration_travel"], json!(["30000", "30000"]));
+        }
+
         let _ = fs::remove_dir_all(&dir);
     }
 
