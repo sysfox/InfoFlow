@@ -37,8 +37,12 @@ export function captureCycleSnapshot(wsId: string, projId: string, cycleId: stri
   );
 }
 
-export function fetchCycleVelocity(wsId: string, projId: string) {
-  return api.getData<VelocityItem[]>(`${projectBase(wsId, projId)}/cycles/velocity`);
+export async function fetchCycleVelocity(wsId: string, projId: string): Promise<VelocityItem[]> {
+  const data = await api.getData<VelocityItem[] | { cycles?: VelocityItem[] }>(
+    `${projectBase(wsId, projId)}/cycles/velocity`
+  );
+  if (Array.isArray(data)) return data;
+  return data?.cycles ?? [];
 }
 
 export function rolloverCycle(

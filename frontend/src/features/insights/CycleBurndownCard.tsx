@@ -46,8 +46,12 @@ export function CycleBurndownCard({
       : (data?.snapshots ?? []).map((s, idx, arr) => {
           const maxTotal = arr[0]?.total_issues ?? s.total_issues;
           const remaining = Math.max(0, s.total_issues - s.completed_issues - s.cancelled_issues);
-          const ideal =
-            arr.length <= 1 ? maxTotal : Math.max(0, maxTotal * (1 - idx / (arr.length - 1)));
+          const matchedIdeal = data?.ideal?.find((pt) => pt.date === s.snapshot_date);
+          const ideal = matchedIdeal
+            ? matchedIdeal.remaining_issues
+            : arr.length <= 1
+              ? maxTotal
+              : Math.max(0, maxTotal * (1 - idx / (arr.length - 1)));
           return {
             date: s.snapshot_date,
             remaining_issues: remaining,

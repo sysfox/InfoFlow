@@ -25,6 +25,7 @@ export interface CycleBurndown {
   end_date?: string | null;
   snapshots: CycleSnapshot[];
   points?: BurndownPoint[];
+  ideal?: { date: string; remaining_issues: number; remaining_points?: number }[];
 }
 
 export interface VelocityItem {
