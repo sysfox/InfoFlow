@@ -30,6 +30,7 @@
   },
   "bulk": {
     "selected": "{{count}} selected",
+    "selectAll": "Select all",
     "clear": "Clear",
     "state": "State",
     "priority": "Priority",
@@ -40,6 +41,25 @@
     "dueDate": "Due date",
     "delete": "Delete",
     "confirmDelete": "Delete {{count}} selected issues?"
+  },
+  "views": {
+    "today": "Today",
+    "previousMonth": "Previous month",
+    "nextMonth": "Next month",
+    "previousWeek": "Previous week",
+    "nextWeek": "Next week",
+    "issue": "Issue",
+    "empty": "No issues",
+    "unscheduledCount": "{{count}} unscheduled",
+    "weekdays": {
+      "mon": "Mon",
+      "tue": "Tue",
+      "wed": "Wed",
+      "thu": "Thu",
+      "fri": "Fri",
+      "sat": "Sat",
+      "sun": "Sun"
+    }
   },
   "errors": {
     "loadFailed": "Failed to load",

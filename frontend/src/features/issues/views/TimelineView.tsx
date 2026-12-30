@@ -1,12 +1,13 @@
 import { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import type { Issue, State } from "../../../types/api";
+import type { IssueItem, State } from "../types";
 import { Avatar, Button, cn } from "../../../components/ui";
 
 export interface TimelineViewProps {
-  issues: Issue[];
+  issues: IssueItem[];
   states?: State[];
-  onSelectIssue?: (issue: Issue) => void;
+  onSelectIssue?: (issue: IssueItem) => void;
   onUpdateDates?: (
     issueId: string,
     patch: { start_date: string | null; due_date: string | null }
@@ -48,6 +49,7 @@ export function TimelineView({
   onUpdateDates,
   canWrite = false,
 }: TimelineViewProps) {
+  const { t } = useTranslation("issueExt");
   const [windowStart, setWindowStart] = useState(() => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -81,7 +83,7 @@ export function TimelineView({
     [issues]
   );
 
-  const handleBarPointerDown = (e: React.PointerEvent<HTMLDivElement>, issue: Issue) => {
+  const handleBarPointerDown = (e: React.PointerEvent<HTMLDivElement>, issue: IssueItem) => {
     if (!canWrite || !onUpdateDates) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -96,7 +98,7 @@ export function TimelineView({
     }
   };
 
-  const handleBarPointerUp = (issue: Issue) => {
+  const handleBarPointerUp = (issue: IssueItem) => {
     if (!dragState || dragState.issueId !== issue.id) return;
     const shift = dragState.deltaDays;
     setDragState(null);
@@ -122,7 +124,7 @@ export function TimelineView({
             size="sm"
             variant="ghost"
             onClick={() => setWindowStart((prev) => addDays(prev, -7))}
-            aria-label="Previous week"
+            aria-label={t("views.previousWeek")}
           >
             <ChevronLeft className="h-4 w-4" />
           </Button>
@@ -130,7 +132,7 @@ export function TimelineView({
             size="sm"
             variant="ghost"
             onClick={() => setWindowStart((prev) => addDays(prev, 7))}
-            aria-label="Next week"
+            aria-label={t("views.nextWeek")}
           >
             <ChevronRight className="h-4 w-4" />
           </Button>
@@ -142,7 +144,7 @@ export function TimelineView({
           {/* Header */}
           <div className="flex border-b border-subtle bg-layer-1">
             <div className="sticky left-0 z-10 w-60 shrink-0 border-r border-subtle bg-layer-1 px-3 py-2 text-xs font-medium text-tertiary">
-              Issue
+              {t("views.issue")}
             </div>
             <div className="flex" style={{ width: totalWidth }}>
               {days.map((d) => {
@@ -216,6 +218,7 @@ export function TimelineView({
                         <Avatar
                           name={issue.assignee.name}
                           color={issue.assignee.avatar_color}
+                          src={issue.assignee.avatar_url}
                           size="xs"
                         />
                       )}
@@ -229,7 +232,9 @@ export function TimelineView({
 
           {scheduled.length === 0 && (
             <div className="px-4 py-8 text-center text-xs text-tertiary">
-              {issues.length === 0 ? "—" : `${unscheduled.length} unscheduled`}
+              {issues.length === 0
+                ? t("views.empty")
+                : t("views.unscheduledCount", { count: unscheduled.length })}
             </div>
           )}
         </div>

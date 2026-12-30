@@ -30,6 +30,7 @@
   },
   "bulk": {
     "selected": "已选 {{count}} 项",
+    "selectAll": "全选",
     "clear": "清除",
     "state": "状态",
     "priority": "优先级",
@@ -40,6 +41,25 @@
     "dueDate": "截止日期",
     "delete": "删除",
     "confirmDelete": "确认删除所选的 {{count}} 个任务？"
+  },
+  "views": {
+    "today": "今天",
+    "previousMonth": "上个月",
+    "nextMonth": "下个月",
+    "previousWeek": "上一周",
+    "nextWeek": "下一周",
+    "issue": "任务",
+    "empty": "暂无任务",
+    "unscheduledCount": "{{count}} 项未排期",
+    "weekdays": {
+      "mon": "周一",
+      "tue": "周二",
+      "wed": "周三",
+      "thu": "周四",
+      "fri": "周五",
+      "sat": "周六",
+      "sun": "周日"
+    }
   },
   "errors": {
     "loadFailed": "加载失败",

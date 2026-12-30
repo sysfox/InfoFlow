@@ -1,12 +1,13 @@
 import { useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import { Calendar } from "lucide-react";
-import type { Issue, State } from "../../../types/api";
+import type { IssueItem, State } from "../types";
 import { Avatar, Badge } from "../../../components/ui";
 
 export interface GalleryViewProps {
-  issues: Issue[];
+  issues: IssueItem[];
   states?: State[];
-  onSelectIssue?: (issue: Issue) => void;
+  onSelectIssue?: (issue: IssueItem) => void;
 }
 
 const PRIORITY_BADGE: Record<string, "danger" | "warning" | "info" | "neutral"> = {
@@ -18,6 +19,7 @@ const PRIORITY_BADGE: Record<string, "danger" | "warning" | "info" | "neutral"> 
 };
 
 export function GalleryView({ issues, states = [], onSelectIssue }: GalleryViewProps) {
+  const { t } = useTranslation(["issueExt", "common"]);
   const stateMap = useMemo(() => {
     const map = new Map<string, State>();
     for (const s of states) map.set(s.id, s);
@@ -27,7 +29,7 @@ export function GalleryView({ issues, states = [], onSelectIssue }: GalleryViewP
   if (issues.length === 0) {
     return (
       <div className="rounded-lg border border-subtle bg-surface-1 px-6 py-12 text-center text-sm text-tertiary">
-        —
+        {t("issueExt:views.empty")}
       </div>
     );
   }
@@ -56,7 +58,7 @@ export function GalleryView({ issues, states = [], onSelectIssue }: GalleryViewP
                 </div>
                 {issue.priority !== "none" && (
                   <Badge variant={PRIORITY_BADGE[issue.priority] ?? "neutral"} size="sm">
-                    {issue.priority}
+                    {t(`common:priorities.${issue.priority}`)}
                   </Badge>
                 )}
               </div>
@@ -92,6 +94,7 @@ export function GalleryView({ issues, states = [], onSelectIssue }: GalleryViewP
                 <Avatar
                   name={issue.assignee.name}
                   color={issue.assignee.avatar_color}
+                  src={issue.assignee.avatar_url}
                   size="xs"
                 />
               )}

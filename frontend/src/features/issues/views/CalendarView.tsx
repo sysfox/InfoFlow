@@ -1,12 +1,13 @@
 import { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import type { Issue, State } from "../../../types/api";
+import type { IssueItem, State } from "../types";
 import { Button, cn } from "../../../components/ui";
 
 export interface CalendarViewProps {
-  issues: Issue[];
+  issues: IssueItem[];
   states?: State[];
-  onSelectIssue?: (issue: Issue) => void;
+  onSelectIssue?: (issue: IssueItem) => void;
   onUpdateDueDate?: (issueId: string, dueDate: string) => void;
   canWrite?: boolean;
 }
@@ -25,6 +26,7 @@ export function CalendarView({
   onUpdateDueDate,
   canWrite = false,
 }: CalendarViewProps) {
+  const { t, i18n } = useTranslation("issueExt");
   const [cursor, setCursor] = useState(() => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), 1);
@@ -39,7 +41,7 @@ export function CalendarView({
   }, [states]);
 
   const byDate = useMemo(() => {
-    const map = new Map<string, Issue[]>();
+    const map = new Map<string, IssueItem[]>();
     for (const issue of issues) {
       if (!issue.due_date) continue;
       const key = issue.due_date.slice(0, 10);
@@ -68,7 +70,15 @@ export function CalendarView({
   }, [cursor]);
 
   const todayStr = formatDay(new Date());
-  const weekLabels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const weekLabels = [
+    t("views.weekdays.mon"),
+    t("views.weekdays.tue"),
+    t("views.weekdays.wed"),
+    t("views.weekdays.thu"),
+    t("views.weekdays.fri"),
+    t("views.weekdays.sat"),
+    t("views.weekdays.sun"),
+  ];
 
   const shiftMonth = (delta: number) => {
     setCursor((prev) => new Date(prev.getFullYear(), prev.getMonth() + delta, 1));
@@ -78,10 +88,18 @@ export function CalendarView({
     <div className="rounded-lg border border-subtle bg-surface-1 overflow-hidden">
       <div className="flex items-center justify-between border-b border-subtle px-3 py-2">
         <span className="text-sm font-semibold text-primary">
-          {cursor.toLocaleDateString(undefined, { month: "long", year: "numeric" })}
+          {cursor.toLocaleDateString(i18n.resolvedLanguage || undefined, {
+            month: "long",
+            year: "numeric",
+          })}
         </span>
         <div className="flex items-center gap-1">
-          <Button size="sm" variant="ghost" onClick={() => shiftMonth(-1)} aria-label="Previous month">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => shiftMonth(-1)}
+            aria-label={t("views.previousMonth")}
+          >
             <ChevronLeft className="h-4 w-4" />
           </Button>
           <Button
@@ -92,9 +110,14 @@ export function CalendarView({
               setCursor(new Date(now.getFullYear(), now.getMonth(), 1));
             }}
           >
-            Today
+            {t("views.today")}
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => shiftMonth(1)} aria-label="Next month">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => shiftMonth(1)}
+            aria-label={t("views.nextMonth")}
+          >
             <ChevronRight className="h-4 w-4" />
           </Button>
         </div>
