@@ -223,6 +223,16 @@ export const computeApi = {
       payload
     ),
 
+  updateNodeConfig: (
+    wsId: string,
+    nodeId: string,
+    payload: { global_max_concurrency: number }
+  ) =>
+    api.patchData<{ global_max_concurrency: number }>(
+      `/api/v1/workspaces/${enc(wsId)}/compute/nodes/${enc(nodeId)}/config`,
+      payload
+    ),
+
   listNodeMembers: (wsId: string, nodeId: string) =>
     api.getList<ComputeNodeMemberDTO>(
       `/api/v1/workspaces/${enc(wsId)}/compute/nodes/${enc(nodeId)}/members`

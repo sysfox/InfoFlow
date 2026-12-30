@@ -40,6 +40,7 @@ export function ComputeNodeSettingsDrawer({
   const queryClient = useQueryClient();
 
   const [displayName, setDisplayName] = useState("");
+  const [globalMaxConcurrency, setGlobalMaxConcurrency] = useState("1");
   const [maxConcurrency, setMaxConcurrency] = useState("1");
   const [enabled, setEnabled] = useState(true);
   const [allowMCP, setAllowMCP] = useState(true);
@@ -69,6 +70,7 @@ export function ComputeNodeSettingsDrawer({
     if (initializedKeyRef.current === node.id) return;
     initializedKeyRef.current = node.id;
     setDisplayName(node.binding.display_name || "");
+    setGlobalMaxConcurrency(String(node.compute_config?.global_max_concurrency || 1));
     setMaxConcurrency(String(node.binding.max_concurrency || 1));
     setEnabled(Boolean(node.binding.enabled));
     setAllowMCP(Boolean(node.binding.allow_mcp));
@@ -182,9 +184,24 @@ export function ComputeNodeSettingsDrawer({
   });
 
   const saveMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (!node) throw new Error("No node selected");
       const conc = Math.max(1, Math.min(64, Math.round(Number(maxConcurrency) || 1)));
+      const nextGlobalConc = Math.max(
+        1,
+        Math.min(64, Math.round(Number(globalMaxConcurrency) || 1))
+      );
+      const currentGlobalConc = node.compute_config?.global_max_concurrency || 1;
+      const shouldUpdateGlobal =
+        Boolean(node.is_system_admin) &&
+        Boolean(node.connected) &&
+        nextGlobalConc !== currentGlobalConc;
+
+      if (shouldUpdateGlobal) {
+        await computeApi.updateNodeConfig(wsId, node.id, {
+          global_max_concurrency: nextGlobalConc,
+        });
+      }
       return computeApi.updateBinding(wsId, node.id, {
         display_name: displayName.trim(),
         max_concurrency: conc,
@@ -199,6 +216,7 @@ export function ComputeNodeSettingsDrawer({
     onSuccess: () => {
       setSaveFeedback({ kind: "ok", text: t("settings.saved") });
       void queryClient.invalidateQueries({ queryKey: ["compute-nodes", wsId] });
+      void queryClient.invalidateQueries({ queryKey: ["nodes", wsId] });
       void queryClient.invalidateQueries({ queryKey: ["slicer-compute-nodes", wsId] });
     },
     onError: (err) => {
@@ -321,15 +339,27 @@ export function ComputeNodeSettingsDrawer({
               placeholder={node.name}
               onChange={(e) => setDisplayName(e.target.value)}
             />
-            <Input
-              id="compute-setting-concurrency"
-              type="number"
-              min={1}
-              max={64}
-              label={t("settings.maxConcurrency")}
-              value={maxConcurrency}
-              onChange={(e) => setMaxConcurrency(e.target.value)}
-            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                id="compute-setting-global-concurrency"
+                type="number"
+                min={1}
+                max={64}
+                label={t("settings.globalMaxConcurrency")}
+                value={globalMaxConcurrency}
+                disabled={!node.is_system_admin || !node.connected}
+                onChange={(e) => setGlobalMaxConcurrency(e.target.value)}
+              />
+              <Input
+                id="compute-setting-concurrency"
+                type="number"
+                min={1}
+                max={64}
+                label={t("settings.maxConcurrency")}
+                value={maxConcurrency}
+                onChange={(e) => setMaxConcurrency(e.target.value)}
+              />
+            </div>
             <div className="space-y-2 pt-1">
               <label className="flex items-center gap-2 text-13 text-primary cursor-pointer">
                 <input

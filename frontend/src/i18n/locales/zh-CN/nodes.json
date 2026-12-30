@@ -444,6 +444,9 @@
     },
     "bindings": {
       "title": "共享工作区",
+      "globalMaxConcurrency": "节点最大并行任务数",
+      "saveGlobalConcurrency": "应用",
+      "globalConcurrencySaved": "已更新",
       "addButton": "绑定工作区",
       "workspaceField": "工作区",
       "selectWorkspace": "选择工作区...",

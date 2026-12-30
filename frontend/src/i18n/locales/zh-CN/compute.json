@@ -204,6 +204,7 @@
   "settings": {
     "title": "算力节点设置",
     "displayName": "显示名称",
+    "globalMaxConcurrency": "节点最大并行任务数",
     "maxConcurrency": "最大并发",
     "enabled": "对当前工作区启用",
     "allowMcp": "允许 MCP 访问",

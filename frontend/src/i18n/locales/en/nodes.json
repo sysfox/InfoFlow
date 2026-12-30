@@ -444,6 +444,9 @@
     },
     "bindings": {
       "title": "Shared Workspaces",
+      "globalMaxConcurrency": "Node max parallel jobs",
+      "saveGlobalConcurrency": "Apply",
+      "globalConcurrencySaved": "Updated",
       "addButton": "Bind Workspace",
       "workspaceField": "Workspace",
       "selectWorkspace": "Select workspace...",

@@ -204,6 +204,7 @@
   "settings": {
     "title": "Compute node settings",
     "displayName": "Display name",
+    "globalMaxConcurrency": "Node max parallel jobs",
     "maxConcurrency": "Max concurrency",
     "enabled": "Enabled for workspace",
     "allowMcp": "Allow MCP access",

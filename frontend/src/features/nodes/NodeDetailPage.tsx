@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -27,6 +27,7 @@ import { api } from "../../api/client";
 import { useAuth } from "../../hooks/useAuth";
 import { mergeHistoryWithLiveTail, useTelemetryStream } from "../../hooks/useTelemetryStream";
 import { nodesApi } from "./api";
+import { computeApi } from "../compute/api";
 import { printersApi } from "../printers/api";
 import { brandLabel, isPrinterOnline, normalizePrinterState, stateBadgeVariant } from "../printers/constants";
 import { NodeTerminal } from "./NodeTerminal";
@@ -509,7 +510,12 @@ export function NodeDetailPage() {
 
           {/* System-Admin Shared Workspaces Panel (compute nodes only) */}
           {isSystemAdmin && isCompute && (
-            <NodeBindingsPanel wsId={wsId} nodeId={nodeId} />
+            <NodeBindingsPanel
+              wsId={wsId}
+              nodeId={nodeId}
+              globalMaxConcurrency={node.compute_config?.global_max_concurrency ?? 1}
+              connected={Boolean(node.connected)}
+            />
           )}
 
           {/* Host spec + Disks */}
@@ -729,12 +735,45 @@ interface BindingFormState {
   shared_data_dirs: { alias: string; path: string }[];
 }
 
-function NodeBindingsPanel({ wsId, nodeId }: { wsId: string; nodeId: string }) {
+function NodeBindingsPanel({
+  wsId,
+  nodeId,
+  globalMaxConcurrency,
+  connected,
+}: {
+  wsId: string;
+  nodeId: string;
+  globalMaxConcurrency: number;
+  connected: boolean;
+}) {
   const { t } = useTranslation(["nodes", "common"]);
   const qc = useQueryClient();
   const [form, setForm] = useState<BindingFormState | null>(null);
   const [actionError, setActionError] = useState("");
   const [removeBindingTarget, setRemoveBindingTarget] = useState<{ workspaceId: string; label: string } | null>(null);
+  const [globalConcInput, setGlobalConcInput] = useState(String(globalMaxConcurrency || 1));
+  const [globalConcSaved, setGlobalConcSaved] = useState(false);
+
+  useEffect(() => {
+    setGlobalConcInput(String(globalMaxConcurrency || 1));
+  }, [globalMaxConcurrency]);
+
+  const updateGlobalConcMut = useMutation({
+    mutationFn: (conc: number) =>
+      computeApi.updateNodeConfig(wsId, nodeId, { global_max_concurrency: conc }),
+    onSuccess: (res) => {
+      setActionError("");
+      setGlobalConcInput(String(res.global_max_concurrency));
+      setGlobalConcSaved(true);
+      void qc.invalidateQueries({ queryKey: ["node", wsId, nodeId] });
+      void qc.invalidateQueries({ queryKey: ["nodes", wsId] });
+      void qc.invalidateQueries({ queryKey: ["compute-nodes", wsId] });
+    },
+    onError: (err) => {
+      setGlobalConcSaved(false);
+      setActionError(errorMessage(err, t("detail.bindings.saveFailed")));
+    },
+  });
 
   const bindingsQuery = useQuery({
     queryKey: ["node-bindings", wsId, nodeId],
@@ -823,10 +862,51 @@ function NodeBindingsPanel({ wsId, nodeId }: { wsId: string; nodeId: string }) {
     <div className="rounded-xl border border-subtle bg-surface-1 overflow-hidden">
       <div className="px-4 py-3 border-b border-subtle flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-13 font-semibold text-primary">{t("detail.bindings.title")}</h2>
-        <Button size="xs" variant="primary" onClick={openCreate}>
-          <Plus className="h-3.5 w-3.5" />
-          {t("detail.bindings.addButton")}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <label
+              htmlFor="node-global-max-concurrency"
+              className="text-11 text-secondary whitespace-nowrap"
+            >
+              {t("detail.bindings.globalMaxConcurrency")}
+            </label>
+            <input
+              id="node-global-max-concurrency"
+              type="number"
+              min={1}
+              max={64}
+              value={globalConcInput}
+              disabled={!connected || updateGlobalConcMut.isPending}
+              onChange={(e) => {
+                setGlobalConcSaved(false);
+                setGlobalConcInput(e.target.value);
+              }}
+              className="w-16 h-7 rounded-md border border-subtle bg-layer-1 px-2 text-12 font-code text-primary disabled:opacity-60"
+            />
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={!connected}
+              loading={updateGlobalConcMut.isPending}
+              onClick={() => {
+                const conc = Math.max(1, Math.min(64, Math.round(Number(globalConcInput) || 1)));
+                setGlobalConcSaved(false);
+                updateGlobalConcMut.mutate(conc);
+              }}
+            >
+              {t("detail.bindings.saveGlobalConcurrency")}
+            </Button>
+            {globalConcSaved && (
+              <span className="text-11 text-success-primary whitespace-nowrap">
+                {t("detail.bindings.globalConcurrencySaved")}
+              </span>
+            )}
+          </div>
+          <Button size="xs" variant="primary" onClick={openCreate}>
+            <Plus className="h-3.5 w-3.5" />
+            {t("detail.bindings.addButton")}
+          </Button>
+        </div>
       </div>
 
       {(bindingsQuery.isError || actionError) && (
