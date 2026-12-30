@@ -1,0 +1,36 @@
+{
+  "title": "Check-ins",
+  "newCheckin": "New check-in",
+  "createCheckin": "Create check-in",
+  "deleteCheckin": "Delete",
+  "empty": "No check-ins yet",
+  "selectCheckin": "Select a check-in",
+  "noResponses": "No responses yet",
+  "titleLabel": "Title",
+  "titlePlaceholder": "Daily standup",
+  "promptLabel": "Prompt",
+  "promptPlaceholder": "What did you finish? What is next? Any blockers?",
+  "scheduleLabel": "Schedule (cron)",
+  "schedulePlaceholder": "0 9 * * 1-5",
+  "enabled": "Enabled",
+  "disabled": "Disabled",
+  "toggle": "Toggle",
+  "submitResponse": "Submit response",
+  "responseDate": "Date",
+  "responsePlaceholder": "Share your update...",
+  "moodLabel": "Mood",
+  "moods": {
+    "none": "None",
+    "great": "Great",
+    "good": "Good",
+    "okay": "Okay",
+    "blocked": "Blocked",
+    "stressed": "Stressed"
+  },
+  "responsesCount": "{{count}} responses",
+  "cancel": "Cancel",
+  "delete": "Delete",
+  "errors": {
+    "saveFailed": "Operation failed"
+  }
+}
