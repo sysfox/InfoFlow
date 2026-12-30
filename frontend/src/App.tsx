@@ -8,7 +8,7 @@ import { useAuth } from "./hooks/useAuth";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import type { Workspace } from "./types/api";
 import { AppShell } from "./components/layout/AppShell";
-import { Button, EmptyState, PageSkeleton, Spinner } from "./components/ui";
+import { Button, EmptyState, PageSkeleton } from "./components/ui";
 import { InviteAcceptPage, LoginPage, RegisterPage, SetupPage } from "./features/auth";
 import { ProjectIssuesPage } from "./features/issues";
 import { CyclesPage } from "./features/cycles";
@@ -83,18 +83,83 @@ function FullPageLoader() {
       role="status"
       aria-live="polite"
       aria-label={t("loadingApp")}
-      className="min-h-[100dvh] flex flex-col items-center justify-center gap-4 bg-canvas text-primary"
+      className="min-h-[100dvh] flex flex-col items-center justify-center gap-6 bg-canvas text-primary overflow-hidden"
     >
-      <div className="relative flex items-center justify-center">
+      <div className="relative flex h-36 w-36 items-center justify-center">
         <span
           aria-hidden="true"
-          className="if-brand-pulse absolute inset-0 rounded-xl bg-accent-primary/25"
+          className="if-splash-glow pointer-events-none absolute -inset-6 rounded-full"
         />
-        <div className="relative flex h-11 w-11 items-center justify-center rounded-xl bg-accent-primary text-on-color text-15 font-bold shadow-overlay-100 select-none">
-          IF
+        <span
+          aria-hidden="true"
+          className="if-splash-ripple pointer-events-none absolute h-24 w-24 rounded-full border border-accent-strong/40"
+        />
+        <span
+          aria-hidden="true"
+          className="if-splash-ripple-delayed pointer-events-none absolute h-24 w-24 rounded-full border border-accent-strong/30"
+        />
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 120 120"
+          className="if-splash-orbit-inner pointer-events-none absolute h-32 w-32"
+        >
+          <circle
+            cx="60"
+            cy="60"
+            r="54"
+            fill="none"
+            stroke="var(--border-accent-subtle)"
+            strokeWidth="1.25"
+            strokeDasharray="3 7"
+            strokeLinecap="round"
+            opacity="0.7"
+          />
+          <circle cx="60" cy="6" r="2.75" fill="var(--bg-accent-primary)" opacity="0.85" />
+        </svg>
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 100 100"
+          className="if-splash-orbit-outer pointer-events-none absolute h-[108px] w-[108px]"
+        >
+          <circle
+            cx="50"
+            cy="50"
+            r="44"
+            fill="none"
+            stroke="var(--border-primary)"
+            strokeWidth="2.25"
+            opacity="0.65"
+          />
+          <circle
+            cx="50"
+            cy="50"
+            r="44"
+            fill="none"
+            stroke="var(--bg-accent-primary)"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+            strokeDasharray="72 205"
+            className="if-splash-orbit-arc"
+          />
+        </svg>
+        <div className="if-splash-float relative">
+          <div className="if-splash-badge relative flex h-[68px] w-[68px] items-center justify-center overflow-hidden rounded-[20px] text-on-color select-none">
+            <span
+              aria-hidden="true"
+              className="if-splash-shimmer pointer-events-none absolute inset-y-0 -left-4 w-8"
+            />
+            <span className="relative text-[24px] font-bold tracking-[-0.03em] leading-none">
+              IF
+            </span>
+          </div>
         </div>
       </div>
-      <Spinner size="sm" tone="muted" label={t("loadingApp")} />
+      <div
+        aria-hidden="true"
+        className="relative h-[3px] w-24 overflow-hidden rounded-full bg-layer-2"
+      >
+        <div className="if-splash-bar h-full w-full rounded-full" />
+      </div>
     </div>
   );
 }

@@ -352,16 +352,145 @@ dialog.if-modal[open]:not([data-closing])::backdrop {
   }
 }
 
-@keyframes if-brand-ring {
+@keyframes if-splash-glow-pulse {
   0%,
   100% {
-    opacity: 0.35;
-    transform: scale(1);
+    opacity: 0.45;
+    transform: scale(0.92);
   }
   50% {
-    opacity: 0;
-    transform: scale(1.45);
+    opacity: 0.85;
+    transform: scale(1.08);
   }
+}
+
+@keyframes if-splash-ripple {
+  0% {
+    opacity: 0.45;
+    transform: scale(0.86);
+  }
+  70% {
+    opacity: 0.08;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.42);
+  }
+}
+
+@keyframes if-splash-orbit-cw {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes if-splash-orbit-ccw {
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+@keyframes if-splash-arc-dash {
+  0% {
+    stroke-dasharray: 28 280;
+    stroke-dashoffset: 0;
+  }
+  50% {
+    stroke-dasharray: 120 280;
+    stroke-dashoffset: -45;
+  }
+  100% {
+    stroke-dasharray: 28 280;
+    stroke-dashoffset: -276;
+  }
+}
+
+@keyframes if-splash-float {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-2px) scale(1.02);
+  }
+}
+
+@keyframes if-splash-shimmer {
+  0%,
+  35% {
+    transform: translateX(-160%) skewX(-20deg);
+  }
+  75%,
+  100% {
+    transform: translateX(220%) skewX(-20deg);
+  }
+}
+
+@keyframes if-splash-breathe {
+  0%,
+  100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.if-splash-glow {
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--bg-accent-primary) 26%, transparent) 0%,
+    color-mix(in srgb, var(--bg-accent-primary) 10%, transparent) 42%,
+    transparent 72%
+  );
+}
+
+[data-theme="dark"] .if-splash-glow {
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--bg-accent-primary) 34%, transparent) 0%,
+    color-mix(in srgb, var(--bg-accent-primary) 12%, transparent) 44%,
+    transparent 72%
+  );
+}
+
+.if-splash-badge {
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--bg-accent-primary) 88%, #ffffff) 0%,
+    var(--bg-accent-primary) 48%,
+    var(--bg-accent-primary-active) 100%
+  );
+  box-shadow:
+    0 14px 30px -10px color-mix(in srgb, var(--bg-accent-primary) 52%, transparent),
+    0 4px 12px -4px rgba(15, 23, 42, 0.2),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+[data-theme="dark"] .if-splash-badge {
+  box-shadow:
+    0 16px 36px -10px color-mix(in srgb, var(--bg-accent-primary) 58%, transparent),
+    0 6px 16px -4px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26);
+}
+
+.if-splash-shimmer {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.28) 50%,
+    transparent 100%
+  );
+}
+
+.if-splash-bar {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--bg-accent-primary) 45%,
+    color-mix(in srgb, var(--bg-accent-primary) 65%, #ffffff) 70%,
+    transparent 100%
+  );
 }
 
 .if-page-enter {
@@ -416,8 +545,52 @@ dialog.if-modal[open]:not([data-closing])::backdrop {
     animation: if-toast-exit-motion 180ms ease-in forwards;
   }
 
-  .if-brand-pulse {
-    animation: if-brand-ring 1.6s var(--ease-out-expo) infinite;
+  .if-splash-glow {
+    animation: if-splash-glow-pulse 2.6s ease-in-out infinite;
+  }
+
+  .if-splash-ripple {
+    animation: if-splash-ripple 2.4s var(--ease-out-expo) infinite;
+  }
+
+  .if-splash-ripple-delayed {
+    animation: if-splash-ripple 2.4s var(--ease-out-expo) 1.2s infinite;
+  }
+
+  .if-splash-orbit-outer {
+    animation: if-splash-orbit-cw 2.1s linear infinite;
+  }
+
+  .if-splash-orbit-arc {
+    animation: if-splash-arc-dash 2.1s ease-in-out infinite;
+  }
+
+  .if-splash-orbit-inner {
+    animation: if-splash-orbit-ccw 6.5s linear infinite;
+  }
+
+  .if-splash-float {
+    animation: if-splash-float 2.6s ease-in-out infinite;
+  }
+
+  .if-splash-shimmer {
+    animation: if-splash-shimmer 2.8s var(--ease-out-expo) infinite;
+  }
+
+  .if-splash-bar {
+    animation: if-route-indeterminate 1.45s var(--ease-out-expo) infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .if-splash-badge {
+    animation: if-splash-breathe 2.2s ease-in-out infinite;
+  }
+
+  .if-splash-ripple,
+  .if-splash-ripple-delayed,
+  .if-splash-shimmer {
+    display: none;
   }
 }
 
