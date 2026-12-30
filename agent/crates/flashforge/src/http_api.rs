@@ -1,23 +1,39 @@
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use printer_core::{PrintOptions, PrinterError, Result};
-use reqwest::header::{HeaderMap, HeaderValue, EXPECT};
-use reqwest::multipart::{Form, Part};
-use reqwest::Client;
-use serde_json::{json, Value};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use serde::Serialize;
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 use crate::models::{GcodeListResponse, HttpEnvelope, MaterialMapping, PrinterDetail, ProductInfo};
 
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const EXPECT_CONTINUE_TIMEOUT: Duration = Duration::from_secs(1);
+const MAX_UPLOAD_RESP_BYTES: usize = 4 * 1024 * 1024;
+static BOUNDARY_SEQ: AtomicU64 = AtomicU64::new(1);
+
 /// Async client for FlashForge's HTTP REST API on port 8898.
+///
+/// Uses raw HTTP/1.1 (`tokio::net::TcpStream`) so every request emits exact Title-Case
+/// `Content-Type:application/json` (no OWS after `:`), exact Boost.JSON insertion key order,
+/// and exact camelCase `Name:value` headers on `POST /uploadGcode` matching `FlashNetwork.dll`.
 #[derive(Clone)]
 pub struct HttpApiClient {
+    addr: SocketAddr,
     base_url: String,
     serial_number: String,
     check_code: String,
-    client: Client,
+    last_detail: Arc<RwLock<Option<PrinterDetail>>>,
+    last_job_id: Arc<RwLock<Option<String>>>,
+    last_circulation: Arc<RwLock<Option<(bool, bool)>>>,
 }
 
 impl HttpApiClient {
@@ -27,42 +43,123 @@ impl HttpApiClient {
         serial_number: impl Into<String>,
         check_code: impl Into<String>,
     ) -> Result<Self> {
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(30))
-            .http1_only()
-            .build()
-            .map_err(|e| PrinterError::Http(e.to_string()))?;
+        let addr = SocketAddr::new(ip, port);
         Ok(Self {
-            base_url: format!("http://{ip}:{port}"),
+            addr,
+            base_url: format!("http://{addr}"),
             serial_number: serial_number.into(),
             check_code: check_code.into(),
-            client,
+            last_detail: Arc::new(RwLock::new(None)),
+            last_job_id: Arc::new(RwLock::new(None)),
+            last_circulation: Arc::new(RwLock::new(None)),
         })
     }
 
-    fn auth_body(&self) -> Value {
-        json!({
-            "serialNumber": self.serial_number,
-            "checkCode": self.check_code,
-        })
+    fn auth_json(&self) -> Result<String> {
+        Ok(fmt_json_obj(&[
+            ("serialNumber", json_str(&self.serial_number)?),
+            ("checkCode", json_str(&self.check_code)?),
+        ]))
     }
 
-    async fn post_json(&self, path: &str, body: Value) -> Result<Value> {
+    fn cache_detail(&self, detail: &PrinterDetail) {
+        if let Ok(mut slot) = self.last_detail.write() {
+            *slot = Some(detail.clone());
+        }
+        if let Ok(mut slot) = self.last_job_id.write() {
+            *slot = detail.job_id.clone().filter(|s| !s.is_empty());
+        }
+        if detail.internal_fan_status.is_some() || detail.external_fan_status.is_some() {
+            if let Ok(mut circ) = self.last_circulation.write() {
+                let prev = circ.unwrap_or((false, false));
+                let internal = detail
+                    .internal_fan_status
+                    .as_deref()
+                    .map(|s| s.eq_ignore_ascii_case("open"))
+                    .unwrap_or(prev.0);
+                let external = detail
+                    .external_fan_status
+                    .as_deref()
+                    .map(|s| s.eq_ignore_ascii_case("open"))
+                    .unwrap_or(prev.1);
+                *circ = Some((internal, external));
+            }
+        }
+    }
+
+    fn cached_detail(&self) -> Option<PrinterDetail> {
+        self.last_detail.read().ok().and_then(|g| g.clone())
+    }
+
+    fn update_cached_detail(&self, f: impl FnOnce(&mut PrinterDetail)) {
+        if let Ok(mut slot) = self.last_detail.write() {
+            let entry = slot.get_or_insert_with(PrinterDetail::default);
+            f(entry);
+        }
+    }
+
+    fn cached_job_id(&self) -> Option<String> {
+        self.last_job_id.read().ok().and_then(|g| g.clone())
+    }
+
+    fn cached_circulation(&self) -> Option<(bool, bool)> {
+        self.last_circulation.read().ok().and_then(|g| *g)
+    }
+
+    fn set_cached_circulation(&self, internal: bool, external: bool) {
+        if let Ok(mut circ) = self.last_circulation.write() {
+            *circ = Some((internal, external));
+        }
+        self.update_cached_detail(|d| {
+            d.internal_fan_status = Some(open_close(internal).to_string());
+            d.external_fan_status = Some(open_close(external).to_string());
+        });
+    }
+
+    async fn resolve_detail(&self) -> Option<PrinterDetail> {
+        if let Some(d) = self.cached_detail() {
+            return Some(d);
+        }
+        self.detail().await.ok()
+    }
+
+    async fn post_json_raw(&self, path: &str, json_body: &str) -> Result<Value> {
         let url = format!("{}{path}", self.base_url);
-        let resp = self
-            .client
-            .post(&url)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| PrinterError::Http(format!("POST {url}: {e}")))?;
-        let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| PrinterError::Http(e.to_string()))?;
-        if !status.is_success() {
+        let mut head = String::with_capacity(256);
+        head.push_str(&format!("POST {path} HTTP/1.1\r\n"));
+        head.push_str(&format!("Host: {}\r\n", self.addr));
+        head.push_str("Accept: */*\r\n");
+        // FlashNetwork.dll emits literal `Content-Type:application/json` (Title-Case, no OWS).
+        head.push_str("Content-Type:application/json\r\n");
+        head.push_str(&format!("Content-Length: {}\r\n\r\n", json_body.len()));
+
+        let (status, text) = tokio::time::timeout(REQUEST_TIMEOUT, async {
+            let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(self.addr))
+                .await
+                .map_err(|_| PrinterError::Timeout(format!("POST {url} connect timeout")))?
+                .map_err(|e| PrinterError::Http(format!("POST {url}: {e}")))?;
+
+            let write_res = async {
+                stream.write_all(head.as_bytes()).await?;
+                stream.write_all(json_body.as_bytes()).await?;
+                stream.flush().await
+            }
+            .await;
+            if let Err(e) = write_res {
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+                ) {
+                    return Err(PrinterError::Http(format!("POST {url}: {e}")));
+                }
+            }
+
+            read_http_response(&mut stream, &url).await
+        })
+        .await
+        .map_err(|_| PrinterError::Timeout(format!("POST {url} timeout")))??;
+
+        if !(200..300).contains(&status) {
             return Err(PrinterError::Http(format!(
                 "POST {url} returned HTTP {status}: {text}"
             )));
@@ -70,9 +167,32 @@ impl HttpApiClient {
         serde_json::from_str(&text).map_err(PrinterError::Serialization)
     }
 
+    async fn control_raw(&self, cmd: &str, args_json: &str) -> Result<Value> {
+        // Boost.JSON insertion order: serialNumber, checkCode, payload { cmd, args }.
+        let payload = fmt_json_obj(&[
+            ("cmd", json_str(cmd)?),
+            ("args", args_json.to_string()),
+        ]);
+        let body = fmt_json_obj(&[
+            ("serialNumber", json_str(&self.serial_number)?),
+            ("checkCode", json_str(&self.check_code)?),
+            ("payload", payload),
+        ]);
+        let val = self.post_json_raw("/control", &body).await?;
+        if let Some(code) = val.get("code").and_then(Value::as_i64) {
+            if code != 0 {
+                return Err(PrinterError::Rejected(format!(
+                    "/control {cmd} code {code}: {:?}",
+                    val.get("message")
+                )));
+            }
+        }
+        Ok(val)
+    }
+
     /// `POST /product` — hardware info and supported control flags.
     pub async fn product(&self) -> Result<ProductInfo> {
-        let val = self.post_json("/product", self.auth_body()).await?;
+        let val = self.post_json_raw("/product", &self.auth_json()?).await?;
         let env: HttpEnvelope<ProductInfo> = serde_json::from_value(val)?;
         if env.code != 0 {
             return Err(PrinterError::Rejected(format!(
@@ -83,9 +203,9 @@ impl HttpApiClient {
         Ok(env.product.unwrap_or_default())
     }
 
-    /// `POST /detail` — full real-time telemetry.
+    /// `POST /detail` — full real-time telemetry (updates cached detail, `jobID`, and circulation).
     pub async fn detail(&self) -> Result<PrinterDetail> {
-        let val = self.post_json("/detail", self.auth_body()).await?;
+        let val = self.post_json_raw("/detail", &self.auth_json()?).await?;
         let env: HttpEnvelope<PrinterDetail> = serde_json::from_value(val)?;
         if env.code != 0 {
             return Err(PrinterError::Rejected(format!(
@@ -93,12 +213,14 @@ impl HttpApiClient {
                 env.code, env.message
             )));
         }
-        Ok(env.detail.unwrap_or_default())
+        let detail = env.detail.unwrap_or_default();
+        self.cache_detail(&detail);
+        Ok(detail)
     }
 
     /// `POST /gcodeList` — list stored files.
     pub async fn gcode_list(&self) -> Result<GcodeListResponse> {
-        let val = self.post_json("/gcodeList", self.auth_body()).await?;
+        let val = self.post_json_raw("/gcodeList", &self.auth_json()?).await?;
         let parsed: GcodeListResponse = serde_json::from_value(val)?;
         if parsed.code != 0 {
             return Err(PrinterError::Rejected(format!(
@@ -111,9 +233,13 @@ impl HttpApiClient {
 
     /// `POST /gcodeThumb` — fetch preview PNG thumbnail (decoded from base64).
     pub async fn gcode_thumb(&self, filename: &str) -> Result<Vec<u8>> {
-        let mut body = self.auth_body();
-        body["fileName"] = json!(filename);
-        let val = self.post_json("/gcodeThumb", body).await?;
+        // Order: serialNumber, checkCode, fileName.
+        let body = fmt_json_obj(&[
+            ("serialNumber", json_str(&self.serial_number)?),
+            ("checkCode", json_str(&self.check_code)?),
+            ("fileName", json_str(filename)?),
+        ]);
+        let val = self.post_json_raw("/gcodeThumb", &body).await?;
         if let Some(code) = val.get("code").and_then(Value::as_i64) {
             if code != 0 {
                 return Err(PrinterError::Rejected(format!(
@@ -133,41 +259,75 @@ impl HttpApiClient {
             .map_err(|e| PrinterError::Protocol(format!("invalid thumbnail base64: {e}")))
     }
 
+    /// `GET /getThum` — fetch the current job's raw BMP thumbnail bytes matching
+    /// official Flash Studio Desktop (`Accept: */*`, `Accept-Encoding: identity`).
+    pub async fn get_current_thumbnail(&self) -> Result<Vec<u8>> {
+        let url = format!("{}/getThum", self.base_url);
+        let head = format!(
+            "GET /getThum HTTP/1.1\r\nHost: {}\r\nAccept: */*\r\nAccept-Encoding: identity\r\n\r\n",
+            self.addr
+        );
+        let (status, bytes) = tokio::time::timeout(REQUEST_TIMEOUT, async {
+            let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(self.addr))
+                .await
+                .map_err(|_| PrinterError::Timeout(format!("GET {url} connect timeout")))?
+                .map_err(|e| PrinterError::Http(format!("GET {url}: {e}")))?;
+            stream
+                .write_all(head.as_bytes())
+                .await
+                .map_err(|e| PrinterError::Http(format!("GET {url}: {e}")))?;
+            stream
+                .flush()
+                .await
+                .map_err(|e| PrinterError::Http(format!("GET {url}: {e}")))?;
+            read_http_response_bytes(&mut stream, &url, &[]).await
+        })
+        .await
+        .map_err(|_| PrinterError::Timeout(format!("GET {url} timeout")))??;
+
+        if !(200..300).contains(&status) {
+            return Err(PrinterError::Http(format!(
+                "GET {url} returned HTTP {status}: {}",
+                String::from_utf8_lossy(&bytes)
+            )));
+        }
+        Ok(bytes)
+    }
+
     /// Generic `POST /control` command dispatcher.
     pub async fn control(&self, cmd: &str, args: Value) -> Result<Value> {
-        let body = json!({
-            "serialNumber": self.serial_number,
-            "checkCode": self.check_code,
-            "payload": {
-                "cmd": cmd,
-                "args": args,
-            }
-        });
-        let val = self.post_json("/control", body).await?;
-        if let Some(code) = val.get("code").and_then(Value::as_i64) {
-            if code != 0 {
-                return Err(PrinterError::Rejected(format!(
-                    "/control {cmd} code {code}: {:?}",
-                    val.get("message")
-                )));
-            }
-        }
-        Ok(val)
+        let args_json = serde_json::to_string(&args).map_err(PrinterError::Serialization)?;
+        self.control_raw(cmd, &args_json).await
     }
 
     pub async fn set_light(&self, on: bool) -> Result<()> {
-        self.control(
-            "lightControl_cmd",
-            json!({ "status": if on { "open" } else { "close" } }),
-        )
-        .await?;
+        let args = fmt_json_obj(&[("status", json_str(open_close(on))?)]);
+        self.control_raw("lightControl_cmd", &args).await?;
         Ok(())
     }
 
-    pub async fn job_control(&self, action: &str) -> Result<()> {
-        self.control("jobCtl_cmd", json!({ "jobID": "", "action": action }))
-            .await?;
+    /// Send `jobCtl_cmd` with an explicit `jobID` (capital `ID`, matching `FlashNetwork.dll` `0xff2f0`).
+    pub async fn job_control_with_id(&self, job_id: &str, action: &str) -> Result<()> {
+        let args = fmt_json_obj(&[
+            ("jobID", json_str(job_id)?),
+            ("action", json_str(action)?),
+        ]);
+        self.control_raw("jobCtl_cmd", &args).await?;
         Ok(())
+    }
+
+    /// Send `jobCtl_cmd` using the cached `jobID` from `/detail` (fetching `/detail` if uncached).
+    pub async fn job_control(&self, action: &str) -> Result<()> {
+        let job_id = match self.cached_job_id() {
+            Some(id) => id,
+            None => self
+                .detail()
+                .await
+                .ok()
+                .and_then(|d| d.job_id)
+                .unwrap_or_default(),
+        };
+        self.job_control_with_id(&job_id, action).await
     }
 
     pub async fn pause_job(&self) -> Result<()> {
@@ -182,43 +342,157 @@ impl HttpApiClient {
         self.job_control("cancel").await
     }
 
+    /// Set both internal and external circulation filters via `circulateCtl_cmd` (`0xf9bf0`).
     pub async fn set_circulation(&self, internal_open: bool, external_open: bool) -> Result<()> {
-        self.control(
-            "circulateCtl_cmd",
-            json!({
-                "internal": if internal_open { "open" } else { "close" },
-                "external": if external_open { "open" } else { "close" },
-            }),
-        )
-        .await?;
+        let args = fmt_json_obj(&[
+            ("internal", json_str(open_close(internal_open))?),
+            ("external", json_str(open_close(external_open))?),
+        ]);
+        self.control_raw("circulateCtl_cmd", &args).await?;
+        self.set_cached_circulation(internal_open, external_open);
         Ok(())
     }
 
+    async fn resolve_circulation_state(&self) -> (bool, bool) {
+        if let Some(state) = self.cached_circulation() {
+            return state;
+        }
+        if let Ok(detail) = self.detail().await {
+            let internal = detail
+                .internal_fan_status
+                .as_deref()
+                .map(|s| s.eq_ignore_ascii_case("open"))
+                .unwrap_or(false);
+            let external = detail
+                .external_fan_status
+                .as_deref()
+                .map(|s| s.eq_ignore_ascii_case("open"))
+                .unwrap_or(false);
+            return (internal, external);
+        }
+        (false, false)
+    }
+
+    /// Toggle the internal filtration loop while preserving the cached/current external filter state.
+    pub async fn set_internal_filter(&self, open: bool) -> Result<()> {
+        let (_, external) = self.resolve_circulation_state().await;
+        self.set_circulation(open, external).await
+    }
+
+    /// Toggle the external filtration loop while preserving the cached/current internal filter state.
+    pub async fn set_external_filter(&self, open: bool) -> Result<()> {
+        let (internal, _) = self.resolve_circulation_state().await;
+        self.set_circulation(internal, open).await
+    }
+
     pub async fn set_clear_fan(&self, open: bool) -> Result<()> {
-        self.control(
-            "clearFan_cmd",
-            json!({ "status": if open { "open" } else { "close" } }),
-        )
-        .await?;
+        let args = fmt_json_obj(&[("status", json_str(open_close(open))?)]);
+        self.control_raw("clearFan_cmd", &args).await?;
         Ok(())
     }
 
     pub async fn set_camera_stream(&self, open: bool) -> Result<()> {
-        self.control(
-            "streamCtrl_cmd",
-            json!({ "action": if open { "open" } else { "close" } }),
-        )
-        .await?;
+        let args = fmt_json_obj(&[("action", json_str(open_close(open))?)]);
+        self.control_raw("streamCtrl_cmd", &args).await?;
         Ok(())
     }
 
+    /// Raw passthrough for `temperatureCtl_cmd`.
     pub async fn set_temperatures(&self, args: Value) -> Result<()> {
         self.control("temperatureCtl_cmd", args).await?;
         Ok(())
     }
 
+    /// Send `temperatureCtl_cmd` (`0x102fd0..0x103245`) always emitting all 5 keys in exact
+    /// Boost.JSON order: `platform, rightNozzle, leftNozzle, chamber, nozzles`.
+    ///
+    /// Untouched heater targets are preserved from cached/current `/detail` state (falling back
+    /// to `0` / `[]` only when unavailable in `/detail`).
+    pub async fn set_temperature_targets(
+        &self,
+        platform: Option<f32>,
+        right_nozzle: Option<f32>,
+        left_nozzle: Option<f32>,
+        chamber: Option<f32>,
+        nozzles: Option<Value>,
+    ) -> Result<()> {
+        let cur = self.resolve_detail().await;
+        let plat_val = platform
+            .or_else(|| cur.as_ref().and_then(|d| d.plat_target_temp))
+            .unwrap_or(0.0)
+            .round() as i32;
+        let right_val = right_nozzle
+            .or_else(|| cur.as_ref().and_then(|d| d.right_target_temp))
+            .unwrap_or(0.0)
+            .round() as i32;
+        let left_val = left_nozzle
+            .or_else(|| cur.as_ref().and_then(|d| d.left_target_temp))
+            .unwrap_or(0.0)
+            .round() as i32;
+        let chamber_val = chamber
+            .or_else(|| cur.as_ref().and_then(|d| d.chamber_target_temp))
+            .unwrap_or(0.0)
+            .round() as i32;
+        let nozzles_json = match nozzles {
+            Some(v) => serde_json::to_string(&v).map_err(PrinterError::Serialization)?,
+            None => "[]".to_string(),
+        };
+
+        let args = fmt_json_obj(&[
+            ("platform", plat_val.to_string()),
+            ("rightNozzle", right_val.to_string()),
+            ("leftNozzle", left_val.to_string()),
+            ("chamber", chamber_val.to_string()),
+            ("nozzles", nozzles_json),
+        ]);
+        self.control_raw("temperatureCtl_cmd", &args).await?;
+        self.update_cached_detail(|d| {
+            d.plat_target_temp = Some(plat_val as f32);
+            d.right_target_temp = Some(right_val as f32);
+            d.left_target_temp = Some(left_val as f32);
+            d.chamber_target_temp = Some(chamber_val as f32);
+        });
+        Ok(())
+    }
+
+    /// Set nozzle target temperature via `temperatureCtl_cmd`.
+    /// Index `0` maps to `rightNozzle` (primary), index `1` maps to `leftNozzle`.
+    pub async fn set_nozzle_temp(&self, extruder_index: usize, temp_c: f32) -> Result<()> {
+        match extruder_index {
+            0 => {
+                self.set_temperature_targets(None, Some(temp_c), None, None, None)
+                    .await
+            }
+            1 => {
+                self.set_temperature_targets(None, None, Some(temp_c), None, None)
+                    .await
+            }
+            _ => Err(PrinterError::Unsupported(format!(
+                "unsupported nozzle index {extruder_index} for temperatureCtl_cmd"
+            ))),
+        }
+    }
+
+    /// Set heated bed target temperature via `temperatureCtl_cmd` (`platform`).
+    pub async fn set_bed_temp(&self, temp_c: f32) -> Result<()> {
+        self.set_temperature_targets(Some(temp_c), None, None, None, None)
+            .await
+    }
+
+    /// Set chamber target temperature via `temperatureCtl_cmd` (`chamber`).
+    pub async fn set_chamber_temp(&self, temp_c: f32) -> Result<()> {
+        self.set_temperature_targets(None, None, None, Some(temp_c), None)
+            .await
+    }
+
     pub async fn home(&self, args: Value) -> Result<()> {
         self.control("homingCtrl_cmd", args).await?;
+        Ok(())
+    }
+
+    /// Home all axes via `homingCtrl_cmd` (`{}` per `FlashNetwork.dll` `0xfe950`).
+    pub async fn home_all(&self) -> Result<()> {
+        self.control_raw("homingCtrl_cmd", "{}").await?;
         Ok(())
     }
 
@@ -227,31 +501,138 @@ impl HttpApiClient {
         Ok(())
     }
 
+    /// Relative axis move via `moveCtrl_cmd` (`0x1003c0`: `{"axis": str, "delta": double}`).
+    pub async fn move_delta(&self, axis: &str, delta: f64) -> Result<()> {
+        if !delta.is_finite() {
+            return Err(PrinterError::Protocol(format!(
+                "invalid non-finite move delta: {delta}"
+            )));
+        }
+        let args = fmt_json_obj(&[
+            ("axis", json_str(axis)?),
+            ("delta", json_num(&delta)?),
+        ]);
+        self.control_raw("moveCtrl_cmd", &args).await?;
+        Ok(())
+    }
+
     pub async fn extrude_control(&self, args: Value) -> Result<()> {
         self.control("extrudeCtrl_cmd", args).await?;
         Ok(())
     }
 
+    /// Relative extruder move via `extrudeCtrl_cmd` (`0xfb360`: `{"axis": str, "delta": double}`).
+    pub async fn extrude_delta(&self, axis: &str, delta: f64) -> Result<()> {
+        if !delta.is_finite() {
+            return Err(PrinterError::Protocol(format!(
+                "invalid non-finite extrude delta: {delta}"
+            )));
+        }
+        let args = fmt_json_obj(&[
+            ("axis", json_str(axis)?),
+            ("delta", json_num(&delta)?),
+        ]);
+        self.control_raw("extrudeCtrl_cmd", &args).await?;
+        Ok(())
+    }
+
+    /// Raw passthrough for `printerCtl_cmd`.
     pub async fn printer_control(&self, args: Value) -> Result<()> {
         self.control("printerCtl_cmd", args).await?;
         Ok(())
     }
 
-    pub async fn set_first_layer_detect(&self, open: bool) -> Result<()> {
-        self.control(
-            "firstLayerDetectControl_cmd",
-            json!({ "status": if open { "open" } else { "close" } }),
-        )
-        .await?;
+    /// Send `printerCtl_cmd` (`0x101090..0x101340`) always emitting all 5 keys in exact
+    /// Boost.JSON order: `zAxisCompensation, speed, chamberFan, coolingFan, coolingLeftFan`.
+    ///
+    /// Untouched fields are preserved from cached/current `/detail` state. Safe fallbacks when
+    /// unavailable in `/detail`: `zAxisCompensation=0.0`, `speed=100`, fans=`0`.
+    pub async fn set_printer_control(
+        &self,
+        z_axis_compensation: Option<f64>,
+        speed: Option<f64>,
+        chamber_fan: Option<f64>,
+        cooling_fan: Option<f64>,
+        cooling_left_fan: Option<f64>,
+    ) -> Result<()> {
+        let cur = self.resolve_detail().await;
+        let z_val = z_axis_compensation
+            .or_else(|| cur.as_ref().and_then(|d| d.z_axis_compensation))
+            .unwrap_or(0.0);
+        if !z_val.is_finite() {
+            return Err(PrinterError::Protocol(format!(
+                "invalid non-finite zAxisCompensation: {z_val}"
+            )));
+        }
+        let speed_val = speed
+            .or_else(|| cur.as_ref().and_then(|d| d.print_speed_adjust.map(|v| v as f64)))
+            .unwrap_or(100.0)
+            .round() as i64;
+        let chamber_val = chamber_fan
+            .or_else(|| cur.as_ref().and_then(|d| d.chamber_fan_speed.map(|v| v as f64)))
+            .unwrap_or(0.0)
+            .round() as i64;
+        let cooling_val = cooling_fan
+            .or_else(|| cur.as_ref().and_then(|d| d.cooling_fan_speed.map(|v| v as f64)))
+            .unwrap_or(0.0)
+            .round() as i64;
+        let cooling_left_val = cooling_left_fan
+            .or_else(|| {
+                cur.as_ref()
+                    .and_then(|d| d.cooling_fan_left_speed.map(|v| v as f64))
+            })
+            .unwrap_or(0.0)
+            .round() as i64;
+
+        let args = fmt_json_obj(&[
+            ("zAxisCompensation", json_num(&z_val)?),
+            ("speed", speed_val.to_string()),
+            ("chamberFan", chamber_val.to_string()),
+            ("coolingFan", cooling_val.to_string()),
+            ("coolingLeftFan", cooling_left_val.to_string()),
+        ]);
+        self.control_raw("printerCtl_cmd", &args).await?;
+        self.update_cached_detail(|d| {
+            d.z_axis_compensation = Some(z_val);
+            if speed_val >= 0 {
+                d.print_speed_adjust = Some(speed_val.min(u32::MAX as i64) as u32);
+            }
+            d.chamber_fan_speed = Some(chamber_val.clamp(0, 100) as u8);
+            d.cooling_fan_speed = Some(cooling_val.clamp(0, 100) as u8);
+            d.cooling_fan_left_speed = Some(cooling_left_val.clamp(0, 100) as u8);
+        });
         Ok(())
     }
 
+    /// Set chamber fan speed percentage (`0..=100`) via `printerCtl_cmd` (`chamberFan`).
+    pub async fn set_chamber_fan(&self, percent: u8) -> Result<()> {
+        self.set_printer_control(None, None, Some(percent.min(100) as f64), None, None)
+            .await
+    }
+
+    /// Set part-cooling fan speed percentage (`0..=100`) via `printerCtl_cmd` (`coolingFan`).
+    pub async fn set_cooling_fan(&self, percent: u8) -> Result<()> {
+        self.set_printer_control(None, None, None, Some(percent.min(100) as f64), None)
+            .await
+    }
+
+    /// Set left/auxiliary cooling fan speed percentage (`0..=100`) via `printerCtl_cmd` (`coolingLeftFan`).
+    pub async fn set_cooling_left_fan(&self, percent: u8) -> Result<()> {
+        self.set_printer_control(None, None, None, None, Some(percent.min(100) as f64))
+            .await
+    }
+
+    /// Toggle first-layer detection via `firstLayerDetectControl_cmd` (`0xfb7e0`: `{"action": "open"|"close"}`).
+    pub async fn set_first_layer_detect(&self, open: bool) -> Result<()> {
+        let args = fmt_json_obj(&[("action", json_str(open_close(open))?)]);
+        self.control_raw("firstLayerDetectControl_cmd", &args).await?;
+        Ok(())
+    }
+
+    /// Toggle build-plate detection via `plateDetectControl_cmd` (`0x100e00`: `{"action": "open"|"close"}`).
     pub async fn set_plate_detect(&self, open: bool) -> Result<()> {
-        self.control(
-            "plateDetectControl_cmd",
-            json!({ "status": if open { "open" } else { "close" } }),
-        )
-        .await?;
+        let args = fmt_json_obj(&[("action", json_str(open_close(open))?)]);
+        self.control_raw("plateDetectControl_cmd", &args).await?;
         Ok(())
     }
 
@@ -270,126 +651,216 @@ impl HttpApiClient {
         Ok(())
     }
 
+    /// Send an action via `ipdMs_cmd` (`0xfebf0`: `{"action": str}`).
+    pub async fn ipd_ms_action(&self, action: &str) -> Result<()> {
+        let args = fmt_json_obj(&[("action", json_str(action)?)]);
+        self.control_raw("ipdMs_cmd", &args).await?;
+        Ok(())
+    }
+
     pub async fn ipd_ms_config(&self, args: Value) -> Result<()> {
         self.control("ipdMsConfig_cmd", args).await?;
         Ok(())
     }
 
-    /// `POST /notifyWanBind` — notify the printer that its cloud binding state changed.
-    pub async fn notify_wan_bind(&self, payload: Value) -> Result<Value> {
-        let mut body = self.auth_body();
-        if let Value::Object(map) = payload {
-            if let Value::Object(target) = &mut body {
-                for (k, v) in map {
-                    target.insert(k, v);
-                }
-            }
-        }
-        self.post_json("/notifyWanBind", body).await
+    /// Configure independent material station via `ipdMsConfig_cmd` (`0xfea60`: `{"mt": str, "rgb": str}`).
+    pub async fn ipd_ms_configure(&self, material_type: &str, rgb: &str) -> Result<()> {
+        let args = fmt_json_obj(&[
+            ("mt", json_str(material_type)?),
+            ("rgb", json_str(rgb)?),
+        ]);
+        self.control_raw("ipdMsConfig_cmd", &args).await?;
+        Ok(())
     }
 
-    /// Adjust live print speed multiplier via `printerCtl_cmd` (e.g. `100` for 100%).
-    pub async fn set_speed_adjust(&self, percent: u32) -> Result<()> {
-        self.printer_control(json!({ "action": "speed", "speed": percent }))
+    /// `POST /notifyWanBind` — notify the printer that its cloud binding state changed.
+    /// Per `FlashNetwork.dll` (`0xe1790`), sends `{"serialNumber"}` (no `checkCode`).
+    /// Caller `payload` may not overwrite `serialNumber` or re-inject `checkCode`.
+    pub async fn notify_wan_bind(&self, payload: Value) -> Result<Value> {
+        let mut fields = vec![("serialNumber".to_string(), json_str(&self.serial_number)?)];
+        if let Value::Object(map) = payload {
+            for (k, v) in map {
+                if k.eq_ignore_ascii_case("serialnumber") || k.eq_ignore_ascii_case("checkcode") {
+                    continue;
+                }
+                fields.push((k, serde_json::to_string(&v).map_err(PrinterError::Serialization)?));
+            }
+        }
+        let borrowed: Vec<(&str, String)> = fields
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
+        self.post_json_raw("/notifyWanBind", &fmt_json_obj(&borrowed))
             .await
     }
 
-    /// Adjust live Z-axis baby-stepping offset in millimeters via `printerCtl_cmd`.
+    /// Adjust live print speed multiplier via `printerCtl_cmd` (preserves other 4 fields).
+    pub async fn set_speed_adjust(&self, percent: u32) -> Result<()> {
+        self.set_printer_control(None, Some(percent as f64), None, None, None)
+            .await
+    }
+
+    /// Adjust live Z-axis baby-stepping offset in millimeters via `printerCtl_cmd`
+    /// (preserves other 4 fields).
     pub async fn set_z_offset(&self, delta_mm: f32) -> Result<()> {
-        self.printer_control(json!({ "action": "zoffset", "offset": delta_mm }))
+        self.set_printer_control(Some(delta_mm as f64), None, None, None, None)
             .await
     }
 
     /// Configure post-print automatic shutdown via `printerCtl_cmd`.
+    /// Note: not present in `FlashNetwork.dll` `0x101060` (`zAxisCompensation`, `speed`,
+    /// `chamberFan`, `coolingFan`, `coolingLeftFan`) or `Orca-Flashforge.dll`; retained
+    /// for backward compatibility pending live firmware capture.
     pub async fn set_auto_shutdown(&self, enabled: bool, delay_minutes: u32) -> Result<()> {
-        self.printer_control(json!({
-            "action": "autoShutdown",
-            "status": if enabled { "open" } else { "close" },
-            "time": delay_minutes
-        }))
-        .await
+        let args = fmt_json_obj(&[
+            ("action", json_str("autoShutdown")?),
+            ("status", json_str(open_close(enabled))?),
+            ("time", delay_minutes.to_string()),
+        ]);
+        self.control_raw("printerCtl_cmd", &args).await?;
+        Ok(())
     }
 
-    /// Clear completed/finished printer status banner via `stateCtrl_cmd`.
+    /// Clear completed/finished printer status banner via `stateCtrl_cmd` (`0x102770`).
+    /// Official `Orca-Flashforge.dll` (`0x6c08028`) emits `{"action": "setClearPlatform"}`.
     pub async fn clear_status(&self) -> Result<()> {
-        self.control("stateCtrl_cmd", json!({ "action": "clear" }))
-            .await?;
+        let args = fmt_json_obj(&[("action", json_str("setClearPlatform")?)]);
+        self.control_raw("stateCtrl_cmd", &args).await?;
         Ok(())
     }
 
-    /// Acknowledge/clear active firmware error code via `errorCodeCtrl_cmd`.
+    /// Acknowledge/clear active firmware error code via `errorCodeCtrl_cmd` (`0xfb1d0`).
     pub async fn clear_error_code(&self) -> Result<()> {
-        self.control("errorCodeCtrl_cmd", json!({ "action": "clear" }))
-            .await?;
+        self.clear_error_code_by_id("").await
+    }
+
+    /// Acknowledge/clear a specific firmware error code via `errorCodeCtrl_cmd`
+    /// (`0xfb1d0` + `Orca-Flashforge.dll` `0x6c407d8`: `{"action": "clearErrorCode", "errorCode": str}`).
+    pub async fn clear_error_code_by_id(&self, error_code: &str) -> Result<()> {
+        let args = fmt_json_obj(&[
+            ("action", json_str("clearErrorCode")?),
+            ("errorCode", json_str(error_code)?),
+        ]);
+        self.control_raw("errorCodeCtrl_cmd", &args).await?;
         Ok(())
     }
 
-    /// Load filament manually via `extrudeCtrl_cmd`.
-    pub async fn load_filament(&self, temp_c: u16, length_mm: f32) -> Result<()> {
-        self.extrude_control(json!({
-            "action": "load",
-            "temperature": temp_c,
-            "length": length_mm
-        }))
-        .await
+    /// Load filament via `extrudeCtrl_cmd` (`0xfb360`: `{"axis": "E", "delta": +length_mm}`).
+    /// Note: `_temp_c` is not accepted by `extrudeCtrl_cmd`; callers should set nozzle temp
+    /// explicitly via [`Self::set_nozzle_temp`] beforehand when heating is required.
+    pub async fn load_filament(&self, _temp_c: u16, length_mm: f32) -> Result<()> {
+        self.extrude_delta("E", length_mm.abs() as f64).await
     }
 
-    /// Unload filament manually via `extrudeCtrl_cmd`.
-    pub async fn unload_filament(&self, temp_c: u16, length_mm: f32) -> Result<()> {
-        self.extrude_control(json!({
-            "action": "unload",
-            "temperature": temp_c,
-            "length": length_mm
-        }))
-        .await
+    /// Unload filament via `extrudeCtrl_cmd` (`0xfb360`: `{"axis": "E", "delta": -length_mm}`).
+    /// Note: `_temp_c` is not accepted by `extrudeCtrl_cmd`; callers should set nozzle temp
+    /// explicitly via [`Self::set_nozzle_temp`] beforehand when heating is required.
+    pub async fn unload_filament(&self, _temp_c: u16, length_mm: f32) -> Result<()> {
+        self.extrude_delta("E", -(length_mm.abs() as f64)).await
     }
 
-    /// Load a specific AD5X IFS material station slot via `ms_cmd`.
+    /// Load a specific AD5X IFS material station slot via `ms_cmd` (`0xfff80`: `{"slot": int, "action": "load"}`).
     pub async fn ifs_load_slot(&self, slot_id: u8) -> Result<()> {
-        self.ifs_command(json!({ "action": "load", "slotId": slot_id }))
-            .await
+        let args = fmt_json_obj(&[
+            ("slot", slot_id.to_string()),
+            ("action", json_str("load")?),
+        ]);
+        self.control_raw("ms_cmd", &args).await?;
+        Ok(())
     }
 
-    /// Unload the active AD5X IFS material station slot via `ms_cmd`.
+    /// Unload the active AD5X IFS material station slot via `ms_cmd` (`0xfff80`: `{"slot": int, "action": "unload"}`).
     pub async fn ifs_unload_slot(&self, slot_id: u8) -> Result<()> {
-        self.ifs_command(json!({ "action": "unload", "slotId": slot_id }))
-            .await
+        let args = fmt_json_obj(&[
+            ("slot", slot_id.to_string()),
+            ("action", json_str("unload")?),
+        ]);
+        self.control_raw("ms_cmd", &args).await?;
+        Ok(())
     }
 
-    /// Configure an AD5X IFS slot's material type and hex color via `msConfig_cmd`.
+    /// Configure an AD5X IFS slot's material type and hex color via `msConfig_cmd`
+    /// (`0xffd60`: `{"slot": int, "mt": str, "rgb": str}`).
     pub async fn ifs_configure_slot(
         &self,
         slot_id: u8,
         material_name: &str,
         color_hex: &str,
     ) -> Result<()> {
-        self.ifs_config(json!({
-            "slotId": slot_id,
-            "materialName": material_name,
-            "materialColor": color_hex
-        }))
-        .await
+        let args = fmt_json_obj(&[
+            ("slot", slot_id.to_string()),
+            ("mt", json_str(material_name)?),
+            ("rgb", json_str(color_hex)?),
+        ]);
+        self.control_raw("msConfig_cmd", &args).await?;
+        Ok(())
     }
 
     /// Query firmware update details via `deviceUpdateDetail_cmd`.
     pub async fn query_firmware_update(&self) -> Result<Value> {
-        self.control("deviceUpdateDetail_cmd", json!({})).await
+        self.control_raw("deviceUpdateDetail_cmd", "{}").await
     }
 
     /// Trigger device log upload for diagnostics via `upload_log_cmd`.
     pub async fn trigger_log_upload(&self, feedback_id: &str, client_type: &str) -> Result<Value> {
-        self.control(
-            "upload_log_cmd",
-            json!({
-                "feedbackId": feedback_id,
-                "clientType": client_type,
-                "action": "upload"
-            }),
-        )
-        .await
+        let args = fmt_json_obj(&[
+            ("feedbackId", json_str(feedback_id)?),
+            ("clientType", json_str(client_type)?),
+            ("action", json_str("upload")?),
+        ]);
+        self.control_raw("upload_log_cmd", &args).await
     }
 
-    /// Build exact HTTP headers for `POST /uploadGcode` (including empty `Expect:` header).
+    /// Build the 11 exact camelCase custom header `(name, value)` pairs for `POST /uploadGcode`
+    /// in the exact order captured from official Flash Studio Desktop (`printer_capture.pcapng`).
+    pub fn build_upload_header_pairs(
+        &self,
+        file_size: usize,
+        options: &PrintOptions,
+        material_mappings: Option<&[MaterialMapping]>,
+        gcode_tool_cnt: Option<u32>,
+        _boundary: &str,
+    ) -> Result<Vec<(String, String)>> {
+        let sn = validate_header_value("serialNumber", &self.serial_number)?;
+        let cc = validate_header_value("checkCode", &self.check_code)?;
+        let tool_cnt = resolve_tool_count(material_mappings, gcode_tool_cnt);
+        let mappings = material_mappings.unwrap_or(&[]);
+        let encoded_mappings = BASE64.encode(serde_json::to_vec(mappings)?);
+
+        Ok(vec![
+            ("serialNumber".to_string(), sn.to_string()),
+            ("checkCode".to_string(), cc.to_string()),
+            ("fileSize".to_string(), file_size.to_string()),
+            (
+                "printNow".to_string(),
+                bool_str(options.start_immediately).to_string(),
+            ),
+            (
+                "levelingBeforePrint".to_string(),
+                bool_str(options.bed_leveling).to_string(),
+            ),
+            (
+                "flowCalibration".to_string(),
+                bool_str(options.flow_calibration).to_string(),
+            ),
+            (
+                "firstLayerInspection".to_string(),
+                bool_str(options.first_layer_inspection).to_string(),
+            ),
+            (
+                "timeLapseVideo".to_string(),
+                bool_str(options.timelapse).to_string(),
+            ),
+            (
+                "useMatlStation".to_string(),
+                bool_str(options.use_material_system).to_string(),
+            ),
+            ("gcodeToolCnt".to_string(), tool_cnt.to_string()),
+            ("materialMappings".to_string(), encoded_mappings),
+        ])
+    }
+
+    /// Build HTTP headers for `POST /uploadGcode` as a `reqwest::HeaderMap` (without `Expect:`).
     pub fn build_upload_headers(
         &self,
         file_size: usize,
@@ -397,37 +868,24 @@ impl HttpApiClient {
         material_mappings: Option<&[MaterialMapping]>,
     ) -> Result<HeaderMap> {
         let mut headers = HeaderMap::new();
-        // Critical: FlashForge embedded HTTP servers stall on `Expect: 100-continue`.
-        headers.insert(EXPECT, HeaderValue::from_static(""));
-        insert_hdr(&mut headers, "serialnumber", &self.serial_number)?;
-        insert_hdr(&mut headers, "checkcode", &self.check_code)?;
-        insert_hdr(&mut headers, "filesize", &file_size.to_string())?;
-        insert_hdr(&mut headers, "printnow", bool_str(options.start_immediately))?;
-        insert_hdr(&mut headers, "levelingbeforeprint", bool_str(options.bed_leveling))?;
-        insert_hdr(&mut headers, "flowcalibration", bool_str(options.flow_calibration))?;
-        insert_hdr(
-            &mut headers,
-            "firstlayerinspection",
-            bool_str(options.first_layer_inspection),
-        )?;
-        insert_hdr(&mut headers, "timelapsevideo", bool_str(options.timelapse))?;
-        insert_hdr(
-            &mut headers,
-            "usematlstation",
-            bool_str(options.use_material_system),
-        )?;
-        let tool_cnt = material_mappings.map(|m| m.len().max(1)).unwrap_or(1);
-        insert_hdr(&mut headers, "gcodetoolcnt", &tool_cnt.to_string())?;
-        if let Some(mappings) = material_mappings {
-            if !mappings.is_empty() {
-                let encoded = BASE64.encode(serde_json::to_vec(mappings)?);
-                insert_hdr(&mut headers, "materialmappings", &encoded)?;
+        for (name, val) in
+            self.build_upload_header_pairs(file_size, options, material_mappings, None, "unused")?
+        {
+            if name == "Content-Type" {
+                continue;
             }
+            let lower = name.to_ascii_lowercase();
+            let hn = HeaderName::from_bytes(lower.as_bytes())
+                .map_err(|e| PrinterError::Protocol(format!("invalid header {name}: {e}")))?;
+            let hv = HeaderValue::from_str(&val)
+                .map_err(|e| PrinterError::Protocol(format!("invalid header {name}: {e}")))?;
+            headers.insert(hn, hv);
         }
         Ok(headers)
     }
 
-    /// `POST /uploadGcode` multipart upload with FlashForge-specific headers.
+    /// `POST /uploadGcode` multipart upload preserving exact camelCase `Name:value` headers and
+    /// order over raw HTTP/1.1 (`tokio::net::TcpStream`), matching `FlashNetwork.dll` `postLanGcode`.
     pub async fn upload_gcode(
         &self,
         filename: &str,
@@ -435,25 +893,149 @@ impl HttpApiClient {
         options: &PrintOptions,
         material_mappings: Option<&[MaterialMapping]>,
     ) -> Result<Value> {
-        let url = format!("{}/uploadGcode", self.base_url);
-        let headers = self.build_upload_headers(data.len(), options, material_mappings)?;
-        let part = Part::bytes(data.to_vec()).file_name(filename.to_string());
-        let form = Form::new().part("gcodeFile", part);
+        self.upload_gcode_with_tool_count(filename, data, options, material_mappings, None)
+            .await
+    }
 
-        let resp = self
-            .client
-            .post(&url)
-            .headers(headers)
-            .multipart(form)
-            .send()
-            .await
-            .map_err(|e| PrinterError::Http(format!("POST {url}: {e}")))?;
-        let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| PrinterError::Http(e.to_string()))?;
-        if !status.is_success() {
+    /// Same as [`Self::upload_gcode`], allowing callers to pass an explicit `gcodeToolCnt`
+    /// instead of defaulting to `material_mappings.len()` (or `1` when empty).
+    pub async fn upload_gcode_with_tool_count(
+        &self,
+        filename: &str,
+        data: &[u8],
+        options: &PrintOptions,
+        material_mappings: Option<&[MaterialMapping]>,
+        gcode_tool_cnt: Option<u32>,
+    ) -> Result<Value> {
+        let boundary = generate_boundary(data);
+        let safe_name = sanitize_upload_filename(filename);
+        let headers = self.build_upload_header_pairs(
+            data.len(),
+            options,
+            material_mappings,
+            gcode_tool_cnt,
+            &boundary,
+        )?;
+
+        // Match curl_formadd (0xc6174..0xc61a9): COPYNAME="gcodeFile", FILE, FILENAME, END —
+        // NO Content-Type header on the multipart part.
+        let mut body_prefix = Vec::with_capacity(256);
+        body_prefix.extend_from_slice(b"--");
+        body_prefix.extend_from_slice(boundary.as_bytes());
+        body_prefix.extend_from_slice(
+            format!(
+                "\r\nContent-Disposition: form-data; name=\"gcodeFile\"; filename=\"{safe_name}\"\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        let body_suffix = format!("\r\n--{boundary}--\r\n");
+        let content_length = body_prefix.len() + data.len() + body_suffix.len();
+
+        let mut head = String::with_capacity(512);
+        head.push_str("POST /uploadGcode HTTP/1.1\r\n");
+        head.push_str(&format!("Host: {}\r\n", self.addr));
+        head.push_str("Accept: */*\r\n");
+        for (name, val) in &headers {
+            head.push_str(name);
+            head.push(':');
+            head.push_str(val);
+            head.push_str("\r\n");
+        }
+        head.push_str(&format!("Content-Length: {content_length}\r\n"));
+        head.push_str(&format!(
+            "Content-Type: multipart/form-data; boundary={boundary}\r\n"
+        ));
+        head.push_str("Expect: 100-continue\r\n\r\n");
+
+        let url = format!("{}/uploadGcode", self.base_url);
+        let (status, text) = tokio::time::timeout(REQUEST_TIMEOUT, async {
+            let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(self.addr))
+                .await
+                .map_err(|_| PrinterError::Timeout(format!("POST {url} connect timeout")))?
+                .map_err(|e| PrinterError::Http(format!("POST {url}: {e}")))?;
+
+            stream
+                .write_all(head.as_bytes())
+                .await
+                .map_err(|e| PrinterError::Http(format!("POST {url}: {e}")))?;
+            stream
+                .flush()
+                .await
+                .map_err(|e| PrinterError::Http(format!("POST {url}: {e}")))?;
+
+            // Wait up to 1s for `HTTP/1.1 100 Continue` or an early final response (e.g.
+            // `HTTP/1.1 200 OK` with `code: 2 Printer is busy`). On timeout, send body anyway
+            // (standard libcurl behavior).
+            let mut early_buf = Vec::new();
+            let mut early_tmp = [0u8; 1024];
+            let deadline = tokio::time::Instant::now() + EXPECT_CONTINUE_TIMEOUT;
+            let mut prefetched = Vec::new();
+            loop {
+                let remain = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remain.is_zero() {
+                    break;
+                }
+                match tokio::time::timeout(remain, stream.read(&mut early_tmp)).await {
+                    Ok(Ok(0)) => {
+                        return Err(PrinterError::Http(format!(
+                            "POST {url}: connection closed before response headers"
+                        )));
+                    }
+                    Ok(Ok(n)) => {
+                        early_buf.extend_from_slice(&early_tmp[..n]);
+                        if let Some(hdr_end) = early_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let status_line = String::from_utf8_lossy(&early_buf[..hdr_end])
+                                .lines()
+                                .next()
+                                .unwrap_or("")
+                                .to_string();
+                            let code = status_line
+                                .split_whitespace()
+                                .nth(1)
+                                .and_then(|s| s.parse::<u16>().ok());
+                            if code == Some(100) {
+                                prefetched = early_buf.split_off(hdr_end + 4);
+                                break;
+                            }
+                            let (st, raw_body) =
+                                read_http_response_bytes(&mut stream, &url, &early_buf).await?;
+                            return Ok((st, String::from_utf8_lossy(&raw_body).into_owned()));
+                        }
+                        if early_buf.len() > 8192 {
+                            prefetched = early_buf;
+                            break;
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        return Err(PrinterError::Http(format!("POST {url}: {e}")));
+                    }
+                    Err(_) => break,
+                }
+            }
+
+            let write_res = async {
+                stream.write_all(&body_prefix).await?;
+                stream.write_all(data).await?;
+                stream.write_all(body_suffix.as_bytes()).await?;
+                stream.flush().await
+            }
+            .await;
+            if let Err(e) = write_res {
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+                ) {
+                    return Err(PrinterError::Http(format!("POST {url}: {e}")));
+                }
+            }
+
+            let (st, raw_body) = read_http_response_bytes(&mut stream, &url, &prefetched).await?;
+            Ok((st, String::from_utf8_lossy(&raw_body).into_owned()))
+        })
+        .await
+        .map_err(|_| PrinterError::Timeout(format!("POST {url} timeout")))??;
+
+        if !(200..300).contains(&status) {
             return Err(PrinterError::Http(format!(
                 "POST {url} returned HTTP {status}: {text}"
             )));
@@ -477,22 +1059,43 @@ impl HttpApiClient {
         options: &PrintOptions,
         material_mappings: Option<&[MaterialMapping]>,
     ) -> Result<Value> {
-        let mut body = json!({
-            "serialNumber": self.serial_number,
-            "checkCode": self.check_code,
-            "fileName": filename,
-            "levelingBeforePrint": options.bed_leveling,
-            "flowCalibration": options.flow_calibration,
-            "firstLayerInspection": options.first_layer_inspection,
-            "timeLapseVideo": options.timelapse,
-            "useMatlStation": options.use_material_system,
-        });
-        if let Some(mappings) = material_mappings {
-            if !mappings.is_empty() {
-                body["materialMappings"] = serde_json::to_value(mappings)?;
-            }
-        }
-        let val = self.post_json("/printGcode", body).await?;
+        self.print_gcode_with_tool_count(filename, options, material_mappings, None)
+            .await
+    }
+
+    /// Same as [`Self::print_gcode`], allowing callers to pass an explicit `gcodeToolCnt`.
+    /// Emits exact Boost.JSON key order matching `FlashNetwork.dll` (`0xe10d0`).
+    pub async fn print_gcode_with_tool_count(
+        &self,
+        filename: &str,
+        options: &PrintOptions,
+        material_mappings: Option<&[MaterialMapping]>,
+        gcode_tool_cnt: Option<u32>,
+    ) -> Result<Value> {
+        let mappings = material_mappings.unwrap_or(&[]);
+        let tool_cnt = resolve_tool_count(material_mappings, gcode_tool_cnt);
+        let mappings_json =
+            serde_json::to_string(mappings).map_err(PrinterError::Serialization)?;
+
+        let body = fmt_json_obj(&[
+            ("serialNumber", json_str(&self.serial_number)?),
+            ("checkCode", json_str(&self.check_code)?),
+            ("fileName", json_str(filename)?),
+            ("levelingBeforePrint", bool_str(options.bed_leveling).to_string()),
+            ("flowCalibration", bool_str(options.flow_calibration).to_string()),
+            (
+                "firstLayerInspection",
+                bool_str(options.first_layer_inspection).to_string(),
+            ),
+            ("timeLapseVideo", bool_str(options.timelapse).to_string()),
+            (
+                "useMatlStation",
+                bool_str(options.use_material_system).to_string(),
+            ),
+            ("gcodeToolCnt", tool_cnt.to_string()),
+            ("materialMappings", mappings_json),
+        ]);
+        let val = self.post_json_raw("/printGcode", &body).await?;
         if let Some(code) = val.get("code").and_then(Value::as_i64) {
             if code != 0 {
                 return Err(PrinterError::Rejected(format!(
@@ -505,6 +1108,28 @@ impl HttpApiClient {
     }
 }
 
+fn fmt_json_obj(fields: &[(&str, String)]) -> String {
+    let mut out = String::from("{");
+    for (i, (k, v)) in fields.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&serde_json::to_string(k).expect("str key serializes"));
+        out.push(':');
+        out.push_str(v);
+    }
+    out.push('}');
+    out
+}
+
+fn json_str(s: &str) -> Result<String> {
+    serde_json::to_string(s).map_err(PrinterError::Serialization)
+}
+
+fn json_num<T: Serialize>(n: &T) -> Result<String> {
+    serde_json::to_string(n).map_err(PrinterError::Serialization)
+}
+
 fn bool_str(v: bool) -> &'static str {
     if v {
         "true"
@@ -513,11 +1138,214 @@ fn bool_str(v: bool) -> &'static str {
     }
 }
 
-fn insert_hdr(headers: &mut HeaderMap, name: &'static str, val: &str) -> Result<()> {
-    let hv = HeaderValue::from_str(val)
-        .map_err(|e| PrinterError::Protocol(format!("invalid header {name}: {e}")))?;
-    headers.insert(reqwest::header::HeaderName::from_static(name), hv);
-    Ok(())
+fn open_close(v: bool) -> &'static str {
+    if v {
+        "open"
+    } else {
+        "close"
+    }
+}
+
+fn resolve_tool_count(material_mappings: Option<&[MaterialMapping]>, explicit: Option<u32>) -> u32 {
+    explicit.unwrap_or_else(|| {
+        material_mappings
+            .filter(|m| !m.is_empty())
+            .map(|m| m.len() as u32)
+            .unwrap_or(0)
+    })
+}
+
+fn validate_header_value<'a>(name: &str, value: &'a str) -> Result<&'a str> {
+    if value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+        return Err(PrinterError::Protocol(format!(
+            "invalid control character in header {name}"
+        )));
+    }
+    Ok(value)
+}
+
+fn sanitize_upload_filename(filename: &str) -> String {
+    let base = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '"' | ';' | '/' | '\\'))
+        .collect();
+    if cleaned.is_empty() {
+        "upload.gcode".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn generate_boundary(data: &[u8]) -> String {
+    const ALNUM: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    let mut seq = BOUNDARY_SEQ.fetch_add(1, Ordering::Relaxed);
+    loop {
+        let mut s = String::from("------------------------");
+        let mut x = seq.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(0x517C_C1B7_2722_0A95);
+        for _ in 0..22 {
+            s.push(ALNUM[(x as usize) % ALNUM.len()] as char);
+            x = x.rotate_left(7) ^ 0xA5A5_5A5A_1234_5678;
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+        }
+        if !data.windows(s.len()).any(|w| w == s.as_bytes()) {
+            return s;
+        }
+        seq = BOUNDARY_SEQ.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+async fn read_http_response(stream: &mut TcpStream, url: &str) -> Result<(u16, String)> {
+    let (status, bytes) = read_http_response_bytes(stream, url, &[]).await?;
+    Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+async fn read_http_response_bytes(
+    stream: &mut TcpStream,
+    url: &str,
+    prefetched: &[u8],
+) -> Result<(u16, Vec<u8>)> {
+    let mut raw = prefetched.to_vec();
+    let mut tmp = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if raw.len() > MAX_UPLOAD_RESP_BYTES {
+            return Err(PrinterError::Http(format!(
+                "{url}: response exceeded {MAX_UPLOAD_RESP_BYTES} bytes"
+            )));
+        }
+        let n = stream
+            .read(&mut tmp)
+            .await
+            .map_err(|e| PrinterError::Http(format!("{url}: {e}")))?;
+        if n == 0 {
+            return Err(PrinterError::Http(format!(
+                "{url}: connection closed before response headers"
+            )));
+        }
+        raw.extend_from_slice(&tmp[..n]);
+    };
+
+    let head = String::from_utf8_lossy(&raw[..header_end]);
+    let mut lines = head.lines();
+    let status_line = lines.next().unwrap_or("");
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or_else(|| {
+            PrinterError::Http(format!(
+                "POST {url}: invalid HTTP status line: {status_line}"
+            ))
+        })?;
+
+    let mut content_length = None;
+    let mut is_chunked = false;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim();
+            let val = v.trim();
+            if key.eq_ignore_ascii_case("content-length") {
+                content_length = val.parse::<usize>().ok();
+            } else if key.eq_ignore_ascii_case("transfer-encoding")
+                && val.to_ascii_lowercase().contains("chunked")
+            {
+                is_chunked = true;
+            }
+        }
+    }
+
+    let mut body_raw = raw.split_off(header_end + 4);
+    let body_bytes = if let Some(cl) = content_length {
+        if cl > MAX_UPLOAD_RESP_BYTES {
+            return Err(PrinterError::Http(format!(
+                "POST {url}: response content-length {cl} exceeds limit"
+            )));
+        }
+        while body_raw.len() < cl {
+            let n = stream
+                .read(&mut tmp)
+                .await
+                .map_err(|e| PrinterError::Http(format!("POST {url}: {e}")))?;
+            if n == 0 {
+                break;
+            }
+            body_raw.extend_from_slice(&tmp[..n]);
+        }
+        body_raw.truncate(cl);
+        body_raw
+    } else if is_chunked {
+        loop {
+            if let Some(decoded) = try_decode_chunked(&body_raw)? {
+                break decoded;
+            }
+            if body_raw.len() > MAX_UPLOAD_RESP_BYTES {
+                return Err(PrinterError::Http(format!(
+                    "POST {url}: chunked response exceeded {MAX_UPLOAD_RESP_BYTES} bytes"
+                )));
+            }
+            let n = stream
+                .read(&mut tmp)
+                .await
+                .map_err(|e| PrinterError::Http(format!("POST {url}: {e}")))?;
+            if n == 0 {
+                return Err(PrinterError::Http(format!(
+                    "POST {url}: truncated chunked response"
+                )));
+            }
+            body_raw.extend_from_slice(&tmp[..n]);
+        }
+    } else {
+        while body_raw.len() <= MAX_UPLOAD_RESP_BYTES {
+            let n = stream
+                .read(&mut tmp)
+                .await
+                .map_err(|e| PrinterError::Http(format!("POST {url}: {e}")))?;
+            if n == 0 {
+                break;
+            }
+            body_raw.extend_from_slice(&tmp[..n]);
+        }
+        body_raw
+    };
+
+    Ok((status, body_bytes))
+}
+
+fn try_decode_chunked(mut data: &[u8]) -> Result<Option<Vec<u8>>> {
+    let mut out = Vec::new();
+    loop {
+        let Some(pos) = data.windows(2).position(|w| w == b"\r\n") else {
+            return Ok(None);
+        };
+        let size_str = std::str::from_utf8(&data[..pos])
+            .map_err(|e| PrinterError::Http(format!("invalid chunk size: {e}")))?
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        let size = usize::from_str_radix(size_str, 16)
+            .map_err(|e| PrinterError::Http(format!("invalid chunk length '{size_str}': {e}")))?;
+        data = &data[pos + 2..];
+        if size == 0 {
+            if data.starts_with(b"\r\n") || data.windows(4).any(|w| w == b"\r\n\r\n") {
+                return Ok(Some(out));
+            }
+            return Ok(None);
+        }
+        if data.len() < size + 2 {
+            return Ok(None);
+        }
+        out.extend_from_slice(&data[..size]);
+        if &data[size..size + 2] != b"\r\n" {
+            return Err(PrinterError::Http(
+                "missing CRLF after chunk payload".into(),
+            ));
+        }
+        data = &data[size + 2..];
+    }
 }
 
 #[cfg(test)]
@@ -526,7 +1354,7 @@ mod tests {
     use std::net::Ipv4Addr;
 
     #[test]
-    fn upload_headers_disable_expect_and_encode_mappings() {
+    fn upload_header_pairs_preserve_exact_camelcase_and_order() {
         let cli = HttpApiClient::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)), 8898, "SN1", "CC1")
             .unwrap();
         let mappings = vec![MaterialMapping {
@@ -541,13 +1369,57 @@ mod tests {
             use_material_system: true,
             ..Default::default()
         };
-        let hdrs = cli.build_upload_headers(2048, &opts, Some(&mappings)).unwrap();
-        assert_eq!(hdrs.get(EXPECT).unwrap().to_str().unwrap(), "");
-        assert_eq!(hdrs.get("serialNumber").unwrap().to_str().unwrap(), "SN1");
-        assert_eq!(hdrs.get("checkCode").unwrap().to_str().unwrap(), "CC1");
-        assert_eq!(hdrs.get("fileSize").unwrap().to_str().unwrap(), "2048");
-        assert_eq!(hdrs.get("printNow").unwrap().to_str().unwrap(), "true");
-        assert_eq!(hdrs.get("useMatlStation").unwrap().to_str().unwrap(), "true");
-        assert!(hdrs.get("materialMappings").is_some());
+        let pairs = cli
+            .build_upload_header_pairs(2048, &opts, Some(&mappings), Some(4), "BND")
+            .unwrap();
+        let names: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "serialNumber",
+                "checkCode",
+                "fileSize",
+                "printNow",
+                "levelingBeforePrint",
+                "flowCalibration",
+                "firstLayerInspection",
+                "timeLapseVideo",
+                "useMatlStation",
+                "gcodeToolCnt",
+                "materialMappings",
+            ]
+        );
+        assert_eq!(pairs[0].1, "SN1");
+        assert_eq!(pairs[1].1, "CC1");
+        assert_eq!(pairs[2].1, "2048");
+        assert_eq!(pairs[3].1, "true");
+        assert_eq!(pairs[4].1, "true");
+        assert_eq!(pairs[5].1, "false");
+        assert_eq!(pairs[6].1, "false");
+        assert_eq!(pairs[7].1, "false");
+        assert_eq!(pairs[8].1, "true");
+        assert_eq!(pairs[9].1, "4");
+        let decoded: Vec<MaterialMapping> =
+            serde_json::from_slice(&BASE64.decode(&pairs[10].1).unwrap()).unwrap();
+        assert_eq!(decoded, mappings);
+    }
+
+    #[test]
+    fn upload_headers_map_omits_expect_and_encodes_empty_mappings() {
+        let cli = HttpApiClient::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)), 8898, "SN1", "CC1")
+            .unwrap();
+        let hdrs = cli
+            .build_upload_headers(100, &PrintOptions::default(), None)
+            .unwrap();
+        assert!(hdrs.get(reqwest::header::EXPECT).is_none());
+        assert_eq!(hdrs.get("materialmappings").unwrap().to_str().unwrap(), "W10=");
+        assert_eq!(hdrs.get("gcodetoolcnt").unwrap().to_str().unwrap(), "0");
+    }
+
+    #[test]
+    fn sanitize_upload_filename_extracts_basename() {
+        assert_eq!(sanitize_upload_filename("dir/sub/benchy.gcode"), "benchy.gcode");
+        assert_eq!(sanitize_upload_filename(r#"C:\tmp\a"b;c.3mf"#), "abc.3mf");
+        assert_eq!(sanitize_upload_filename(""), "upload.gcode");
     }
 }

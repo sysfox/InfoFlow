@@ -320,6 +320,8 @@ pub struct PrinterDetail {
     pub camera_stream_url: Option<String>,
     #[serde(default, alias = "fillAmount")]
     pub fill_amount: Option<f32>,
+    #[serde(default, alias = "zAxisCompensation")]
+    pub z_axis_compensation: Option<f64>,
     #[serde(default, alias = "jobID")]
     pub job_id: Option<String>,
     #[serde(default, alias = "hasMatlStation", alias = "HasMatlStation")]
@@ -487,6 +489,10 @@ mod tests {
         let d_missing: PrinterDetail = serde_json::from_str(r#"{}"#).unwrap();
         assert_eq!(d_missing.print_speed_adjust, None);
         assert!(serde_json::from_str::<PrinterDetail>(r#"{"printSpeedAdjust": -1.0}"#).is_err());
+
+        let d_z: PrinterDetail =
+            serde_json::from_str(r#"{"zAxisCompensation": -0.05}"#).unwrap();
+        assert_eq!(d_z.z_axis_compensation, Some(-0.05));
     }
 
     #[test]

@@ -8,6 +8,17 @@ use tokio::sync::Mutex;
 
 /// Fixed magic bytes starting every binary file-transfer packet on TCP 8899.
 pub const PACKET_MAGIC: [u8; 4] = [0x5A, 0x5A, 0xA5, 0xA5];
+/// Binary header magic starting `~M661` file list payload on modern firmware (e.g. v5.2.1).
+pub const M661_LIST_MAGIC: [u8; 4] = [0x44, 0xAA, 0xAA, 0x44]; // "D\xaa\xaaD"
+/// Binary magic preceding each `u32 BE` length-prefixed UTF-8 path in `~M661`.
+pub const M661_ENTRY_MAGIC: [u8; 4] = [0x3A, 0x3A, 0xA3, 0xA3]; // "::\xa3\xa3"
+/// Binary header magic starting `~M662` thumbnail payload on modern firmware (e.g. v5.2.1).
+pub const M662_THUMB_MAGIC: [u8; 4] = [0x2A, 0x2A, 0xA2, 0xA2]; // "**\xa2\xa2"
+/// Maximum accepted size for a `~M661` file list response (4 MiB).
+pub const MAX_M661_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum accepted size for a `~M662` thumbnail response (16 MiB).
+pub const MAX_M662_BYTES: usize = 16 * 1024 * 1024;
+const BINARY_FOLLOWUP_WAIT: Duration = Duration::from_millis(500);
 /// Fixed payload chunk size for binary uploads (last packet is zero-padded).
 pub const CHUNK_SIZE: usize = 4096;
 /// Header size (`magic[4] + counter[4] + data_len[4] + crc32[4]`).
@@ -265,40 +276,102 @@ pub fn parse_m114(resp: &str) -> Option<Position> {
     found.then_some(pos)
 }
 
-/// Parse `~M661` raw binary/text response containing `/user/<filename>` entries.
+/// Parse `~M661` response bytes into [`FileEntry`] records.
+///
+/// Supports:
+/// - Modern binary framing (observed on Adventurer 5M Pro `v5.2.1`):
+///   `D\xaa\xaaD` + `u32 BE count` + `count × (::\xa3\xa3 + u32 BE utf8_len + UTF-8 path)`
+///   preserving exact paths such as `/data/垫.3mf` or `/user/foo.gx`.
+/// - Legacy ASCII/null-separated fallback scanning `/user/` and `/data/` entries.
 pub fn parse_m661(raw: &[u8]) -> Vec<FileEntry> {
-    let marker = b"/user/";
+    if let Some(files) = parse_m661_binary(raw) {
+        return files;
+    }
+
     let mut files = Vec::new();
-    let mut i = 0;
-    while i + marker.len() < raw.len() {
-        if &raw[i..i + marker.len()] == marker {
-            let start = i + marker.len();
-            let mut end = start;
-            while end < raw.len()
-                && raw[end] >= 0x20
-                && raw[end] < 0x7F
-                && raw[end] != b'\r'
-                && raw[end] != b'\n'
-            {
-                end += 1;
-            }
-            if end > start {
-                let name = String::from_utf8_lossy(&raw[start..end]).trim().to_string();
-                if !name.is_empty() {
-                    files.push(FileEntry {
-                        path: format!("0:/user/{name}"),
-                        name,
-                        size_bytes: None,
-                        modified: None,
-                    });
+    for (marker, prefix_override) in [
+        (b"/user/".as_slice(), Some("0:/user/")),
+        (b"/data/".as_slice(), None),
+    ] {
+        let mut i = 0;
+        while i + marker.len() < raw.len() {
+            if &raw[i..i + marker.len()] == marker {
+                let start = i + marker.len();
+                let mut end = start;
+                while end < raw.len()
+                    && raw[end] != 0
+                    && raw[end] != b'\r'
+                    && raw[end] != b'\n'
+                    && raw[end] >= 0x20
+                {
+                    end += 1;
                 }
+                if end > start {
+                    let name = String::from_utf8_lossy(&raw[start..end]).trim().to_string();
+                    if !name.is_empty() {
+                        let path = match prefix_override {
+                            Some(p) => format!("{p}{name}"),
+                            None => format!("/data/{name}"),
+                        };
+                        files.push(FileEntry {
+                            path,
+                            name,
+                            size_bytes: None,
+                            modified: None,
+                        });
+                    }
+                }
+                i = end;
+            } else {
+                i += 1;
             }
-            i = end;
-        } else {
-            i += 1;
         }
     }
     files
+}
+
+fn parse_m661_binary(raw: &[u8]) -> Option<Vec<FileEntry>> {
+    let magic_pos = raw
+        .windows(M661_LIST_MAGIC.len())
+        .position(|w| w == M661_LIST_MAGIC)?;
+    let mut cursor = magic_pos + M661_LIST_MAGIC.len();
+    if raw.len() < cursor + 4 {
+        return None;
+    }
+    let count = u32::from_be_bytes(raw[cursor..cursor + 4].try_into().ok()?) as usize;
+    cursor += 4;
+    if count > MAX_M661_BYTES / 8 {
+        return None;
+    }
+
+    let mut files = Vec::with_capacity(count.min(1024));
+    for _ in 0..count {
+        if raw.len() < cursor + 8 {
+            break;
+        }
+        if &raw[cursor..cursor + 4] != M661_ENTRY_MAGIC {
+            break;
+        }
+        let path_len = u32::from_be_bytes(raw[cursor + 4..cursor + 8].try_into().ok()?) as usize;
+        cursor += 8;
+        if path_len > MAX_M661_BYTES || raw.len() < cursor + path_len {
+            break;
+        }
+        let path = String::from_utf8_lossy(&raw[cursor..cursor + path_len])
+            .trim()
+            .to_string();
+        cursor += path_len;
+        if !path.is_empty() {
+            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+            files.push(FileEntry {
+                path,
+                name,
+                size_bytes: None,
+                modified: None,
+            });
+        }
+    }
+    Some(files)
 }
 
 /// Async client for FlashForge's legacy TCP 8899 G/M-code protocol.
@@ -335,7 +408,15 @@ impl LegacyTcpClient {
             .map_err(|e| PrinterError::Connection(format!("TCP connect {}: {e}", self.addr)))?;
         let resp = Self::send_on_stream(&mut stream, "~M601 S1\r\n", self.timeout).await?;
         let text = String::from_utf8_lossy(&resp);
-        if text.to_ascii_lowercase().contains("error") && !text.contains("Success") {
+        let lower = text.to_ascii_lowercase();
+        let explicit_reject = lower.contains("control failed")
+            || lower.contains("denied")
+            || lower.contains("busy")
+            || (lower.contains("error") && !lower.contains("success"));
+        let has_ok_or_success = lower.contains("control success")
+            || lower.contains("success")
+            || lower.lines().any(|l| l.trim().eq_ignore_ascii_case("ok"));
+        if explicit_reject || !has_ok_or_success {
             return Err(PrinterError::Rejected(format!("M601 failed: {}", text.trim())));
         }
         *guard = Some(stream);
@@ -449,13 +530,235 @@ impl LegacyTcpClient {
     }
 
     pub async fn list_files(&self) -> Result<Vec<FileEntry>> {
-        let raw = self.send_command_bytes("~M661").await?;
-        Ok(parse_m661(&raw))
+        let mut guard = self.stream.lock().await;
+        let stream = guard
+            .as_mut()
+            .ok_or_else(|| PrinterError::Connection("TCP 8899 session not connected".into()))?;
+        let res = Self::send_binary_m661(stream, "~M661\r\n", self.timeout).await;
+        if res.is_err() {
+            *guard = None;
+        }
+        Ok(parse_m661(&res?))
     }
 
+    /// Read `~M661` response supporting both modern `v5.2.1` binary framing
+    /// (`CMD M661 Received.\r\nok\r\n` followed by `D\xaa\xaaD` + `u32 BE count` + entries with
+    /// NO trailing `ok\r\n`) and legacy ASCII responses.
+    async fn send_binary_m661(
+        stream: &mut TcpStream,
+        payload: &str,
+        timeout: Duration,
+    ) -> Result<Vec<u8>> {
+        stream.write_all(payload.as_bytes()).await?;
+        stream.flush().await?;
+
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut saw_ok_at: Option<tokio::time::Instant> = None;
+
+        loop {
+            let now = tokio::time::Instant::now();
+            let remain = match saw_ok_at {
+                Some(ok_time) => {
+                    let followup = (ok_time + BINARY_FOLLOWUP_WAIT).saturating_duration_since(now);
+                    followup.min(deadline.saturating_duration_since(now))
+                }
+                None => deadline.saturating_duration_since(now),
+            };
+            if remain.is_zero() {
+                if !out.is_empty() {
+                    break;
+                }
+                return Err(PrinterError::Timeout("waiting for TCP 8899 M661".into()));
+            }
+            match tokio::time::timeout(remain, stream.read(&mut buf)).await {
+                Ok(Ok(0)) => {
+                    if out.is_empty() {
+                        return Err(PrinterError::Connection(
+                            "TCP 8899 peer closed connection".into(),
+                        ));
+                    }
+                    break;
+                }
+                Ok(Ok(n)) => {
+                    if out.len() + n > MAX_M661_BYTES {
+                        return Err(PrinterError::Protocol(format!(
+                            "M661 response exceeded {MAX_M661_BYTES} bytes"
+                        )));
+                    }
+                    out.extend_from_slice(&buf[..n]);
+
+                    if let Some(done) = m661_binary_frame_complete(&out)? {
+                        if done {
+                            break;
+                        }
+                        // Binary header seen; wait for full deadline rather than followup window.
+                        saw_ok_at = None;
+                        continue;
+                    }
+
+                    if saw_ok_at.is_none()
+                        && (out.ends_with(b"ok\r\n") || out.ends_with(b"ok\n"))
+                    {
+                        // Legacy ASCII responses already contain file paths before `ok\r\n`.
+                        if out.windows(6).any(|w| w == b"/user/" || w == b"/data/") {
+                            break;
+                        }
+                        saw_ok_at = Some(tokio::time::Instant::now());
+                    }
+                }
+                Ok(Err(e)) => return Err(PrinterError::Io(e)),
+                Err(_) => {
+                    if !out.is_empty() {
+                        break;
+                    }
+                    return Err(PrinterError::Timeout("TCP 8899 M661 read timeout".into()));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Fetch a file thumbnail over TCP 8899 (`~M662`).
+    ///
+    /// Preserves explicit `/data/...`, `/user/...`, or `0:/...` paths verbatim (required on
+    /// firmware `v5.2.1` where files reside under `/data/<name>` and `/user/<name>` returns
+    /// `File not exists`). Bare filenames without a path prefix default to `0:/user/<name>`.
     pub async fn fetch_thumbnail(&self, filename: &str) -> Result<Vec<u8>> {
-        let path = normalize_user_path(filename);
-        self.send_command_bytes(&format!("~M662 {path}")).await
+        let path = normalize_m662_path(filename);
+        let payload = format!("~M662 {path}\r\n");
+        let mut guard = self.stream.lock().await;
+        let stream = guard
+            .as_mut()
+            .ok_or_else(|| PrinterError::Connection("TCP 8899 session not connected".into()))?;
+        let res = Self::send_binary_m662(stream, &payload, self.timeout).await;
+        if res.is_err() {
+            *guard = None;
+        }
+        parse_m662(&res?)
+    }
+
+    /// Read `~M662` response supporting:
+    /// - Modern `v5.2.1` binary framing: `CMD M662 Received.\r\nok\r\n` + `**\xa2\xa2` +
+    ///   `u32 BE payload_len` + exact `payload_len` bytes (NO trailing `ok\r\n`).
+    /// - Immediate error replies (`File not exists`, `Control failed`, etc.).
+    /// - Legacy unframed PNG responses terminated by `IEND` + `ok\r\n`.
+    async fn send_binary_m662(
+        stream: &mut TcpStream,
+        payload: &str,
+        timeout: Duration,
+    ) -> Result<Vec<u8>> {
+        const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
+        const PNG_IEND: &[u8] = b"IEND\xaeB`\x82";
+
+        stream.write_all(payload.as_bytes()).await?;
+        stream.flush().await?;
+
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut saw_ok_at: Option<tokio::time::Instant> = None;
+
+        loop {
+            let now = tokio::time::Instant::now();
+            let remain = match saw_ok_at {
+                Some(ok_time) => {
+                    let followup = (ok_time + BINARY_FOLLOWUP_WAIT).saturating_duration_since(now);
+                    followup.min(deadline.saturating_duration_since(now))
+                }
+                None => deadline.saturating_duration_since(now),
+            };
+            if remain.is_zero() {
+                if !out.is_empty() {
+                    break;
+                }
+                return Err(PrinterError::Timeout("waiting for TCP 8899 M662".into()));
+            }
+            match tokio::time::timeout(remain, stream.read(&mut buf)).await {
+                Ok(Ok(0)) => {
+                    if out.is_empty() {
+                        return Err(PrinterError::Connection(
+                            "TCP 8899 peer closed connection".into(),
+                        ));
+                    }
+                    break;
+                }
+                Ok(Ok(n)) => {
+                    if out.len() + n > MAX_M662_BYTES {
+                        return Err(PrinterError::Protocol(format!(
+                            "M662 response exceeded {MAX_M662_BYTES} bytes"
+                        )));
+                    }
+                    out.extend_from_slice(&buf[..n]);
+
+                    // 1. Real v5.2.1 binary framing: `**\xa2\xa2` + u32 BE len + exact bytes.
+                    if let Some(pos) = out
+                        .windows(M662_THUMB_MAGIC.len())
+                        .position(|w| w == M662_THUMB_MAGIC)
+                    {
+                        saw_ok_at = None;
+                        if out.len() >= pos + 8 {
+                            let len = u32::from_be_bytes(
+                                out[pos + 4..pos + 8].try_into().expect("4 bytes"),
+                            ) as usize;
+                            let total_needed = pos + 8 + len;
+                            if len > MAX_M662_BYTES || total_needed > MAX_M662_BYTES {
+                                return Err(PrinterError::Protocol(format!(
+                                    "M662 declared payload {len} bytes exceeds {MAX_M662_BYTES} byte limit"
+                                )));
+                            }
+                            if out.len() >= total_needed {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+
+                    // 2. Legacy unframed PNG (may contain embedded `\nok\r` bytes).
+                    if let Some(png_start) =
+                        out.windows(PNG_MAGIC.len()).position(|w| w == PNG_MAGIC)
+                    {
+                        saw_ok_at = None;
+                        if let Some(iend_rel) = out[png_start..]
+                            .windows(PNG_IEND.len())
+                            .position(|w| w == PNG_IEND)
+                        {
+                            let after_iend = &out[png_start + iend_rel + PNG_IEND.len()..];
+                            if after_iend.ends_with(b"ok\r\n") || after_iend.ends_with(b"ok\n") {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+
+                    // 3. Immediate text error replies (e.g. `File not exists`).
+                    let text_lower = String::from_utf8_lossy(&out).to_ascii_lowercase();
+                    let is_err = text_lower.contains("file not exists")
+                        || text_lower.contains("no such file")
+                        || text_lower.contains("control failed")
+                        || text_lower.contains("error");
+                    if is_err && out.ends_with(b"\n") {
+                        break;
+                    }
+
+                    // 4. `CMD M662 Received.\r\nok\r\n` arrives before binary magic in next packet.
+                    if saw_ok_at.is_none()
+                        && (out.ends_with(b"ok\r\n") || out.ends_with(b"ok\n"))
+                    {
+                        saw_ok_at = Some(tokio::time::Instant::now());
+                    }
+                }
+                Ok(Err(e)) => return Err(PrinterError::Io(e)),
+                Err(_) => {
+                    if !out.is_empty() {
+                        break;
+                    }
+                    return Err(PrinterError::Timeout("TCP 8899 M662 read timeout".into()));
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub async fn start_print(&self, filename: &str) -> Result<()> {
@@ -559,6 +862,49 @@ impl LegacyTcpClient {
     }
 }
 
+fn m661_binary_frame_complete(out: &[u8]) -> Result<Option<bool>> {
+    let Some(magic_pos) = out
+        .windows(M661_LIST_MAGIC.len())
+        .position(|w| w == M661_LIST_MAGIC)
+    else {
+        return Ok(None);
+    };
+    let mut cursor = magic_pos + M661_LIST_MAGIC.len();
+    if out.len() < cursor + 4 {
+        return Ok(Some(false));
+    }
+    let count = u32::from_be_bytes(out[cursor..cursor + 4].try_into().expect("4 bytes")) as usize;
+    cursor += 4;
+    if count > MAX_M661_BYTES / 8 {
+        return Err(PrinterError::Protocol(format!(
+            "M661 declared entry count {count} exceeds limit"
+        )));
+    }
+    for _ in 0..count {
+        if out.len() < cursor + 8 {
+            return Ok(Some(false));
+        }
+        if &out[cursor..cursor + 4] != M661_ENTRY_MAGIC {
+            return Err(PrinterError::Protocol(
+                "invalid M661 binary entry marker".into(),
+            ));
+        }
+        let path_len =
+            u32::from_be_bytes(out[cursor + 4..cursor + 8].try_into().expect("4 bytes")) as usize;
+        cursor += 8;
+        if path_len > MAX_M661_BYTES {
+            return Err(PrinterError::Protocol(format!(
+                "M661 entry length {path_len} exceeds limit"
+            )));
+        }
+        if out.len() < cursor + path_len {
+            return Ok(Some(false));
+        }
+        cursor += path_len;
+    }
+    Ok(Some(true))
+}
+
 fn normalize_user_path(filename: &str) -> String {
     if filename.starts_with("0:/") {
         filename.to_string()
@@ -567,6 +913,84 @@ fn normalize_user_path(filename: &str) -> String {
     } else {
         format!("0:/user/{filename}")
     }
+}
+
+fn normalize_m662_path(filename: &str) -> String {
+    if filename.starts_with("/data/")
+        || filename.starts_with("/user/")
+        || filename.starts_with("0:/")
+        || filename.starts_with('/')
+    {
+        filename.to_string()
+    } else {
+        format!("0:/user/{filename}")
+    }
+}
+
+/// Extract image bytes (PNG or JPEG) from a raw `~M662` response.
+///
+/// Supports:
+/// - Modern `v5.2.1` binary framing (`**\xa2\xa2` + `u32 BE payload_len` + raw image bytes).
+/// - Legacy unframed PNG/JPEG responses with trailing `ok\r\n`.
+pub fn parse_m662(raw: &[u8]) -> Result<Vec<u8>> {
+    const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
+    const PNG_IEND: &[u8] = b"IEND\xaeB`\x82";
+
+    if let Some(pos) = raw
+        .windows(M662_THUMB_MAGIC.len())
+        .position(|w| w == M662_THUMB_MAGIC)
+    {
+        if raw.len() < pos + 8 {
+            return Err(PrinterError::Protocol(
+                "truncated M662 binary header".into(),
+            ));
+        }
+        let len = u32::from_be_bytes(raw[pos + 4..pos + 8].try_into().expect("4 bytes")) as usize;
+        let end = pos + 8 + len;
+        if len > MAX_M662_BYTES || end > raw.len() {
+            return Err(PrinterError::Protocol(format!(
+                "truncated or oversized M662 binary payload (len={len}, available={})",
+                raw.len().saturating_sub(pos + 8)
+            )));
+        }
+        return Ok(raw[pos + 8..end].to_vec());
+    }
+
+    if let Some(png_start) = raw.windows(PNG_MAGIC.len()).position(|w| w == PNG_MAGIC) {
+        let slice = &raw[png_start..];
+        if let Some(iend_rel) = slice.windows(PNG_IEND.len()).position(|w| w == PNG_IEND) {
+            return Ok(slice[..iend_rel + PNG_IEND.len()].to_vec());
+        }
+        return Ok(strip_trailing_ok(slice).to_vec());
+    }
+
+    if let Some(jpg_start) = raw.windows(2).position(|w| w == [0xFF, 0xD8]) {
+        let slice = &raw[jpg_start..];
+        if let Some(eoi_rel) = slice[2..].windows(2).position(|w| w == [0xFF, 0xD9]) {
+            return Ok(slice[..2 + eoi_rel + 2].to_vec());
+        }
+        return Ok(strip_trailing_ok(slice).to_vec());
+    }
+
+    let text = String::from_utf8_lossy(raw);
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("file not exists")
+        || lower.contains("no such file")
+        || lower.contains("error")
+        || lower.contains("failed")
+    {
+        return Err(PrinterError::Rejected(format!("M662 failed: {}", text.trim())));
+    }
+    Err(PrinterError::Protocol("missing image payload in M662 response".into()))
+}
+
+fn strip_trailing_ok(data: &[u8]) -> &[u8] {
+    for suffix in [b"\r\nok\r\n".as_slice(), b"\nok\r\n", b"\r\nok\n", b"\nok\n", b"ok\r\n", b"ok\n"] {
+        if let Some(stripped) = data.strip_suffix(suffix) {
+            return stripped;
+        }
+    }
+    data
 }
 
 #[cfg(test)]

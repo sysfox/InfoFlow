@@ -5,11 +5,10 @@ use printer_core::{
     Axis, FanStatus, FanTarget, FileEntry, MaterialSystemStatus, PrintOptions, PrinterClient,
     PrinterError, PrinterStatus, Result, Temperature,
 };
-use serde_json::json;
 
 use crate::http_api::HttpApiClient;
 use crate::legacy_tcp::LegacyTcpClient;
-use crate::models::{FlashForgeModel, MaterialMapping};
+use crate::models::{FlashForgeModel, MaterialMapping, PrinterDetail};
 
 /// Unified FlashForge client automatically routing across HTTP 8898 and legacy TCP 8899
 /// based on model capabilities.
@@ -88,35 +87,121 @@ impl FlashForgeClient {
         self.model
     }
 
-    fn mappings_from_options(options: &PrintOptions) -> Option<Vec<MaterialMapping>> {
+    /// Build [`MaterialMapping`] entries enriched with live filament metadata from `/detail`
+    /// when `options.use_material_system && !options.material_mapping.is_empty()`.
+    ///
+    /// Prefer passing explicit [`MaterialMapping`] entries to
+    /// [`Self::upload_file_with_mappings`] or [`Self::start_print_with_mappings`] when the
+    /// caller already has slicer tool colors and material names.
+    pub fn resolve_mappings_from_detail(
+        options: &PrintOptions,
+        detail: Option<&PrinterDetail>,
+    ) -> Option<Vec<MaterialMapping>> {
         if !options.use_material_system || options.material_mapping.is_empty() {
             return None;
         }
+        let slot_infos = detail
+            .and_then(|d| d.matl_station_info.as_ref())
+            .map(|m| m.slot_infos.as_slice())
+            .unwrap_or(&[]);
+
         Some(
             options
                 .material_mapping
                 .iter()
                 .enumerate()
-                .map(|(tool_id, &slot_id)| MaterialMapping {
-                    tool_id: tool_id as u8,
-                    slot_id: slot_id.max(0) as u8,
-                    material_name: String::new(),
-                    tool_material_color: String::new(),
-                    slot_material_color: String::new(),
+                .map(|(tool_id, &slot_id)| {
+                    let slot = slot_id.max(0) as u8;
+                    let info = slot_infos.iter().find(|s| s.slot_id == slot);
+                    let material_name = info
+                        .and_then(|s| s.material_name.clone())
+                        .unwrap_or_default();
+                    let slot_color = info
+                        .and_then(|s| s.material_color.clone())
+                        .unwrap_or_default();
+                    MaterialMapping {
+                        tool_id: tool_id as u8,
+                        slot_id: slot,
+                        material_name,
+                        tool_material_color: slot_color.clone(),
+                        slot_material_color: slot_color,
+                    }
                 })
                 .collect(),
         )
+    }
+
+    /// Upload a file with explicit AD5X/IFS [`MaterialMapping`] metadata and optional explicit
+    /// `gcodeToolCnt`.
+    pub async fn upload_file_with_mappings(
+        &self,
+        filename: &str,
+        data: &[u8],
+        options: &PrintOptions,
+        material_mappings: Option<&[MaterialMapping]>,
+        gcode_tool_cnt: Option<u32>,
+    ) -> Result<()> {
+        if let Some(http) = &self.http {
+            http.upload_gcode_with_tool_count(
+                filename,
+                data,
+                options,
+                material_mappings,
+                gcode_tool_cnt,
+            )
+            .await?;
+            return Ok(());
+        }
+        if let Some(tcp) = &self.tcp {
+            tcp.upload_file(filename, data).await?;
+            if options.start_immediately {
+                tcp.start_print(filename).await?;
+            }
+            return Ok(());
+        }
+        Err(PrinterError::Unsupported("no transport configured".into()))
+    }
+
+    /// Start printing an existing file with explicit AD5X/IFS [`MaterialMapping`] metadata and
+    /// optional explicit `gcodeToolCnt`.
+    pub async fn start_print_with_mappings(
+        &self,
+        filename: &str,
+        options: &PrintOptions,
+        material_mappings: Option<&[MaterialMapping]>,
+        gcode_tool_cnt: Option<u32>,
+    ) -> Result<()> {
+        if let Some(http) = &self.http {
+            http.print_gcode_with_tool_count(filename, options, material_mappings, gcode_tool_cnt)
+                .await?;
+            return Ok(());
+        }
+        if let Some(tcp) = &self.tcp {
+            tcp.start_print(filename).await?;
+            return Ok(());
+        }
+        Err(PrinterError::Unsupported("no transport configured".into()))
+    }
+
+    async fn resolve_mappings(&self, http: &HttpApiClient, options: &PrintOptions) -> Option<Vec<MaterialMapping>> {
+        if !options.use_material_system || options.material_mapping.is_empty() {
+            return None;
+        }
+        let detail = http.detail().await.ok();
+        Self::resolve_mappings_from_detail(options, detail.as_ref())
     }
 }
 
 #[async_trait]
 impl PrinterClient for FlashForgeClient {
     async fn connect(&self) -> Result<()> {
-        if let Some(tcp) = &self.tcp {
-            tcp.connect().await?;
-        }
+        // Match FlashNetwork.dll: on HTTP 8898-capable models, do NOT open/hold TCP 8899 `~M601 S1`.
         if let Some(http) = &self.http {
             let _ = http.detail().await?;
+            return Ok(());
+        }
+        if let Some(tcp) = &self.tcp {
+            tcp.connect().await?;
         }
         Ok(())
     }
@@ -237,25 +322,20 @@ impl PrinterClient for FlashForgeClient {
     }
 
     async fn set_nozzle_temp(&self, extruder_index: usize, temp_c: f32) -> Result<()> {
-        if let Some(tcp) = &self.tcp {
+        if let Some(http) = &self.http {
+            http.set_nozzle_temp(extruder_index, temp_c).await
+        } else if let Some(tcp) = &self.tcp {
             tcp.set_nozzle_temp(extruder_index, temp_c).await
-        } else if let Some(http) = &self.http {
-            http.set_temperatures(json!({
-                "nozzle": extruder_index,
-                "temperature": temp_c.round() as i32
-            }))
-            .await
         } else {
             Err(PrinterError::Unsupported("no transport configured".into()))
         }
     }
 
     async fn set_bed_temp(&self, temp_c: f32) -> Result<()> {
-        if let Some(tcp) = &self.tcp {
+        if let Some(http) = &self.http {
+            http.set_bed_temp(temp_c).await
+        } else if let Some(tcp) = &self.tcp {
             tcp.set_bed_temp(temp_c).await
-        } else if let Some(http) = &self.http {
-            http.set_temperatures(json!({ "platform": temp_c.round() as i32 }))
-                .await
         } else {
             Err(PrinterError::Unsupported("no transport configured".into()))
         }
@@ -263,8 +343,7 @@ impl PrinterClient for FlashForgeClient {
 
     async fn set_chamber_temp(&self, temp_c: f32) -> Result<()> {
         if let Some(http) = &self.http {
-            http.set_temperatures(json!({ "chamber": temp_c.round() as i32 }))
-                .await
+            http.set_chamber_temp(temp_c).await
         } else {
             Err(PrinterError::Unsupported(
                 "chamber temperature not supported on legacy TCP 8899".into(),
@@ -275,13 +354,15 @@ impl PrinterClient for FlashForgeClient {
     async fn set_fan_speed(&self, target: FanTarget, percent: u8) -> Result<()> {
         match (target, &self.http, &self.tcp) {
             (FanTarget::InternalFilter, Some(http), _) => {
-                http.set_circulation(percent > 0, false).await
+                http.set_internal_filter(percent > 0).await
             }
             (FanTarget::ExternalFilter, Some(http), _) => {
-                http.set_circulation(false, percent > 0).await
+                http.set_external_filter(percent > 0).await
             }
-            (FanTarget::Chamber, Some(http), _) => http.set_clear_fan(percent > 0).await,
-            (FanTarget::PartCooling, _, Some(tcp)) => tcp.set_fan_percent(percent).await,
+            (FanTarget::Chamber, Some(http), _) => http.set_chamber_fan(percent).await,
+            (FanTarget::PartCooling, Some(http), _) => http.set_cooling_fan(percent).await,
+            (FanTarget::PartCooling, None, Some(tcp)) => tcp.set_fan_percent(percent).await,
+            (FanTarget::Auxiliary, Some(http), _) => http.set_cooling_left_fan(percent).await,
             _ => Err(PrinterError::Unsupported(format!(
                 "fan target {target:?} not supported on {:?}",
                 self.model
@@ -301,17 +382,24 @@ impl PrinterClient for FlashForgeClient {
     }
 
     async fn home(&self, _axes: &[Axis]) -> Result<()> {
-        if let Some(tcp) = &self.tcp {
+        if let Some(http) = &self.http {
+            http.home_all().await
+        } else if let Some(tcp) = &self.tcp {
             tcp.home().await
-        } else if let Some(http) = &self.http {
-            http.home(json!({})).await
         } else {
             Err(PrinterError::Unsupported("no transport configured".into()))
         }
     }
 
     async fn jog(&self, axis: Axis, distance_mm: f32, feedrate_mm_per_min: f32) -> Result<()> {
-        if let Some(tcp) = &self.tcp {
+        if let Some(http) = &self.http {
+            match axis {
+                Axis::E => http.extrude_delta("E", distance_mm as f64).await,
+                Axis::X => http.move_delta("X", distance_mm as f64).await,
+                Axis::Y => http.move_delta("Y", distance_mm as f64).await,
+                Axis::Z => http.move_delta("Z", distance_mm as f64).await,
+            }
+        } else if let Some(tcp) = &self.tcp {
             let ch = match axis {
                 Axis::X => 'X',
                 Axis::Y => 'Y',
@@ -319,13 +407,6 @@ impl PrinterClient for FlashForgeClient {
                 Axis::E => 'E',
             };
             tcp.jog(ch, distance_mm, feedrate_mm_per_min).await
-        } else if let Some(http) = &self.http {
-            http.move_control(json!({
-                "axis": format!("{axis:?}"),
-                "distance": distance_mm,
-                "speed": feedrate_mm_per_min
-            }))
-            .await
         } else {
             Err(PrinterError::Unsupported("no transport configured".into()))
         }
@@ -333,6 +414,7 @@ impl PrinterClient for FlashForgeClient {
 
     async fn send_gcode(&self, gcode: &str) -> Result<String> {
         if let Some(tcp) = &self.tcp {
+            tcp.connect().await?;
             tcp.send_command(gcode).await
         } else {
             Err(PrinterError::Unsupported(
@@ -380,7 +462,7 @@ impl PrinterClient for FlashForgeClient {
         options: &PrintOptions,
     ) -> Result<()> {
         if let Some(http) = &self.http {
-            let mappings = Self::mappings_from_options(options);
+            let mappings = self.resolve_mappings(http, options).await;
             http.upload_gcode(filename, data, options, mappings.as_deref())
                 .await?;
             return Ok(());
@@ -397,7 +479,7 @@ impl PrinterClient for FlashForgeClient {
 
     async fn start_print(&self, filename: &str, options: &PrintOptions) -> Result<()> {
         if let Some(http) = &self.http {
-            let mappings = Self::mappings_from_options(options);
+            let mappings = self.resolve_mappings(http, options).await;
             http.print_gcode(filename, options, mappings.as_deref())
                 .await?;
             return Ok(());

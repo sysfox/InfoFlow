@@ -1,5 +1,5 @@
 use printer_core::{PrinterError, Result, TimelapseEntry};
-use reqwest::header::{HeaderValue, EXPECT};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, ACCEPT_LANGUAGE, USER_AGENT};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -37,25 +37,55 @@ pub struct CloudMqttConfig {
     pub common_topics: Vec<String>,
 }
 
+/// Default `User-Agent` matching `FlashNetwork.dll` (`0x2ef960`).
+pub const CLOUD_USER_AGENT: &str = "FlashNetwork/3.5.0";
+/// Default `Accept-Language` header matching `FlashNetwork.dll`.
+pub const CLOUD_ACCEPT_LANGUAGE: &str = "en-US";
+/// Default `clientType` header matching `FlashNetwork.dll` (`0x2f0244`).
+pub const CLOUD_CLIENT_TYPE: &str = "pc";
+
 /// Lightweight client for FlashForge Cloud REST endpoints using user-supplied credentials.
 #[derive(Clone)]
 pub struct FlashForgeCloudClient {
     base_url: String,
     client: Client,
     access_token: Option<String>,
+    client_id: Option<String>,
 }
 
 impl FlashForgeCloudClient {
     pub fn new(base_url: impl Into<String>) -> Self {
+        let mut headers = HeaderMap::new();
+        headers.insert(USER_AGENT, HeaderValue::from_static(CLOUD_USER_AGENT));
+        headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
+        headers.insert(
+            ACCEPT_LANGUAGE,
+            HeaderValue::from_static(CLOUD_ACCEPT_LANGUAGE),
+        );
+        headers.insert(
+            HeaderName::from_static("clienttype"),
+            HeaderValue::from_static(CLOUD_CLIENT_TYPE),
+        );
+        let client = Client::builder()
+            .default_headers(headers)
+            .build()
+            .unwrap_or_else(|_| Client::new());
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
-            client: Client::new(),
+            client,
             access_token: None,
+            client_id: None,
         }
     }
 
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
         self.access_token = Some(token.into());
+        self
+    }
+
+    /// Attach `clientId` header on authenticated cloud requests (matches `FlashNetwork.dll`).
+    pub fn with_client_id(mut self, client_id: impl Into<String>) -> Self {
+        self.client_id = Some(client_id.into());
         self
     }
 
@@ -100,10 +130,11 @@ impl FlashForgeCloudClient {
             .as_deref()
             .ok_or_else(|| PrinterError::Auth("missing cloud access token".into()))?;
         let url = format!("{}{path}", self.base_url);
-        let resp = self
-            .client
-            .get(&url)
-            .bearer_auth(token)
+        let mut req = self.client.get(&url).bearer_auth(token);
+        if let Some(cid) = &self.client_id {
+            req = req.header("clientId", cid);
+        }
+        let resp = req
             .send()
             .await
             .map_err(|e| PrinterError::Http(e.to_string()))?;
@@ -115,8 +146,10 @@ impl FlashForgeCloudClient {
             .map_err(|e| PrinterError::Http(e.to_string()))
     }
 
+    /// List cloud-bound devices using `FlashNetwork.dll` default paging query params
+    /// (`currentPage=1&pageSize=100&appId=0&platform=0`).
     pub async fn list_devices(&self) -> Result<Value> {
-        self.get_authed("/api/v2/external/truck/device/list").await
+        self.list_devices_paged(1, 100, 0, 0).await
     }
 
     pub async fn device_details(&self) -> Result<Value> {
@@ -142,11 +175,18 @@ impl FlashForgeCloudClient {
             .as_deref()
             .ok_or_else(|| PrinterError::Auth("missing cloud access token".into()))?;
         let url = format!("{}{path}", self.base_url);
-        let resp = self
+        // Note: reqwest/hyper lowercases header names and adds OWS (`content-type: application/json`)
+        // over HTTPS TLS; FlashNetwork.dll sends `Content-Type:application/json`.
+        let mut req = self
             .client
             .post(&url)
             .bearer_auth(token)
-            .json(body)
+            .header("content-type", "application/json")
+            .json(body);
+        if let Some(cid) = &self.client_id {
+            req = req.header("clientId", cid);
+        }
+        let resp = req
             .send()
             .await
             .map_err(|e| PrinterError::Http(e.to_string()))?;
@@ -377,12 +417,11 @@ impl FlashForgeCloudClient {
             .await
     }
 
-    /// Upload a zipped sliced archive to a presigned cloud URL (clears `Expect:` header).
+    /// Upload a zipped sliced archive to a presigned cloud URL.
     pub async fn upload_to_cloud_url(&self, upload_url: &str, zip_bytes: Vec<u8>) -> Result<()> {
         let resp = self
             .client
             .put(upload_url)
-            .header(EXPECT, HeaderValue::from_static(""))
             .header("content-type", "application/zip")
             .header("cache-control", "no-cache")
             .body(zip_bytes)
