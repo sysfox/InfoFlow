@@ -121,7 +121,9 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 	adminH := admin.NewHandler(pool, rdb, deps.Backup, deps.Reporter).
 		WithOTA(deps.OTA).
 		WithStorage(deps.Storage, deps.LocalStorage, deps.SigningSecretPersistent).
-		WithMaxUploadBytes(cfg.MaxUploadBytes())
+		WithMaxUploadBytes(cfg.MaxUploadBytes()).
+		WithSessions(sessions).
+		WithSigningSecret(cfg.SigningSecret)
 
 	sysH := system.NewHandler(pool, rdb, cfg.AllowRegistration, cfg.ServeUI, cfg.ReadyRequireRedis)
 	authH := authmod.NewHandler(pool, rdb, sessions, cookieCfg, cfg.AllowRegistration).WithStorageService(deps.Storage).WithSigningSecret(cfg.SigningSecret)
@@ -605,6 +607,10 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 				adm.Get("/ai-settings", aiAssistH.GetSettings)
 				adm.With(auth.RequireSessionOnly).Patch("/ai-settings", aiAssistH.UpdateSettings)
 				adm.With(auth.RequireSessionOnly).Post("/ai-settings/test", aiAssistH.TestConnection)
+				adm.Get("/users", adminH.ListUsers)
+				adm.With(auth.RequireSessionOnly).Post("/users", adminH.CreateUser)
+				adm.With(auth.RequireSessionOnly).Patch("/users/{userId}", adminH.UpdateUser)
+				adm.With(auth.RequireSessionOnly).Post("/users/{userId}/password", adminH.ResetUserPassword)
 			})
 		})
 	})

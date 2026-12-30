@@ -35,8 +35,10 @@ type Handler struct {
 	ota                     *ota.Service
 	storage                 storage.Service
 	localStorage            storage.LocalObjectAccess
+	signingSecret           string
 	signingSecretPersistent bool
 	maxUploadBytes          int64
+	sessions                *auth.SessionStore
 	migration               *migrationRunner
 }
 
@@ -63,6 +65,18 @@ func (h *Handler) WithStorage(svc storage.Service, local storage.LocalObjectAcce
 	h.storage = svc
 	h.localStorage = local
 	h.signingSecretPersistent = signingSecretPersistent
+	return h
+}
+
+// WithSessions attaches the session store so user disable and password reset revoke active sessions.
+func (h *Handler) WithSessions(sessions *auth.SessionStore) *Handler {
+	h.sessions = sessions
+	return h
+}
+
+// WithSigningSecret sets the HMAC signing secret used when resolving local avatar URLs.
+func (h *Handler) WithSigningSecret(secret string) *Handler {
+	h.signingSecret = secret
 	return h
 }
 
