@@ -417,7 +417,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		ProjectID:   created.ProjectID,
 		EntityID:    &pageID,
 	})
-	if err := pageext.SyncLinksFromMarkdown(r.Context(), h.db, wsID, pageID, req.Content); err != nil {
+	if err := pageext.SyncLinksFromMarkdownForUser(r.Context(), h.db, wsID, pageID, principal.UserID, req.Content); err != nil {
 		slog.Warn("page backlink sync failed on create", "page_id", pageID, "err", err)
 	}
 	if strings.TrimSpace(req.Content) != "" {
@@ -633,7 +633,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		EntityID:    &pageID,
 	})
 	if req.Content != nil {
-		if err := pageext.SyncLinksFromMarkdown(ctx, h.db, wsID, pageID, curContent); err != nil {
+		if err := pageext.SyncLinksFromMarkdownForUser(ctx, h.db, wsID, pageID, principal.UserID, curContent); err != nil {
 			slog.Warn("page backlink sync failed on update", "page_id", pageID, "err", err)
 		}
 		if curContent != preCur.Content && strings.TrimSpace(curContent) != "" {
