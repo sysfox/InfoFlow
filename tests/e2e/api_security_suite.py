@@ -1124,7 +1124,7 @@ class InfoFlowE2ESecuritySuite(unittest.TestCase):
         self.assertTrue(script_text.startswith("#!/usr/bin/env bash\n"))
         self.assertNotIn("__DEFAULT_MASTER_URL__", script_text)
 
-        # 6b. Bogus and revoked auth codes are rejected on /api/v1/agent/enroll.
+        # 6b. Bogus and deleted auth codes are rejected on /api/v1/agent/enroll.
         bogus_enroll = APIClient(BASE_URL).post(
             "/api/v1/agent/enroll",
             json_body={"auth_code": "ifac_bogus_code_0123456789abcdef", "name": "bogus-node"},
@@ -1135,7 +1135,7 @@ class InfoFlowE2ESecuritySuite(unittest.TestCase):
 
         code_create = cls.admin.post(
             f"/api/v1/workspaces/{ws_id}/nodes/auth-codes",
-            json_body={"label": "E2E Revoke Check", "max_uses": 1, "expires_in_hours": 1},
+            json_body={"label": "E2E Delete Check", "max_uses": 1, "expires_in_hours": 1},
         )
         self.assertEqual(code_create.status, 201, code_create.text())
         code_id = code_create.json()["data"]["auth_code"]["id"]
@@ -1143,13 +1143,13 @@ class InfoFlowE2ESecuritySuite(unittest.TestCase):
 
         self.assertEqual(cls.admin.delete(f"/api/v1/workspaces/{ws_id}/nodes/auth-codes/{code_id}").status, 204)
 
-        revoked_enroll = APIClient(BASE_URL).post(
+        deleted_enroll = APIClient(BASE_URL).post(
             "/api/v1/agent/enroll",
-            json_body={"auth_code": raw_code, "name": "revoked-node"},
+            json_body={"auth_code": raw_code, "name": "deleted-node"},
             csrf=False,
         )
-        self.assertEqual(revoked_enroll.status, 403, revoked_enroll.text())
-        self.assertEqual(revoked_enroll.json()["error"]["code"], "AUTH_CODE_REVOKED")
+        self.assertEqual(deleted_enroll.status, 403, deleted_enroll.text())
+        self.assertEqual(deleted_enroll.json()["error"]["code"], "INVALID_AUTH_CODE")
 
         # 6c. Alert rule webhook SSRF validation rejects loopback, IMDS, RFC1918, and non-HTTP schemes.
         blocked_webhooks = [
