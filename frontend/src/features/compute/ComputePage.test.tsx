@@ -14,6 +14,7 @@ import { ComputeNodeCard } from "./ComputeNodeCard";
 import { ComputeNodeSettingsDrawer } from "./ComputeNodeSettingsDrawer";
 import { ComputePage } from "./ComputePage";
 import { CondaEnvModal } from "./CondaEnvModal";
+import { EnvPackagesModal } from "./EnvPackagesModal";
 import { JobDetailDrawer } from "./JobDetailDrawer";
 import { SubmitJobModal } from "./SubmitJobModal";
 import {
@@ -1844,5 +1845,121 @@ describe("Compute Center", () => {
       unsub();
       vi.useRealTimers();
     }
+  });
+
+  it("shows installed and pending packages in EnvPackagesModal", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input).includes("/envs/packages")) {
+        return okJson({
+          data: {
+            env_id: "conda:shared:mujoco-gpu",
+            env_name: "Conda (mujoco-gpu)",
+            python_version: "3.11.18",
+            torch_cuda: "12.8",
+            cuda_available: true,
+            host_cuda_version: "13.4",
+            packages: [
+              { name: "torch", version: "2.11.0+cu128" },
+              { name: "mujoco", version: "4.2.0" },
+            ],
+            truncated: false,
+          },
+        });
+      }
+      return okJson({ data: [] });
+    });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <EnvPackagesModal
+          open={true}
+          onClose={vi.fn()}
+          wsId="ws-1"
+          nodeId="node-1"
+          env={{
+            id: "conda:shared:mujoco-gpu",
+            kind: "conda",
+            name: "Conda (mujoco-gpu)",
+            read_only: false,
+          }}
+        />
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText("Python 3.11.18")).toBeInTheDocument();
+    expect(screen.getByText("Torch CUDA 12.8")).toBeInTheDocument();
+    expect(screen.getByText("mujoco")).toBeInTheDocument();
+
+    await user.type(
+      screen.getByLabelText("Check requirements (one per line)"),
+      "mujoco\ngenesis-world\nrsl-rl-lib>=2.2.4"
+    );
+    expect(screen.getByText("Installed 1")).toBeInTheDocument();
+    expect(screen.getByText("To install 2")).toBeInTheDocument();
+  });
+
+  it("shows bundle dependency diff badges in SubmitJobModal when cached bundle is selected", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/bundles")) {
+        return okJson({
+          data: [
+            {
+              id: "b-flip",
+              filename: "ff-dog-rl-flip.zip",
+              size_bytes: 8414901,
+              sha256: "225050bb",
+              storage_mode: "node_cached",
+              upload_status: "ready",
+              created_at: "2026-12-30T00:00:00Z",
+            },
+          ],
+          meta: { total: 1, limit: 50, offset: 0 },
+        });
+      }
+      if (url.includes("/envs/packages")) {
+        return okJson({
+          data: {
+            env_id: "conda-rl",
+            env_name: "host-rl-torch",
+            python_version: "3.11.18",
+            torch_cuda: null,
+            cuda_available: false,
+            host_cuda_version: "13.4",
+            packages: [
+              { name: "genesis-world", version: "1.4.5" },
+              { name: "torch", version: "2.11.0+cpu" },
+            ],
+            requirements_source: "requirements.txt",
+            requirements_text: "genesis-world\ntorch\nmujoco\n",
+          },
+        });
+      }
+      return okJson({ data: [], meta: { total: 0, limit: 50, offset: 0 } });
+    });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <SubmitJobModal
+          open={true}
+          onClose={vi.fn()}
+          wsId="ws-1"
+          nodes={[SAMPLE_NODE]}
+          initialNodeId="node-1"
+        />
+      </QueryClientProvider>
+    );
+
+    await user.click(screen.getByRole("button", { name: "Cached bundle" }));
+    const cachedSelect = await screen.findByLabelText("Cached bundle");
+    await user.selectOptions(cachedSelect, "b-flip");
+    await user.selectOptions(screen.getByLabelText("Environment preset"), "conda-rl");
+
+    expect(await screen.findByText("Installed 1")).toBeInTheDocument();
+    expect(screen.getByText("To install 2")).toBeInTheDocument();
+    await user.click(screen.getByText("Installed 1"));
+    expect(screen.getByText("(CPU → CUDA)")).toBeInTheDocument();
   });
 });

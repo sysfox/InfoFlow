@@ -12,6 +12,7 @@ import type {
   CreateCondaEnvRequest,
   EnvOpProgressEvent,
   EnvOpState,
+  EnvPackagesDTO,
   InitBundleRequest,
   InitBundleResponse,
   JobDTO,
@@ -762,6 +763,20 @@ export const computeApi = {
     api.postData<{ envs: ComputeEnvPreset[]; conda_available: boolean; conda_bin: string }>(
       `/api/v1/workspaces/${enc(wsId)}/compute/nodes/${enc(nodeId)}/envs/rescan`
     ),
+
+  getNodeEnvPackages: (
+    wsId: string,
+    nodeId: string,
+    envId: string,
+    options?: { bundleId?: string; workingSubdir?: string }
+  ) => {
+    const params = new URLSearchParams({ env_id: envId });
+    if (options?.bundleId) params.set("bundle_id", options.bundleId);
+    if (options?.workingSubdir) params.set("working_subdir", options.workingSubdir);
+    return api.getData<EnvPackagesDTO>(
+      `/api/v1/workspaces/${enc(wsId)}/compute/nodes/${enc(nodeId)}/envs/packages?${params.toString()}`
+    );
+  },
 
   createCondaEnv: (wsId: string, nodeId: string, payload: CreateCondaEnvRequest) =>
     api.postData<EnvOpState>(

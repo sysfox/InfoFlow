@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronRight, FileArchive, Plus, RotateCw, Trash2, Upload, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, FileArchive, Plus, RotateCw, Trash2, Upload, X } from "lucide-react";
 import { ApiError } from "../../api/client";
 import { Badge, Button, cn, Input, Modal } from "../../components/ui";
 import { formatBytes } from "../nodes/utils";
 import { computeApi } from "./api";
 import { CondaEnvModal } from "./CondaEnvModal";
+import { diffPackages, parseRequirementsText } from "./packages";
 import {
   bundleStorageBadge,
   canAutoInstallRequirements,
@@ -122,6 +123,7 @@ export function SubmitJobModal({
   const [autoInstall, setAutoInstall] = useState(false);
   const [windowsShell, setWindowsShell] = useState<WindowsShell>("powershell");
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [envDiffOpen, setEnvDiffOpen] = useState(false);
   const [envPairs, setEnvPairs] = useState<EnvPair[]>([]);
 
   const [bundleMode, setBundleMode] = useState<"upload" | "cached">("upload");
@@ -480,6 +482,46 @@ export function SubmitJobModal({
       ? cachedBundles.find((b) => b.id === cachedBundleId) ?? null
       : null;
   const activeBundle = bundleMode === "cached" ? selectedCachedBundle : uploadedBundle;
+
+  const isPythonEnvSelected = Boolean(
+    condaEnvMode === "existing" &&
+      selectedPreset &&
+      ["conda", "mamba", "micromamba", "python", "venv"].includes(
+        selectedPreset.kind.trim().toLowerCase()
+      )
+  );
+  const envPackagesQuery = useQuery({
+    queryKey: [
+      "compute-env-packages",
+      wsId,
+      nodeId,
+      selectedPreset?.id ?? "",
+      selectedCachedBundle?.id ?? "",
+      workingSubdir.trim(),
+    ],
+    queryFn: () =>
+      computeApi.getNodeEnvPackages(wsId, nodeId, selectedPreset!.id, {
+        bundleId: selectedCachedBundle?.id,
+        workingSubdir: workingSubdir.trim() || undefined,
+      }),
+    enabled:
+      open &&
+      Boolean(selectedNode?.connected) &&
+      isPythonEnvSelected &&
+      Boolean(selectedCachedBundle?.id),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const bundleEnvDiff = useMemo(() => {
+    const reqText = envPackagesQuery.data?.requirements_text;
+    if (!reqText || !envPackagesQuery.data) return null;
+    const specs = parseRequirementsText(reqText);
+    if (specs.length === 0) return null;
+    return diffPackages(specs, envPackagesQuery.data.packages, {
+      torchCuda: envPackagesQuery.data.torch_cuda,
+      hostCudaVersion: envPackagesQuery.data.host_cuda_version,
+    });
+  }, [envPackagesQuery.data]);
   const nodeMissingS3Support = Boolean(
     activeBundle?.storage_mode === "s3_stored" &&
       selectedNode &&
@@ -828,6 +870,71 @@ export function SubmitJobModal({
                   <Plus className="h-3 w-3" aria-hidden="true" />
                   {t("submit.newSharedConda")}
                 </Button>
+              )}
+              {isPythonEnvSelected && selectedCachedBundle && envPackagesQuery.isFetching && (
+                <span className="text-11 text-tertiary">{t("packages.checking")}</span>
+              )}
+              {bundleEnvDiff && (
+                <div className="w-full space-y-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setEnvDiffOpen((prev) => !prev)}
+                    className="inline-flex flex-wrap items-center gap-1.5 text-11 hover:opacity-90"
+                  >
+                    {envDiffOpen ? (
+                      <ChevronDown className="h-3 w-3 text-tertiary" aria-hidden="true" />
+                    ) : (
+                      <ChevronRight className="h-3 w-3 text-tertiary" aria-hidden="true" />
+                    )}
+                    {bundleEnvDiff.pending.length === 0 ? (
+                      <Badge variant="success">
+                        {t("packages.allReady", { count: bundleEnvDiff.installed.length })}
+                      </Badge>
+                    ) : (
+                      <>
+                        <Badge variant="success">
+                          {t("packages.installedCount", { count: bundleEnvDiff.installed.length })}
+                        </Badge>
+                        <Badge variant="warning">
+                          {t("packages.pendingCount", { count: bundleEnvDiff.pending.length })}
+                        </Badge>
+                      </>
+                    )}
+                    {envPackagesQuery.data?.requirements_source && (
+                      <span className="font-code text-tertiary">
+                        {envPackagesQuery.data.requirements_source}
+                      </span>
+                    )}
+                  </button>
+                  {envDiffOpen && (
+                    <div className="rounded-md border border-subtle bg-layer-1 p-2 flex flex-wrap gap-1.5">
+                      {bundleEnvDiff.items.map((item) => (
+                        <span
+                          key={item.normalized}
+                          className={
+                            item.status === "installed"
+                              ? "inline-flex items-center gap-1 rounded border border-success-subtle bg-success-subtle px-1.5 py-0.5 text-11 font-code text-success-primary"
+                              : "inline-flex items-center gap-1 rounded border border-warning-subtle bg-warning-subtle px-1.5 py-0.5 text-11 font-code text-warning-primary"
+                          }
+                          title={item.raw}
+                        >
+                          {item.status === "installed" ? (
+                            <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          )}
+                          <span>{item.name}</span>
+                          {item.installedVersion && (
+                            <span className="opacity-80">{item.installedVersion}</span>
+                          )}
+                          {item.note === "cpu_torch" && (
+                            <span>({t("packages.cpuTorchTag")})</span>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           ) : (

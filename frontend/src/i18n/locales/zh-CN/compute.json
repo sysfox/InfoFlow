@@ -279,5 +279,22 @@
       "failed": "失败",
       "cancelled": "已取消"
     }
+  },
+  "packages": {
+    "title": "已安装包",
+    "button": "包",
+    "count": "{{count}} 个包",
+    "loading": "正在读取包列表...",
+    "loadFailed": "读取包列表失败",
+    "unsupportedAgent": "请先升级算力节点 Agent 以查看包列表。",
+    "checkLabel": "核对依赖（每行一个）",
+    "searchPlaceholder": "筛选包名或版本...",
+    "empty": "无匹配包",
+    "truncated": "仅显示前 2000 个包。",
+    "installedCount": "已安装 {{count}}",
+    "pendingCount": "待安装 {{count}}",
+    "allReady": "全部已安装 ({{count}})",
+    "cpuTorchTag": "CPU → CUDA",
+    "checking": "核对中..."
   }
 }

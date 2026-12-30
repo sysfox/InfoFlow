@@ -394,6 +394,24 @@ export interface CreateCondaEnvRequest {
   read_only?: boolean;
 }
 
+export interface InstalledPackageDTO {
+  name: string;
+  version: string;
+}
+
+export interface EnvPackagesDTO {
+  env_id: string;
+  env_name: string;
+  python_version?: string | null;
+  torch_cuda?: string | null;
+  cuda_available?: boolean | null;
+  host_cuda_version?: string | null;
+  packages: InstalledPackageDTO[];
+  truncated?: boolean;
+  requirements_text?: string | null;
+  requirements_source?: string | null;
+}
+
 export interface JobLogsDTO {
   job_id: string;
   status: string;

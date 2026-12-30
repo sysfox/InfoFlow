@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { ArrowUpCircle, Box, FolderLock, Lock, Plus, RefreshCw, Terminal, Trash2, Unlock, X } from "lucide-react";
+import { ArrowUpCircle, Box, FolderLock, Lock, Package, Plus, RefreshCw, Terminal, Trash2, Unlock, X } from "lucide-react";
 import { api, ApiError } from "../../api/client";
 import type { WorkspaceMember } from "../../types/api";
 import { Avatar, Badge, Button, Drawer, Input, Skeleton } from "../../components/ui";
@@ -19,8 +19,9 @@ import {
 } from "../nodes/utils";
 import { computeApi } from "./api";
 import { CondaEnvModal } from "./CondaEnvModal";
+import { EnvPackagesModal } from "./EnvPackagesModal";
 import { slicerApi } from "../slicer/api";
-import { isToggleableEnvPreset, type ComputeNodeDTO } from "./types";
+import { isToggleableEnvPreset, type ComputeEnvPreset, type ComputeNodeDTO } from "./types";
 
 export interface ComputeNodeSettingsDrawerProps {
   open: boolean;
@@ -52,6 +53,7 @@ export function ComputeNodeSettingsDrawer({
   const [memberError, setMemberError] = useState("");
   const [envFeedback, setEnvFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [condaModalOpen, setCondaModalOpen] = useState(false);
+  const [inspectingEnv, setInspectingEnv] = useState<ComputeEnvPreset | null>(null);
   const [selectedReleaseId, setSelectedReleaseId] = useState("");
   const [updateFeedback, setUpdateFeedback] = useState<SingleNodeUpdateFeedback | null>(null);
   const [slicerInstallMsg, setSlicerInstallMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -653,6 +655,18 @@ export function ComputeNodeSettingsDrawer({
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
+                        {toggleable && (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            disabled={!node.connected}
+                            aria-label={`${env.name} ${t("packages.button")}`}
+                            title={t("packages.title")}
+                            onClick={() => setInspectingEnv(env)}
+                          >
+                            <Package className="h-3.5 w-3.5 text-icon-tertiary" aria-hidden="true" />
+                          </Button>
+                        )}
                         {toggleable ? (
                           <Button
                             size="xs"
@@ -808,6 +822,16 @@ export function ComputeNodeSettingsDrawer({
           defaultMode="shared"
           allowSharedMode={node.binding.allow_shared_conda_env !== false}
           allowTaskMode={node.binding.allow_task_conda_env !== false}
+        />
+      )}
+
+      {node && (
+        <EnvPackagesModal
+          open={Boolean(inspectingEnv)}
+          onClose={() => setInspectingEnv(null)}
+          wsId={wsId}
+          nodeId={node.id}
+          env={inspectingEnv}
         />
       )}
     </>

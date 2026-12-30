@@ -279,5 +279,22 @@
       "failed": "Failed",
       "cancelled": "Cancelled"
     }
+  },
+  "packages": {
+    "title": "Installed packages",
+    "button": "Packages",
+    "count": "{{count}} packages",
+    "loading": "Loading packages...",
+    "loadFailed": "Failed to inspect packages",
+    "unsupportedAgent": "Update the compute agent to inspect packages.",
+    "checkLabel": "Check requirements (one per line)",
+    "searchPlaceholder": "Filter packages...",
+    "empty": "No matching packages",
+    "truncated": "Showing first 2000 packages.",
+    "installedCount": "Installed {{count}}",
+    "pendingCount": "To install {{count}}",
+    "allReady": "All {{count}} installed",
+    "cpuTorchTag": "CPU → CUDA",
+    "checking": "Checking..."
   }
 }
