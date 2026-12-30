@@ -290,17 +290,24 @@ export function TableView({
                   }}
                 >
                   {canWrite ? (
-                    <div className="relative flex w-full min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap">
+                    <div className="relative flex h-7 w-full min-w-0 items-center gap-1.5 overflow-hidden rounded px-1 whitespace-nowrap transition-colors hover:bg-layer-2 focus-within:ring-2 focus-within:ring-accent-subtle">
                       <span className="shrink-0 flex items-center">
                         <StateGroupIcon group={stateGroup} color={dotColor} />
                       </span>
+                      <span className="min-w-0 flex-1 truncate text-12 text-primary">
+                        {state?.name ?? issue.state?.name ?? "—"}
+                      </span>
+                      <ChevronDown
+                        className="h-3.5 w-3.5 shrink-0 text-icon-tertiary"
+                        aria-hidden="true"
+                      />
                       <select
                         aria-label={t("issues:table.stateFor", { identifier: issue.identifier })}
                         value={issue.state_id}
                         onChange={(e) =>
                           onQuickUpdateIssue(issue.id, { state_id: e.target.value })
                         }
-                        className="h-7 min-w-0 flex-1 max-w-full appearance-none truncate bg-transparent py-0 pl-0.5 pr-5 text-12 leading-normal text-primary outline-none cursor-pointer rounded hover:bg-layer-2 whitespace-nowrap"
+                        className="absolute inset-0 h-full w-full cursor-pointer appearance-none bg-surface-1 text-primary opacity-0"
                       >
                         {sortedStates.map((s) => (
                           <option key={s.id} value={s.id}>
@@ -308,10 +315,6 @@ export function TableView({
                           </option>
                         ))}
                       </select>
-                      <ChevronDown
-                        className="pointer-events-none absolute right-1 h-3.5 w-3.5 shrink-0 text-icon-tertiary"
-                        aria-hidden="true"
-                      />
                     </div>
                   ) : (
                     <div className="flex h-7 min-w-0 items-center gap-1.5 px-1 text-12 text-secondary overflow-hidden whitespace-nowrap">
@@ -330,10 +333,17 @@ export function TableView({
                   }}
                 >
                   {canWrite ? (
-                    <div className="relative flex w-full min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap">
+                    <div className="relative flex h-7 w-full min-w-0 items-center gap-1.5 overflow-hidden rounded px-1 whitespace-nowrap transition-colors hover:bg-layer-2 focus-within:ring-2 focus-within:ring-accent-subtle">
                       <span className="shrink-0 flex items-center">
                         <PriorityIcon priority={issue.priority} />
                       </span>
+                      <span className="min-w-0 flex-1 truncate text-12 text-primary">
+                        {t(getPriorityMeta(issue.priority).labelKey)}
+                      </span>
+                      <ChevronDown
+                        className="h-3.5 w-3.5 shrink-0 text-icon-tertiary"
+                        aria-hidden="true"
+                      />
                       <select
                         aria-label={t("issues:table.priorityFor", { identifier: issue.identifier })}
                         value={issue.priority}
@@ -342,7 +352,7 @@ export function TableView({
                             priority: e.target.value as IssuePriority,
                           })
                         }
-                        className="h-7 min-w-0 flex-1 max-w-full appearance-none truncate bg-transparent py-0 pl-0.5 pr-5 text-12 leading-normal text-primary outline-none cursor-pointer rounded hover:bg-layer-2 whitespace-nowrap"
+                        className="absolute inset-0 h-full w-full cursor-pointer appearance-none bg-surface-1 text-primary opacity-0"
                       >
                         {PRIORITY_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
@@ -350,10 +360,6 @@ export function TableView({
                           </option>
                         ))}
                       </select>
-                      <ChevronDown
-                        className="pointer-events-none absolute right-1 h-3.5 w-3.5 shrink-0 text-icon-tertiary"
-                        aria-hidden="true"
-                      />
                     </div>
                   ) : (
                     <div className="flex h-7 min-w-0 items-center gap-1.5 px-1 text-12 text-secondary overflow-hidden whitespace-nowrap">

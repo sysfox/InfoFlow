@@ -1575,15 +1575,22 @@ export function IssueDetailDrawer({
               <div className="grid grid-cols-[88px_1fr] items-center gap-2">
                 <span className="text-12 text-secondary">{t("issues:drawer.stateLabel")}</span>
                 {canWrite ? (
-                  <div className="relative flex items-center gap-1.5 rounded-md border border-subtle bg-surface-1 pl-2 pr-2 h-8">
+                  <div className="relative flex h-8 items-center gap-1.5 rounded-md border border-subtle bg-surface-1 px-2 transition-colors hover:bg-layer-1 focus-within:border-accent-strong focus-within:ring-2 focus-within:ring-accent-subtle">
                     <span className="shrink-0 flex items-center">
                       <StateGroupIcon group={stateGroup} color={stateColor} />
                     </span>
+                    <span className="min-w-0 flex-1 truncate text-12 font-medium text-primary">
+                      {currentState?.name ?? issue.state?.name ?? "—"}
+                    </span>
+                    <ChevronDown
+                      className="h-3.5 w-3.5 shrink-0 text-icon-tertiary"
+                      aria-hidden="true"
+                    />
                     <select
                       aria-label={t("issues:drawer.stateAria")}
                       value={issue.state_id}
                       onChange={(e) => updateMutation.mutate({ state_id: e.target.value })}
-                      className="h-full min-w-0 flex-1 appearance-none bg-transparent py-0 pr-5 text-12 font-medium leading-normal text-primary outline-none cursor-pointer truncate"
+                      className="absolute inset-0 h-full w-full cursor-pointer appearance-none bg-surface-1 text-primary opacity-0"
                     >
                       {states.map((s) => (
                         <option key={s.id} value={s.id}>
@@ -1591,10 +1598,6 @@ export function IssueDetailDrawer({
                         </option>
                       ))}
                     </select>
-                    <ChevronDown
-                      className="pointer-events-none absolute right-2 h-3.5 w-3.5 shrink-0 text-icon-tertiary"
-                      aria-hidden="true"
-                    />
                   </div>
                 ) : (
                   <div className="flex items-center gap-1.5 text-12 font-medium text-primary">
@@ -1608,17 +1611,24 @@ export function IssueDetailDrawer({
               <div className="grid grid-cols-[88px_1fr] items-center gap-2">
                 <span className="text-12 text-secondary">{t("issues:drawer.priorityLabel")}</span>
                 {canWrite ? (
-                  <div className="relative flex items-center gap-1.5 rounded-md border border-subtle bg-surface-1 pl-2 pr-2 h-8">
+                  <div className="relative flex h-8 items-center gap-1.5 rounded-md border border-subtle bg-surface-1 px-2 transition-colors hover:bg-layer-1 focus-within:border-accent-strong focus-within:ring-2 focus-within:ring-accent-subtle">
                     <span className="shrink-0 flex items-center">
                       <PriorityIcon priority={issue.priority} />
                     </span>
+                    <span className="min-w-0 flex-1 truncate text-12 font-medium text-primary">
+                      {t(getPriorityMeta(issue.priority).labelKey)}
+                    </span>
+                    <ChevronDown
+                      className="h-3.5 w-3.5 shrink-0 text-icon-tertiary"
+                      aria-hidden="true"
+                    />
                     <select
                       aria-label={t("issues:drawer.priorityAria")}
                       value={issue.priority}
                       onChange={(e) =>
                         updateMutation.mutate({ priority: e.target.value as IssuePriority })
                       }
-                      className="h-full min-w-0 flex-1 appearance-none bg-transparent py-0 pr-5 text-12 font-medium leading-normal text-primary outline-none cursor-pointer truncate"
+                      className="absolute inset-0 h-full w-full cursor-pointer appearance-none bg-surface-1 text-primary opacity-0"
                     >
                       {PRIORITY_OPTIONS.map((p) => (
                         <option key={p.value} value={p.value}>
@@ -1626,10 +1636,6 @@ export function IssueDetailDrawer({
                         </option>
                       ))}
                     </select>
-                    <ChevronDown
-                      className="pointer-events-none absolute right-2 h-3.5 w-3.5 shrink-0 text-icon-tertiary"
-                      aria-hidden="true"
-                    />
                   </div>
                 ) : (
                   <div className="flex items-center gap-1.5 text-12 font-medium text-primary">
@@ -1643,7 +1649,7 @@ export function IssueDetailDrawer({
               <div className="grid grid-cols-[88px_1fr] items-center gap-2">
                 <span className="text-12 text-secondary">{t("issues:drawer.assigneeLabel")}</span>
                 {canWrite ? (
-                  <div className="relative flex items-center gap-1.5 rounded-md border border-subtle bg-surface-1 pl-2 pr-2 h-8">
+                  <div className="relative flex h-8 items-center gap-1.5 rounded-md border border-subtle bg-surface-1 px-2 transition-colors hover:bg-layer-1 focus-within:border-accent-strong focus-within:ring-2 focus-within:ring-accent-subtle">
                     {issue.assignee ? (
                       <span className="shrink-0 flex items-center">
                         <Avatar
@@ -1654,13 +1660,22 @@ export function IssueDetailDrawer({
                         />
                       </span>
                     ) : null}
+                    <span className="min-w-0 flex-1 truncate text-12 font-medium text-primary">
+                      {issue.assignee?.name ??
+                        members.find((m) => m.user_id === issue.assignee_id)?.name ??
+                        t("issues:drawer.unassigned")}
+                    </span>
+                    <ChevronDown
+                      className="h-3.5 w-3.5 shrink-0 text-icon-tertiary"
+                      aria-hidden="true"
+                    />
                     <select
                       aria-label={t("issues:drawer.assigneeAria")}
                       value={issue.assignee_id ?? ""}
                       onChange={(e) =>
                         updateMutation.mutate({ assignee_id: e.target.value || null })
                       }
-                      className="h-full min-w-0 flex-1 appearance-none bg-transparent py-0 pr-5 text-12 font-medium leading-normal text-primary outline-none cursor-pointer truncate"
+                      className="absolute inset-0 h-full w-full cursor-pointer appearance-none bg-surface-1 text-primary opacity-0"
                     >
                       <option value="">{t("issues:drawer.unassigned")}</option>
                       {members.map((m) => (
@@ -1669,10 +1684,6 @@ export function IssueDetailDrawer({
                         </option>
                       ))}
                     </select>
-                    <ChevronDown
-                      className="pointer-events-none absolute right-2 h-3.5 w-3.5 shrink-0 text-icon-tertiary"
-                      aria-hidden="true"
-                    />
                   </div>
                 ) : issue.assignee ? (
                   <div className="flex items-center gap-1.5 text-12 font-medium text-primary min-w-0">
