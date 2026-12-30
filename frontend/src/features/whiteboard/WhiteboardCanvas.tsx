@@ -38,10 +38,37 @@ function createId(): string {
     : `el_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function sceneKey(scene: WhiteboardScene): string {
+  return JSON.stringify({
+    elements: scene.elements ?? [],
+    viewBox: scene.viewBox ?? null,
+  });
+}
+
 type DragState =
   | { kind: "pan"; startX: number; startY: number; originX: number; originY: number }
-  | { kind: "move"; id: string; startX: number; startY: number; origX: number; origY: number; origX2?: number; origY2?: number }
-  | { kind: "resize"; id: string; startX: number; startY: number; origW: number; origH: number }
+  | {
+      kind: "move";
+      id: string;
+      startX: number;
+      startY: number;
+      origX: number;
+      origY: number;
+      origX2?: number;
+      origY2?: number;
+      origElements: WhiteboardElement[];
+      moved: boolean;
+    }
+  | {
+      kind: "resize";
+      id: string;
+      startX: number;
+      startY: number;
+      origW: number;
+      origH: number;
+      origElements: WhiteboardElement[];
+      moved: boolean;
+    }
   | { kind: "draw-arrow"; id: string };
 
 export interface WhiteboardCanvasProps {
@@ -78,12 +105,20 @@ export function WhiteboardCanvas({
   const [dirty, setDirty] = useState(false);
 
   const dragRef = useRef<DragState | null>(null);
+  const lastSceneKeyRef = useRef<string>(sceneKey(initialScene));
+  const elementsRef = useRef<WhiteboardElement[]>(elements);
+  elementsRef.current = elements;
+  const editStartElementsRef = useRef<WhiteboardElement[] | null>(null);
 
   useEffect(() => {
+    const nextKey = sceneKey(initialScene);
+    if (nextKey === lastSceneKeyRef.current) return;
+    lastSceneKeyRef.current = nextKey;
     setElements(initialScene.elements ?? []);
     setUndoStack([]);
     setRedoStack([]);
     setSelectedId(null);
+    setEditingId(null);
     setDirty(false);
     if (initialScene.viewBox) {
       setPan({ x: initialScene.viewBox.x, y: initialScene.viewBox.y });
@@ -164,7 +199,7 @@ export function WhiteboardCanvas({
         height: 0,
         x2: pt.x + 80,
         y2: pt.y,
-        color: "#64748b",
+        color: "var(--txt-tertiary)",
       };
       commit([...elements, el]);
       setSelectedId(id);
@@ -185,7 +220,7 @@ export function WhiteboardCanvas({
           ? STICKY_COLORS[elements.length % STICKY_COLORS.length]
           : tool === "text"
             ? "transparent"
-            : "#3b82f6",
+            : "var(--border-accent-strong)",
     };
     commit([...elements, newEl]);
     setSelectedId(id);
@@ -216,6 +251,8 @@ export function WhiteboardCanvas({
     if (drag.kind === "move") {
       const dx = (e.clientX - drag.startX) / zoom;
       const dy = (e.clientY - drag.startY) / zoom;
+      if (dx === 0 && dy === 0) return;
+      drag.moved = true;
       setElements((prev) =>
         prev.map((el) =>
           el.id === drag.id
@@ -230,13 +267,14 @@ export function WhiteboardCanvas({
             : el
         )
       );
-      setDirty(true);
       return;
     }
 
     if (drag.kind === "resize") {
       const dx = (e.clientX - drag.startX) / zoom;
       const dy = (e.clientY - drag.startY) / zoom;
+      if (dx === 0 && dy === 0) return;
+      drag.moved = true;
       setElements((prev) =>
         prev.map((el) =>
           el.id === drag.id
@@ -248,12 +286,17 @@ export function WhiteboardCanvas({
             : el
         )
       );
-      setDirty(true);
     }
   };
 
   const handlePointerUp = () => {
+    const drag = dragRef.current;
     dragRef.current = null;
+    if (drag && (drag.kind === "move" || drag.kind === "resize") && drag.moved) {
+      setUndoStack((prev) => [...prev.slice(-49), drag.origElements]);
+      setRedoStack([]);
+      setDirty(true);
+    }
   };
 
   const handleWheel = (e: WheelEvent<SVGSVGElement>) => {
@@ -289,6 +332,7 @@ export function WhiteboardCanvas({
                 disabled={disabled}
                 title={t(labelKey)}
                 aria-label={t(labelKey)}
+                aria-pressed={tool === id}
                 onClick={() => setTool(id)}
                 className={cn(tool === id && "border-accent-subtle bg-accent-subtle text-accent-primary")}
               >
@@ -351,6 +395,7 @@ export function WhiteboardCanvas({
             variant="ghost"
             size="icon"
             title={t("actions.zoomOut")}
+            aria-label={t("actions.zoomOut")}
             onClick={() => setZoom((z) => Math.max(0.25, z / 1.15))}
           >
             <ZoomOut className="h-3.5 w-3.5" />
@@ -362,6 +407,7 @@ export function WhiteboardCanvas({
             variant="ghost"
             size="icon"
             title={t("actions.zoomIn")}
+            aria-label={t("actions.zoomIn")}
             onClick={() => setZoom((z) => Math.min(3, z * 1.15))}
           >
             <ZoomIn className="h-3.5 w-3.5" />
@@ -370,6 +416,7 @@ export function WhiteboardCanvas({
             variant="ghost"
             size="icon"
             title={t("actions.resetZoom")}
+            aria-label={t("actions.resetZoom")}
             onClick={() => {
               setPan({ x: 0, y: 0 });
               setZoom(1);
@@ -405,6 +452,7 @@ export function WhiteboardCanvas({
           onPointerDown={handleCanvasPointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
           onWheel={handleWheel}
         >
           <defs>
@@ -416,7 +464,7 @@ export function WhiteboardCanvas({
               refY="4"
               orient="auto"
             >
-              <path d="M0,0 L8,4 L0,8 Z" fill="#64748b" />
+              <path d="M0,0 L8,4 L0,8 Z" fill="var(--txt-tertiary)" />
             </marker>
           </defs>
           <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
@@ -435,6 +483,8 @@ export function WhiteboardCanvas({
                   origY: el.y,
                   origX2: el.x2,
                   origY2: el.y2,
+                  origElements: elementsRef.current,
+                  moved: false,
                 };
               };
 
@@ -460,7 +510,10 @@ export function WhiteboardCanvas({
                   onPointerDown={onElDown}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
-                    if (canWrite) setEditingId(el.id);
+                    if (canWrite) {
+                      editStartElementsRef.current = elementsRef.current;
+                      setEditingId(el.id);
+                    }
                   }}
                 >
                   {el.type === "sticky" && (
@@ -471,7 +524,7 @@ export function WhiteboardCanvas({
                       height={el.height}
                       rx={8}
                       fill={el.color}
-                      stroke={selected ? "var(--bg-accent-primary)" : "rgba(15,23,42,0.12)"}
+                      stroke={selected ? "var(--bg-accent-primary)" : "var(--border-primary)"}
                       strokeWidth={selected ? 2 : 1}
                     />
                   )}
@@ -500,9 +553,15 @@ export function WhiteboardCanvas({
                   )}
 
                   {editingId === el.id ? (
-                    <foreignObject x={el.x + 6} y={el.y + 6} width={el.width - 12} height={el.height - 12}>
+                    <foreignObject
+                      x={el.x + 6}
+                      y={el.y + 6}
+                      width={Math.max(20, el.width - 12)}
+                      height={Math.max(20, el.height - 12)}
+                    >
                       <textarea
                         autoFocus
+                        aria-label={t("tools.text")}
                         value={el.text ?? ""}
                         onChange={(e) => {
                           const txt = e.target.value;
@@ -511,8 +570,24 @@ export function WhiteboardCanvas({
                           );
                           setDirty(true);
                         }}
-                        onBlur={() => setEditingId(null)}
-                        className="h-full w-full resize-none bg-transparent text-12 text-slate-900 outline-none"
+                        onBlur={() => {
+                          const snapshot = editStartElementsRef.current;
+                          editStartElementsRef.current = null;
+                          if (snapshot) {
+                            const prevEl = snapshot.find((item) => item.id === el.id);
+                            const currEl = elementsRef.current.find((item) => item.id === el.id);
+                            if (prevEl && currEl && (prevEl.text ?? "") !== (currEl.text ?? "")) {
+                              setUndoStack((prev) => [...prev.slice(-49), snapshot]);
+                              setRedoStack([]);
+                              setDirty(true);
+                            }
+                          }
+                          setEditingId(null);
+                        }}
+                        className={cn(
+                          "h-full w-full resize-none bg-transparent text-12 outline-none",
+                          el.type === "sticky" ? "text-slate-900" : "text-primary"
+                        )}
                       />
                     </foreignObject>
                   ) : (
@@ -554,6 +629,8 @@ export function WhiteboardCanvas({
                           startY: e.clientY,
                           origW: el.width,
                           origH: el.height,
+                          origElements: elementsRef.current,
+                          moved: false,
                         };
                       }}
                     />

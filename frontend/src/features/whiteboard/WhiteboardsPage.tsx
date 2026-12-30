@@ -84,9 +84,11 @@ export function WhiteboardsPage({
   const deleteMutation = useMutation({
     mutationFn: (boardId: string) => deleteWhiteboard(wsId, boardId),
     onSuccess: (_, boardId) => {
+      setErrorMsg(null);
       if (activeBoardId === boardId) setActiveBoardId(null);
       void queryClient.invalidateQueries({ queryKey: whiteboardKeys.all(wsId) });
     },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const handleCreate = (e: FormEvent) => {
@@ -112,18 +114,32 @@ export function WhiteboardsPage({
         </div>
 
         {errorMsg && (
-          <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-12 text-danger-primary">
+          <div
+            role="alert"
+            className="rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-12 text-danger-primary"
+          >
             {errorMsg}
           </div>
         )}
 
-        {detailQuery.isLoading || !detailQuery.data ? (
+        {detailQuery.isError ? (
+          <EmptyState
+            icon={<LayoutGrid className="h-5 w-5" />}
+            title={t("errors.loadFailed")}
+            action={
+              <Button variant="secondary" size="sm" onClick={() => void detailQuery.refetch()}>
+                {tCommon("actions.retry")}
+              </Button>
+            }
+          />
+        ) : detailQuery.isLoading || !detailQuery.data ? (
           <div className="flex flex-1 items-center justify-center py-16">
             <Spinner size="md" tone="muted" />
           </div>
         ) : (
           <div className="flex-1 min-h-0">
             <WhiteboardCanvas
+              key={detailQuery.data.id}
               initialScene={detailQuery.data.scene}
               canWrite={canWrite}
               saving={saveMutation.isPending}
@@ -152,6 +168,15 @@ export function WhiteboardsPage({
           </Button>
         )}
       </div>
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-12 text-danger-primary"
+        >
+          {errorMsg}
+        </div>
+      )}
 
       {listQuery.isLoading ? (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -222,6 +247,7 @@ export function WhiteboardsPage({
       <Modal open={createOpen} onClose={() => setCreateOpen(false)} title={t("newBoard")} size="sm">
         <form onSubmit={handleCreate} className="flex flex-col gap-3">
           <Input
+            aria-label={t("titlePlaceholder")}
             placeholder={t("titlePlaceholder")}
             value={title}
             onChange={(e) => setTitle(e.target.value)}

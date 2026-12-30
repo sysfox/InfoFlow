@@ -52,6 +52,6 @@ export function deleteWhiteboard(wsId: string, boardId: string) {
 }
 
 export function useWhiteboardT(): WhiteboardTFn {
-  const { t } = useTranslation("whiteboard" as never);
+  const { t } = useTranslation("whiteboard");
   return t as unknown as WhiteboardTFn;
 }
