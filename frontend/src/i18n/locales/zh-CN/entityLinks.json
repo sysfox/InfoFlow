@@ -1,0 +1,36 @@
+{
+  "title": "关联基础设施",
+  "reverseTitle": "关联事项",
+  "addLink": "关联实体",
+  "entityType": "类型",
+  "entityId": "实体 ID",
+  "entityIdPlaceholder": "UUID",
+  "label": "标签",
+  "labelPlaceholder": "可选标签",
+  "link": "关联",
+  "cancel": "取消",
+  "unlink": "解除关联",
+  "empty": "暂无关联实体",
+  "emptyReverse": "暂无关联事项",
+  "deleted": "已删除",
+  "loadError": "加载关联失败",
+  "invalidId": "请输入有效的 UUID",
+  "saveError": "创建关联失败",
+  "deleteError": "解除关联失败",
+  "types": {
+    "node": "节点",
+    "printer": "打印机",
+    "compute_job": "计算任务",
+    "compute_bundle": "计算包",
+    "page": "页面",
+    "alert_event": "告警事件",
+    "task_run": "任务运行"
+  },
+  "priorities": {
+    "urgent": "紧急",
+    "high": "高",
+    "medium": "中",
+    "low": "低",
+    "none": "无"
+  }
+}
