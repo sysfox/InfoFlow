@@ -142,12 +142,13 @@ export function PageVersionsDrawer({
       size="lg"
       bodyClassName="p-4 sm:p-5"
     >
-      <div className="flex flex-col gap-4">
+      <div className="flex min-w-0 flex-col gap-4">
         {canWrite && (
-          <div className="flex justify-end">
+          <div className="flex min-w-0 justify-end">
             <Button
               variant="secondary"
               size="sm"
+              className="shrink-0"
               loading={snapshotMutation.isPending}
               onClick={() => snapshotMutation.mutate()}
             >
