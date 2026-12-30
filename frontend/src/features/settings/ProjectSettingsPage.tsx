@@ -57,9 +57,9 @@ function isValidTab(value: string | null): value is ProjectSettingsTab {
 
 export function ProjectSettingsPage() {
   const { t } = useTranslation(["settings", "common"]);
-  const { t: tAlertRoutes } = useTranslation("alertRoutes" as never);
-  const { t: tCustomFields } = useTranslation("customFields" as never);
-  const { t: tGitLinks } = useTranslation("gitLinks" as never);
+  const { t: tAlertRoutes } = useTranslation("alertRoutes");
+  const { t: tCustomFields } = useTranslation("customFields");
+  const { t: tGitLinks } = useTranslation("gitLinks");
   const { wsId, projId } = useParams<{ wsId: string; projId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -108,19 +108,19 @@ export function ProjectSettingsPage() {
       },
       {
         id: "alert-routes",
-        label: (tAlertRoutes as (k: string) => string)("title"),
+        label: tAlertRoutes("title"),
         icon: <BellRing className="h-4 w-4" />,
         group: t("settings:project.group"),
       },
       {
         id: "custom-fields",
-        label: (tCustomFields as (k: string) => string)("title"),
+        label: tCustomFields("title"),
         icon: <SlidersHorizontal className="h-4 w-4" />,
         group: t("settings:project.group"),
       },
       {
         id: "git-links",
-        label: (tGitLinks as (k: string) => string)("title"),
+        label: tGitLinks("title"),
         icon: <GitBranch className="h-4 w-4" />,
         group: t("settings:project.group"),
       },

@@ -56,7 +56,7 @@ function isValidTab(value: string | null): value is WorkspaceSettingsTab {
 
 export function WorkspaceSettingsPage() {
   const { t } = useTranslation(["settings", "common"]);
-  const { t: tAi } = useTranslation("aiAssist" as never);
+  const { t: tAi } = useTranslation("aiAssist");
   const { wsId } = useParams<{ wsId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
@@ -140,7 +140,7 @@ export function WorkspaceSettingsPage() {
         },
         {
           id: "ai",
-          label: (tAi as (k: string) => string)("settingsTitle"),
+          label: tAi("settingsTitle"),
           icon: <Sparkles className="h-4 w-4" />,
           group: t("settings:workspace.groups.instance"),
         }
