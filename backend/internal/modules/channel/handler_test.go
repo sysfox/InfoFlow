@@ -6,8 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
+	"github.com/infoflow/infoflow/backend/internal/id"
 )
 
 func TestComputeProjectChannelAccess(t *testing.T) {
@@ -285,6 +287,25 @@ func TestNormalizeSlugAndValidateEmoji(t *testing.T) {
 	}
 	if got := normalizeSlug("", "General Chat"); got != "general-chat" {
 		t.Fatalf("normalizeSlug fallback = %q, want general-chat", got)
+	}
+
+	chID := id.New()
+	if got, err := resolveCreateChannelSlug("", chID); err != nil || got != chID.String() {
+		t.Fatalf("resolveCreateChannelSlug empty = (%q, %v), want (%q, nil)", got, err, chID.String())
+	} else if !slugRe.MatchString(got) {
+		t.Fatalf("uuid slug %q does not match slugRe", got)
+	}
+	if got, err := resolveCreateChannelSlug("   ", chID); err != nil || got != chID.String() {
+		t.Fatalf("resolveCreateChannelSlug whitespace = (%q, %v), want (%q, nil)", got, err, chID.String())
+	}
+	if got, err := resolveCreateChannelSlug("  My Channel!! ", chID); err != nil || got != "my-channel" {
+		t.Fatalf("resolveCreateChannelSlug custom = (%q, %v), want (my-channel, nil)", got, err)
+	}
+	if _, err := resolveCreateChannelSlug("中文频道", chID); err == nil {
+		t.Fatal("expected error for invalid explicit non-ASCII slug")
+	}
+	if _, err := uuid.Parse(chID.String()); err != nil {
+		t.Fatalf("generated channel id is not a valid uuid: %v", err)
 	}
 	if _, err := validateEmoji("   "); err == nil {
 		t.Fatal("expected empty emoji error")

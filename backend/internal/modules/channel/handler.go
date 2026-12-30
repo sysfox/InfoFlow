@@ -82,6 +82,17 @@ func normalizeSlug(raw, fallbackName string) string {
 	return s
 }
 
+func resolveCreateChannelSlug(rawSlug string, channelID uuid.UUID) (string, error) {
+	if strings.TrimSpace(rawSlug) == "" {
+		return channelID.String(), nil
+	}
+	slug := normalizeSlug(rawSlug, "")
+	if !slugRe.MatchString(slug) {
+		return "", httpx.BadRequest("INVALID_SLUG", "slug must be 1-64 lowercase letters, digits, hyphens, or underscores")
+	}
+	return slug, nil
+}
+
 func validateEmoji(raw string) (string, error) {
 	emoji := strings.TrimSpace(raw)
 	runes := utf8.RuneCountInString(emoji)
@@ -460,11 +471,6 @@ func (h *Handler) CreateChannel(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("INVALID_NAME", "name must be between 1 and 120 characters"))
 		return
 	}
-	slug := normalizeSlug(req.Slug, name)
-	if !slugRe.MatchString(slug) {
-		httpx.WriteError(w, httpx.BadRequest("INVALID_SLUG", "slug must be 1-64 lowercase letters, digits, hyphens, or underscores"))
-		return
-	}
 	desc := strings.TrimSpace(req.Description)
 	if utf8.RuneCountInString(desc) > maxChannelDescLen {
 		httpx.WriteError(w, httpx.BadRequest("INVALID_DESCRIPTION", "description is too long"))
@@ -472,6 +478,11 @@ func (h *Handler) CreateChannel(w http.ResponseWriter, r *http.Request) {
 	}
 
 	channelID := id.New()
+	slug, err := resolveCreateChannelSlug(req.Slug, channelID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 	var ch Channel
 	err = h.db.QueryRow(r.Context(), `
 		INSERT INTO channels (id, workspace_id, project_id, name, slug, description, is_private, created_by)
