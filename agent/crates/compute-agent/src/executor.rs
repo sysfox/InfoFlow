@@ -2,8 +2,9 @@ use crate::conda_ops;
 use crate::config::{normalize_alias_env_key, ComputeAgentConfig};
 use crate::env_probe;
 use crate::files;
+use crate::gpu;
 use crate::process_tree::{self, ProcessTreeHandle};
-use agent_common::protocol::{ComputeEnvPreset, Envelope, SharedDataDir};
+use agent_common::protocol::{ComputeEnvPreset, Envelope, GpuMetric, SharedDataDir};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -20,6 +21,53 @@ use tracing::{info, warn};
 const LOG_FLUSH_INTERVAL: Duration = Duration::from_millis(200);
 const LOG_FLUSH_BYTES: usize = 8 * 1024;
 const MAX_LOG_TAIL_BYTES: usize = 64 * 1024;
+const GPU_SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct GpuPeakStats {
+    peak_util: Option<f64>,
+    peak_mem_mb: Option<i64>,
+}
+
+impl GpuPeakStats {
+    fn observe(&mut self, samples: &[GpuMetric]) {
+        for gpu in samples {
+            if gpu.util_percent.is_finite() {
+                let u = gpu.util_percent.clamp(0.0, 100.0);
+                self.peak_util = Some(self.peak_util.map_or(u, |prev| prev.max(u)));
+            }
+            let m = gpu.mem_used_mb.max(0);
+            self.peak_mem_mb = Some(self.peak_mem_mb.map_or(m, |prev| prev.max(m)));
+        }
+    }
+}
+
+fn spawn_gpu_peak_sampler() -> (tokio::sync::watch::Sender<bool>, tokio::task::JoinHandle<GpuPeakStats>) {
+    let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+    let handle = tokio::spawn(async move {
+        let mut stats = GpuPeakStats::default();
+        loop {
+            let samples = tokio::task::spawn_blocking(gpu::probe_nvidia_gpus)
+                .await
+                .unwrap_or_default();
+            if samples.is_empty() {
+                // Exit early on CPU-only hosts (or if nvidia-smi is unavailable).
+                break;
+            }
+            stats.observe(&samples);
+            tokio::select! {
+                _ = stop_rx.changed() => {
+                    if *stop_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = tokio::time::sleep(GPU_SAMPLE_INTERVAL) => {}
+            }
+        }
+        stats
+    });
+    (stop_tx, handle)
+}
 
 const FORBIDDEN_ENV_KEYS: &[&str] = &[
     "PATH",
@@ -754,6 +802,7 @@ impl JobExecutor {
                     &log_path,
                     &outputs_dir,
                     max_archive_files,
+                    GpuPeakStats::default(),
                 )
                 .await;
                 return Ok(());
@@ -888,6 +937,7 @@ impl JobExecutor {
                 &log_path,
                 &outputs_dir,
                 max_archive_files,
+                GpuPeakStats::default(),
             )
             .await;
             return Ok(());
@@ -982,7 +1032,9 @@ impl JobExecutor {
             process_tree::kill_tree_async(tree_arc.clone()).await;
         }
 
-        // 5. Stream stdout/stderr to log file and WS (200ms or 8 KiB batches).
+        // 5. Stream stdout/stderr to log file and WS (200ms or 8 KiB batches),
+        // and sample NVIDIA GPU peak utilization/VRAM concurrently.
+        let (gpu_stop_tx, gpu_sampler) = spawn_gpu_peak_sampler();
         let (chunk_tx, mut chunk_rx) = mpsc::channel::<(&'static str, Vec<u8>)>(64);
         let stdout_task = child.stdout.take().map(|mut reader| {
             let tx = chunk_tx.clone();
@@ -1110,6 +1162,13 @@ impl JobExecutor {
             String::new()
         };
 
+        let _ = gpu_stop_tx.send(true);
+        let gpu_peaks = tokio::time::timeout(Duration::from_secs(2), gpu_sampler)
+            .await
+            .ok()
+            .and_then(|res| res.ok())
+            .unwrap_or_default();
+
         self.emit_finished(
             out_tx,
             &job.job_id,
@@ -1119,6 +1178,7 @@ impl JobExecutor {
             &log_path,
             &outputs_dir,
             max_archive_files,
+            gpu_peaks,
         )
         .await;
         info!(job_id = %job.job_id, status = final_status, ?exit_code, "compute job finished");
@@ -1165,6 +1225,7 @@ impl JobExecutor {
         log_path: &Path,
         outputs_dir: &Path,
         max_archive_files: usize,
+        gpu_peaks: GpuPeakStats,
     ) {
         let (log_tail, _) = files::read_log_tail(log_path, 0, MAX_LOG_TAIL_BYTES);
         let out_dir_owned = outputs_dir.to_path_buf();
@@ -1184,21 +1245,30 @@ impl JobExecutor {
             "total_bytes": scan.total_bytes,
             "scanned_at": scan.scanned_at,
         });
+        let mut payload = json!({
+            "job_id": job_id,
+            "status": status,
+            "exit_code": exit_code,
+            "error_message": error_message,
+            "log_tail": log_tail,
+            "artifacts_summary": summary,
+            "artifacts_manifest": scan.manifest,
+            "artifacts_manifest_truncated": scan.truncated,
+            "finished_at": Utc::now().to_rfc3339(),
+        });
+        if let Some(obj) = payload.as_object_mut() {
+            if let Some(util) = gpu_peaks.peak_util {
+                obj.insert("gpu_peak_util".to_string(), json!(util));
+            }
+            if let Some(mem_mb) = gpu_peaks.peak_mem_mb {
+                obj.insert("gpu_peak_mem_mb".to_string(), json!(mem_mb));
+            }
+        }
         let _ = out_tx
             .send(Envelope {
                 msg_type: "compute.job_finished".to_string(),
                 id: None,
-                payload: Some(json!({
-                    "job_id": job_id,
-                    "status": status,
-                    "exit_code": exit_code,
-                    "error_message": error_message,
-                    "log_tail": log_tail,
-                    "artifacts_summary": summary,
-                    "artifacts_manifest": scan.manifest,
-                    "artifacts_manifest_truncated": scan.truncated,
-                    "finished_at": Utc::now().to_rfc3339(),
-                })),
+                payload: Some(payload),
             })
             .await;
     }
@@ -1987,5 +2057,48 @@ mod tests {
 
         server.abort();
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn gpu_peak_stats_tracks_max_across_gpus_and_samples() {
+        let mut stats = GpuPeakStats::default();
+        stats.observe(&[]);
+        assert_eq!(stats.peak_util, None);
+        assert_eq!(stats.peak_mem_mb, None);
+
+        stats.observe(&[
+            GpuMetric {
+                index: 0,
+                name: "RTX 5090".to_string(),
+                util_percent: 32.0,
+                mem_used_mb: 910,
+                mem_total_mb: 32607,
+                mem_percent: 2.79,
+                temp_c: 34.0,
+                power_w: 67.0,
+            },
+            GpuMetric {
+                index: 1,
+                name: "RTX 5090".to_string(),
+                util_percent: 85.5,
+                mem_used_mb: 2879,
+                mem_total_mb: 32607,
+                mem_percent: 8.83,
+                temp_c: 55.0,
+                power_w: 290.0,
+            },
+        ]);
+        stats.observe(&[GpuMetric {
+            index: 0,
+            name: "RTX 5090".to_string(),
+            util_percent: 12.0,
+            mem_used_mb: 4096,
+            mem_total_mb: 32607,
+            mem_percent: 12.56,
+            temp_c: 40.0,
+            power_w: 110.0,
+        }]);
+        assert_eq!(stats.peak_util, Some(85.5));
+        assert_eq!(stats.peak_mem_mb, Some(4096));
     }
 }
