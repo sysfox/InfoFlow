@@ -17,6 +17,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/modules/node"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -585,4 +586,91 @@ func (h *Handler) UpdateWorkspaceBinding(w http.ResponseWriter, r *http.Request)
 	}
 
 	httpx.WriteJSON(w, http.StatusOK, dto)
+}
+
+const configUpdateRPCTimeout = 15 * time.Second
+
+type updateNodeComputeConfigRequest struct {
+	GlobalMaxConcurrency *int `json:"global_max_concurrency"`
+}
+
+// UpdateNodeComputeConfig remotely updates node-global compute settings (currently global_max_concurrency)
+// via the compute.config_update WS RPC (system admin + SessionOnly).
+func (h *Handler) UpdateNodeComputeConfig(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	nodeID, err := httpx.ParseUUIDParam(r, "nodeId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+	if err := h.requireSystemAdminSession(r.Context(), p, "system administrator access is required to update node compute config"); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	var req updateNodeComputeConfigRequest
+	if err := decodeBindingRequest(r, &req); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if req.GlobalMaxConcurrency == nil {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_GLOBAL_MAX_CONCURRENCY", "global_max_concurrency is required"))
+		return
+	}
+	conc := *req.GlobalMaxConcurrency
+	if conc < minMaxConcurrency || conc > maxMaxConcurrency {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_GLOBAL_MAX_CONCURRENCY", "global_max_concurrency must be between 1 and 64"))
+		return
+	}
+
+	resp, rpcErr := callNodeRPCFn(h, r.Context(), nodeID, "compute.config_update", map[string]any{
+		"global_max_concurrency": conc,
+	}, configUpdateRPCTimeout)
+	if rpcErr != nil {
+		if errors.Is(rpcErr, node.ErrNodeOffline) {
+			httpx.WriteError(w, httpx.NewError(http.StatusServiceUnavailable, "NODE_OFFLINE", "compute node is offline"))
+			return
+		}
+		if errors.Is(rpcErr, node.ErrRPCTimeout) {
+			httpx.WriteError(w, httpx.NewError(http.StatusGatewayTimeout, "NODE_TIMEOUT", "timed out updating node compute config"))
+			return
+		}
+		httpx.WriteError(w, rpcErr)
+		return
+	}
+	if !resp.OK {
+		httpx.WriteError(w, httpx.BadRequest("CONFIG_UPDATE_FAILED", resp.Error))
+		return
+	}
+
+	var parsed struct {
+		GlobalMaxConcurrency int `json:"global_max_concurrency"`
+	}
+	if err := json.Unmarshal(resp.Payload, &parsed); err != nil || parsed.GlobalMaxConcurrency < minMaxConcurrency || parsed.GlobalMaxConcurrency > maxMaxConcurrency {
+		httpx.WriteError(w, httpx.NewError(http.StatusBadGateway, "INVALID_AGENT_RESPONSE", "invalid config_update response"))
+		return
+	}
+
+	if h.db != nil && h.db.ActivePool() != nil {
+		_, _ = h.db.Exec(r.Context(), `
+			UPDATE nodes
+			SET compute_config = jsonb_set(COALESCE(compute_config, '{}'::jsonb), '{global_max_concurrency}', to_jsonb($2::int), true),
+			    updated_at = NOW()
+			WHERE id = $1 AND node_kind = 'compute'
+		`, nodeID, parsed.GlobalMaxConcurrency)
+	}
+
+	h.recordAudit(r.Context(), wsID, &nodeID, &p.UserID, "compute.config.update", nodeID.String(), map[string]any{
+		"global_max_concurrency": parsed.GlobalMaxConcurrency,
+	}, httpx.ClientIP(r))
+	h.publishEvent(r.Context(), wsID, "compute.node.updated", nodeID, nil)
+
+	_ = h.TryDispatchNode(r.Context(), nodeID)
+
+	httpx.WriteJSON(w, http.StatusOK, parsed)
 }

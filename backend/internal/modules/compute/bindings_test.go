@@ -1034,3 +1034,86 @@ func TestWriteReadbackSQLRoutesToWritePool(t *testing.T) {
 		t.Fatalf("expected empty avatar_url on S3 bucket mismatch, got %q", dtoMismatch.AvatarURL)
 	}
 }
+
+func TestUpdateNodeComputeConfig(t *testing.T) {
+	origOwner := isInstanceOwnerFn
+	origRPC := callNodeRPCFn
+	defer func() {
+		isInstanceOwnerFn = origOwner
+		callNodeRPCFn = origRPC
+	}()
+
+	wsID := uuid.New()
+	nodeID := uuid.New()
+	userID := uuid.New()
+
+	h := NewHandler(nil, nil, nil, Options{})
+	r := chi.NewRouter()
+	r.Patch("/workspaces/{wsId}/compute/nodes/{nodeId}/config", h.UpdateNodeComputeConfig)
+
+	makeReq := func(body string, kind string) *http.Request {
+		req := httptest.NewRequest(http.MethodPatch, "/workspaces/"+wsID.String()+"/compute/nodes/"+nodeID.String()+"/config", strings.NewReader(body))
+		return req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{UserID: userID, AuthKind: kind}))
+	}
+
+	// Non-sysadmin rejected
+	isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) { return false, nil }
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, makeReq(`{"global_max_concurrency":4}`, auth.AuthCookie))
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "ADMIN_REQUIRED") {
+		t.Fatalf("expected 403 ADMIN_REQUIRED, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// PAT rejected
+	isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) { return true, nil }
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, makeReq(`{"global_max_concurrency":4}`, auth.AuthPAT))
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "SESSION_REQUIRED") {
+		t.Fatalf("expected 403 SESSION_REQUIRED, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Missing field and out-of-range values rejected
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"missing", `{}`},
+		{"too_low", `{"global_max_concurrency":0}`},
+		{"too_high", `{"global_max_concurrency":65}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, makeReq(tc.body, auth.AuthCookie))
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "INVALID_GLOBAL_MAX_CONCURRENCY") {
+				t.Fatalf("expected 400 INVALID_GLOBAL_MAX_CONCURRENCY, got %d: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// Successful RPC forwarding
+	var gotOp string
+	var gotConc float64
+	callNodeRPCFn = func(_ *Handler, _ context.Context, gotNode uuid.UUID, op string, payload any, _ time.Duration) (node.RPCResponse, error) {
+		if gotNode != nodeID {
+			t.Fatalf("unexpected node id: %s", gotNode)
+		}
+		gotOp = op
+		if m, ok := payload.(map[string]any); ok {
+			if v, ok := m["global_max_concurrency"].(int); ok {
+				gotConc = float64(v)
+			}
+		}
+		return node.RPCResponse{OK: true, Payload: json.RawMessage(`{"global_max_concurrency":4}`)}, nil
+	}
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, makeReq(`{"global_max_concurrency":4}`, auth.AuthCookie))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if gotOp != "compute.config_update" || gotConc != 4 {
+		t.Fatalf("unexpected RPC call: op=%q conc=%v", gotOp, gotConc)
+	}
+	if !strings.Contains(rec.Body.String(), `"global_max_concurrency":4`) {
+		t.Fatalf("unexpected response body: %s", rec.Body.String())
+	}
+}

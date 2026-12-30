@@ -498,6 +498,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			pr.Get("/workspaces/{wsId}/compute/nodes", computeH.ListComputeNodes)
 			pr.Get("/workspaces/{wsId}/compute/nodes/{nodeId}", computeH.GetComputeNode)
 			pr.With(auth.RequireSessionOnly).Patch("/workspaces/{wsId}/compute/nodes/{nodeId}/binding", computeH.UpdateWorkspaceBinding)
+			pr.With(auth.RequireSessionOnly).Patch("/workspaces/{wsId}/compute/nodes/{nodeId}/config", computeH.UpdateNodeComputeConfig)
 			pr.With(auth.RequireSessionOnly).Get("/workspaces/{wsId}/compute/nodes/{nodeId}/members", computeH.ListNodeMembers)
 			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/compute/nodes/{nodeId}/members", computeH.GrantNodeMember)
 			pr.With(auth.RequireSessionOnly).Delete("/workspaces/{wsId}/compute/nodes/{nodeId}/members/{userId}", computeH.RevokeNodeMember)
