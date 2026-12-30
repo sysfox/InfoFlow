@@ -271,6 +271,88 @@ func TestStreamEnvOpSSEResumesFromSinceSeqAndLastEventID(t *testing.T) {
 	}
 }
 
+func TestGetNodeEnvPackages(t *testing.T) {
+	wsID := uuid.New()
+	nodeID := uuid.New()
+	userID := uuid.New()
+
+	origRole := getWorkspaceRoleFn
+	origOwner := isInstanceOwnerFn
+	origBinding := loadBindingFn
+	origMember := isMemberAuthorizedFn
+	origOnline := nodeIsOnlineFn
+	origRPC := callNodeRPCFn
+	defer func() {
+		getWorkspaceRoleFn = origRole
+		isInstanceOwnerFn = origOwner
+		loadBindingFn = origBinding
+		isMemberAuthorizedFn = origMember
+		nodeIsOnlineFn = origOnline
+		callNodeRPCFn = origRPC
+	}()
+
+	getWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID, _ uuid.UUID) (string, error) {
+		return auth.RoleMember, nil
+	}
+	isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) {
+		return false, nil
+	}
+	loadBindingFn = func(_ context.Context, _ *db.Manager, w, n uuid.UUID) (WorkspaceBindingDTO, error) {
+		return WorkspaceBindingDTO{NodeID: n, WorkspaceID: w, Enabled: true}, nil
+	}
+	isMemberAuthorizedFn = func(_ context.Context, _ *db.Manager, _, _, _ uuid.UUID) (bool, error) {
+		return true, nil
+	}
+	nodeIsOnlineFn = func(_ *Handler, _ uuid.UUID) bool { return true }
+
+	mode := "ok"
+	callNodeRPCFn = func(_ *Handler, _ context.Context, _ uuid.UUID, op string, _ any, _ time.Duration) (node.RPCResponse, error) {
+		if op != "compute.env_packages" {
+			t.Fatalf("unexpected RPC op: %s", op)
+		}
+		if mode == "unsupported" {
+			return node.RPCResponse{OK: false, Error: "unsupported compute RPC: compute.env_packages"}, nil
+		}
+		return node.RPCResponse{
+			OK:      true,
+			Payload: json.RawMessage(`{"env_id":"conda:shared:mujoco-gpu","env_name":"Conda (mujoco-gpu)","python_version":"3.11.18","torch_cuda":"12.8","cuda_available":true,"packages":[{"name":"torch","version":"2.11.0+cu128"}]}`),
+		}, nil
+	}
+
+	h := NewHandler(nil, nil, nil, Options{})
+	makeReq := func(target string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("wsId", wsID.String())
+		rctx.URLParams.Add("nodeId", nodeID.String())
+		ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
+		ctx = auth.ContextWithPrincipal(ctx, auth.Principal{UserID: userID, AuthKind: auth.AuthCookie})
+		return req.WithContext(ctx)
+	}
+
+	// Missing env_id -> 400
+	recBad := httptest.NewRecorder()
+	h.GetNodeEnvPackages(recBad, makeReq("/envs/packages"))
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", recBad.Code, recBad.Body.String())
+	}
+
+	// Happy path -> 200
+	recOK := httptest.NewRecorder()
+	h.GetNodeEnvPackages(recOK, makeReq("/envs/packages?env_id=conda:shared:mujoco-gpu"))
+	if recOK.Code != http.StatusOK || !strings.Contains(recOK.Body.String(), "2.11.0+cu128") {
+		t.Fatalf("expected 200 with torch payload, got %d: %s", recOK.Code, recOK.Body.String())
+	}
+
+	// Older agent unsupported RPC -> 501
+	mode = "unsupported"
+	rec501 := httptest.NewRecorder()
+	h.GetNodeEnvPackages(rec501, makeReq("/envs/packages?env_id=conda:shared:mujoco-gpu"))
+	if rec501.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501 for unsupported RPC, got %d: %s", rec501.Code, rec501.Body.String())
+	}
+}
+
 func TestSetNodeEnvsReadOnlyAndCreateCondaRBAC(t *testing.T) {
 	wsID := uuid.New()
 	nodeID := uuid.New()

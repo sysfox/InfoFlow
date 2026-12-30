@@ -954,3 +954,75 @@ func (h *Handler) CancelEnvOp(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(w, http.StatusOK, json.RawMessage(resp.Payload))
 }
+
+// GetNodeEnvPackages inspects installed packages inside a Python/Conda environment on a
+// compute node and, when bundle_id is provided and cached on that node, returns its
+// requirements.txt contents for client-side diffing.
+func (h *Handler) GetNodeEnvPackages(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	nodeID, err := httpx.ParseUUIDParam(r, "nodeId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	envID := strings.TrimSpace(r.URL.Query().Get("env_id"))
+	if envID == "" || len(envID) > 160 || strings.ContainsAny(envID, "\r\n\t") {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_ENV_ID", "valid env_id query parameter is required"))
+		return
+	}
+	p := auth.MustPrincipal(r.Context())
+	if _, err := h.AuthorizeComputeAccess(r.Context(), wsID, nodeID, p.UserID, false); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if !nodeIsOnlineFn(h, nodeID) {
+		httpx.WriteError(w, httpx.NewError(http.StatusServiceUnavailable, "NODE_OFFLINE", "compute node is offline"))
+		return
+	}
+
+	rpcPayload := map[string]any{
+		"env_id": envID,
+	}
+	if rawBundleID := strings.TrimSpace(r.URL.Query().Get("bundle_id")); rawBundleID != "" && h.db != nil && h.db.ActivePool() != nil {
+		bundleID, bErr := id.Parse(rawBundleID)
+		if bErr != nil {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_BUNDLE_ID", "invalid bundle_id"))
+			return
+		}
+		var sha, filename, storageMode string
+		var bNodeID *uuid.UUID
+		qErr := h.db.QueryRow(r.Context(), `
+			SELECT sha256, filename, storage_mode, node_id
+			FROM compute_bundles
+			WHERE id = $1 AND workspace_id = $2
+		`, bundleID, wsID).Scan(&sha, &filename, &storageMode, &bNodeID)
+		if qErr == nil && (storageMode == "s3_stored" || (bNodeID != nil && *bNodeID == nodeID)) {
+			rpcPayload["workspace_id"] = wsID.String()
+			rpcPayload["bundle_id"] = bundleID.String()
+			rpcPayload["bundle_sha256"] = sha
+			rpcPayload["bundle_filename"] = filename
+			if wsSub := strings.TrimSpace(r.URL.Query().Get("working_subdir")); wsSub != "" && len(wsSub) <= 256 && !strings.Contains(wsSub, "..") {
+				rpcPayload["working_subdir"] = wsSub
+			}
+		}
+	}
+
+	resp, rpcErr := callNodeRPCFn(h, r.Context(), nodeID, "compute.env_packages", rpcPayload, 20*time.Second)
+	if rpcErr != nil {
+		httpx.WriteError(w, httpx.NewError(http.StatusBadGateway, "ENV_PACKAGES_FAILED", rpcErr.Error()))
+		return
+	}
+	if !resp.OK {
+		if strings.Contains(strings.ToLower(resp.Error), "unsupported compute rpc") {
+			httpx.WriteError(w, httpx.NewError(http.StatusNotImplemented, "ENV_PACKAGES_UNSUPPORTED", "compute node agent does not support package inspection yet"))
+			return
+		}
+		httpx.WriteError(w, httpx.BadRequest("ENV_PACKAGES_FAILED", resp.Error))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, json.RawMessage(resp.Payload))
+}

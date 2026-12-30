@@ -373,6 +373,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			pr.Post("/workspaces/{wsId}/compute/nodes/{nodeId}/jobs", computeH.SubmitJob)
 			pr.With(auth.RequireSessionOnly).Patch("/workspaces/{wsId}/compute/nodes/{nodeId}/envs/read-only", computeH.SetNodeEnvsReadOnly)
 			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/compute/nodes/{nodeId}/envs/rescan", computeH.RescanNodeEnvs)
+			pr.Get("/workspaces/{wsId}/compute/nodes/{nodeId}/envs/packages", computeH.GetNodeEnvPackages)
 			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/compute/nodes/{nodeId}/envs/conda", computeH.CreateNodeCondaEnv)
 			pr.With(auth.RequireSessionOnly).Delete("/workspaces/{wsId}/compute/nodes/{nodeId}/envs/conda/{envId}", computeH.DeleteNodeCondaEnv)
 			pr.Get("/workspaces/{wsId}/compute/nodes/{nodeId}/envs/operations/{opId}", computeH.GetEnvOp)
