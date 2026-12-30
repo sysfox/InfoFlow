@@ -1178,9 +1178,11 @@
         clearTimeout(slicerPollTimer);
       } else if (st.stage === 'failed' && st.error) {
         badge.className = 'badge danger';
-        badge.textContent = st.error.slice(0, 60);
+        badge.title = st.error;
+        badge.textContent = st.error.length > 160 ? st.error.slice(0, 160) + '…' : st.error;
       } else {
         badge.className = 'badge neutral';
+        badge.title = '';
         badge.textContent = tr('policy.slicerMissing');
       }
     } catch {

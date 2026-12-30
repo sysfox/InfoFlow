@@ -797,6 +797,19 @@ fn swap_directory(staging: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn format_error_chain(err: &dyn std::error::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut cur = err.source();
+    while let Some(src) = cur {
+        let msg = src.to_string();
+        if !msg.is_empty() && !parts.last().map(|p| p.contains(&msg)).unwrap_or(false) {
+            parts.push(msg);
+        }
+        cur = src.source();
+    }
+    parts.join(": ")
+}
+
 async fn run_managed_install(rt: Arc<ComputeRuntime>, data_root: PathBuf, override_bin: String) {
     let result: Result<(String, String), String> = async {
         update_install_state(
@@ -810,17 +823,18 @@ async fn run_managed_install(rt: Arc<ComputeRuntime>, data_root: PathBuf, overri
         .await;
 
         let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(30))
             .timeout(Duration::from_secs(600))
             .user_agent("InfoFlow-Compute-Agent")
             .build()
-            .map_err(|e| format!("failed to build HTTP client: {}", e))?;
+            .map_err(|e| format!("failed to build HTTP client: {}", format_error_chain(&e)))?;
 
         let rel_resp = client
             .get(ORCA_LATEST_RELEASE_API)
             .timeout(Duration::from_secs(30))
             .send()
             .await
-            .map_err(|e| format!("failed to query OrcaSlicer releases: {}", e))?;
+            .map_err(|e| format!("failed to query OrcaSlicer releases: {}", format_error_chain(&e)))?;
         if !rel_resp.status().is_success() {
             return Err(format!(
                 "OrcaSlicer release API returned HTTP {}",
@@ -880,11 +894,30 @@ async fn run_managed_install(rt: Arc<ComputeRuntime>, data_root: PathBuf, overri
         let staging_dir = tools_dir.join(format!(".staging-orcaslicer-{}", uuid::Uuid::new_v4()));
         let _staging_guard = TempDirGuard(staging_dir.clone());
 
-        let resp = client
-            .get(&download_url)
-            .send()
-            .await
-            .map_err(|e| format!("failed to download OrcaSlicer: {}", e))?;
+        let mut last_send_err = String::new();
+        let mut resp_opt = None;
+        for attempt in 1..=3u32 {
+            match client.get(&download_url).send().await {
+                Ok(r) => {
+                    resp_opt = Some(r);
+                    break;
+                }
+                Err(e) => {
+                    last_send_err = format_error_chain(&e);
+                    if attempt < 3 {
+                        warn!(
+                            attempt = attempt,
+                            error = %last_send_err,
+                            "OrcaSlicer download request failed, retrying"
+                        );
+                        tokio::time::sleep(Duration::from_secs(attempt as u64 * 2)).await;
+                    }
+                }
+            }
+        }
+        let Some(resp) = resp_opt else {
+            return Err(format!("failed to download OrcaSlicer: {}", last_send_err));
+        };
         if !resp.status().is_success() {
             let _ = fs::remove_file(&tmp_archive);
             return Err(format!(
@@ -1191,6 +1224,29 @@ fn format_num(v: f64) -> String {
         let s = format!("{:.4}", v);
         s.trim_end_matches('0').trim_end_matches('.').to_string()
     }
+}
+
+/// Returns true when `gcode` contains a `G92 E0` command (ignoring comments).
+fn contains_g92_e0(gcode: &str) -> bool {
+    gcode.lines().any(|line| {
+        let code = line.split(';').next().unwrap_or("").trim().to_ascii_uppercase();
+        if !code.starts_with("G92") {
+            return false;
+        }
+        let tokens: Vec<&str> = code.split_whitespace().collect();
+        tokens.first() == Some(&"G92") && tokens[1..].iter().any(|t| *t == "E0" || *t == "E0.0")
+    })
+}
+
+/// Removes standalone `G92 E0` lines from `gcode` so absolute-E OrcaSlicer profiles stay valid.
+fn strip_g92_e0_lines(gcode: &str) -> String {
+    gcode
+        .lines()
+        .filter(|line| !contains_g92_e0(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
 }
 
 /// Translates InfoFlow `{var}` G-code template placeholders into literal values
@@ -1972,24 +2028,41 @@ pub fn write_orca_profile_files_with_hints(
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.len() <= 4096);
 
-    // Do NOT force G92 E0 when using relative E or Klipper. Only require G92 E0 on absolute E machines.
+    // OrcaSlicer enforces opposite `G92 E0` rules depending on extruder addressing:
+    // - Relative E on non-Klipper flavors (e.g. Bambu `marlin`, generic `marlin`/`marlin2`)
+    //   REQUIRES `G92 E0` in `layer_change_gcode` (otherwise CLI exits -51).
+    // - Absolute E (`use_relative_e_distances = "0"`, e.g. Flashforge AD3/AD4/G2S)
+    //   FORBIDS `G92 E0` in `layer_change_gcode` (otherwise CLI exits -51).
+    // - Klipper accepts either form.
+    let requires_g92_e0 = spec.relative_e && spec.gcode_flavor != "klipper";
     let (layer_change_gcode, needs_layer_translate) = match layer_change_raw_opt {
         Some(custom) => {
-            if !spec.relative_e && !custom.to_ascii_uppercase().contains("G92 E0") {
-                ("G92 E0", false)
+            if !spec.relative_e {
+                let stripped = strip_g92_e0_lines(custom);
+                if stripped.is_empty() {
+                    (";BEFORE_LAYER_CHANGE\n;[layer_z]".to_string(), false)
+                } else {
+                    (stripped, true)
+                }
+            } else if requires_g92_e0 && !contains_g92_e0(custom) {
+                (format!("G92 E0\n{}", custom), true)
             } else {
-                (custom, true)
+                (custom.to_string(), true)
             }
         }
         None => {
             if spec.brand == "bambulab" {
-                ("M73 L{layer_num+1}\nM991 S0 P{layer_num}", false)
+                if requires_g92_e0 {
+                    ("G92 E0\nM73 L{layer_num+1}\nM991 S0 P{layer_num}".to_string(), false)
+                } else {
+                    ("M73 L{layer_num+1}\nM991 S0 P{layer_num}".to_string(), false)
+                }
             } else if spec.gcode_flavor == "klipper" {
-                (";AFTER_LAYER_CHANGE\n;[layer_z]", false)
-            } else if !spec.relative_e {
-                ("G92 E0", false)
+                (";AFTER_LAYER_CHANGE\n;[layer_z]".to_string(), false)
+            } else if requires_g92_e0 {
+                ("G92 E0\n;BEFORE_LAYER_CHANGE\n;[layer_z]".to_string(), false)
             } else {
-                (";BEFORE_LAYER_CHANGE\n;[layer_z]", false)
+                (";BEFORE_LAYER_CHANGE\n;[layer_z]".to_string(), false)
             }
         }
     };
@@ -2028,7 +2101,7 @@ pub fn write_orca_profile_files_with_hints(
 
     let layer_change_gcode = if needs_layer_translate {
         translate_gcode_for_orca(
-            layer_change_gcode,
+            &layer_change_gcode,
             &first_nt,
             &first_ntf,
             &first_bt,
@@ -2041,7 +2114,7 @@ pub fn write_orca_profile_files_with_hints(
             &pei_z,
         )
     } else {
-        layer_change_gcode.to_string()
+        layer_change_gcode
     };
     let machine_start_gcode = translate_gcode_for_orca(
         machine_start_gcode_raw,
@@ -3829,7 +3902,7 @@ mod tests {
         let p: Value = serde_json::from_slice(&fs::read(p_path).unwrap()).unwrap();
         let f: Value = serde_json::from_slice(&fs::read(f_path).unwrap()).unwrap();
 
-        assert_eq!(m["layer_change_gcode"], "; no reset here");
+        assert_eq!(m["layer_change_gcode"], "G92 E0\n; no reset here");
         assert_eq!(m["printable_area"], json!(["0x0", "220x0", "220x220", "0x220"]));
         assert_eq!(m["nozzle_diameter"], json!(["0.6"]));
         assert_eq!(p["layer_height"], "0.24");
@@ -3913,10 +3986,10 @@ mod tests {
         assert_eq!(m["printable_area"], json!(["0x0", "256x0", "256x256", "0x256"]));
         assert_eq!(m["printable_height"], "256");
 
-        // Legacy Adventurer 3: marlin, relE 0, forces G92 E0
+        // Legacy Adventurer 3: marlin, relE 0, must NOT contain G92 E0
         let (mp, _, _) = write_orca_profile_files_with_hints(
             &dir,
-            &json!({ "printer": { "bedWidth": 150, "bedDepth": 150, "bedHeight": 150, "layerChangeGcode": "; no reset" } }),
+            &json!({ "printer": { "bedWidth": 150, "bedDepth": 150, "bedHeight": 150, "layerChangeGcode": "G92 E0\n; no reset" } }),
             "flashforge",
             "Adventurer3",
         )
@@ -3924,7 +3997,45 @@ mod tests {
         let m: Value = serde_json::from_slice(&fs::read(mp).unwrap()).unwrap();
         assert_eq!(m["gcode_flavor"], "marlin");
         assert_eq!(m["use_relative_e_distances"], "0");
-        assert_eq!(m["layer_change_gcode"], "G92 E0");
+        assert_eq!(m["layer_change_gcode"], "; no reset");
+
+        // Legacy Adventurer 3 with no layerChangeGcode: must omit G92 E0
+        let (mp, _, _) = write_orca_profile_files_with_hints(
+            &dir,
+            &json!({ "printer": { "bedWidth": 150, "bedDepth": 150, "bedHeight": 150 } }),
+            "flashforge",
+            "Adventurer3",
+        )
+        .unwrap();
+        let m: Value = serde_json::from_slice(&fs::read(mp).unwrap()).unwrap();
+        assert_eq!(m["use_relative_e_distances"], "0");
+        assert!(!contains_g92_e0(m["layer_change_gcode"].as_str().unwrap()));
+
+        // Generic marlin2 with relative E: must prepend G92 E0
+        let (mp, _, _) = write_orca_profile_files_with_hints(
+            &dir,
+            &json!({ "printer": { "bedWidth": 220, "bedDepth": 220, "bedHeight": 250 } }),
+            "",
+            "",
+        )
+        .unwrap();
+        let m: Value = serde_json::from_slice(&fs::read(mp).unwrap()).unwrap();
+        assert_eq!(m["gcode_flavor"], "marlin2");
+        assert_eq!(m["use_relative_e_distances"], "1");
+        assert!(contains_g92_e0(m["layer_change_gcode"].as_str().unwrap()));
+
+        // Generic marlin2 with absolute E: must NOT contain G92 E0
+        let (mp, _, _) = write_orca_profile_files_with_hints(
+            &dir,
+            &json!({ "printer": { "useRelativeE": false, "bedWidth": 220, "bedDepth": 220, "bedHeight": 250 } }),
+            "",
+            "",
+        )
+        .unwrap();
+        let m: Value = serde_json::from_slice(&fs::read(mp).unwrap()).unwrap();
+        assert_eq!(m["gcode_flavor"], "marlin2");
+        assert_eq!(m["use_relative_e_distances"], "0");
+        assert!(!contains_g92_e0(m["layer_change_gcode"].as_str().unwrap()));
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3946,7 +4057,10 @@ mod tests {
         assert_eq!(m["gcode_flavor"], "marlin");
         assert_eq!(m["use_relative_e_distances"], "1");
         assert_eq!(m["bed_exclude_area"], json!(["0x0", "18x0", "18x28", "0x28"]));
-        assert_eq!(m["layer_change_gcode"], "M73 L{layer_num+1}\nM991 S0 P{layer_num}");
+        assert_eq!(
+            m["layer_change_gcode"],
+            "G92 E0\nM73 L{layer_num+1}\nM991 S0 P{layer_num}"
+        );
 
         for model in ["A1", "A1Mini"] {
             let (mp, pp, _) = write_orca_profile_files_with_hints(
@@ -4411,7 +4525,7 @@ mod tests {
         assert_eq!(m["machine_start_gcode"], "G29.1 Z-0.04");
         assert_eq!(
             m["layer_change_gcode"],
-            "M73 L{layer_num+1}\nM991 S0 P[layer_num]\n;Z=[layer_z]\nM73 L{layer_num+1}"
+            "G92 E0\nM73 L{layer_num+1}\nM991 S0 P[layer_num]\n;Z=[layer_z]\nM73 L{layer_num+1}"
         );
         assert!(p.get("flush_volumes_matrix").is_none());
 
