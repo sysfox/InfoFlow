@@ -251,10 +251,11 @@ describe("AppShell, WorkspaceOverviewPage, CommandPalette & URL-synced tabs", ()
 
     // Inline project context nav remains in the header even when sidebar is collapsed
     const projectNav = screen.getByRole("navigation", { name: "Project navigation" });
-    expect(within(projectNav).getByRole("link", { name: "Issues" })).toHaveAttribute(
-      "aria-current",
-      "page"
-    );
+    expect(projectNav).toHaveClass("justify-start", "overflow-x-auto");
+    expect(projectNav.className).not.toContain("justify-center");
+    const issuesNavLink = within(projectNav).getByRole("link", { name: "Issues" });
+    expect(issuesNavLink).toHaveAttribute("aria-current", "page");
+    expect(issuesNavLink).toHaveClass("shrink-0", "whitespace-nowrap");
     expect(within(projectNav).getByRole("link", { name: "Cycles" })).toBeInTheDocument();
     expect(within(projectNav).getByRole("link", { name: "Modules" })).toBeInTheDocument();
     expect(within(projectNav).getByRole("link", { name: "Pages" })).toBeInTheDocument();
@@ -306,6 +307,12 @@ describe("AppShell, WorkspaceOverviewPage, CommandPalette & URL-synced tabs", ()
     await user.click(screen.getByRole("button", { name: "Switch language to 简体中文" }));
     expect(localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe("zh-CN");
     expect(document.documentElement.lang).toBe("zh-CN");
+
+    // Pressing Escape closes the user menu and restores focus to the trigger button
+    await user.keyboard("{Escape}");
+    expect(userMenuBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("link", { name: "API tokens" })).not.toBeInTheDocument();
+    expect(userMenuBtn).toHaveFocus();
   });
 
   it("renders WorkspaceOverviewPage pulse strip, project quick links, and empty-state create button", async () => {
@@ -333,6 +340,14 @@ describe("AppShell, WorkspaceOverviewPage, CommandPalette & URL-synced tabs", ()
       "href",
       "/w/ws-1/projects/p-1/cycles"
     );
+    const settingsLinks = screen.getAllByRole("link", { name: "Settings" });
+    const cardSettingsLink = settingsLinks.find(
+      (el) => el.getAttribute("href") === "/w/ws-1/projects/p-1/settings"
+    );
+    expect(cardSettingsLink).toBeDefined();
+    expect(cardSettingsLink).toHaveClass("shrink-0");
+    expect(cardSettingsLink!.parentElement).toHaveClass("justify-between");
+    expect(screen.getByRole("link", { name: "Cycles" }).parentElement).toHaveClass("flex-wrap");
     unmount();
 
     // Empty projects state shows Create project CTA
