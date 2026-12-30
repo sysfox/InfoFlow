@@ -42,6 +42,7 @@ export interface IssueUserSummary {
   name: string;
   email: string;
   avatar_color: string;
+  avatar_url?: string;
 }
 
 export interface IssueStateSummary {
@@ -167,6 +168,7 @@ export interface NormalizedMember {
   name: string;
   email: string;
   avatar_color: string;
+  avatar_url?: string;
   role: WorkspaceRole;
 }
 

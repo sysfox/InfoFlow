@@ -241,7 +241,12 @@ export function ProjectMembersSection({
                     >
                       <td className="px-5 py-3">
                         <div className="flex items-center gap-3 min-w-0">
-                          <Avatar name={pm.name} color={pm.avatar_color} size="lg" />
+                          <Avatar
+                            name={pm.name}
+                            color={pm.avatar_color}
+                            src={pm.avatar_url}
+                            size="lg"
+                          />
                           <div className="min-w-0">
                             <p className="truncate font-medium text-primary">{pm.name}</p>
                             <p className="truncate text-12 text-tertiary">{pm.email}</p>

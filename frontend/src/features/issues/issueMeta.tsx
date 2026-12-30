@@ -264,6 +264,7 @@ export function normalizeMembers(raw: WorkspaceMember[]): NormalizedMember[] {
     name: m.name ?? m.user?.name ?? m.email ?? m.user?.email ?? i18n.t("common:labels.unknown"),
     email: m.email ?? m.user?.email ?? "",
     avatar_color: m.avatar_color ?? m.user?.avatar_color ?? "#3f76ff",
+    avatar_url: m.avatar_url ?? m.user?.avatar_url,
     role: m.role,
   }));
 }

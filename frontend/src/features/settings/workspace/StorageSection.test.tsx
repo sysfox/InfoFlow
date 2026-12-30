@@ -74,12 +74,18 @@ const SAMPLE_STORAGE_RESPONSE: StorageSettingsResponse = {
     output_max_archive_mb: 1024,
     output_max_archive_files: 1000,
     retention_days: 30,
+    moderation_enabled: true,
+    moderation_biz_type: "my-policy",
+    moderation_block_suspect: true,
+    moderation_fail_open: false,
+    moderation_timeout_sec: 5,
     updated_at: "2026-12-30T00:00:00Z",
   },
   effective_mode: "s3",
   signing_secret_persistent: false,
   usage: {
     attachments: 12,
+    avatars: 4,
     compute_bundles: 3,
     compute_outputs: 7,
   },
@@ -382,5 +388,66 @@ describe("StorageSection & admin gating", () => {
 
     expect(await screen.findByText("invalid force_path_style")).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("displays S3 avatars usage, submits moderation settings, and runs test-moderation probe", async () => {
+    const testModerationBodies: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/api/v1/admin/storage/test-moderation") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        testModerationBodies.push(body);
+        return okJson({
+          data: {
+            ok: true,
+            result: 0,
+            label: "Normal",
+            score: 0,
+            latency_ms: 85,
+          },
+        });
+      }
+      if (url.includes("/api/v1/admin/storage/settings")) {
+        return okJson({ data: SAMPLE_STORAGE_RESPONSE });
+      }
+      if (url.includes("/api/v1/admin/storage/migrate-local")) {
+        return okJson({
+          data: { status: "idle", total: 0, migrated: 0, skipped: 0, failed: 0 },
+        });
+      }
+      return okJson({ data: {} });
+    });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <StorageSection />
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText("S3 avatars")).toBeInTheDocument();
+    expect(screen.getByText("4")).toBeInTheDocument();
+
+    const bizInput = screen.getByLabelText("Biz type (optional)");
+    expect(bizInput).toHaveValue("my-policy");
+
+    await user.click(screen.getByRole("button", { name: "Test moderation" }));
+    await waitFor(() => expect(testModerationBodies).toHaveLength(1));
+    expect(testModerationBodies[0].moderation_enabled).toBe(true);
+    expect(testModerationBodies[0].moderation_biz_type).toBe("my-policy");
+    expect(testModerationBodies[0].moderation_block_suspect).toBe(true);
+    expect(testModerationBodies[0].moderation_fail_open).toBe(false);
+    expect(testModerationBodies[0].moderation_timeout_sec).toBe(5);
+    expect(await screen.findByText("Moderation reachable (85 ms)")).toBeInTheDocument();
+    expect(screen.getByText(/Label: Normal/)).toBeInTheDocument();
+
+    // Switching provider to generic s3 disables moderation toggle & test button
+    await user.selectOptions(screen.getByLabelText("Provider"), "s3");
+    expect(
+      screen.getByRole("switch", {
+        name: "Enable image moderation for avatars and image attachments",
+      })
+    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Test moderation" })).toBeDisabled();
   });
 });

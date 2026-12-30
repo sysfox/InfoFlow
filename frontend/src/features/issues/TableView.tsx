@@ -335,6 +335,7 @@ export function TableView({
                       <Avatar
                         name={issue.assignee.name}
                         color={issue.assignee.avatar_color}
+                        src={issue.assignee.avatar_url}
                         size="sm"
                       />
                       <span className="text-12 text-primary truncate">{issue.assignee.name}</span>

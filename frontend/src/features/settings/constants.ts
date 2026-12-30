@@ -133,6 +133,7 @@ export interface WorkspaceMemberRow {
   email: string;
   name: string;
   avatar_color: string;
+  avatar_url?: string;
   role: WorkspaceRole;
   joined_at: string;
 }
@@ -226,6 +227,7 @@ export interface ProjectMemberRow {
   email: string;
   name: string;
   avatar_color: string;
+  avatar_url?: string;
   role: ProjectRole;
   joined_at: string;
 }

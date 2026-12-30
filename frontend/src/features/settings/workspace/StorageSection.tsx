@@ -13,6 +13,7 @@ import {
 import { api, ApiError } from "../../../api/client";
 import type {
   CdnAuthMode,
+  ModerationTestResult,
   StorageMigrationStatus,
   StorageProvider,
   StoragePublicSettings,
@@ -74,6 +75,11 @@ interface FormState {
   output_max_archive_mb: string;
   output_max_archive_files: string;
   retention_days: string;
+  moderation_enabled: boolean;
+  moderation_biz_type: string;
+  moderation_block_suspect: boolean;
+  moderation_fail_open: boolean;
+  moderation_timeout_sec: string;
 }
 
 function normalizeAuthMode(mode?: string): CdnAuthMode {
@@ -108,6 +114,11 @@ function toFormState(s: StoragePublicSettings): FormState {
     output_max_archive_mb: String(s.output_max_archive_mb ?? 1024),
     output_max_archive_files: String(s.output_max_archive_files ?? 1000),
     retention_days: String(s.retention_days ?? 30),
+    moderation_enabled: Boolean(s.moderation_enabled),
+    moderation_biz_type: s.moderation_biz_type ?? "",
+    moderation_block_suspect: s.moderation_block_suspect !== false,
+    moderation_fail_open: Boolean(s.moderation_fail_open),
+    moderation_timeout_sec: String(s.moderation_timeout_sec ?? 5),
   };
 }
 
@@ -130,6 +141,11 @@ function buildInputPayload(form: FormState, force?: boolean): StorageSettingsInp
     output_max_archive_mb: Number(form.output_max_archive_mb) || 1024,
     output_max_archive_files: Number(form.output_max_archive_files) || 1000,
     retention_days: Number(form.retention_days),
+    moderation_enabled: form.moderation_enabled,
+    moderation_biz_type: form.moderation_biz_type.trim(),
+    moderation_block_suspect: form.moderation_block_suspect,
+    moderation_fail_open: form.moderation_fail_open,
+    moderation_timeout_sec: Number(form.moderation_timeout_sec) || 5,
   };
 
   if (form.clear_access_key) {
@@ -172,6 +188,7 @@ function isForceRequiredError(err: unknown): boolean {
 
 const KNOWN_USAGE_KEYS = [
   "attachments",
+  "avatars",
   "compute_bundles",
   "compute_outputs",
 ] as const;
@@ -185,6 +202,8 @@ export function StorageSection() {
   const [saveSuccess, setSaveSuccess] = useState("");
   const [testResult, setTestResult] = useState<StorageTestResult | null>(null);
   const [testError, setTestError] = useState("");
+  const [moderationTestResult, setModerationTestResult] = useState<ModerationTestResult | null>(null);
+  const [moderationTestError, setModerationTestError] = useState("");
   const [forceModalOpen, setForceModalOpen] = useState(false);
   const [pendingPayload, setPendingPayload] = useState<StorageSettingsInput | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -264,6 +283,21 @@ export function StorageSection() {
     },
   });
 
+  const testModerationMutation = useMutation({
+    mutationFn: (payload: StorageSettingsInput) =>
+      api.postData<ModerationTestResult>("/api/v1/admin/storage/test-moderation", payload),
+    onSuccess: (res) => {
+      setModerationTestError("");
+      setModerationTestResult(res);
+    },
+    onError: (err) => {
+      setModerationTestResult(null);
+      setModerationTestError(
+        err instanceof ApiError ? err.message : t("storage.moderation.testFailed")
+      );
+    },
+  });
+
   const migrateMutation = useMutation({
     mutationFn: () =>
       api.postData<StorageMigrationStatus>("/api/v1/admin/storage/migrate-local", {
@@ -304,6 +338,13 @@ export function StorageSection() {
     setTestError("");
     setTestResult(null);
     testMutation.mutate(buildInputPayload(form));
+  };
+
+  const handleTestModeration = () => {
+    if (!form) return;
+    setModerationTestError("");
+    setModerationTestResult(null);
+    testModerationMutation.mutate(buildInputPayload(form));
   };
 
   const updateField = <K extends keyof FormState>(key: K, value: FormState[K]) => {
@@ -715,6 +756,101 @@ export function StorageSection() {
                   className="font-code"
                 />
               </div>
+            </div>
+
+            {/* Content moderation (Tencent Cloud CI) */}
+            <div className="space-y-4 border-t border-subtle pt-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-13 font-semibold text-primary">
+                    {t("storage.moderation.title")}
+                  </h3>
+                  <Badge variant="neutral" size="sm">
+                    {t("storage.moderation.cosOnlyBadge")}
+                  </Badge>
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  loading={testModerationMutation.isPending}
+                  disabled={form.provider !== "cos"}
+                  onClick={handleTestModeration}
+                >
+                  <PlugZap className="h-3.5 w-3.5" />
+                  <span>{t("storage.moderation.testButton")}</span>
+                </Button>
+              </div>
+              <ToggleSwitch
+                id="storage-moderation-enabled"
+                checked={form.moderation_enabled}
+                disabled={form.provider !== "cos"}
+                onChange={(next) => updateField("moderation_enabled", next)}
+                label={t("storage.moderation.enabledLabel")}
+              />
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Input
+                  id="storage-moderation-biz-type"
+                  label={t("storage.moderation.bizTypeLabel")}
+                  placeholder={t("storage.moderation.bizTypePlaceholder")}
+                  value={form.moderation_biz_type}
+                  onChange={(e) => updateField("moderation_biz_type", e.target.value)}
+                  className="font-code"
+                />
+                <Input
+                  id="storage-moderation-timeout"
+                  type="number"
+                  min={1}
+                  max={30}
+                  label={t("storage.moderation.timeoutLabel")}
+                  value={form.moderation_timeout_sec}
+                  onChange={(e) => updateField("moderation_timeout_sec", e.target.value)}
+                  className="font-code"
+                />
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <ToggleSwitch
+                  id="storage-moderation-block-suspect"
+                  checked={form.moderation_block_suspect}
+                  onChange={(next) => updateField("moderation_block_suspect", next)}
+                  label={t("storage.moderation.blockSuspectLabel")}
+                />
+                <ToggleSwitch
+                  id="storage-moderation-fail-open"
+                  checked={form.moderation_fail_open}
+                  onChange={(next) => updateField("moderation_fail_open", next)}
+                  label={t("storage.moderation.failOpenLabel")}
+                />
+              </div>
+              {moderationTestResult && (
+                <SettingsNotice variant={moderationTestResult.ok ? "success" : "danger"}>
+                  <div className="space-y-1">
+                    <p className="font-medium">
+                      {moderationTestResult.ok
+                        ? t("storage.moderation.testOk", {
+                            latency: moderationTestResult.latency_ms,
+                          })
+                        : moderationTestResult.error || t("storage.moderation.testFailed")}
+                    </p>
+                    <div className="flex flex-wrap gap-2 text-11 font-code">
+                      <span>
+                        {t("storage.moderation.testResultLabel")}: {moderationTestResult.result}
+                      </span>
+                      {moderationTestResult.label && (
+                        <span>
+                          {t("storage.moderation.testLabelLabel")}: {moderationTestResult.label}
+                        </span>
+                      )}
+                      <span>
+                        {t("storage.moderation.testScoreLabel")}: {moderationTestResult.score}
+                      </span>
+                    </div>
+                  </div>
+                </SettingsNotice>
+              )}
+              {moderationTestError && (
+                <SettingsNotice variant="danger">{moderationTestError}</SettingsNotice>
+              )}
             </div>
 
             {testResult && (

@@ -201,6 +201,16 @@
     "namePlaceholder": "你的姓名",
     "emailLabel": "邮箱地址",
     "avatarColorLabel": "头像配色",
+    "avatarUpload": "上传头像",
+    "avatarRemove": "移除",
+    "avatarUploaded": "头像已更新。",
+    "avatarRemoved": "头像已移除。",
+    "avatarTypeError": "仅支持 PNG、JPEG、WebP 或 GIF 图片。",
+    "avatarSizeError": "头像图片大小不能超过 2 MB。",
+    "avatarUploadFailed": "上传头像失败。",
+    "avatarRemoveFailed": "移除头像失败。",
+    "avatarModerationRejected": "头像未通过内容安全审核。",
+    "avatarModerationUnavailable": "内容安全审核服务暂不可用。",
     "updated": "个人资料已更新。",
     "updateFailed": "更新个人资料失败。",
     "nameValidation": "显示名称长度需在 1 到 120 个字符之间。",
@@ -451,6 +461,7 @@
     "usage": {
       "attachments_local": "本地附件",
       "attachments": "S3 附件",
+      "avatars": "S3 头像",
       "compute_bundles": "S3 代码包",
       "compute_outputs": "已归档任务"
     },
@@ -517,6 +528,22 @@
     },
     "helpToggle": "COS CORS 与生命周期配置示例",
     "corsTitle": "CORS（放行前端域名 PUT/GET/HEAD，暴露 ETag）",
-    "lifecycleTitle": "生命周期规则：未完成分片上传 1 天后自动清理"
+    "lifecycleTitle": "生命周期规则：未完成分片上传 1 天后自动清理",
+    "moderation": {
+      "title": "内容安全检测（腾讯云数据万象 CI）",
+      "enabledLabel": "对头像与图片附件启用图片审核",
+      "cosOnlyBadge": "仅限 COS",
+      "bizTypeLabel": "策略标识 biz-type（可选）",
+      "bizTypePlaceholder": "默认策略",
+      "timeoutLabel": "超时时间（秒）",
+      "blockSuspectLabel": "拦截疑似内容（Result = 2）",
+      "failOpenLabel": "审核异常或超时时放行",
+      "testButton": "测试内容审核",
+      "testOk": "审核接口可用（{{latency}} ms）",
+      "testFailed": "内容审核测试失败。",
+      "testResultLabel": "判定结果",
+      "testLabelLabel": "标签",
+      "testScoreLabel": "分数"
+    }
   }
 }

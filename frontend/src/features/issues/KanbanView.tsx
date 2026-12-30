@@ -192,6 +192,7 @@ function IssueCardContent({
             <Avatar
               name={issue.assignee.name}
               color={issue.assignee.avatar_color}
+              src={issue.assignee.avatar_url}
               size="sm"
             />
           ) : (

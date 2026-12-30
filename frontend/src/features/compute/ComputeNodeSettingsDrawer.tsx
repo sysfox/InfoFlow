@@ -751,6 +751,7 @@ export function ComputeNodeSettingsDrawer({
                   const display = member.name || member.user?.name || member.email || member.user_id;
                   const email = member.email || member.user?.email || "";
                   const color = member.avatar_color || member.user?.avatar_color;
+                  const avatarUrl = member.avatar_url || member.user?.avatar_url;
                   const granted = grantedIds.has(member.user_id);
 
                   return (
@@ -769,7 +770,7 @@ export function ComputeNodeSettingsDrawer({
                           })
                         }
                       />
-                      <Avatar name={display} color={color} size="sm" />
+                      <Avatar name={display} color={color} src={avatarUrl} size="sm" />
                       <div className="min-w-0 flex-1">
                         <div className="text-12 font-medium text-primary truncate">{display}</div>
                         {email && <div className="text-11 text-tertiary truncate">{email}</div>}

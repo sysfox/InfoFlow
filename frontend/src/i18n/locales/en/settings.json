@@ -201,6 +201,16 @@
     "namePlaceholder": "Your name",
     "emailLabel": "Email address",
     "avatarColorLabel": "Avatar color",
+    "avatarUpload": "Upload avatar",
+    "avatarRemove": "Remove",
+    "avatarUploaded": "Avatar updated.",
+    "avatarRemoved": "Avatar removed.",
+    "avatarTypeError": "Only PNG, JPEG, WebP, or GIF images are allowed.",
+    "avatarSizeError": "Avatar image must be 2 MB or smaller.",
+    "avatarUploadFailed": "Failed to upload avatar.",
+    "avatarRemoveFailed": "Failed to remove avatar.",
+    "avatarModerationRejected": "Avatar rejected by content moderation.",
+    "avatarModerationUnavailable": "Content moderation service is temporarily unavailable.",
     "updated": "Profile updated.",
     "updateFailed": "Failed to update profile.",
     "nameValidation": "Display name must be between 1 and 120 characters.",
@@ -451,6 +461,7 @@
     "usage": {
       "attachments_local": "Local attachments",
       "attachments": "S3 attachments",
+      "avatars": "S3 avatars",
       "compute_bundles": "S3 bundles",
       "compute_outputs": "Archived jobs"
     },
@@ -517,6 +528,22 @@
     },
     "helpToggle": "COS CORS & lifecycle snippet",
     "corsTitle": "CORS (allow frontend origin PUT/GET/HEAD, expose ETag)",
-    "lifecycleTitle": "Lifecycle rule: abort incomplete multipart uploads after 1 day"
+    "lifecycleTitle": "Lifecycle rule: abort incomplete multipart uploads after 1 day",
+    "moderation": {
+      "title": "Content moderation (Tencent Cloud CI)",
+      "enabledLabel": "Enable image moderation for avatars and image attachments",
+      "cosOnlyBadge": "COS only",
+      "bizTypeLabel": "Biz type (optional)",
+      "bizTypePlaceholder": "Default policy",
+      "timeoutLabel": "Timeout (sec)",
+      "blockSuspectLabel": "Block suspect results (Result = 2)",
+      "failOpenLabel": "Fail open when moderation errors or times out",
+      "testButton": "Test moderation",
+      "testOk": "Moderation reachable ({{latency}} ms)",
+      "testFailed": "Moderation test failed.",
+      "testResultLabel": "Result",
+      "testLabelLabel": "Label",
+      "testScoreLabel": "Score"
+    }
   }
 }

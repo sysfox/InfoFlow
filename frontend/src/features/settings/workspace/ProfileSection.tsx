@@ -1,7 +1,7 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { KeyRound, Save } from "lucide-react";
+import { KeyRound, Save, Trash2, Upload } from "lucide-react";
 import { api, ApiError, setBearerToken } from "../../../api/client";
 import { authQueryKeys, useAuth } from "../../../hooks/useAuth";
 import type { User } from "../../../types/api";
@@ -13,13 +13,24 @@ import {
 } from "../SettingsComponents";
 import { AVATAR_COLOR_PALETTE } from "../constants";
 
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+const ALLOWED_AVATAR_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+
 export function ProfileSection() {
   const { t } = useTranslation("settings");
   const { user } = useAuth();
   const queryClient = useQueryClient();
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [name, setName] = useState(user?.name ?? "");
   const [avatarColor, setAvatarColor] = useState(user?.avatar_color ?? AVATAR_COLOR_PALETTE[0]);
+  const [avatarError, setAvatarError] = useState("");
+  const [avatarSuccess, setAvatarSuccess] = useState("");
   const [profileError, setProfileError] = useState("");
   const [profileSuccess, setProfileSuccess] = useState("");
 
@@ -40,6 +51,81 @@ export function ProfileSection() {
     Boolean(user) &&
     (name.trim() !== user!.name ||
       avatarColor.toLowerCase() !== (user!.avatar_color || "").toLowerCase());
+
+  const invalidateAvatarConsumers = () => {
+    void queryClient.invalidateQueries({ queryKey: ["workspace-members"] });
+    void queryClient.invalidateQueries({ queryKey: ["project-members"] });
+    void queryClient.invalidateQueries({ queryKey: ["issues"] });
+    void queryClient.invalidateQueries({ queryKey: ["modules"] });
+    void queryClient.invalidateQueries({ queryKey: ["pages"] });
+  };
+
+  const uploadAvatarMutation = useMutation({
+    mutationFn: (file: File) => {
+      const formData = new FormData();
+      formData.append("file", file);
+      return api.upload<User>("/api/v1/auth/me/avatar", formData);
+    },
+    onSuccess: (updated) => {
+      setAvatarError("");
+      setAvatarSuccess(t("profile.avatarUploaded"));
+      queryClient.setQueryData(authQueryKeys.me, updated);
+      invalidateAvatarConsumers();
+    },
+    onError: (err) => {
+      setAvatarSuccess("");
+      if (err instanceof ApiError) {
+        if (err.code === "CONTENT_MODERATION_REJECTED") {
+          setAvatarError(t("profile.avatarModerationRejected"));
+          return;
+        }
+        if (err.code === "MODERATION_UNAVAILABLE") {
+          setAvatarError(t("profile.avatarModerationUnavailable"));
+          return;
+        }
+        setAvatarError(err.message);
+        return;
+      }
+      setAvatarError(t("profile.avatarUploadFailed"));
+    },
+  });
+
+  const deleteAvatarMutation = useMutation({
+    mutationFn: () => api.delete<{ data: User }>("/api/v1/auth/me/avatar"),
+    onSuccess: (res) => {
+      setAvatarError("");
+      setAvatarSuccess(t("profile.avatarRemoved"));
+      if (res && typeof res === "object" && "data" in res && res.data) {
+        queryClient.setQueryData(authQueryKeys.me, res.data);
+      } else {
+        queryClient.setQueryData<User | null>(authQueryKeys.me, (prev) =>
+          prev ? { ...prev, avatar_url: "" } : prev
+        );
+      }
+      invalidateAvatarConsumers();
+    },
+    onError: (err) => {
+      setAvatarSuccess("");
+      setAvatarError(err instanceof ApiError ? err.message : t("profile.avatarRemoveFailed"));
+    },
+  });
+
+  const handleAvatarSelected = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setAvatarError("");
+    setAvatarSuccess("");
+    if (!ALLOWED_AVATAR_MIMES.has(file.type.toLowerCase())) {
+      setAvatarError(t("profile.avatarTypeError"));
+      return;
+    }
+    if (file.size > MAX_AVATAR_BYTES) {
+      setAvatarError(t("profile.avatarSizeError"));
+      return;
+    }
+    uploadAvatarMutation.mutate(file);
+  };
 
   const updateProfileMutation = useMutation({
     mutationFn: (payload: { name: string; avatar_color: string }) =>
@@ -159,20 +245,61 @@ export function ProfileSection() {
           }
         >
           <div className="space-y-5">
-            <div className="flex items-center gap-4">
+            <div className="flex flex-wrap items-center gap-4">
               <Avatar
                 name={name || user?.name}
                 color={avatarColor}
+                src={user?.avatar_url}
                 size="lg"
                 className="h-12 w-12 text-16"
               />
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <p className="truncate text-14 font-semibold text-primary">
                   {name || user?.name}
                 </p>
                 <p className="truncate text-12 text-tertiary">{user?.email}</p>
               </div>
+              <div className="flex items-center gap-2">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  aria-label={t("profile.avatarUpload")}
+                  className="sr-only"
+                  onChange={handleAvatarSelected}
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  loading={uploadAvatarMutation.isPending}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>{t("profile.avatarUpload")}</span>
+                </Button>
+                {user?.avatar_url && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    loading={deleteAvatarMutation.isPending}
+                    onClick={() => {
+                      setAvatarError("");
+                      setAvatarSuccess("");
+                      deleteAvatarMutation.mutate();
+                    }}
+                    className="text-danger-primary hover:bg-danger-subtle hover:text-danger-primary"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>{t("profile.avatarRemove")}</span>
+                  </Button>
+                )}
+              </div>
             </div>
+
+            {avatarError && <SettingsNotice variant="danger">{avatarError}</SettingsNotice>}
+            {avatarSuccess && <SettingsNotice variant="success">{avatarSuccess}</SettingsNotice>}
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Input

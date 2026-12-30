@@ -32,6 +32,7 @@ export interface User {
   email: string;
   name: string;
   avatar_color: string;
+  avatar_url?: string;
   is_active: boolean;
   is_system_admin?: boolean;
   created_at: string;
@@ -71,6 +72,7 @@ export interface WorkspaceMember {
   email?: string;
   name?: string;
   avatar_color?: string;
+  avatar_url?: string;
 }
 
 export interface WorkspaceInvite {
@@ -102,6 +104,7 @@ export interface AcceptedUser {
   email: string;
   name: string;
   avatar_color: string;
+  avatar_url?: string;
 }
 
 export interface AcceptInviteResponse {
@@ -149,6 +152,7 @@ export interface ProjectMember {
   email?: string;
   name?: string;
   avatar_color?: string;
+  avatar_url?: string;
 }
 
 export interface State {
@@ -830,6 +834,11 @@ export interface StoragePublicSettings {
   output_max_archive_mb: number;
   output_max_archive_files: number;
   retention_days: number;
+  moderation_enabled?: boolean;
+  moderation_biz_type?: string;
+  moderation_block_suspect?: boolean;
+  moderation_fail_open?: boolean;
+  moderation_timeout_sec?: number;
   updated_by?: string | null;
   updated_at?: string | null;
 }
@@ -858,6 +867,11 @@ export interface StorageSettingsInput {
   output_max_archive_mb?: number;
   output_max_archive_files?: number;
   retention_days?: number;
+  moderation_enabled?: boolean;
+  moderation_biz_type?: string;
+  moderation_block_suspect?: boolean;
+  moderation_fail_open?: boolean;
+  moderation_timeout_sec?: number;
   force?: boolean;
 }
 
@@ -873,6 +887,15 @@ export interface StorageTestResult {
   bucket_reachable: boolean;
   put_head_delete_ok: boolean;
   edgeone_sample_url?: string;
+  latency_ms: number;
+  error?: string;
+}
+
+export interface ModerationTestResult {
+  ok: boolean;
+  result: number;
+  label?: string;
+  score: number;
   latency_ms: number;
   error?: string;
 }

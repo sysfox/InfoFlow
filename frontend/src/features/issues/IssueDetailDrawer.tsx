@@ -263,6 +263,7 @@ function ActivityRow({
         <Avatar
           name={activity.actor.name}
           color={activity.actor.avatar_color}
+          src={activity.actor.avatar_url}
           size="sm"
           className="mt-0.5"
         />
@@ -1038,6 +1039,7 @@ export function IssueDetailDrawer({
                           <Avatar
                             name={sub.assignee.name}
                             color={sub.assignee.avatar_color}
+                            src={sub.assignee.avatar_url}
                             size="xs"
                           />
                         )}
@@ -1225,6 +1227,7 @@ export function IssueDetailDrawer({
                                   <Avatar
                                     name={comment.author?.name || t("issues:drawer.userFallback")}
                                     color={comment.author?.avatar_color}
+                                    src={comment.author?.avatar_url}
                                     size="sm"
                                   />
                                   <span className="text-12 font-semibold text-primary truncate">
@@ -1485,6 +1488,7 @@ export function IssueDetailDrawer({
                       <Avatar
                         name={issue.assignee.name}
                         color={issue.assignee.avatar_color}
+                        src={issue.assignee.avatar_url}
                         size="xs"
                       />
                     ) : null}
@@ -1509,6 +1513,7 @@ export function IssueDetailDrawer({
                     <Avatar
                       name={issue.assignee.name}
                       color={issue.assignee.avatar_color}
+                      src={issue.assignee.avatar_url}
                       size="xs"
                     />
                     <span className="truncate">{issue.assignee.name}</span>

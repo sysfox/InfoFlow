@@ -620,6 +620,7 @@ export function ModulesPage() {
                           <Avatar
                             name={mod.lead.name}
                             color={mod.lead.avatar_color}
+                            src={mod.lead.avatar_url}
                             size="sm"
                           />
                           <span className="truncate text-secondary">{mod.lead.name}</span>
@@ -729,6 +730,7 @@ export function ModulesPage() {
                     <Avatar
                       name={drawerModule.lead.name}
                       color={drawerModule.lead.avatar_color}
+                      src={drawerModule.lead.avatar_url}
                       size="sm"
                     />
                     <span>{t("modules:leadLabel", { name: drawerModule.lead.name })}</span>

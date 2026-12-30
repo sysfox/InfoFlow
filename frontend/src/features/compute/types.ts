@@ -105,6 +105,7 @@ export interface ComputeNodeMemberDTO {
   user_name?: string;
   user_email?: string;
   avatar_color?: string;
+  avatar_url?: string;
   granted_by?: string | null;
   created_at: string;
 }

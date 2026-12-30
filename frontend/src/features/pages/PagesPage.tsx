@@ -37,6 +37,7 @@ import { api, ApiError, buildApiUrl, getApiBaseUrl } from "../../api/client";
 import { compareLocaleStrings, getActiveLocale } from "../../i18n/format";
 import type { Attachment, Page, Project, SignedAttachmentURL, Workspace } from "../../types/api";
 import {
+  Avatar,
   Badge,
   Button,
   Drawer,
@@ -178,6 +179,7 @@ interface PageWithAuthor extends Page {
     id: string;
     name: string;
     avatar_color: string;
+    avatar_url?: string;
   } | null;
 }
 
@@ -1179,10 +1181,20 @@ export function PagesPage() {
                 )}
               />
               <div className="mt-1 flex items-center justify-between gap-2 text-11 text-tertiary">
-                <span>
-                  {selectedPage.author
-                    ? t("editor.authorLine", { name: selectedPage.author.name })
-                    : ""}
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  {selectedPage.author ? (
+                    <>
+                      <Avatar
+                        name={selectedPage.author.name}
+                        color={selectedPage.author.avatar_color}
+                        src={selectedPage.author.avatar_url}
+                        size="xs"
+                      />
+                      <span className="truncate">
+                        {t("editor.authorLine", { name: selectedPage.author.name })}
+                      </span>
+                    </>
+                  ) : null}
                 </span>
                 {isCompactViewport && (
                   <span className="shrink-0">

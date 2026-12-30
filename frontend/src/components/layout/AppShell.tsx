@@ -816,7 +816,12 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
               aria-expanded={userMenuOpen}
               aria-label={t("nav.userMenu")}
             >
-              <Avatar name={user?.name} color={user?.avatar_color} size="md" />
+              <Avatar
+                name={user?.name}
+                color={user?.avatar_color}
+                src={user?.avatar_url}
+                size="md"
+              />
               {!isCollapsed && (
                 <>
                   <span className="truncate text-12 font-medium text-primary flex-1">

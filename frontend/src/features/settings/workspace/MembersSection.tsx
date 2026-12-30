@@ -181,7 +181,12 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
                     >
                       <td className="px-5 py-3">
                         <div className="flex items-center gap-3 min-w-0">
-                          <Avatar name={member.name} color={member.avatar_color} size="lg" />
+                          <Avatar
+                            name={member.name}
+                            color={member.avatar_color}
+                            src={member.avatar_url}
+                            size="lg"
+                          />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
                               <span className="truncate font-medium text-primary">
