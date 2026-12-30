@@ -6,6 +6,41 @@ InfoFlow 的所有重要变更均记录于此文件。
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-30
+
+### Added
+- **五阶段全栈协作套件（Collaboration Suite Phases 1–5）**：
+  - **Phase 1 — 核心协作与收件箱**：新增 `0018` 协作核心迁移；支持通知收件箱（`inbox`）、关注者与 `@mention` 提醒、跨项目「我的工作项」（`my-issues`）与批量操作、工作项关联与依赖（`issuerelation`）、子任务清单（`checklist`）、个人/共享保存视图（`savedview`）、待办分流队列与公开收集表单（`intake`），以及键盘导航快捷键。
+  - **Phase 2 — 规划、时间与洞察**：新增 `0019` 规划迁移；支持计划/里程碑/OKR/项目更新与山丘图（`planning`）、个人日程与工时记录及团队负载（`timelog` / `planner`）、迭代燃尽图/速率/结转与项目洞察（`insights`），以及工作项时间线（Timeline）、日历（Calendar）与画廊（Gallery）视图。
+  - **Phase 3 — 文档增强与协同白板**：新增 `0020` 文档迁移；Wiki 支持 Slash 命令编辑器、双向链接（backlinks）、行内评论、表情回应、版本历史与 diff 对比、模板及公开分享链接（`pageext`）；新增交互式 SVG 协同白板（`whiteboard`）。
+  - **Phase 4 — 沟通与自动化**：新增 `0021` 沟通自动化迁移；支持文本频道/讨论串/表情回应（`channel`）、异步站会签到（`checkin`）、轻量级规则引擎与执行日志（`automation`），以及自定义字段定义与工作项字段值（`customfield`）。
+  - **Phase 5 — InfoFlow 原生联动与 AI 辅助**：新增 `0022` 迁移；支持节点/打印机/算力实体与工作项双向关联（`entitylink`）、告警自动路由至项目收件箱（`alertroute`）、Git Webhook 集成与提交关联（`gitlink`）、可选外部 OpenAI 兼容协作助手（`aiassist`），并在 MCP 中开放全部协作工具。
+- **5Hz 实时遥测流与算力环境包探测（全栈）**：
+  - **Rust Agent**：支持分级 5Hz 采样、GPU 实时流与打印机状态推送；新增 `compute.env_packages` RPC 读取归档包依赖清单，并在本地桌面 GUI 支持自定义环境显示名称。
+  - **Go 后端**：新增 `TelemetryBroker` SSE 实时流（按需 5Hz 加速）；暴露 `GET envs/packages` 接口；实时遥测 broker 接入 MCP。
+  - **前端**：接入 5Hz 节点、算力与打印机实时更新流，在设置与提交任务弹窗中展示已安装与待安装依赖包。
+- **系统日志、周期报告与管理员用户管理（全栈）**：
+  - 新增数据库迁移 `0023_system_logs_and_reports`、`sysaudit` 结构化日志记录/脱敏/查询模块，以及周期报告指标调度与去重机制。
+  - 后端暴露系统日志、周期报告、管理员用户管理及辅助密码重置 API，并将授权码改为硬删除（含历史已吊销记录）；前端新增系统日志查看器、周期报告页面、用户管理与密码重置 UI，并移除授权码吊销操作。
+- **工作区/项目 Logo 上传与灵活 Unicode 项目标识符**：前后端支持上传自定义工作区/项目 Logo，并支持灵活的 Unicode 项目标识符校验与重命名。
+- **通用 UI 组件与安全策略升级**：
+  - 新增可复用 `ConfirmDeleteModal`（支持输入确认与勾选确认并覆盖全部破坏性操作流程）及 `Select` 对齐组件。
+  - 全站账号表单强制实施强密码策略；升级全局加载动画徽标与动效。
+
+### Changed
+- **统一设置导航外壳**：重构整合前端设置页面至统一导航外壳，接入集成化管理员设置面板，并统一梳理修正中英文国际化文案与术语。
+- **打印机控制状态同步**：将前端打印机控制与滑块改造为与实时遥测同步的有状态切换控件。
+
+### Fixed
+- **协作套件安全与权限加固**：收件箱工作区级通知排除 `guest`；工作项通知校验活跃用户与项目访问权限；公开收集表单增加限流并校验指派人；文档分享变更强制 `RequireSessionOnly`；反向链接同步限定当前用户；修复 MCP 协作工具参数与白名单校验。
+- **3D 打印机与协议对齐**：
+  - **Rust Agent**：拓竹（Bambu Lab）MQTT/G-code/3MF/SSDP/云端协议对齐 Bambu Studio `02.09.02.62`；闪铸（FlashForge）HTTP 8898/`uploadGcode`/TCP 8899/UDP 发现与摄像头对齐 Flash Studio，仅对 `>= 1 MiB` 上传发送 `Expect: 100-continue`；后端拒绝非法上传选项 JSON。
+  - **前端/Compute Agent**：修复 `G92 E0` 极性、改善 OrcaSlicer 安装报错，远端切片自动排布原始 STL/OBJ，保留 CUDA PyTorch，上报任务峰值 GPU 利用率与显存，支持 `env-op` SSE 断线带序去重重连及 S3 预签名 `Content-Type` 匹配与 XML 错误解析。
+- **系统审计、遥测与 UI 修复**：过期运行中的旧周期报告并正确标记更新失败；`sysaudit` 对 `access_key_id` 脱敏并按 UTF-8 rune 安全截断；节点告警节流在尾沿合并触发；修复大量协作视图的表单对齐、下拉框高度、表头裁剪、弹窗遮挡、暗色模式 option tokens 与错误处理。
+
+### Tests & Docs
+- 补充协作套件全栈后端/前端单元测试与组件测试（inbox/intake/issue/mcp/channels/checkins/automations/whiteboard/planner/planning/insights/my-issues 等）；新增 5Hz 实时遥测设计文档并修正 Bambu Lab A1 FTPS `/cache` 文档说明。
+
 ## [0.5.0] - 2026-12-30
 
 ### Added
@@ -222,7 +257,8 @@ InfoFlow 的所有重要变更均记录于此文件。
 - **前端**：搭建独立 Vitest + Testing Library 测试环境，覆盖 API 客户端、SSE、认证、实时同步、组件与安全回归测试，以及中英语言包一致性、语言切换与格式化测试。
 - **基础设施、E2E 与 CI**：新增隔离测试 Docker Compose 栈、黑盒 HTTP/SSE/安全 E2E 回归套件、静态部署与配置守卫（`tests/e2e/deploy_config_suite.py`）与跨平台统一测试入口 `tests/run-all.{sh,ps1}`；GitHub Actions CI 配置有界并发、保留标准输出、执行 `go vet`、`version-check` 门禁并在 `master` 触发。
 
-[Unreleased]: https://github.com/sysfox/InfoFlow/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/sysfox/InfoFlow/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/sysfox/InfoFlow/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/sysfox/InfoFlow/compare/v0.4.4...v0.5.0
 [0.4.4]: https://github.com/sysfox/InfoFlow/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/sysfox/InfoFlow/compare/v0.4.2...v0.4.3
