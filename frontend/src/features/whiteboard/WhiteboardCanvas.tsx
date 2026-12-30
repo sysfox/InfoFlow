@@ -420,7 +420,7 @@ export function WhiteboardCanvas({
               {selectedEl.type === "sticky" && onConvertToIssue && (
                 <Button
                   variant="secondary"
-                  size="xs"
+                  size="sm"
                   onClick={() => onConvertToIssue(selectedEl)}
                 >
                   <PlusSquare className="h-3 w-3" />
@@ -477,7 +477,7 @@ export function WhiteboardCanvas({
           {canWrite && onSave && (
             <Button
               variant="primary"
-              size="xs"
+              size="sm"
               loading={saving}
               disabled={!dirty && !saving}
               onClick={() => {
