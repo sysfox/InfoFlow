@@ -20,14 +20,52 @@ import (
 )
 
 func TestIdentifierAndColorRegex(t *testing.T) {
-	for _, ok := range []string{"AB", "GEN", "INFO2026", "01", "Z9"} {
-		if !identifierRe.MatchString(ok) {
-			t.Errorf("identifierRe.MatchString(%q) = false, want true", ok)
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"AB", "AB"},
+		{"  GEN  ", "GEN"},
+		{"gen", "gen"},
+		{"MyProj", "MyProj"},
+		{"INFO2026", "INFO2026"},
+		{"01", "01"},
+		{"2026-Q1", "2026-Q1"},
+		{"AB-1", "AB-1"},
+		{"AB_1", "AB_1"},
+		{"my.proj#1", "my.proj#1"},
+		{"core team", "core team"},
+		{"A", "A"},
+		{"ABCDEFGHI", "ABCDEFGHI"},
+		{"核心平台", "核心平台"},
+		{"🚀-AI", "🚀-AI"},
+		{"プロジェクト", "プロジェクト"},
+		{strings.Repeat("项", maxIdentifierRunes), strings.Repeat("项", maxIdentifierRunes)},
+	} {
+		got, err := validateIdentifier(tc.in)
+		if err != nil {
+			t.Errorf("validateIdentifier(%q) unexpected error: %v", tc.in, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("validateIdentifier(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
-	for _, bad := range []string{"", "A", "ABCDEFGHI", "gen", "AB-1", "AB_1", "AB 1"} {
-		if identifierRe.MatchString(bad) {
-			t.Errorf("identifierRe.MatchString(%q) = true, want false", bad)
+	for _, bad := range []string{
+		"",
+		"   ",
+		"a/b",
+		`a\b`,
+		"a\nb",
+		"a\rb",
+		"a\tb",
+		"a\x00b",
+		"a\x7fb",
+		strings.Repeat("a", maxIdentifierRunes+1),
+		strings.Repeat("项", maxIdentifierRunes+1),
+	} {
+		if got, err := validateIdentifier(bad); err == nil {
+			t.Errorf("validateIdentifier(%q) = %q, want error", bad, got)
 		}
 	}
 

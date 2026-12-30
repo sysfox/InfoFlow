@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
@@ -21,12 +23,32 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const metaCacheTTL = 5 * time.Minute
-
-var (
-	identifierRe = regexp.MustCompile(`^[A-Z0-9]{2,8}$`)
-	hexColorRe   = regexp.MustCompile(`^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$`)
+const (
+	metaCacheTTL       = 5 * time.Minute
+	maxIdentifierRunes = 64
+	maxIdentifierBytes = 256
 )
+
+var hexColorRe = regexp.MustCompile(`^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$`)
+
+// validateIdentifier trims surrounding whitespace and enforces only minimal safety guards:
+// non-empty, bounded length, no control characters, and no path separators ('/' or '\').
+// Preserves exact casing, Unicode/CJK, digits-first, symbols, and internal spaces.
+func validateIdentifier(raw string) (string, error) {
+	identifier := strings.TrimSpace(raw)
+	if identifier == "" {
+		return "", httpx.BadRequest("INVALID_IDENTIFIER", "identifier is required")
+	}
+	if utf8.RuneCountInString(identifier) > maxIdentifierRunes || len(identifier) > maxIdentifierBytes {
+		return "", httpx.BadRequest("INVALID_IDENTIFIER", "identifier must be at most 64 characters")
+	}
+	for _, r := range identifier {
+		if r == '/' || r == '\\' || unicode.IsControl(r) {
+			return "", httpx.BadRequest("INVALID_IDENTIFIER", "identifier must not contain control characters or path separators")
+		}
+	}
+	return identifier, nil
+}
 
 type Handler struct {
 	db            *db.Manager
@@ -297,9 +319,9 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	identifier := strings.ToUpper(strings.TrimSpace(req.Identifier))
-	if !identifierRe.MatchString(identifier) {
-		httpx.WriteError(w, httpx.BadRequest("INVALID_IDENTIFIER", "identifier must be 2-8 uppercase alphanumeric characters"))
+	identifier, err := validateIdentifier(req.Identifier)
+	if err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -518,6 +540,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		Name        *string `json:"name"`
+		Identifier  *string `json:"identifier"`
 		Description *string `json:"description"`
 		Icon        *string `json:"icon"`
 		IsPrivate   *bool   `json:"is_private"`
@@ -536,6 +559,16 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		name = &trimmed
+	}
+
+	var identifier *string
+	if req.Identifier != nil {
+		validated, idErr := validateIdentifier(*req.Identifier)
+		if idErr != nil {
+			httpx.WriteError(w, idErr)
+			return
+		}
+		identifier = &validated
 	}
 
 	var description *string
@@ -558,15 +591,37 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		icon = &trimmed
 	}
 
+	tx, err := h.db.Begin(r.Context())
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(r.Context()) }()
+
+	var prevIdentifier string
+	if err := tx.QueryRow(r.Context(), `
+		SELECT identifier FROM projects
+		WHERE id = $1 AND workspace_id = $2
+		FOR UPDATE
+	`, projID, wsID).Scan(&prevIdentifier); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.NotFound("project not found"))
+			return
+		}
+		httpx.WriteError(w, err)
+		return
+	}
+
 	var proj Project
 	var lgBackend, lgBucket, lgKey, lgCT string
-	err = h.db.QueryRow(r.Context(), `
+	err = tx.QueryRow(r.Context(), `
 		UPDATE projects p
 		SET name        = COALESCE($3, name),
-		    description = COALESCE($4, description),
-		    icon        = COALESCE($5, icon),
-		    is_private  = COALESCE($6, is_private),
-		    is_archived = COALESCE($7, is_archived),
+		    identifier  = COALESCE($4, identifier),
+		    description = COALESCE($5, description),
+		    icon        = COALESCE($6, icon),
+		    is_private  = COALESCE($7, is_private),
+		    is_archived = COALESCE($8, is_archived),
 		    updated_at  = NOW()
 		WHERE p.id = $1 AND p.workspace_id = $2
 		RETURNING p.id, p.workspace_id, p.name, p.identifier, p.description, p.icon,
@@ -575,17 +630,42 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		          (SELECT COUNT(*) FROM issues i WHERE i.project_id = p.id),
 		          (SELECT COUNT(*) FROM issues i JOIN states s ON s.id = i.state_id
 		           WHERE i.project_id = p.id AND s.state_group NOT IN ('completed', 'cancelled'))
-	`, projID, wsID, name, description, icon, req.IsPrivate, req.IsArchived).Scan(
+	`, projID, wsID, name, identifier, description, icon, req.IsPrivate, req.IsArchived).Scan(
 		&proj.ID, &proj.WorkspaceID, &proj.Name, &proj.Identifier, &proj.Description, &proj.Icon,
 		&lgBackend, &lgBucket, &lgKey, &lgCT,
 		&proj.IsPrivate, &proj.IsArchived, &proj.IssueCounter, &proj.CreatedBy, &proj.CreatedAt, &proj.UpdatedAt,
 		&proj.IssueCount, &proj.OpenIssueCount,
 	)
 	if err != nil {
+		if isUniqueViolation(err) {
+			httpx.WriteError(w, httpx.Conflict("IDENTIFIER_TAKEN", "a project with this identifier already exists in the workspace"))
+			return
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.WriteError(w, httpx.NotFound("project not found"))
 			return
 		}
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if identifier != nil && *identifier != prevIdentifier {
+		if _, err := tx.Exec(r.Context(), `
+			UPDATE issues
+			SET identifier = $1 || '-' || sequence_id::text,
+			    updated_at = NOW()
+			WHERE project_id = $2 AND workspace_id = $3
+		`, *identifier, projID, wsID); err != nil {
+			if isUniqueViolation(err) {
+				httpx.WriteError(w, httpx.Conflict("ISSUE_IDENTIFIER_CONFLICT", "one or more renamed issue identifiers collide with existing issues in the workspace"))
+				return
+			}
+			httpx.WriteError(w, err)
+			return
+		}
+	}
+
+	if err := tx.Commit(r.Context()); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}

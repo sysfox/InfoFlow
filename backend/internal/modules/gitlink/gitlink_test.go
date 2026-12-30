@@ -265,3 +265,20 @@ func TestHandleWebhookSignaturePayloadLimitAndRateLimit(t *testing.T) {
 		t.Fatalf("webhook limiter exceeded maxKeys=4: got %d", len(lim.entries))
 	}
 }
+
+func TestExtractIdentifiersFlexible(t *testing.T) {
+	got := extractIdentifiers(
+		"feat: resolve PROJ-42 and ops_1-7",
+		"fix my.proj-3 (123-9) 核心-12",
+		"duplicate PROJ-42",
+	)
+	want := []string{"PROJ-42", "ops_1-7", "my.proj-3", "123-9", "核心-12"}
+	if len(got) != len(want) {
+		t.Fatalf("extractIdentifiers = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("extractIdentifiers[%d] = %q, want %q (all: %v)", i, got[i], want[i], got)
+		}
+	}
+}

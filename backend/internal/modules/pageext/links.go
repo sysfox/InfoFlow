@@ -43,7 +43,7 @@ var (
 	fencedCodeRe  = regexp.MustCompile("(?s)```.*?```|~~~.*?~~~")
 	inlineCodeRe  = regexp.MustCompile("`[^`\\n]*`")
 	wikiLinkRe    = regexp.MustCompile(`\[\[([^\[\]\n]+)\]\]`)
-	issueIdentRe  = regexp.MustCompile(`\b([A-Z][A-Z0-9_]{1,15}-[0-9]{1,8})\b`)
+	issueIdentRe  = regexp.MustCompile(`([\p{L}\p{N}][\p{L}\p{N}_.]{0,63}-[0-9]{1,8})`)
 )
 
 type linkKey struct {
@@ -123,14 +123,39 @@ func extractMarkdownRefs(md string) (pageUUIDs []uuid.UUID, pageTitles []string,
 	}
 
 	seenIdent := make(map[string]struct{})
-	for _, m := range issueIdentRe.FindAllStringSubmatch(cleaned, maxLinksPerPage*2) {
-		ident := m[1]
+	for _, idx := range issueIdentRe.FindAllStringSubmatchIndex(cleaned, maxLinksPerPage*2) {
+		start, end := idx[2], idx[3]
+		if !isIdentBoundaryBefore(cleaned, start) || !isIdentBoundaryAfter(cleaned, end) {
+			continue
+		}
+		ident := cleaned[start:end]
 		if _, ok := seenIdent[ident]; !ok {
 			seenIdent[ident] = struct{}{}
 			issueIdents = append(issueIdents, ident)
 		}
 	}
 	return pageUUIDs, pageTitles, issueIdents
+}
+
+func isIdentBoundaryBefore(s string, idx int) bool {
+	if idx <= 0 {
+		return true
+	}
+	r := rune(s[idx-1])
+	if s[idx-1] >= 0x80 {
+		// Decode previous UTF-8 rune for multi-byte chars.
+		rs := []rune(s[:idx])
+		r = rs[len(rs)-1]
+	}
+	return !(r == '_' || r == '.' || r == '-' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'))
+}
+
+func isIdentBoundaryAfter(s string, idx int) bool {
+	if idx >= len(s) {
+		return true
+	}
+	r := rune(s[idx])
+	return !(r == '_' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'))
 }
 
 type linkScope struct {

@@ -17,7 +17,7 @@ const (
 	maxWebhookLinks    = 100
 )
 
-var issueIdentRe = regexp.MustCompile(`\b[A-Z][A-Z0-9]+-\d+\b`)
+var issueIdentRe = regexp.MustCompile(`[\p{L}\p{N}][\p{L}\p{N}_.]{0,63}-\d+`)
 
 type extractedLink struct {
 	Kind       string
@@ -31,6 +31,22 @@ type extractedLink struct {
 	Merged     bool
 }
 
+func isIdentBoundary(s string, idx int, before bool) bool {
+	if before {
+		if idx <= 0 {
+			return true
+		}
+		rs := []rune(s[:idx])
+		r := rs[len(rs)-1]
+		return !(r == '_' || r == '.' || r == '-' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'))
+	}
+	if idx >= len(s) {
+		return true
+	}
+	r := rune(s[idx])
+	return !(r == '_' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'))
+}
+
 func extractIdentifiers(texts ...string) []string {
 	seen := make(map[string]struct{})
 	out := make([]string, 0)
@@ -38,8 +54,12 @@ func extractIdentifiers(texts ...string) []string {
 		if t == "" {
 			continue
 		}
-		matches := issueIdentRe.FindAllString(t, -1)
-		for _, m := range matches {
+		matches := issueIdentRe.FindAllStringIndex(t, -1)
+		for _, idx := range matches {
+			if !isIdentBoundary(t, idx[0], true) || !isIdentBoundary(t, idx[1], false) {
+				continue
+			}
+			m := t[idx[0]:idx[1]]
 			if _, ok := seen[m]; ok {
 				continue
 			}

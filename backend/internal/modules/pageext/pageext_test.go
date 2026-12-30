@@ -131,7 +131,7 @@ func TestExtractMarkdownRefs(t *testing.T) {
 	targetID := uuid.New()
 	md := strings.Join([]string{
 		"See [[" + targetID.String() + "|Alias]] and [[Design Doc#Section]].",
-		"Also [[design doc]] duplicate and issue PROJ-42 plus OPS_1-7.",
+		"Also [[design doc]] duplicate and issue PROJ-42 plus OPS_1-7 plus my.proj-3 plus 项目-8.",
 		"```md",
 		"[[Ignored Page]] IGN-99",
 		"```",
@@ -149,8 +149,8 @@ func TestExtractMarkdownRefs(t *testing.T) {
 	if len(titles) != 1 || titles[0] != "design doc" {
 		t.Fatalf("titles = %v, want [design doc]", titles)
 	}
-	if len(idents) != 2 || idents[0] != "PROJ-42" || idents[1] != "OPS_1-7" {
-		t.Fatalf("idents = %v, want [PROJ-42 OPS_1-7]", idents)
+	if len(idents) != 4 || idents[0] != "PROJ-42" || idents[1] != "OPS_1-7" || idents[2] != "my.proj-3" || idents[3] != "项目-8" {
+		t.Fatalf("idents = %v, want [PROJ-42 OPS_1-7 my.proj-3 项目-8]", idents)
 	}
 }
 
