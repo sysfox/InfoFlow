@@ -1,0 +1,138 @@
+import { useTranslation } from "react-i18next";
+import { api } from "../../api/client";
+import type {
+  ChannelItem,
+  ChannelMessage,
+  ChannelsTFn,
+  CreateChannelPayload,
+  ReactionSummary,
+  UpdateChannelPayload,
+} from "./types";
+
+const channelsBase = (wsId: string) => `/api/v1/workspaces/${wsId}/channels`;
+const commentReactionsBase = (wsId: string, projId: string, issueId: string, commentId: string) =>
+  `/api/v1/workspaces/${wsId}/projects/${projId}/issues/${issueId}/comments/${commentId}/reactions`;
+
+export const channelKeys = {
+  all: (wsId: string) => ["channels", wsId] as const,
+  list: (wsId: string, includeArchived: boolean) =>
+    ["channels", wsId, "list", includeArchived] as const,
+  messages: (wsId: string, channelId: string, pinnedOnly: boolean) =>
+    ["channels", wsId, channelId, "messages", pinnedOnly] as const,
+  thread: (wsId: string, channelId: string, parentId: string) =>
+    ["channels", wsId, channelId, "thread", parentId] as const,
+  commentReactions: (wsId: string, projId: string, issueId: string, commentId: string) =>
+    ["comment-reactions", wsId, projId, issueId, commentId] as const,
+};
+
+export function fetchChannels(wsId: string, includeArchived = false) {
+  return api.getData<ChannelItem[]>(channelsBase(wsId), {
+    include_archived: includeArchived || undefined,
+  });
+}
+
+export function createChannel(wsId: string, payload: CreateChannelPayload) {
+  return api.postData<ChannelItem>(channelsBase(wsId), payload);
+}
+
+export function updateChannel(wsId: string, channelId: string, payload: UpdateChannelPayload) {
+  return api.patchData<ChannelItem>(`${channelsBase(wsId)}/${channelId}`, payload);
+}
+
+export function deleteChannel(wsId: string, channelId: string) {
+  return api.delete<void>(`${channelsBase(wsId)}/${channelId}`);
+}
+
+export function fetchMessages(
+  wsId: string,
+  channelId: string,
+  opts: { parentId?: string; pinnedOnly?: boolean; limit?: number; offset?: number } = {}
+) {
+  return api.getList<ChannelMessage>(`${channelsBase(wsId)}/${channelId}/messages`, {
+    parent_id: opts.parentId,
+    pinned: opts.pinnedOnly ? true : undefined,
+    limit: opts.limit ?? 100,
+    offset: opts.offset ?? 0,
+  });
+}
+
+export function createMessage(
+  wsId: string,
+  channelId: string,
+  payload: { parent_id?: string | null; body: string }
+) {
+  return api.postData<ChannelMessage>(`${channelsBase(wsId)}/${channelId}/messages`, payload);
+}
+
+export function updateMessage(
+  wsId: string,
+  channelId: string,
+  messageId: string,
+  payload: { body: string }
+) {
+  return api.patchData<ChannelMessage>(
+    `${channelsBase(wsId)}/${channelId}/messages/${messageId}`,
+    payload
+  );
+}
+
+export function deleteMessage(wsId: string, channelId: string, messageId: string) {
+  return api.delete<void>(`${channelsBase(wsId)}/${channelId}/messages/${messageId}`);
+}
+
+export function setMessagePin(wsId: string, channelId: string, messageId: string, isPinned: boolean) {
+  return api.postData<ChannelMessage>(
+    `${channelsBase(wsId)}/${channelId}/messages/${messageId}/pin`,
+    { is_pinned: isPinned }
+  );
+}
+
+export function toggleMessageReaction(
+  wsId: string,
+  channelId: string,
+  messageId: string,
+  emoji: string
+) {
+  return api.postData<ReactionSummary[]>(
+    `${channelsBase(wsId)}/${channelId}/messages/${messageId}/reactions`,
+    { emoji }
+  );
+}
+
+export function fetchCommentReactions(
+  wsId: string,
+  projId: string,
+  issueId: string,
+  commentId: string
+) {
+  return api.getData<ReactionSummary[]>(commentReactionsBase(wsId, projId, issueId, commentId));
+}
+
+export function addCommentReaction(
+  wsId: string,
+  projId: string,
+  issueId: string,
+  commentId: string,
+  emoji: string
+) {
+  return api.postData<ReactionSummary[]>(commentReactionsBase(wsId, projId, issueId, commentId), {
+    emoji,
+  });
+}
+
+export function removeCommentReaction(
+  wsId: string,
+  projId: string,
+  issueId: string,
+  commentId: string,
+  emoji: string
+) {
+  return api.delete<void>(
+    `${commentReactionsBase(wsId, projId, issueId, commentId)}/${encodeURIComponent(emoji)}`
+  );
+}
+
+export function useChannelsT(): ChannelsTFn {
+  const { t } = useTranslation("channels" as never);
+  return t as unknown as ChannelsTFn;
+}
