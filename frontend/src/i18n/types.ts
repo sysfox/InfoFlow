@@ -15,6 +15,17 @@ import type myIssues from "./locales/en/myIssues.json";
 import type issueExt from "./locales/en/issueExt.json";
 import type pageExt from "./locales/en/pageExt.json";
 import type whiteboard from "./locales/en/whiteboard.json";
+import type planning from "./locales/en/planning.json";
+import type insights from "./locales/en/insights.json";
+import type planner from "./locales/en/planner.json";
+import type channels from "./locales/en/channels.json";
+import type checkins from "./locales/en/checkins.json";
+import type customFields from "./locales/en/customFields.json";
+import type automations from "./locales/en/automations.json";
+import type gitLinks from "./locales/en/gitLinks.json";
+import type entityLinks from "./locales/en/entityLinks.json";
+import type alertRoutes from "./locales/en/alertRoutes.json";
+import type aiAssist from "./locales/en/aiAssist.json";
 
 export type SupportedLanguage = "en" | "zh-CN";
 export type LanguagePreference = SupportedLanguage | "system";
@@ -45,6 +56,17 @@ export const I18N_NAMESPACES = [
   "issueExt",
   "pageExt",
   "whiteboard",
+  "planning",
+  "insights",
+  "planner",
+  "channels",
+  "checkins",
+  "customFields",
+  "automations",
+  "gitLinks",
+  "entityLinks",
+  "alertRoutes",
+  "aiAssist",
 ] as const;
 
 export type I18nNamespace = (typeof I18N_NAMESPACES)[number];
@@ -70,6 +92,17 @@ declare module "i18next" {
       issueExt: typeof issueExt;
       pageExt: typeof pageExt;
       whiteboard: typeof whiteboard;
+      planning: typeof planning;
+      insights: typeof insights;
+      planner: typeof planner;
+      channels: typeof channels;
+      checkins: typeof checkins;
+      customFields: typeof customFields;
+      automations: typeof automations;
+      gitLinks: typeof gitLinks;
+      entityLinks: typeof entityLinks;
+      alertRoutes: typeof alertRoutes;
+      aiAssist: typeof aiAssist;
     };
   }
 }

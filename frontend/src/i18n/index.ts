@@ -24,6 +24,17 @@ import enMyIssues from "./locales/en/myIssues.json";
 import enIssueExt from "./locales/en/issueExt.json";
 import enPageExt from "./locales/en/pageExt.json";
 import enWhiteboard from "./locales/en/whiteboard.json";
+import enPlanning from "./locales/en/planning.json";
+import enInsights from "./locales/en/insights.json";
+import enPlanner from "./locales/en/planner.json";
+import enChannels from "./locales/en/channels.json";
+import enCheckins from "./locales/en/checkins.json";
+import enCustomFields from "./locales/en/customFields.json";
+import enAutomations from "./locales/en/automations.json";
+import enGitLinks from "./locales/en/gitLinks.json";
+import enEntityLinks from "./locales/en/entityLinks.json";
+import enAlertRoutes from "./locales/en/alertRoutes.json";
+import enAiAssist from "./locales/en/aiAssist.json";
 
 import zhCommon from "./locales/zh-CN/common.json";
 import zhAuth from "./locales/zh-CN/auth.json";
@@ -42,6 +53,17 @@ import zhMyIssues from "./locales/zh-CN/myIssues.json";
 import zhIssueExt from "./locales/zh-CN/issueExt.json";
 import zhPageExt from "./locales/zh-CN/pageExt.json";
 import zhWhiteboard from "./locales/zh-CN/whiteboard.json";
+import zhPlanning from "./locales/zh-CN/planning.json";
+import zhInsights from "./locales/zh-CN/insights.json";
+import zhPlanner from "./locales/zh-CN/planner.json";
+import zhChannels from "./locales/zh-CN/channels.json";
+import zhCheckins from "./locales/zh-CN/checkins.json";
+import zhCustomFields from "./locales/zh-CN/customFields.json";
+import zhAutomations from "./locales/zh-CN/automations.json";
+import zhGitLinks from "./locales/zh-CN/gitLinks.json";
+import zhEntityLinks from "./locales/zh-CN/entityLinks.json";
+import zhAlertRoutes from "./locales/zh-CN/alertRoutes.json";
+import zhAiAssist from "./locales/zh-CN/aiAssist.json";
 
 export {
   I18N_NAMESPACES,
@@ -109,6 +131,17 @@ export const resources = {
     issueExt: enIssueExt,
     pageExt: enPageExt,
     whiteboard: enWhiteboard,
+    planning: enPlanning,
+    insights: enInsights,
+    planner: enPlanner,
+    channels: enChannels,
+    checkins: enCheckins,
+    customFields: enCustomFields,
+    automations: enAutomations,
+    gitLinks: enGitLinks,
+    entityLinks: enEntityLinks,
+    alertRoutes: enAlertRoutes,
+    aiAssist: enAiAssist,
   },
   "zh-CN": {
     common: zhCommon,
@@ -128,6 +161,17 @@ export const resources = {
     issueExt: zhIssueExt,
     pageExt: zhPageExt,
     whiteboard: zhWhiteboard,
+    planning: zhPlanning,
+    insights: zhInsights,
+    planner: zhPlanner,
+    channels: zhChannels,
+    checkins: zhCheckins,
+    customFields: zhCustomFields,
+    automations: zhAutomations,
+    gitLinks: zhGitLinks,
+    entityLinks: zhEntityLinks,
+    alertRoutes: zhAlertRoutes,
+    aiAssist: zhAiAssist,
   },
 } as const;
 
