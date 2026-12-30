@@ -130,7 +130,7 @@ export function IssueCustomFieldsPanel({
             disabled={readOnly}
             value={typeof val === "string" ? val : ""}
             onChange={(e) => setField(field.field_id, e.target.value || null)}
-            className="w-full rounded-md border border-subtle bg-canvas px-2.5 py-1.5 text-13 text-primary focus:outline-none focus:ring-1 focus:ring-accent-primary"
+            className="h-8 w-full rounded-md border border-subtle bg-canvas px-2.5 py-0 text-13 text-primary focus:outline-none focus:ring-1 focus:ring-accent-primary"
           >
             <option value="">{t("none")}</option>
             {(field.options ?? []).map((opt) => (

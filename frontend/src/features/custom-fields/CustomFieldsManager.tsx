@@ -245,7 +245,7 @@ export function CustomFieldsManager({
               aria-label={t("typeLabel")}
               value={fieldType}
               onChange={(e) => setFieldType(e.target.value as CustomFieldType)}
-              className="w-full rounded-md border border-subtle bg-canvas px-2.5 py-2 text-13 text-primary focus:outline-none focus:ring-1 focus:ring-accent-primary"
+              className="h-8 w-full rounded-md border border-subtle bg-canvas px-2.5 py-0 text-13 text-primary focus:outline-none focus:ring-1 focus:ring-accent-primary"
             >
               {FIELD_TYPES.map((ft) => (
                 <option key={ft} value={ft}>
