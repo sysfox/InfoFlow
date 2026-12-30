@@ -22,13 +22,17 @@ import {
   Eye,
   FilePlus2,
   FileText,
+  History,
   ImagePlus,
+  LayoutTemplate,
   Lock,
+  MessageSquare,
   PanelLeft,
   Pencil,
   Plus,
   Save,
   Search,
+  Share2,
   Trash2,
   Unlock,
   X,
@@ -49,6 +53,15 @@ import {
   Spinner,
   cn,
 } from "../../components/ui";
+import {
+  PageBacklinksPanel,
+  PageCommentsPanel,
+  PageReactionsBar,
+  PageShareModal,
+  PageTemplatesModal,
+  PageVersionsDrawer,
+  SlashMarkdownEditor,
+} from "../page-ext";
 
 const ATTACHMENT_IMG_PATH_RE = /^\/api\/v1\/workspaces\/([^/?#]+)\/attachments\/([^/?#]+)$/;
 
@@ -301,6 +314,10 @@ export function PagesPage() {
   const [createError, setCreateError] = useState("");
 
   const [deleteTarget, setDeleteTarget] = useState<PageWithAuthor | null>(null);
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [sidePanelOpen, setSidePanelOpen] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1059,6 +1076,50 @@ export function PagesPage() {
                 onChange={(e) => void handleImageUpload(e)}
               />
 
+              {canWrite && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setTemplatesOpen(true)}
+                  title={t("pageExt:templates.title")}
+                  aria-label={t("pageExt:templates.title")}
+                >
+                  <LayoutTemplate className="h-3.5 w-3.5" />
+                </Button>
+              )}
+
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => setVersionsOpen(true)}
+                title={t("pageExt:versions.title")}
+                aria-label={t("pageExt:versions.title")}
+              >
+                <History className="h-3.5 w-3.5" />
+              </Button>
+
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => setSidePanelOpen(true)}
+                title={t("pageExt:comments.title")}
+                aria-label={t("pageExt:comments.title")}
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+              </Button>
+
+              {canEditCurrent && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setShareOpen(true)}
+                  title={t("pageExt:shares.title")}
+                  aria-label={t("pageExt:shares.title")}
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                </Button>
+              )}
+
               {canEditCurrent && (
                 <Button
                   variant="secondary"
@@ -1202,6 +1263,15 @@ export function PagesPage() {
                   </span>
                 )}
               </div>
+              {wsId && (
+                <div className="mt-2">
+                  <PageReactionsBar
+                    workspaceId={wsId}
+                    pageId={selectedPage.id}
+                    canWrite={canWrite}
+                  />
+                </div>
+              )}
             </div>
 
             {/* Editor / Split / Preview panes */}
@@ -1215,25 +1285,16 @@ export function PagesPage() {
               {(effectiveMode === "edit" || effectiveMode === "split") && (
                 <div
                   className={cn(
-                    "flex flex-col min-h-0 h-full",
+                    "flex flex-col min-h-0 h-full overflow-y-auto scrollbar-sm px-3 sm:px-5 py-3 pb-[max(1rem,env(safe-area-inset-bottom))]",
                     effectiveMode === "split" && "border-b lg:border-b-0 lg:border-r border-subtle"
                   )}
                 >
-                  <textarea
-                    ref={textareaRef}
+                  <SlashMarkdownEditor
                     value={draftContent}
+                    onChange={(next) => setDraftContent(next)}
                     readOnly={!canEditCurrent}
-                    onChange={(e) => setDraftContent(e.target.value)}
-                    placeholder={
-                      canEditCurrent
-                        ? t("editor.bodyPlaceholderEditable")
-                        : t("editor.bodyPlaceholderReadonly")
-                    }
-                    aria-label={t("editor.bodyAria")}
-                    className={cn(
-                      "flex-1 w-full h-full resize-none bg-canvas px-4 sm:px-6 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] font-code text-13 leading-6 text-primary placeholder:text-placeholder outline-none scrollbar-sm",
-                      !canEditCurrent && "cursor-default opacity-90"
-                    )}
+                    showToc={effectiveMode === "edit"}
+                    textareaRef={textareaRef}
                   />
                 </div>
               )}
@@ -1342,6 +1403,70 @@ export function PagesPage() {
           {t("deleteModal.bodyAfter")}
         </p>
       </Modal>
+
+      {wsId && selectedPage && (
+        <>
+          <PageVersionsDrawer
+            open={versionsOpen}
+            onClose={() => setVersionsOpen(false)}
+            workspaceId={wsId}
+            pageId={selectedPage.id}
+            currentContent={draftContent}
+            canWrite={canEditCurrent}
+            onRestored={() => {
+              void queryClient.invalidateQueries({ queryKey: ["pages", wsId] });
+            }}
+          />
+
+          <PageShareModal
+            open={shareOpen}
+            onClose={() => setShareOpen(false)}
+            workspaceId={wsId}
+            pageId={selectedPage.id}
+          />
+
+          <Drawer
+            open={sidePanelOpen}
+            onClose={() => setSidePanelOpen(false)}
+            title={t("pageExt:comments.title")}
+            size="md"
+          >
+            <div className="flex flex-col gap-6 p-4">
+              <PageBacklinksPanel workspaceId={wsId} pageId={selectedPage.id} />
+              <div className="border-t border-subtle pt-4">
+                <PageCommentsPanel
+                  workspaceId={wsId}
+                  pageId={selectedPage.id}
+                  canWrite={canWrite}
+                />
+              </div>
+            </div>
+          </Drawer>
+        </>
+      )}
+
+      {wsId && (
+        <PageTemplatesModal
+          open={templatesOpen}
+          onClose={() => setTemplatesOpen(false)}
+          workspaceId={wsId}
+          projectId={projId ?? null}
+          parentId={selectedPage?.id ?? null}
+          canWrite={canWrite}
+          onInstantiated={(created) => {
+            void queryClient.invalidateQueries({ queryKey: ["pages", wsId] });
+            setSelectedPageId(created.id);
+            setSearchParams(
+              (prev) => {
+                const next = new URLSearchParams(prev);
+                next.set("page", created.id);
+                return next;
+              },
+              { replace: true }
+            );
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
+import { useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type RefObject } from "react";
 import {
   CheckSquare,
   ChevronRight,
@@ -116,6 +116,7 @@ export interface SlashMarkdownEditorProps {
   onChange: (next: string) => void;
   readOnly?: boolean;
   showToc?: boolean;
+  textareaRef?: RefObject<HTMLTextAreaElement | null>;
   onCreateIssueFromSelection?: (selectedText: string) => void;
   onPageLinkTrigger?: (query: string) => void;
   onIssueRefTrigger?: (token: string) => void;
@@ -127,13 +128,15 @@ export function SlashMarkdownEditor({
   onChange,
   readOnly = false,
   showToc = true,
+  textareaRef: externalTextareaRef,
   onCreateIssueFromSelection,
   onPageLinkTrigger,
   onIssueRefTrigger,
   className,
 }: SlashMarkdownEditorProps) {
   const t = usePageExtT();
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const internalRef = useRef<HTMLTextAreaElement>(null);
+  const textareaRef = externalTextareaRef ?? internalRef;
 
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [slashStart, setSlashStart] = useState<number>(0);
