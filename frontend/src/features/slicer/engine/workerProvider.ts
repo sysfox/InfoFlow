@@ -394,6 +394,30 @@ async function handleSliceResponse(
   return parse3mfOrGcodeInWorker(is3mf, buf, filaments, printer.bedWidth, printer.bedDepth, plateIndex);
 }
 
+function sanitizeProcessForRemote(process: ProcessProfile): ProcessProfile {
+  const others = { ...process.others };
+  switch (others.adhesion) {
+    case "none":
+      others.brimWidthMm = 0;
+      others.skirtLoops = 0;
+      others.raftLayers = 0;
+      break;
+    case "skirt":
+      others.brimWidthMm = 0;
+      others.raftLayers = 0;
+      break;
+    case "brim":
+      others.skirtLoops = 0;
+      others.raftLayers = 0;
+      break;
+    case "raft":
+      others.brimWidthMm = 0;
+      others.skirtLoops = 0;
+      break;
+  }
+  return { ...process, others };
+}
+
 export async function sliceWithExternalWorker(opts: {
   worker: SlicerWorkerDTO;
   wsId: string;
@@ -406,12 +430,13 @@ export async function sliceWithExternalWorker(opts: {
   directToken?: string;
 }): Promise<PlateSliceOutput> {
   const { worker, wsId, file, printer, filaments, process, plateIndex, proxySliceFn, directToken } = opts;
+  const safeProcess = sanitizeProcessForRemote(process);
 
   const fd = new FormData();
   fd.append("file", file, file.name);
   fd.append("brand", printer.brand);
   fd.append("model", printer.modelId);
-  fd.append("settings", JSON.stringify({ printer, filaments, process, plateIndex }));
+  fd.append("settings", JSON.stringify({ printer, filaments, process: safeProcess, plateIndex }));
 
   let resp: Response;
   if (worker.mode === "browser_direct") {
@@ -437,12 +462,13 @@ export async function sliceWithComputeNode(opts: {
   computeSliceFn: (wsId: string, nodeId: string, fd: FormData) => Promise<Response>;
 }): Promise<PlateSliceOutput> {
   const { nodeId, wsId, file, printer, filaments, process, plateIndex, computeSliceFn } = opts;
+  const safeProcess = sanitizeProcessForRemote(process);
 
   const fd = new FormData();
   fd.append("file", file, file.name);
   fd.append("brand", printer.brand);
   fd.append("model", printer.modelId);
-  fd.append("settings", JSON.stringify({ printer, filaments, process, plateIndex }));
+  fd.append("settings", JSON.stringify({ printer, filaments, process: safeProcess, plateIndex }));
 
   const resp = await computeSliceFn(wsId, nodeId, fd);
   return handleSliceResponse(resp, filaments, printer, plateIndex);

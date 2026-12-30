@@ -737,7 +737,31 @@ export function SlicerLeftPanel(props: SlicerLeftPanelProps) {
                       <span className="text-secondary">{t("params.adhesion")}</span>
                       <select
                         value={p.others.adhesion}
-                        onChange={(e) => setOthers({ adhesion: e.target.value as AdhesionType })}
+                        onChange={(e) => {
+                          const next = e.target.value as AdhesionType;
+                          if (next === "none") {
+                            setOthers({ adhesion: next, skirtLoops: 0, raftLayers: 0 });
+                          } else if (next === "skirt") {
+                            setOthers({
+                              adhesion: next,
+                              skirtLoops: Math.max(1, p.others.skirtLoops),
+                              raftLayers: 0,
+                            });
+                          } else if (next === "brim") {
+                            setOthers({
+                              adhesion: next,
+                              brimWidthMm: Math.max(1, p.others.brimWidthMm),
+                              skirtLoops: 0,
+                              raftLayers: 0,
+                            });
+                          } else if (next === "raft") {
+                            setOthers({
+                              adhesion: next,
+                              raftLayers: Math.max(1, p.others.raftLayers),
+                              skirtLoops: 0,
+                            });
+                          }
+                        }}
                         className="h-6 rounded border border-subtle bg-layer-1 px-1.5 text-11 text-primary"
                       >
                         <option value="none">{t("adhesion.none")}</option>

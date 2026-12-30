@@ -212,6 +212,17 @@ describe("filament and process defaults", () => {
     expect(p020.wipeOnRetract).toBe(true);
     expect(p020.wipeDistanceMm).toBe(2);
     expect(p020.useRelativeE).toBeUndefined();
+    expect(p020.others.adhesion).toBe("none");
+    expect(p020.others.brimWidthMm).toBe(5);
+    expect(p020.others.skirtLoops).toBe(0);
+    expect(p020.others.skirtDistanceMm).toBe(2);
+    expect(p020.others.raftLayers).toBe(0);
+
+    for (const p of BUILTIN_PROCESS_PROFILES) {
+      expect(p.others.adhesion, `${p.id} default adhesion`).toBe("none");
+      expect(p.others.skirtLoops, `${p.id} default skirtLoops`).toBe(0);
+      expect(p.others.raftLayers, `${p.id} default raftLayers`).toBe(0);
+    }
 
     const p012 = BUILTIN_PROCESS_PROFILES.find((p) => p.id === "012_fine")!;
     expect(p012.overhangSpeedsMmS).toEqual([60, 30, 10, 10]);

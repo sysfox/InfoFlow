@@ -21,16 +21,24 @@ const RE_DURATION_PART = /(\d+(?:\.\d+)?)\s*([dhms])/gi;
 
 function mapTypeComment(raw: string): ToolpathLineType {
   const s = raw.trim().toLowerCase();
-  if (s.includes("outer wall") || s.includes("wall-outer") || s.includes("external perimeter") || s.includes("overhang")) return "outer_wall";
+  if (
+    s.includes("outer wall") ||
+    s.includes("wall-outer") ||
+    s.includes("external perimeter") ||
+    s.includes("overhang wall") ||
+    s.includes("overhang") ||
+    s.includes("floating vertical shell")
+  ) return "outer_wall";
   if (s.includes("inner wall") || s.includes("wall-inner") || s.includes("perimeter")) return "inner_wall";
-  if (s.includes("top surface") || s.includes("top solid")) return "top_solid";
+  if (s.includes("top surface") || s.includes("top solid") || s.includes("ironing")) return "top_solid";
   if (s.includes("bottom surface") || s.includes("bottom solid")) return "bottom_solid";
   if (s.includes("support interface")) return "support_interface";
-  if (s.includes("support")) return "support";
+  if (s.includes("support transition") || s.includes("support")) return "support";
   if (s.includes("brim")) return "brim";
   if (s.includes("skirt")) return "skirt";
   if (s.includes("raft")) return "raft";
-  if (s.includes("prime tower") || s.includes("wipe tower")) return "wipe_tower";
+  if (s.includes("prime tower") || s.includes("wipe tower") || s.includes("flush")) return "wipe_tower";
+  if (s.includes("internal bridge")) return "infill";
   if (s.includes("travel")) return "travel";
   return "infill";
 }
@@ -163,6 +171,8 @@ export function parseGcodeToPreview(
       const upperComment = comment.toUpperCase();
       if (upperComment.startsWith("TYPE:")) {
         lineType = mapTypeComment(comment.slice(5));
+      } else if (upperComment.startsWith("FEATURE:")) {
+        lineType = mapTypeComment(comment.slice(8));
       } else if (
         upperComment === "LAYER_CHANGE" ||
         upperComment.startsWith("LAYER_CHANGE ") ||

@@ -126,4 +126,51 @@ G2 X10 Y0 I0 J-10 E1.2
     expect(out.stats.filamentLengthMm).toBeCloseTo(2.4, 2);
     expect(out.stats.filamentWeightG).toBeGreaterThan(0);
   });
+
+  it("parses Bambu Studio ; FEATURE: comments with role-accurate line types", () => {
+    const bambuFeatures = `; CHANGE_LAYER
+; Z_HEIGHT: 0.2
+G90
+M83
+; FEATURE: Brim
+G1 F1800
+G1 X10 Y10 E0.4
+; FEATURE: Skirt
+G1 X30 Y10 E0.4
+; FEATURE: Raft
+G1 X40 Y10 E0.4
+; FEATURE: Support transition
+G1 X50 Y10 E0.4
+; FEATURE: Support interface
+G1 X60 Y10 E0.4
+; FEATURE: Floating vertical shell
+G1 X70 Y10 E0.4
+; FEATURE: Overhang wall
+G1 X80 Y10 E0.4
+; FEATURE: Bottom surface
+G1 X90 Y10 E0.4
+; FEATURE: Ironing
+G1 X100 Y10 E0.4
+; FEATURE: Internal bridge
+G1 X110 Y10 E0.4
+; FEATURE: Flush
+G1 X120 Y10 E0.4
+`;
+    const out = parseGcodeToPreview(bambuFeatures);
+    expect(out.stats.segmentCount).toBe(11);
+    const types = Array.from(out.preview.lineTypes);
+    expect(types).toEqual([
+      LINE_TYPE_TO_ID.brim,
+      LINE_TYPE_TO_ID.skirt,
+      LINE_TYPE_TO_ID.raft,
+      LINE_TYPE_TO_ID.support,
+      LINE_TYPE_TO_ID.support_interface,
+      LINE_TYPE_TO_ID.outer_wall,
+      LINE_TYPE_TO_ID.outer_wall,
+      LINE_TYPE_TO_ID.bottom_solid,
+      LINE_TYPE_TO_ID.top_solid,
+      LINE_TYPE_TO_ID.infill,
+      LINE_TYPE_TO_ID.wipe_tower,
+    ]);
+  });
 });
