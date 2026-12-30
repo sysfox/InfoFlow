@@ -14,19 +14,38 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/modules/admin"
+	"github.com/infoflow/infoflow/backend/internal/modules/aiassist"
+	"github.com/infoflow/infoflow/backend/internal/modules/alertroute"
 	"github.com/infoflow/infoflow/backend/internal/modules/attachment"
 	authmod "github.com/infoflow/infoflow/backend/internal/modules/auth"
+	"github.com/infoflow/infoflow/backend/internal/modules/automation"
+	"github.com/infoflow/infoflow/backend/internal/modules/channel"
+	"github.com/infoflow/infoflow/backend/internal/modules/checkin"
+	"github.com/infoflow/infoflow/backend/internal/modules/checklist"
 	"github.com/infoflow/infoflow/backend/internal/modules/compute"
+	"github.com/infoflow/infoflow/backend/internal/modules/customfield"
 	"github.com/infoflow/infoflow/backend/internal/modules/cycle"
+	"github.com/infoflow/infoflow/backend/internal/modules/entitylink"
+	"github.com/infoflow/infoflow/backend/internal/modules/gitlink"
+	"github.com/infoflow/infoflow/backend/internal/modules/inbox"
+	"github.com/infoflow/infoflow/backend/internal/modules/insights"
+	"github.com/infoflow/infoflow/backend/internal/modules/intake"
 	"github.com/infoflow/infoflow/backend/internal/modules/issue"
+	"github.com/infoflow/infoflow/backend/internal/modules/issuerelation"
 	"github.com/infoflow/infoflow/backend/internal/modules/module"
+	"github.com/infoflow/infoflow/backend/internal/modules/myissues"
 	"github.com/infoflow/infoflow/backend/internal/modules/node"
 	"github.com/infoflow/infoflow/backend/internal/modules/page"
+	"github.com/infoflow/infoflow/backend/internal/modules/pageext"
+	"github.com/infoflow/infoflow/backend/internal/modules/planning"
 	"github.com/infoflow/infoflow/backend/internal/modules/project"
+	"github.com/infoflow/infoflow/backend/internal/modules/savedview"
 	"github.com/infoflow/infoflow/backend/internal/modules/search"
 	"github.com/infoflow/infoflow/backend/internal/modules/slicer"
 	"github.com/infoflow/infoflow/backend/internal/modules/system"
+	"github.com/infoflow/infoflow/backend/internal/modules/timelog"
 	"github.com/infoflow/infoflow/backend/internal/modules/token"
+	"github.com/infoflow/infoflow/backend/internal/modules/whiteboard"
 	"github.com/infoflow/infoflow/backend/internal/modules/workspace"
 	"github.com/infoflow/infoflow/backend/internal/ota"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
@@ -109,6 +128,30 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 	attH := attachment.NewHandler(pool, store, cfg.SigningSecret, cfg.MaxUploadBytes()).WithStorageService(deps.Storage)
 	searchH := search.NewHandler(pool)
 	slicerH := slicer.NewHandler(pool, cfg.SigningSecret)
+
+	// Collaboration Suite handlers (Phases 1, 2, 3, 5)
+	inboxH := inbox.NewHandler(pool, broker)
+	intakeH := intake.NewHandler(pool, broker)
+	savedViewH := savedview.NewHandler(pool, broker)
+	issueRelH := issuerelation.NewHandler(pool, broker)
+	checklistH := checklist.NewHandler(pool, broker)
+	myIssuesH := myissues.NewHandler(pool, broker)
+	planningH := planning.NewHandler(pool, broker)
+	timelogH := timelog.NewHandler(pool, broker)
+	insightsH := insights.NewHandler(pool, broker)
+	pageExtH := pageext.NewHandler(pool, broker).WithStorageService(deps.Storage).WithSigningSecret(cfg.SigningSecret)
+	whiteboardH := whiteboard.NewHandler(pool, broker)
+	channelH := channel.NewHandler(pool, broker)
+	checkinH := checkin.NewHandler(pool, broker)
+	customFieldH := customfield.NewHandler(pool, broker)
+	automationH := automation.NewHandler(pool, broker)
+	gitLinkH := gitlink.NewHandler(pool, broker, cfg.SigningSecret, cfg.PublicURL)
+	entityLinkH := entitylink.NewHandler(pool, broker)
+	alertRouteH := alertroute.NewHandler(pool, broker)
+	aiAssistH := aiassist.NewHandler(pool, broker, aiassist.Options{
+		SigningSecret:    cfg.SigningSecret,
+		AllowLocalOllama: false,
+	})
 	nodeH := deps.Nodes
 	if nodeH == nil {
 		nodeH = node.NewHandler(pool, rdb, broker, node.Options{
@@ -152,6 +195,11 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 		// Public invite preview & dual-mode accept
 		api.Get("/invites/{token}", wsH.PreviewInvite)
 		api.With(authenticator.OptionalAuth).Post("/invites/{token}/accept", wsH.AcceptInvite)
+
+		// Public intake forms, read-only shared pages, and git webhooks
+		intakeH.RegisterPublicRoutes(api)
+		pageExtH.RegisterPublicRoutes(api)
+		gitLinkH.RegisterPublicRoutes(api)
 
 		// Public avatar endpoint (requires valid non-expired HMAC signature bound to current avatar_storage_key)
 		api.Get("/users/{userId}/avatar", authH.ServeAvatar)
@@ -287,6 +335,51 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 
 			// Search
 			pr.Get("/workspaces/{wsId}/search", searchH.Search)
+
+			// Collaboration Suite (Phase 1: inbox, intake, saved views, relations, checklist, my-issues)
+			inboxH.RegisterRoutes(pr)
+			pr.Get("/workspaces/{wsId}/intake/summary", intakeH.Summary)
+			pr.Get("/workspaces/{wsId}/projects/{projId}/intake", intakeH.List)
+			pr.Post("/workspaces/{wsId}/projects/{projId}/intake", intakeH.Create)
+			pr.Get("/workspaces/{wsId}/projects/{projId}/intake/{intakeId}", intakeH.Get)
+			pr.Delete("/workspaces/{wsId}/projects/{projId}/intake/{intakeId}", intakeH.Delete)
+			pr.Post("/workspaces/{wsId}/projects/{projId}/intake/{intakeId}/accept", intakeH.Accept)
+			pr.Post("/workspaces/{wsId}/projects/{projId}/intake/{intakeId}/decline", intakeH.Decline)
+			pr.Post("/workspaces/{wsId}/projects/{projId}/intake/{intakeId}/duplicate", intakeH.Duplicate)
+			pr.Post("/workspaces/{wsId}/projects/{projId}/intake/{intakeId}/snooze", intakeH.Snooze)
+			pr.Post("/workspaces/{wsId}/projects/{projId}/intake/{intakeId}/reopen", intakeH.Reopen)
+			pr.Get("/workspaces/{wsId}/projects/{projId}/intake-forms", intakeH.ListForms)
+			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/projects/{projId}/intake-forms", intakeH.CreateForm)
+			pr.With(auth.RequireSessionOnly).Patch("/workspaces/{wsId}/projects/{projId}/intake-forms/{formId}", intakeH.UpdateForm)
+			pr.With(auth.RequireSessionOnly).Delete("/workspaces/{wsId}/projects/{projId}/intake-forms/{formId}", intakeH.DeleteForm)
+			savedViewH.RegisterRoutes(pr)
+			issueRelH.RegisterRoutes(pr)
+			checklistH.RegisterRoutes(pr)
+			myIssuesH.RegisterRoutes(pr)
+
+			// Collaboration Suite (Phase 2: planning, timelog/planner/workload, insights)
+			planningH.RegisterRoutes(pr)
+			timelogH.RegisterRoutes(pr)
+			insightsH.RegisterRoutes(pr)
+
+			// Collaboration Suite (Phase 3: page extensions, whiteboards)
+			pageExtH.RegisterRoutes(pr)
+			whiteboardH.RegisterRoutes(pr)
+
+			// Collaboration Suite (Phase 4: channels, check-ins, custom fields, automations, git links)
+			channelH.RegisterRoutes(pr)
+			checkinH.RegisterRoutes(pr)
+			customFieldH.RegisterRoutes(pr)
+			automationH.RegisterRoutes(pr)
+			gitLinkH.RegisterRoutes(pr)
+
+			// Collaboration Suite (Phase 5: entity links, alert routes, workspace AI assist)
+			entityLinkH.RegisterRoutes(pr)
+			alertRouteH.RegisterRoutes(pr)
+			pr.Get("/workspaces/{wsId}/ai/status", aiAssistH.Status)
+			pr.Post("/workspaces/{wsId}/ai/summarize-page", aiAssistH.SummarizePage)
+			pr.Post("/workspaces/{wsId}/ai/extract-actions", aiAssistH.ExtractActions)
+			pr.Post("/workspaces/{wsId}/ai/draft-update", aiAssistH.DraftUpdate)
 
 			// Realtime SSE
 			pr.Get("/workspaces/{wsId}/events", broker.ServeSSE)
@@ -467,6 +560,9 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 				adm.With(auth.RequireSessionOnly).Post("/storage/test-moderation", adminH.TestModeration)
 				adm.With(auth.RequireSessionOnly).Post("/storage/migrate-local", adminH.StartStorageMigration)
 				adm.Get("/storage/migrate-local", adminH.GetStorageMigrationStatus)
+				adm.Get("/ai-settings", aiAssistH.GetSettings)
+				adm.With(auth.RequireSessionOnly).Patch("/ai-settings", aiAssistH.UpdateSettings)
+				adm.With(auth.RequireSessionOnly).Post("/ai-settings/test", aiAssistH.TestConnection)
 			})
 		})
 	})
