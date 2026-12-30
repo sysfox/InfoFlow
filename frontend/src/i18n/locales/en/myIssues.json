@@ -1,0 +1,40 @@
+{
+  "title": "My Issues",
+  "scopes": {
+    "assigned": "Assigned",
+    "created": "Created",
+    "subscribed": "Watching",
+    "all": "All"
+  },
+  "filters": {
+    "searchPlaceholder": "Search issues...",
+    "allStates": "All states",
+    "allPriorities": "All priorities",
+    "allProjects": "All projects",
+    "overdueOnly": "Overdue"
+  },
+  "views": {
+    "title": "Views",
+    "save": "Save view",
+    "createTitle": "Save view",
+    "namePlaceholder": "View name",
+    "viewType": "Layout",
+    "shared": "Shared with workspace",
+    "favorite": "Favorite",
+    "unfavorite": "Unfavorite",
+    "delete": "Delete view",
+    "types": {
+      "board": "Board",
+      "list": "List",
+      "table": "Table",
+      "timeline": "Timeline",
+      "calendar": "Calendar",
+      "gallery": "Gallery"
+    }
+  },
+  "empty": "No issues found",
+  "errors": {
+    "loadFailed": "Failed to load issues",
+    "saveViewFailed": "Failed to save view"
+  }
+}
