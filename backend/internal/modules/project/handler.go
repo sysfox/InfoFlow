@@ -52,6 +52,9 @@ func (h *Handler) WithStorage(store storage.ObjectStore) *Handler {
 
 func (h *Handler) WithStorageService(svc storage.Service) *Handler {
 	h.svc = svc
+	if svc != nil {
+		svc.RegisterUsageProvider(projectLogoUsageProvider{db: h.db})
+	}
 	return h
 }
 
@@ -67,6 +70,7 @@ type Project struct {
 	Identifier     string    `json:"identifier"`
 	Description    string    `json:"description"`
 	Icon           string    `json:"icon"`
+	LogoURL        string    `json:"logo_url"`
 	IsPrivate      bool      `json:"is_private"`
 	IsArchived     bool      `json:"is_archived"`
 	IssueCounter   int       `json:"issue_counter"`
@@ -127,9 +131,13 @@ type ProjectDetail struct {
 }
 
 type cachedProjectMeta struct {
-	Project Project `json:"project"`
-	States  []State `json:"states"`
-	Labels  []Label `json:"labels"`
+	Project     Project `json:"project"`
+	LogoBackend string  `json:"logo_backend,omitempty"`
+	LogoBucket  string  `json:"logo_bucket,omitempty"`
+	LogoKey     string  `json:"logo_key,omitempty"`
+	LogoCT      string  `json:"logo_content_type,omitempty"`
+	States      []State `json:"states"`
+	Labels      []Label `json:"labels"`
 }
 
 func metaCacheKey(projID uuid.UUID) string {
@@ -161,6 +169,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	case auth.RoleOwner, auth.RoleAdmin:
 		query = `
 			SELECT p.id, p.workspace_id, p.name, p.identifier, p.description, p.icon,
+			       p.logo_storage_backend, p.logo_storage_bucket, p.logo_storage_key, p.logo_content_type,
 			       p.is_private, p.is_archived, p.issue_counter, p.created_by, p.created_at, p.updated_at,
 			       'admin' AS project_role,
 			       COALESCE(ic.total_count, 0),
@@ -180,6 +189,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	case auth.RoleGuest:
 		query = `
 			SELECT p.id, p.workspace_id, p.name, p.identifier, p.description, p.icon,
+			       p.logo_storage_backend, p.logo_storage_bucket, p.logo_storage_key, p.logo_content_type,
 			       p.is_private, p.is_archived, p.issue_counter, p.created_by, p.created_at, p.updated_at,
 			       'viewer' AS project_role,
 			       COALESCE(ic.total_count, 0),
@@ -200,6 +210,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	default: // member
 		query = `
 			SELECT p.id, p.workspace_id, p.name, p.identifier, p.description, p.icon,
+			       p.logo_storage_backend, p.logo_storage_bucket, p.logo_storage_key, p.logo_content_type,
 			       p.is_private, p.is_archived, p.issue_counter, p.created_by, p.created_at, p.updated_at,
 			       COALESCE(pm.role, 'member') AS project_role,
 			       COALESCE(ic.total_count, 0),
@@ -234,14 +245,17 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	items := []Project{}
 	for rows.Next() {
 		var p Project
+		var lgBackend, lgBucket, lgKey, lgCT string
 		if err := rows.Scan(
 			&p.ID, &p.WorkspaceID, &p.Name, &p.Identifier, &p.Description, &p.Icon,
+			&lgBackend, &lgBucket, &lgKey, &lgCT,
 			&p.IsPrivate, &p.IsArchived, &p.IssueCounter, &p.CreatedBy, &p.CreatedAt, &p.UpdatedAt,
 			&p.ProjectRole, &p.IssueCount, &p.OpenIssueCount,
 		); err != nil {
 			httpx.WriteError(w, err)
 			return
 		}
+		p.LogoURL = storage.ResolveProjectLogoURL(r.Context(), h.svc, h.signingSecret, wsID, p.ID, lgBackend, lgBucket, lgKey, lgCT)
 		items = append(items, p)
 	}
 	if err := rows.Err(); err != nil {
@@ -410,6 +424,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	if h.redis == nil || !h.redis.GetJSON(r.Context(), cacheKey, &meta) {
 		err = h.db.QueryRow(r.Context(), `
 			SELECT p.id, p.workspace_id, p.name, p.identifier, p.description, p.icon,
+			       p.logo_storage_backend, p.logo_storage_bucket, p.logo_storage_key, p.logo_content_type,
 			       p.is_private, p.is_archived, p.issue_counter, p.created_by, p.created_at, p.updated_at,
 			       (SELECT COUNT(*) FROM issues i WHERE i.project_id = p.id) AS issue_count,
 			       (SELECT COUNT(*) FROM issues i JOIN states s ON s.id = i.state_id
@@ -418,7 +433,9 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 			WHERE p.id = $1 AND p.workspace_id = $2
 		`, projID, wsID).Scan(
 			&meta.Project.ID, &meta.Project.WorkspaceID, &meta.Project.Name, &meta.Project.Identifier,
-			&meta.Project.Description, &meta.Project.Icon, &meta.Project.IsPrivate, &meta.Project.IsArchived,
+			&meta.Project.Description, &meta.Project.Icon,
+			&meta.LogoBackend, &meta.LogoBucket, &meta.LogoKey, &meta.LogoCT,
+			&meta.Project.IsPrivate, &meta.Project.IsArchived,
 			&meta.Project.IssueCounter, &meta.Project.CreatedBy, &meta.Project.CreatedAt, &meta.Project.UpdatedAt,
 			&meta.Project.IssueCount, &meta.Project.OpenIssueCount,
 		)
@@ -456,6 +473,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		meta.Labels = []Label{}
 	}
 	meta.Project.ProjectRole = access.ProjectRole
+	meta.Project.LogoURL = storage.ResolveProjectLogoURL(r.Context(), h.svc, h.signingSecret, wsID, meta.Project.ID, meta.LogoBackend, meta.LogoBucket, meta.LogoKey, meta.LogoCT)
 
 	detail := ProjectDetail{
 		Project: meta.Project,
@@ -541,6 +559,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var proj Project
+	var lgBackend, lgBucket, lgKey, lgCT string
 	err = h.db.QueryRow(r.Context(), `
 		UPDATE projects p
 		SET name        = COALESCE($3, name),
@@ -551,12 +570,14 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		    updated_at  = NOW()
 		WHERE p.id = $1 AND p.workspace_id = $2
 		RETURNING p.id, p.workspace_id, p.name, p.identifier, p.description, p.icon,
+		          p.logo_storage_backend, p.logo_storage_bucket, p.logo_storage_key, p.logo_content_type,
 		          p.is_private, p.is_archived, p.issue_counter, p.created_by, p.created_at, p.updated_at,
 		          (SELECT COUNT(*) FROM issues i WHERE i.project_id = p.id),
 		          (SELECT COUNT(*) FROM issues i JOIN states s ON s.id = i.state_id
 		           WHERE i.project_id = p.id AND s.state_group NOT IN ('completed', 'cancelled'))
 	`, projID, wsID, name, description, icon, req.IsPrivate, req.IsArchived).Scan(
 		&proj.ID, &proj.WorkspaceID, &proj.Name, &proj.Identifier, &proj.Description, &proj.Icon,
+		&lgBackend, &lgBucket, &lgKey, &lgCT,
 		&proj.IsPrivate, &proj.IsArchived, &proj.IssueCounter, &proj.CreatedBy, &proj.CreatedAt, &proj.UpdatedAt,
 		&proj.IssueCount, &proj.OpenIssueCount,
 	)
@@ -570,6 +591,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	proj.ProjectRole = access.ProjectRole
+	proj.LogoURL = storage.ResolveProjectLogoURL(r.Context(), h.svc, h.signingSecret, wsID, proj.ID, lgBackend, lgBucket, lgKey, lgCT)
 	h.invalidateMetaCache(r.Context(), projID)
 	h.broker.Publish(r.Context(), realtime.Event{
 		Type:        "project.updated",
@@ -636,6 +658,15 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	attRows.Close()
+
+	// Collect project logo storage ref before deletion.
+	var logoRef storage.ObjectRef
+	if logoErr := tx.QueryRow(r.Context(), `
+		SELECT logo_storage_backend, logo_storage_bucket, logo_storage_key
+		FROM projects WHERE id = $1 AND workspace_id = $2
+	`, projID, wsID).Scan(&logoRef.Backend, &logoRef.Bucket, &logoRef.Key); logoErr == nil && strings.TrimSpace(logoRef.Key) != "" {
+		storageRefs = append(storageRefs, logoRef)
+	}
 
 	// Delete issues before project so issues.state_id ON DELETE RESTRICT cannot trip during cascade.
 	if _, err := tx.Exec(r.Context(), "DELETE FROM issues WHERE project_id = $1 AND workspace_id = $2", projID, wsID); err != nil {

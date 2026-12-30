@@ -168,6 +168,7 @@ func TestBuildWorkspaceFallbackPrefixesExactNoWildcards(t *testing.T) {
 		"prod/infoflow/attachments/other/" + wsID.String() + "/",
 		"prod/infoflow/compute/bundles/" + wsID.String() + "/",
 		"prod/infoflow/compute/outputs/" + wsID.String() + "/",
+		"prod/infoflow/logos/workspaces/" + wsID.String() + "/",
 	}
 	if len(prefixes) != len(want) {
 		t.Fatalf("got %d prefixes, want %d: %+v", len(prefixes), len(want), prefixes)

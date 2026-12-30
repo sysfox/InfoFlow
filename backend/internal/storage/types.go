@@ -19,6 +19,7 @@ const (
 
 	DomainAttachments = "attachments"
 	DomainAvatars     = "avatars"
+	DomainLogos       = "logos"
 	DomainCompute     = "compute"
 	DomainBackups     = "backups"
 	DomainReleases    = "releases"

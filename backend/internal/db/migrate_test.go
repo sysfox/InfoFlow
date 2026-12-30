@@ -534,3 +534,49 @@ func TestMigration0016AvatarAndModerationSchema(t *testing.T) {
 		}
 	}
 }
+
+func TestMigration0022WorkspaceProjectLogoSchema(t *testing.T) {
+	migrations, err := LoadMigrations()
+	if err != nil {
+		t.Fatalf("LoadMigrations failed: %v", err)
+	}
+	var m0022 *Migration
+	for i := range migrations {
+		if migrations[i].Version == "0022_workspace_project_logo" {
+			m0022 = &migrations[i]
+			break
+		}
+	}
+	if m0022 == nil {
+		t.Fatal("expected embedded migration 0022_workspace_project_logo")
+	}
+
+	up := m0022.UpSQL
+	for _, needle := range []string{
+		"ALTER TABLE workspaces",
+		"ALTER TABLE projects",
+		"logo_storage_backend",
+		"CHECK (logo_storage_backend IN ('', 'local', 's3'))",
+		"logo_storage_bucket",
+		"logo_storage_key",
+		"logo_content_type",
+		"logo_updated_at",
+	} {
+		if !strings.Contains(up, needle) {
+			t.Errorf("0022_workspace_project_logo.up.sql missing %q", needle)
+		}
+	}
+
+	down := m0022.DownSQL
+	for _, needle := range []string{
+		"DROP COLUMN IF EXISTS logo_storage_backend",
+		"DROP COLUMN IF EXISTS logo_storage_bucket",
+		"DROP COLUMN IF EXISTS logo_storage_key",
+		"DROP COLUMN IF EXISTS logo_content_type",
+		"DROP COLUMN IF EXISTS logo_updated_at",
+	} {
+		if !strings.Contains(down, needle) {
+			t.Errorf("0022_workspace_project_logo.down.sql missing %q", needle)
+		}
+	}
+}

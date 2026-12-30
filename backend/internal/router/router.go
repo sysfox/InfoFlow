@@ -201,8 +201,10 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 		pageExtH.RegisterPublicRoutes(api)
 		gitLinkH.RegisterPublicRoutes(api)
 
-		// Public avatar endpoint (requires valid non-expired HMAC signature bound to current avatar_storage_key)
+		// Public avatar & logo endpoints (require valid non-expired HMAC signature bound to current storage key)
 		api.Get("/users/{userId}/avatar", authH.ServeAvatar)
+		api.Get("/workspaces/{wsId}/logo", wsH.ServeLogo)
+		api.Get("/workspaces/{wsId}/projects/{projId}/logo", projH.ServeLogo)
 
 		// Attachment download supports signed URLs or authenticated cookie/Bearer
 		api.With(authenticator.OptionalAuth).Get("/workspaces/{wsId}/attachments/{attachmentId}", attH.Download)
@@ -256,6 +258,8 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			pr.Get("/workspaces/{wsId}", wsH.Get)
 			pr.Patch("/workspaces/{wsId}", wsH.Update)
 			pr.With(auth.RequireSessionOnly).Delete("/workspaces/{wsId}", wsH.Delete)
+			pr.Post("/workspaces/{wsId}/logo", wsH.UploadLogo)
+			pr.Delete("/workspaces/{wsId}/logo", wsH.DeleteLogo)
 
 			// Workspace members & invites
 			pr.Get("/workspaces/{wsId}/members", wsH.ListMembers)
@@ -271,6 +275,8 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			pr.Get("/workspaces/{wsId}/projects/{projId}", projH.Get)
 			pr.Patch("/workspaces/{wsId}/projects/{projId}", projH.Update)
 			pr.Delete("/workspaces/{wsId}/projects/{projId}", projH.Delete)
+			pr.Post("/workspaces/{wsId}/projects/{projId}/logo", projH.UploadLogo)
+			pr.Delete("/workspaces/{wsId}/projects/{projId}/logo", projH.DeleteLogo)
 
 			// Project members
 			pr.Get("/workspaces/{wsId}/projects/{projId}/members", projH.ListMembers)

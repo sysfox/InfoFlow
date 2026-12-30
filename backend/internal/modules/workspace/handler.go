@@ -62,6 +62,9 @@ func (h *Handler) WithStorage(store storage.ObjectStore) *Handler {
 
 func (h *Handler) WithStorageService(svc storage.Service) *Handler {
 	h.svc = svc
+	if svc != nil {
+		svc.RegisterUsageProvider(workspaceLogoUsageProvider{db: h.db})
+	}
 	return h
 }
 
@@ -103,6 +106,13 @@ func buildWorkspaceFallbackPrefixes(keyPrefix, bucket string, wsID uuid.UUID) []
 		})
 	}
 	if p, err := storage.BuildPrefix(keyPrefix, storage.DomainCompute, "outputs", ws); err == nil {
+		prefixes = append(prefixes, storage.ObjectRef{
+			Backend: storage.BackendS3,
+			Bucket:  bucket,
+			Key:     p,
+		})
+	}
+	if p, err := storage.BuildPrefix(keyPrefix, storage.DomainLogos, "workspaces", ws); err == nil {
 		prefixes = append(prefixes, storage.ObjectRef{
 			Backend: storage.BackendS3,
 			Bucket:  bucket,
@@ -183,6 +193,7 @@ type Workspace struct {
 	Description string    `json:"description"`
 	OwnerID     uuid.UUID `json:"owner_id"`
 	Role        string    `json:"role"`
+	LogoURL     string    `json:"logo_url"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
@@ -240,7 +251,9 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	principal := auth.MustPrincipal(r.Context())
 
 	rows, err := h.db.Query(r.Context(), `
-		SELECT w.id, w.name, w.slug, w.description, w.owner_id, wm.role, w.created_at, w.updated_at
+		SELECT w.id, w.name, w.slug, w.description, w.owner_id, wm.role,
+		       w.logo_storage_backend, w.logo_storage_bucket, w.logo_storage_key, w.logo_content_type,
+		       w.created_at, w.updated_at
 		FROM workspaces w
 		JOIN workspace_members wm ON wm.workspace_id = w.id
 		WHERE wm.user_id = $1
@@ -255,10 +268,16 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	items := []Workspace{}
 	for rows.Next() {
 		var ws Workspace
-		if err := rows.Scan(&ws.ID, &ws.Name, &ws.Slug, &ws.Description, &ws.OwnerID, &ws.Role, &ws.CreatedAt, &ws.UpdatedAt); err != nil {
+		var lgBackend, lgBucket, lgKey, lgCT string
+		if err := rows.Scan(
+			&ws.ID, &ws.Name, &ws.Slug, &ws.Description, &ws.OwnerID, &ws.Role,
+			&lgBackend, &lgBucket, &lgKey, &lgCT,
+			&ws.CreatedAt, &ws.UpdatedAt,
+		); err != nil {
 			httpx.WriteError(w, err)
 			return
 		}
+		ws.LogoURL = storage.ResolveWorkspaceLogoURL(r.Context(), h.svc, h.signingSecret, ws.ID, lgBackend, lgBucket, lgKey, lgCT)
 		items = append(items, ws)
 	}
 	if err := rows.Err(); err != nil {
@@ -386,13 +405,18 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	principal := auth.MustPrincipal(r.Context())
 
 	var ws Workspace
+	var lgBackend, lgBucket, lgKey, lgCT string
 	err = h.db.QueryRow(r.Context(), `
-		SELECT w.id, w.name, w.slug, w.description, w.owner_id, wm.role, w.created_at, w.updated_at
+		SELECT w.id, w.name, w.slug, w.description, w.owner_id, wm.role,
+		       w.logo_storage_backend, w.logo_storage_bucket, w.logo_storage_key, w.logo_content_type,
+		       w.created_at, w.updated_at
 		FROM workspaces w
 		JOIN workspace_members wm ON wm.workspace_id = w.id
 		WHERE w.id = $1 AND wm.user_id = $2
 	`, wsID, principal.UserID).Scan(
-		&ws.ID, &ws.Name, &ws.Slug, &ws.Description, &ws.OwnerID, &ws.Role, &ws.CreatedAt, &ws.UpdatedAt,
+		&ws.ID, &ws.Name, &ws.Slug, &ws.Description, &ws.OwnerID, &ws.Role,
+		&lgBackend, &lgBucket, &lgKey, &lgCT,
+		&ws.CreatedAt, &ws.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -402,6 +426,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	ws.LogoURL = storage.ResolveWorkspaceLogoURL(r.Context(), h.svc, h.signingSecret, ws.ID, lgBackend, lgBucket, lgKey, lgCT)
 
 	httpx.WriteJSON(w, http.StatusOK, ws)
 }
@@ -461,6 +486,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var ws Workspace
+	var lgBackend, lgBucket, lgKey, lgCT string
 	err = h.db.QueryRow(r.Context(), `
 		UPDATE workspaces
 		SET name        = COALESCE($2, name),
@@ -468,9 +494,13 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		    description = COALESCE($4, description),
 		    updated_at  = NOW()
 		WHERE id = $1
-		RETURNING id, name, slug, description, owner_id, created_at, updated_at
+		RETURNING id, name, slug, description, owner_id,
+		          logo_storage_backend, logo_storage_bucket, logo_storage_key, logo_content_type,
+		          created_at, updated_at
 	`, wsID, name, slug, description).Scan(
-		&ws.ID, &ws.Name, &ws.Slug, &ws.Description, &ws.OwnerID, &ws.CreatedAt, &ws.UpdatedAt,
+		&ws.ID, &ws.Name, &ws.Slug, &ws.Description, &ws.OwnerID,
+		&lgBackend, &lgBucket, &lgKey, &lgCT,
+		&ws.CreatedAt, &ws.UpdatedAt,
 	)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -486,6 +516,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ws.Role = wsRole
+	ws.LogoURL = storage.ResolveWorkspaceLogoURL(r.Context(), h.svc, h.signingSecret, ws.ID, lgBackend, lgBucket, lgKey, lgCT)
 	httpx.WriteJSON(w, http.StatusOK, ws)
 }
 
@@ -594,6 +625,47 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jobRows.Close()
+
+	// Collect workspace logo and cascaded project logos before deletion.
+	var wsLogoBackend, wsLogoBucket, wsLogoKey string
+	if logoErr := tx.QueryRow(r.Context(), `
+		SELECT logo_storage_backend, logo_storage_bucket, logo_storage_key
+		FROM workspaces WHERE id = $1
+	`, wsID).Scan(&wsLogoBackend, &wsLogoBucket, &wsLogoKey); logoErr == nil && strings.TrimSpace(wsLogoKey) != "" {
+		if wsLogoBackend == storage.BackendS3 {
+			s3Refs = append(s3Refs, storage.ObjectRef{Backend: wsLogoBackend, Bucket: wsLogoBucket, Key: wsLogoKey})
+		} else {
+			localKeys = append(localKeys, wsLogoKey)
+		}
+	}
+	projLogoRows, err := tx.Query(r.Context(), `
+		SELECT logo_storage_backend, logo_storage_bucket, logo_storage_key
+		FROM projects
+		WHERE workspace_id = $1 AND logo_storage_key <> ''
+	`, wsID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	for projLogoRows.Next() {
+		var ref storage.ObjectRef
+		if scanErr := projLogoRows.Scan(&ref.Backend, &ref.Bucket, &ref.Key); scanErr != nil {
+			projLogoRows.Close()
+			httpx.WriteError(w, scanErr)
+			return
+		}
+		if ref.Backend == storage.BackendS3 {
+			s3Refs = append(s3Refs, ref)
+		} else {
+			localKeys = append(localKeys, ref.Key)
+		}
+	}
+	if err := projLogoRows.Err(); err != nil {
+		projLogoRows.Close()
+		httpx.WriteError(w, err)
+		return
+	}
+	projLogoRows.Close()
 
 	// Delete issues before workspace so issues.state_id ON DELETE RESTRICT cannot trip during cascade.
 	if _, err := tx.Exec(r.Context(), "DELETE FROM issues WHERE workspace_id = $1", wsID); err != nil {

@@ -343,6 +343,27 @@ func BuildKey(prefix string, spec KeySpec) (string, error) {
 		}
 		rel = fmt.Sprintf("avatars/%s/%s%s", userID, avatarID, ext)
 
+	case DomainLogos:
+		kind := strings.ToLower(strings.TrimSpace(spec.Kind))
+		switch kind {
+		case "workspaces", "projects":
+		default:
+			return "", invalidKeyError("invalid logo kind: " + kind)
+		}
+		scopeID, err := normalizeUUID(spec.ScopeID, "scope_id")
+		if err != nil {
+			return "", err
+		}
+		logoID, err := normalizeUUID(spec.ObjectID, "logo_id")
+		if err != nil {
+			return "", err
+		}
+		ext, err := validateExt(spec.Ext)
+		if err != nil {
+			return "", err
+		}
+		rel = fmt.Sprintf("logos/%s/%s/%s%s", kind, scopeID, logoID, ext)
+
 	case DomainCompute:
 		wsID, err := normalizeUUID(spec.ScopeID, "workspace_id")
 		if err != nil {
