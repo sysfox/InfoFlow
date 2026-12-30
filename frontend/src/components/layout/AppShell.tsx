@@ -183,6 +183,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
 
   const wsMenuRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
+  const userMenuButtonRef = useRef<HTMLButtonElement>(null);
   const drawerTouchStartRef = useRef<{ x: number; y: number; axis: "x" | null; startTime: number } | null>(null);
 
   // Mobile sidebar drawer mount/exit animation lifecycle
@@ -318,14 +319,33 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
         return;
       }
       if (key === "escape") {
-        if (wsMenuOpen) setWsMenuOpen(false);
-        if (userMenuOpen) setUserMenuOpen(false);
-        if (mobileOpen) setMobileOpen(false);
+        if (wsMenuOpen) {
+          setWsMenuOpen(false);
+        } else if (userMenuOpen) {
+          setUserMenuOpen(false);
+          userMenuButtonRef.current?.focus();
+        } else if (mobileOpen) {
+          setMobileOpen(false);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onOpenCommandPalette, wsMenuOpen, userMenuOpen, mobileOpen]);
+
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setUserMenuOpen(false);
+        userMenuButtonRef.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", onEscape, true);
+    return () => document.removeEventListener("keydown", onEscape, true);
+  }, [userMenuOpen]);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -883,6 +903,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
 
           <div ref={isMobileDrawer === mobileOpen ? userMenuRef : undefined} className="relative">
             <button
+              ref={isMobileDrawer === mobileOpen ? userMenuButtonRef : undefined}
               type="button"
               onClick={() => setUserMenuOpen((o) => !o)}
               className={cn(
@@ -1144,9 +1165,9 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
 
       {/* Main area */}
       <div className="flex flex-1 flex-col min-w-0 h-full">
-        {/* Compact top header bar (wraps project nav cleanly onto a dedicated scrollable row on mobile) */}
-        <header className="flex flex-wrap md:flex-nowrap min-h-12 md:h-12 items-center justify-between gap-x-2 md:gap-x-3 px-3 pt-[env(safe-area-inset-top)] border-b border-subtle bg-surface-1 shrink-0">
-          <div className="flex h-12 md:h-auto flex-1 md:flex-initial items-center gap-1.5 min-w-0 md:shrink-0">
+        {/* Compact top header bar (wraps project nav cleanly onto a dedicated scrollable row below 2xl) */}
+        <header className="flex flex-wrap 2xl:flex-nowrap min-h-12 2xl:h-12 items-center justify-between gap-x-2 2xl:gap-x-3 px-3 pt-[env(safe-area-inset-top)] border-b border-subtle bg-surface-1 shrink-0">
+          <div className="flex h-12 2xl:h-auto flex-1 2xl:flex-initial items-center gap-1.5 min-w-0 2xl:shrink-0">
             <button
               type="button"
               onClick={toggleCollapsed}
@@ -1278,11 +1299,11 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
             </nav>
           </div>
 
-          {/* Inline Project Context Nav (full-width scrollable sub-bar on mobile, inline on md+) */}
+          {/* Inline Project Context Nav (full-width scrollable sub-bar below 2xl, inline on 2xl+) */}
           {projectNavItems.length > 0 && (
             <nav
               aria-label={t("nav.projectNav")}
-              className="if-scroll-fade-x order-3 md:order-2 flex basis-full md:basis-auto md:flex-1 items-center gap-1 md:gap-0.5 overflow-x-auto scrollbar-none min-w-0 justify-start md:justify-center -mx-3 px-3 pr-7 md:mx-0 md:px-1 md:pr-1 py-1.5 md:py-0 border-t border-subtle md:border-t-0"
+              className="if-scroll-fade-x order-3 2xl:order-2 flex basis-full 2xl:basis-auto 2xl:flex-1 items-center gap-1 overflow-x-auto scrollbar-none min-w-0 justify-start -mx-3 px-3 pr-7 2xl:mx-0 2xl:px-1 2xl:pr-1 py-1.5 2xl:py-0 border-t border-subtle 2xl:border-t-0"
             >
               {projectNavItems.map(({ to, label, icon: Icon }) => (
                 <NavLink
@@ -1290,7 +1311,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                   to={to}
                   className={({ isActive }) =>
                     cn(
-                      "inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 md:px-2.5 h-9 md:h-7 text-12 whitespace-nowrap transition-colors",
+                      "inline-flex shrink-0 items-center gap-1.5 md:gap-1 rounded-md px-2.5 md:px-2 h-8 md:h-7 text-12 whitespace-nowrap transition-colors",
                       isActive
                         ? "bg-accent-subtle text-accent-primary font-medium"
                         : "text-secondary hover:text-primary hover:bg-layer-transparent-hover"
@@ -1305,7 +1326,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
           )}
 
           {/* Right utility cluster */}
-          <div className="order-2 md:order-3 flex items-center gap-1 shrink-0">
+          <div className="order-2 2xl:order-3 flex items-center gap-1 shrink-0">
             {wsId && canAccessWorkspaceTools && (
               <NotificationBellPopover workspaceId={wsId} />
             )}
