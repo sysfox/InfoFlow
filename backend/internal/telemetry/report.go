@@ -31,6 +31,8 @@ const (
 	ReportTriggerScheduled = "scheduled"
 	ReportTriggerManual    = "manual"
 	ReportTriggerCLI       = "cli"
+
+	staleRunningTimeout = 15 * time.Minute
 )
 
 // RuntimeStats summarizes Go runtime and realtime stream metrics.
@@ -554,7 +556,22 @@ func (r *Reporter) GenerateReport(ctx context.Context, opts GenerateOptions) (*S
 	claimedInDB := false
 
 	// Reserve scheduled period row atomically so restarts / multiple replicas never duplicate reports.
+	// First mark any crashed/stale running reservation for this period_key as failed so it never blocks permanently.
 	if opts.PeriodKey != "" && r.db != nil && r.db.ActivePool() != nil {
+		staleCutoff := now.Add(-staleRunningTimeout)
+		cctx, ccancel := context.WithTimeout(ctx, 5*time.Second)
+		if _, staleErr := r.db.Exec(cctx, `
+			UPDATE system_reports
+			SET status = $2,
+			    error_message = 'stale running report timed out'
+			WHERE period_key = $1
+			  AND status = $3
+			  AND created_at < $4
+		`, opts.PeriodKey, ReportStatusFailed, ReportStatusRunning, staleCutoff); staleErr != nil {
+			slog.Warn("failed to clear stale running system_reports row", "period_key", opts.PeriodKey, "err", staleErr)
+		}
+		ccancel()
+
 		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		tag, err := r.db.Exec(pctx, `
 			INSERT INTO system_reports (
@@ -646,6 +663,15 @@ func (r *Reporter) GenerateReport(ctx context.Context, opts GenerateOptions) (*S
 			cancel()
 			if dbErr != nil {
 				slog.Warn("failed to persist system_reports row", "report_id", rec.ID, "err", dbErr)
+				if claimedInDB {
+					fctx, fcancel := context.WithTimeout(context.Background(), 5*time.Second)
+					_, _ = r.db.Exec(fctx, `
+						UPDATE system_reports
+						SET status = $2, error_message = $3
+						WHERE id = $1
+					`, rec.ID, ReportStatusFailed, dbErr.Error())
+					fcancel()
+				}
 			}
 		}
 	}
