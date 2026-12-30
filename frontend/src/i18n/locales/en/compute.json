@@ -184,7 +184,7 @@
     "root": "outputs",
     "offlineNotice": "Compute node is offline. Artifact browsing and downloads are unavailable.",
     "nodeDeletedNotice": "Compute node was deleted. Unarchived artifacts are unavailable.",
-    "purgedNotice": "Job artifacts have been purged by GC.",
+    "purgedNotice": "Job artifacts have been automatically purged.",
     "downloadOnly": "Download only",
     "name": "Name",
     "size": "Size",

@@ -1,6 +1,6 @@
 {
   "title": "关联基础设施",
-  "reverseTitle": "关联事项",
+  "reverseTitle": "关联任务",
   "addLink": "关联实体",
   "entityType": "类型",
   "entityId": "实体 ID",
@@ -11,7 +11,7 @@
   "cancel": "取消",
   "unlink": "解除关联",
   "empty": "暂无关联实体",
-  "emptyReverse": "暂无关联事项",
+  "emptyReverse": "暂无关联任务",
   "deleted": "已删除",
   "loadError": "加载关联失败",
   "invalidId": "请输入有效的 UUID",
@@ -22,9 +22,9 @@
     "printer": "打印机",
     "compute_job": "计算任务",
     "compute_bundle": "计算包",
-    "page": "页面",
+    "page": "文档",
     "alert_event": "告警事件",
-    "task_run": "任务运行"
+    "task_run": "任务执行记录"
   },
   "priorities": {
     "urgent": "紧急",

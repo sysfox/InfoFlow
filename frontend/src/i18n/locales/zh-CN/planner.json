@@ -33,7 +33,7 @@
     "minutes": "分钟数",
     "date": "日期",
     "note": "备注",
-    "billable": "计费",
+    "billable": "可计费",
     "total": "合计：{{value}}",
     "hoursShort": "{{h}}小时{{m}}分",
     "minutesShort": "{{m}}分"

@@ -4,13 +4,13 @@
     "totalIssues": "总任务数",
     "overdue": "已逾期",
     "blocked": "被阻塞",
-    "avgCycleDays": "平均周期时长(天)",
-    "avgLeadDays": "平均交付时长(天)"
+    "avgCycleDays": "平均周期时间（天）",
+    "avgLeadDays": "平均交付时间（天）"
   },
   "charts": {
     "stateDistribution": "状态分布",
     "priorityDistribution": "优先级分布",
-    "cfd": "累计流图 (30天)",
+    "cfd": "累积流图 (30 天)",
     "noData": "暂无数据"
   },
   "burndown": {

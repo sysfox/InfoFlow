@@ -238,7 +238,7 @@
     "searching": "Searching",
     "toggleScope": "Toggle search scope",
     "scopeProject": "Current project",
-    "scopeWorkspace": "All workspace",
+    "scopeWorkspace": "Entire workspace",
     "noResults": "No results matching \"{{query}}\"",
     "groups": {
       "quickJump": "Quick jump",

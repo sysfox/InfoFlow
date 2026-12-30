@@ -31,7 +31,7 @@
     "remoteShort": "远程",
     "computeShort": "算力节点",
     "offlineShort": "离线",
-    "computeNodes": "计算节点 (OrcaSlicer)",
+    "computeNodes": "算力节点 (OrcaSlicer)",
     "manage": "管理引擎..."
   },
   "viewport": {
@@ -47,11 +47,11 @@
     "top": "顶视",
     "front": "前视",
     "right": "右视",
-    "fit": "居中"
+    "fit": "适配视图"
   },
   "hud": {
     "center": "居中",
-    "dropToBed": "落床",
+    "dropToBed": "贴底",
     "autoFlat": "自动放平",
     "reset": "重置",
     "uniformScale": "等比缩放",
@@ -69,7 +69,7 @@
     "resetTransform": "重置变换",
     "delete": "删除",
     "arrange": "自动排盘",
-    "fitView": "居中视图",
+    "fitView": "适配视图",
     "resetView": "重置视角",
     "addPlate": "新增打印盘"
   },
@@ -101,7 +101,7 @@
     "savePreset": "保存预设",
     "presetNamePlaceholder": "预设名称",
     "save": "保存",
-    "presetSaved": "已保存预设“{{name}}”",
+    "presetSaved": "已保存预设「{{name}}」",
     "deletePreset": "删除自定义预设"
   },
   "filamentCategories": {
@@ -130,7 +130,7 @@
     "costPerKg": "单价 / kg",
     "savePreset": "保存耗材预设",
     "deletePreset": "删除耗材预设",
-    "presetSaved": "已保存耗材“{{name}}”"
+    "presetSaved": "已保存耗材「{{name}}」"
   },
   "plateTypes": {
     "textured_pei": "纹理 PEI",
@@ -173,10 +173,10 @@
     "xyGap": "XY 间距",
     "interfaceLayers": "接触层数",
     "adhesion": "底面附着",
-    "brimWidth": "Brim 宽度",
-    "skirtLoops": "Skirt 圈数",
-    "skirtDistance": "Skirt 距离",
-    "raftLayers": "Raft 层数",
+    "brimWidth": "外沿宽度",
+    "skirtLoops": "裙边圈数",
+    "skirtDistance": "裙边距离",
+    "raftLayers": "底座层数",
     "zHop": "Z 抬升",
     "wipeTower": "擦料塔",
     "wipeTowerWidth": "擦料塔宽度",
@@ -191,7 +191,7 @@
   "infill": {
     "grid": "网格",
     "rectilinear": "直线",
-    "gyroid": "陀螺仪",
+    "gyroid": "螺旋体",
     "honeycomb": "蜂窝",
     "lightning": "闪电"
   },
@@ -206,8 +206,8 @@
   "adhesion": {
     "none": "无",
     "skirt": "裙边",
-    "brim": "外沿 Brim",
-    "raft": "基底 Raft"
+    "brim": "外沿",
+    "raft": "底座"
   },
   "objects": {
     "count": "个对象",
@@ -237,10 +237,10 @@
       "top_solid": "顶面",
       "bottom_solid": "底面",
       "support": "支撑",
-      "support_interface": "支撑面",
-      "brim": "Brim",
-      "skirt": "Skirt",
-      "raft": "Raft",
+      "support_interface": "支撑接触面",
+      "brim": "外沿",
+      "skirt": "裙边",
+      "raft": "底座",
       "wipe_tower": "擦料塔",
       "travel": "空驶"
     }
@@ -265,7 +265,7 @@
     "noOnlinePrinters": "当前工作区无在线打印机。",
     "sending": "上传中...",
     "confirm": "发送并打印",
-    "success": "已发送“{{name}}”到 {{printer}}",
+    "success": "已发送「{{name}}」到 {{printer}}",
     "options": {
       "bedLeveling": "自动调平",
       "flowCalibration": "流量校准",
@@ -278,7 +278,7 @@
   },
   "workers": {
     "title": "外部 OrcaSlicer 引擎",
-    "quickStart": "伴侣启动命令",
+    "quickStart": "本地引擎启动命令",
     "empty": "暂未配置外部引擎。",
     "testHealth": "检测",
     "addTitle": "添加引擎",
@@ -286,12 +286,12 @@
     "mode": "连接模式",
     "modeDirect": "浏览器直连 (127.0.0.1)",
     "modeRemote": "远程服务器（代理）",
-    "endpoint": "地址 URL",
+    "endpoint": "接口地址",
     "token": "Bearer 令牌",
     "tokenPlaceholder": "可选",
     "addBtn": "添加引擎",
-    "computeNodesTitle": "计算节点（内置 OrcaSlicer）",
-    "computeNodesEmpty": "暂无开启 OrcaSlicer 的计算节点。",
+    "computeNodesTitle": "算力节点（内置 OrcaSlicer）",
+    "computeNodesEmpty": "暂无开启 OrcaSlicer 的算力节点。",
     "manageComputeNodes": "前往算力设置开启",
     "installSlicer": "安装 OrcaSlicer",
     "installingSlicer": "安装中..."

@@ -6,7 +6,7 @@
   "providerLabel": "平台",
   "repoLabel": "仓库（owner/repo）",
   "repoPlaceholder": "org/repo",
-  "autoLinkLabel": "自动识别提交/PR 中的工作项编号",
+  "autoLinkLabel": "自动关联提交/PR 中的任务编号",
   "secretNoticeTitle": "Webhook 密钥（仅显示一次）",
   "webhookUrlLabel": "Webhook 地址",
   "webhookSecretLabel": "密钥",

@@ -7,9 +7,9 @@
     "remove": "移除关联",
     "types": {
       "blocks": "阻塞",
-      "blocked_by": "被阻塞于",
-      "relates_to": "关联于",
-      "duplicate_of": "重复于"
+      "blocked_by": "受阻于",
+      "relates_to": "关联",
+      "duplicate_of": "重复自"
     },
     "incoming": "反向关联",
     "outgoing": "正向关联"
@@ -36,7 +36,7 @@
     "priority": "优先级",
     "assignee": "负责人",
     "unassigned": "未指派",
-    "cycle": "周期",
+    "cycle": "迭代",
     "module": "模块",
     "dueDate": "截止日期",
     "delete": "删除",

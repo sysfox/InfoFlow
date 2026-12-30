@@ -269,7 +269,7 @@
     "options": {
       "bedLeveling": "Bed leveling",
       "flowCalibration": "Flow calibration",
-      "vibrationCalibration": "Vibration test",
+      "vibrationCalibration": "Vibration compensation",
       "firstLayerInspection": "First layer scan",
       "timelapse": "Timelapse",
       "useMaterialSystem": "Use AMS / IFS",
@@ -278,7 +278,7 @@
   },
   "workers": {
     "title": "External OrcaSlicer Workers",
-    "quickStart": "Companion start command",
+    "quickStart": "Local worker start command",
     "empty": "No external workers configured.",
     "testHealth": "Check",
     "addTitle": "Add Worker",

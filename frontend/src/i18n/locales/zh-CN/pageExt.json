@@ -1,6 +1,6 @@
 {
   "editor": {
-    "placeholder": "编写 Markdown，输入 / 插入块...",
+    "placeholder": "编写 Markdown，或输入 / 调用命令...",
     "slashTitle": "命令",
     "toc": "目录",
     "tocEmpty": "暂无标题",
@@ -15,7 +15,7 @@
       "code": "代码块",
       "mermaid": "Mermaid 图表",
       "issueRef": "引用任务",
-      "pageLink": "页面双链",
+      "pageLink": "文档双链",
       "toggle": "折叠区块"
     }
   },
@@ -61,13 +61,13 @@
     "empty": "暂无模板"
   },
   "shares": {
-    "title": "分享页面",
+    "title": "分享文档",
     "create": "创建链接",
     "tokenOnce": "请立即复制此链接，之后不再显示。",
     "expiresAt": "过期时间",
     "revoke": "撤销",
     "empty": "暂无分享链接",
-    "publicUnavailable": "该分享页面不可用",
+    "publicUnavailable": "该分享文档不可用",
     "publicReadOnly": "只读"
   },
   "errors": {

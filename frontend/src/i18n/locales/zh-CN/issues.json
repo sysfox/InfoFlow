@@ -2,7 +2,7 @@
   "page": {
     "projectNotFound": "未找到项目",
     "projectLoadFailed": "你可能没有访问该项目的权限。",
-    "showingPartial": "当前显示前 {{shown}} / {{total}} 条 — 请缩小筛选范围查看更多",
+    "showingPartial": "当前显示前 {{shown}} 条（共 {{total}} 条）— 请缩小筛选范围查看更多",
     "readOnly": "只读",
     "searchPlaceholder": "搜索任务...",
     "searchAria": "搜索任务",
@@ -196,7 +196,7 @@
     "deleteModalTitle": "删除任务",
     "deleteModalDescription": "确定要永久删除 {{identifier}}「{{title}}」吗？此操作无法撤销。",
     "deleteModalDescriptionFallback": "此操作无法撤销。",
-    "deleteModalBody": "该任务下的所有评论、活动记录和关联信息将被一并移除。",
+    "deleteModalBody": "该任务下的所有评论、动态记录和关联信息将被一并移除。",
     "errors": {
       "updateFailed": "更新任务失败。",
       "deleteFailed": "删除任务失败。",

@@ -72,45 +72,45 @@
   "roles": {
     "workspace": {
       "owner": {
-        "label": "Owner"
+        "label": "所有者"
       },
       "admin": {
-        "label": "Admin"
+        "label": "管理员"
       },
       "member": {
-        "label": "Member"
+        "label": "成员"
       },
       "guest": {
-        "label": "Guest"
+        "label": "访客"
       }
     },
     "project": {
       "admin": {
-        "label": "Admin"
+        "label": "管理员"
       },
       "member": {
-        "label": "Member"
+        "label": "成员"
       },
       "viewer": {
-        "label": "Viewer"
+        "label": "查看者"
       }
     }
   },
   "stateGroups": {
     "backlog": {
-      "label": "待规划 (Backlog)"
+      "label": "待规划"
     },
     "unstarted": {
-      "label": "未开始 (Unstarted)"
+      "label": "未开始"
     },
     "started": {
-      "label": "进行中 (Started)"
+      "label": "进行中"
     },
     "completed": {
-      "label": "已完成 (Completed)"
+      "label": "已完成"
     },
     "cancelled": {
-      "label": "已取消 (Cancelled)"
+      "label": "已取消"
     }
   },
   "priorities": {
@@ -155,7 +155,7 @@
     "planner": "日程",
     "insights": "洞察",
     "channels": "频道",
-    "checkins": "站会",
+    "checkins": "汇报",
     "automations": "自动化",
     "intake": "收集箱",
     "nodes": "子节点",
@@ -204,8 +204,8 @@
       "printers": "3D 打印机",
       "docs": "文档",
       "online": "在线",
-      "printing": "{{count}} 打印中",
-      "alerts": "{{count}} 告警"
+      "printing": "{{count}} 台打印中",
+      "alerts": "{{count}} 条告警"
     }
   },
   "modals": {
@@ -239,7 +239,7 @@
     "toggleScope": "切换搜索范围",
     "scopeProject": "当前项目",
     "scopeWorkspace": "全部工作区",
-    "noResults": "未找到与 “{{query}}” 匹配的内容",
+    "noResults": "未找到与「{{query}}」匹配的内容",
     "groups": {
       "quickJump": "快速跳转",
       "issues": "任务",

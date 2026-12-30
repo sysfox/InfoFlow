@@ -28,15 +28,15 @@
     "allStatuses": "全部状态",
     "kinds": {
       "all": "全部",
-      "gateway": "Gateway",
-      "compute": "Compute"
+      "gateway": "网关",
+      "compute": "算力"
     },
     "statuses": {
       "online": "在线",
       "offline": "离线",
       "revoked": "已吊销"
     },
-    "showingCount": "当前显示 {{shown}} / {{total}} 个节点",
+    "showingCount": "当前显示 {{shown}} 个节点（共 {{total}} 个）",
     "cardViewAria": "卡片视图",
     "tableViewAria": "表格视图",
     "loading": "正在加载节点...",
@@ -76,11 +76,11 @@
   "update": {
     "stages": {
       "dispatched": "已下发更新",
-      "downloading": "下载新版本中",
-      "verifying": "校验安装包中",
-      "smoke_test": "新版本自检中",
-      "replacing": "替换二进制中",
-      "restarting": "重启 Agent 中",
+      "downloading": "正在下载新版本",
+      "verifying": "正在校验 SHA-256",
+      "smoke_test": "正在执行自检",
+      "replacing": "正在替换程序",
+      "restarting": "正在重启 Agent",
       "succeeded": "已更新至 {{version}}",
       "up_to_date": "已是最新版本",
       "failed": "更新失败"
@@ -109,15 +109,15 @@
     "labelField": "标签",
     "kindField": "节点类型",
     "kinds": {
-      "gateway": "Gateway (Linux)",
-      "compute": "Compute (Windows / Ubuntu)"
+      "gateway": "网关 (Linux)",
+      "compute": "算力 (Windows / Ubuntu)"
     },
     "groupField": "分组",
     "maxUsesField": "最大使用次数",
     "expiresField": "有效期 (小时)",
     "generateButton": "生成授权码",
     "createFailed": "生成授权码失败。",
-    "readOnlyNotice": "只读视图：仅工作区管理员和拥有者可以生成或删除节点授权码。",
+    "readOnlyNotice": "只读视图：仅工作区管理员和所有者可以生成或删除节点授权码。",
     "loadFailed": "加载授权码列表失败。",
     "deleteFailed": "删除授权码失败。",
     "columns": {
@@ -146,7 +146,7 @@
     "copyHeadlessLabel": "无交互一键安装命令（自动化）",
     "copyComputeWindowsLabel": "Windows PowerShell 安装命令",
     "copyComputeLinuxLabel": "Ubuntu / Linux Bash 安装命令",
-    "windowsSmartScreenNote": "第一期为免签二进制：Windows 首次运行可能触发 SmartScreen 提示。",
+    "windowsSmartScreenNote": "当前版本尚未代码签名，Windows 首次运行可能触发 SmartScreen 提示。",
     "guiWizardTitle": "图形化安装（推荐）",
     "guiWizardHint": "下载 infoflow-compute-agent 后双击运行，会自动打开图形化安装向导，填入主控地址与授权码即可一键安装并启动。",
     "localGuiHint": "本地 Web GUI：http://127.0.0.1:19820（桌面环境含托盘图标；无桌面 Linux 可通过 SSH 端口转发访问）。",
@@ -155,7 +155,7 @@
     "downloadLinux": "Linux ({{arch}})",
     "masterUrlLabel": "主控地址",
     "cliFallbackTitle": "命令行安装",
-    "noInstallerSynced": "主控尚未缓存计算节点安装包。",
+    "noInstallerSynced": "主控尚未缓存算力节点安装包。",
     "goToReleases": "前往版本发布同步或上传",
     "downloadFailed": "下载失败。",
     "copy": "复制",
@@ -177,7 +177,7 @@
     "targetGroupPlaceholder": "(全部节点)",
     "createButton": "创建任务",
     "createFailed": "创建任务失败。",
-    "readOnlyNotice": "只读视图：仅工作区管理员和拥有者可以执行批量命令或管理定时任务。",
+    "readOnlyNotice": "只读视图：仅工作区管理员和所有者可以执行批量命令或管理定时任务。",
     "loadTasksFailed": "加载定时任务失败。",
     "loadRunsFailed": "加载任务记录失败。",
     "runFailed": "执行任务失败。",
@@ -206,7 +206,7 @@
     "intervalField": "探测间隔 (秒)",
     "createButton": "创建监控",
     "createFailed": "创建监控失败。",
-    "readOnlyNotice": "只读视图：仅工作区管理员和拥有者可以创建或删除服务监控。",
+    "readOnlyNotice": "只读视图：仅工作区管理员和所有者可以创建或删除服务监控。",
     "loadFailed": "加载监控列表失败。",
     "deleteFailed": "删除监控失败。",
     "columns": {
@@ -242,7 +242,7 @@
     "webhookField": "Webhook URL（可选）",
     "createButton": "创建规则",
     "createFailed": "创建告警规则失败。",
-    "readOnlyNotice": "只读视图：仅工作区管理员和拥有者可以管理告警规则和处理告警事件。",
+    "readOnlyNotice": "只读视图：仅工作区管理员和所有者可以管理告警规则和处理告警事件。",
     "loadRulesFailed": "加载告警规则失败。",
     "loadEventsFailed": "加载告警事件失败。",
     "deleteRuleFailed": "删除告警规则失败。",
@@ -263,8 +263,8 @@
     "allKinds": "全部类型",
     "allOs": "全部系统",
     "kinds": {
-      "gateway": "Gateway",
-      "compute": "Compute"
+      "gateway": "网关",
+      "compute": "算力"
     },
     "notesField": "更新说明",
     "notesPlaceholder": "问题修复与优化...",
@@ -315,7 +315,7 @@
     },
     "ota": {
       "title": "云端 Agent OTA 与自动更新",
-      "subtitle": "从 GitHub Releases 或自定义扁平 HTTPS 镜像同步并校验 Linux Agent 二进制包，可选自动推送至在线及重连节点。",
+      "subtitle": "从 GitHub Releases 或自定义 HTTPS 镜像源同步并校验 Linux Agent 安装包，可选自动推送至在线及重连节点。",
       "checkButton": "检查更新",
       "syncButton": "同步版本包",
       "syncAndUpdateButton": "同步并更新在线节点",
@@ -326,7 +326,7 @@
       "lastSync": "上次同步",
       "never": "从未",
       "policyTitle": "自动 OTA 策略与镜像源",
-      "mirrorUrlField": "发布源 / 扁平 HTTPS 镜像地址（留空使用 GitHub Releases）",
+      "mirrorUrlField": "发布源 / HTTPS 镜像地址（留空使用 GitHub Releases）",
       "intervalField": "检查间隔 (分钟)",
       "autoCheck": "定时检查新版本",
       "autoSync": "自动同步新 Agent 版本包",
@@ -336,7 +336,7 @@
       "checkedDone": "更新检查完成。",
       "checkFailed": "检查失败：{{message}}",
       "syncedMessage": "已从发布源同步 Agent v{{version}}。",
-      "syncedAndDispatched": "已同步 v{{version}}，并向 {{count}} 个在线节点下发更新指令。",
+      "syncedAndDispatched": "已同步 v{{version}}，并向 {{count}} 台在线节点下发更新指令。",
       "syncFailed": "同步失败：{{message}}",
       "settingsSaved": "Agent OTA 策略已保存。",
       "settingsFailed": "保存 OTA 策略失败：{{message}}",
@@ -443,10 +443,10 @@
       "readOnly": "只读"
     },
     "bindings": {
-      "title": "共享工作空间",
-      "addButton": "绑定工作空间",
-      "workspaceField": "工作空间",
-      "selectWorkspace": "选择工作空间...",
+      "title": "共享工作区",
+      "addButton": "绑定工作区",
+      "workspaceField": "工作区",
+      "selectWorkspace": "选择工作区...",
       "displayNameField": "显示名称（可选）",
       "maxConcurrencyField": "最大并发",
       "storageQuotaField": "配额 (GB)",
@@ -457,19 +457,19 @@
       "isolatePython": "隔离 Python",
       "sharedDataDirs": "只读公共数据目录",
       "noSharedDirs": "本地未配置",
-      "empty": "暂无共享工作空间绑定。",
+      "empty": "暂无共享工作区绑定。",
       "save": "保存绑定",
       "edit": "编辑",
       "remove": "移除",
       "cancel": "取消",
       "confirmRemove": "确定移除「{{name}}」的绑定并吊销其成员授权吗？",
-      "loadFailed": "加载工作空间绑定失败。",
+      "loadFailed": "加载工作区绑定失败。",
       "saveFailed": "保存绑定失败。",
       "deleteFailed": "移除绑定失败。",
-      "modalTitle": "绑定工作空间",
+      "modalTitle": "绑定工作区",
       "editModalTitle": "编辑绑定：{{name}}",
       "columns": {
-        "workspace": "工作空间",
+        "workspace": "工作区",
         "status": "状态",
         "limits": "并发 / 配额",
         "policies": "隔离与 MCP",
@@ -569,9 +569,9 @@
   "uninstall": {
     "title": "卸载节点",
     "platforms": {
-      "computeWindows": "Compute · Windows",
-      "computeLinux": "Compute · Linux",
-      "gatewayLinux": "Gateway · Linux"
+      "computeWindows": "算力 · Windows",
+      "computeLinux": "算力 · Linux",
+      "gatewayLinux": "网关 · Linux"
     },
     "cmds": {
       "winScript": "PowerShell 脚本卸载",

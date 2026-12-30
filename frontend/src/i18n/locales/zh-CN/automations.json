@@ -38,12 +38,12 @@
   "delete": "删除",
   "close": "关闭",
   "triggers": {
-    "issue.created": "创建工作项",
-    "issue.updated": "更新工作项",
+    "issue.created": "创建任务",
+    "issue.updated": "更新任务",
     "issue.state_changed": "状态变更",
-    "issue.assigned": "指派变更",
-    "issue.commented": "新增评论",
-    "intake.created": "收到分诊项",
+    "issue.assigned": "任务指派",
+    "issue.commented": "任务新增评论",
+    "intake.created": "收到收集条目",
     "cycle.completed": "迭代完成",
     "schedule": "定时触发"
   },

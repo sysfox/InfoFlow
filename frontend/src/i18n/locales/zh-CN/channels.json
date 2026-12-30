@@ -31,7 +31,7 @@
   "cancel": "取消",
   "delete": "删除",
   "edited": "（已编辑）",
-  "addReaction": "添加表态",
+  "addReaction": "添加回应",
   "errors": {
     "loadFailed": "加载频道失败",
     "saveFailed": "操作失败"

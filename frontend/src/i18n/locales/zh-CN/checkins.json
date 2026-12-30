@@ -1,16 +1,16 @@
 {
-  "title": "异步站会",
-  "newCheckin": "新建打卡",
-  "createCheckin": "创建打卡",
+  "title": "异步汇报",
+  "newCheckin": "新建汇报",
+  "createCheckin": "创建汇报",
   "deleteCheckin": "删除",
-  "empty": "暂无打卡配置",
-  "selectCheckin": "请选择一项打卡",
+  "empty": "暂无汇报配置",
+  "selectCheckin": "请选择一项汇报",
   "noResponses": "暂无提交记录",
   "titleLabel": "标题",
   "titlePlaceholder": "每日站会",
   "promptLabel": "提问内容",
   "promptPlaceholder": "已完成什么？下一步计划？是否有阻塞？",
-  "scheduleLabel": "计划（cron）",
+  "scheduleLabel": "执行计划（cron）",
   "schedulePlaceholder": "0 9 * * 1-5",
   "enabled": "已启用",
   "disabled": "已停用",
@@ -19,7 +19,7 @@
   "toggle": "切换",
   "submitResponse": "提交回复",
   "responseDate": "日期",
-  "responsePlaceholder": "填写今日进展...",
+  "responsePlaceholder": "填写进展...",
   "moodLabel": "状态",
   "moods": {
     "none": "无",
@@ -33,7 +33,7 @@
   "cancel": "取消",
   "delete": "删除",
   "errors": {
-    "loadFailed": "加载异步站会失败",
+    "loadFailed": "加载异步汇报失败",
     "saveFailed": "操作失败"
   }
 }
