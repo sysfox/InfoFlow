@@ -29,4 +29,4 @@ export { RouteProgressBar, type RouteProgressBarProps } from "./RouteProgressBar
 export { Avatar, type AvatarProps, type AvatarSize } from "./Avatar";
 export { EmptyState, type EmptyStateProps } from "./EmptyState";
 export { Spinner, type SpinnerProps, type SpinnerTone } from "./Spinner";
-export { ProjectIcon } from "./ProjectIcon";
+export { ProjectIcon, ProjectLogo } from "./ProjectIcon";

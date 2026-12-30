@@ -1,10 +1,14 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { Archive, Lock, Save, Trash2 } from "lucide-react";
+import { Archive, Lock, Save, Trash2, Upload } from "lucide-react";
 import { api, ApiError } from "../../../api/client";
-import { Badge, Button, cn, Input } from "../../../components/ui";
+import { Badge, Button, cn, Input, ProjectLogo } from "../../../components/ui";
+import {
+  PROJECT_IDENTIFIER_MAX_RUNES,
+  validateProjectIdentifier,
+} from "../../../lib/projectIdentifier";
 import {
   ConfirmDeleteModal,
   ProjectIcon,
@@ -17,6 +21,14 @@ import {
   PROJECT_ICON_OPTIONS,
   type ProjectDetail,
 } from "../constants";
+
+const MAX_LOGO_BYTES = 2 * 1024 * 1024;
+const ALLOWED_LOGO_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
 
 export function ProjectGeneralSection({
   workspaceId,
@@ -33,18 +45,23 @@ export function ProjectGeneralSection({
   const canDelete = project.access.can_delete_project;
 
   const [name, setName] = useState(project.name);
+  const [identifier, setIdentifier] = useState(project.identifier);
   const [description, setDescription] = useState(project.description ?? "");
   const [icon, setIcon] = useState(project.icon || "folder");
   const [isPrivate, setIsPrivate] = useState(project.is_private);
   const [isArchived, setIsArchived] = useState(project.is_archived);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [logoError, setLogoError] = useState("");
+  const [logoSuccess, setLogoSuccess] = useState("");
+  const logoInputRef = useRef<HTMLInputElement>(null);
 
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteError, setDeleteError] = useState("");
 
   useEffect(() => {
     setName(project.name);
+    setIdentifier(project.identifier);
     setDescription(project.description ?? "");
     setIcon(project.icon || "folder");
     setIsPrivate(project.is_private);
@@ -52,6 +69,7 @@ export function ProjectGeneralSection({
   }, [
     project.id,
     project.name,
+    project.identifier,
     project.description,
     project.icon,
     project.is_private,
@@ -60,14 +78,91 @@ export function ProjectGeneralSection({
 
   const isDirty =
     name.trim() !== project.name ||
+    identifier.trim() !== project.identifier ||
     description.trim() !== (project.description ?? "") ||
     icon !== (project.icon || "folder") ||
     isPrivate !== project.is_private ||
     isArchived !== project.is_archived;
 
+  const uploadLogoMutation = useMutation({
+    mutationFn: (file: File) => {
+      const formData = new FormData();
+      formData.append("file", file);
+      return api.upload<ProjectDetail>(
+        `/api/v1/workspaces/${workspaceId}/projects/${project.id}/logo`,
+        formData
+      );
+    },
+    onSuccess: (updated) => {
+      setLogoError("");
+      setLogoSuccess(t("projGeneral.logoUploaded"));
+      queryClient.setQueryData<ProjectDetail | undefined>(
+        ["project", workspaceId, project.id],
+        (prev) => (prev ? { ...prev, logo_url: updated.logo_url } : prev)
+      );
+      void queryClient.invalidateQueries({ queryKey: ["project", workspaceId, project.id] });
+      void queryClient.invalidateQueries({ queryKey: ["projects", workspaceId] });
+    },
+    onError: (err) => {
+      setLogoSuccess("");
+      if (err instanceof ApiError) {
+        if (err.code === "CONTENT_MODERATION_REJECTED") {
+          setLogoError(t("projGeneral.logoModerationRejected"));
+          return;
+        }
+        if (err.code === "MODERATION_UNAVAILABLE") {
+          setLogoError(t("projGeneral.logoModerationUnavailable"));
+          return;
+        }
+        setLogoError(err.message);
+        return;
+      }
+      setLogoError(t("projGeneral.logoUploadFailed"));
+    },
+  });
+
+  const deleteLogoMutation = useMutation({
+    mutationFn: () =>
+      api.delete<{ data: ProjectDetail }>(
+        `/api/v1/workspaces/${workspaceId}/projects/${project.id}/logo`
+      ),
+    onSuccess: () => {
+      setLogoError("");
+      setLogoSuccess(t("projGeneral.logoRemoved"));
+      queryClient.setQueryData<ProjectDetail | undefined>(
+        ["project", workspaceId, project.id],
+        (prev) => (prev ? { ...prev, logo_url: "" } : prev)
+      );
+      void queryClient.invalidateQueries({ queryKey: ["project", workspaceId, project.id] });
+      void queryClient.invalidateQueries({ queryKey: ["projects", workspaceId] });
+    },
+    onError: (err) => {
+      setLogoSuccess("");
+      setLogoError(err instanceof ApiError ? err.message : t("projGeneral.logoRemoveFailed"));
+    },
+  });
+
+  const handleLogoSelected = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setLogoError("");
+    setLogoSuccess("");
+    if (!ALLOWED_LOGO_MIMES.has(file.type.toLowerCase())) {
+      setLogoError(t("projGeneral.logoTypeError"));
+      return;
+    }
+    if (file.size > MAX_LOGO_BYTES) {
+      setLogoError(t("projGeneral.logoSizeError"));
+      return;
+    }
+    uploadLogoMutation.mutate(file);
+  };
+
   const updateMutation = useMutation({
     mutationFn: (payload: {
       name: string;
+      identifier: string;
       description: string;
       icon: string;
       is_private: boolean;
@@ -79,10 +174,23 @@ export function ProjectGeneralSection({
       setSuccess(t("projGeneral.saved"));
       void queryClient.invalidateQueries({ queryKey: ["project", workspaceId, project.id] });
       void queryClient.invalidateQueries({ queryKey: ["projects", workspaceId] });
+      void queryClient.invalidateQueries({ queryKey: ["issues", workspaceId, project.id] });
     },
     onError: (err) => {
       setSuccess("");
-      setError(err instanceof ApiError ? err.message : t("projGeneral.saveFailed"));
+      if (err instanceof ApiError) {
+        if (err.code === "IDENTIFIER_TAKEN") {
+          setError(t("projGeneral.identifierTaken"));
+          return;
+        }
+        if (err.code === "ISSUE_IDENTIFIER_CONFLICT") {
+          setError(t("projGeneral.issueIdentifierConflict"));
+          return;
+        }
+        setError(err.message);
+        return;
+      }
+      setError(t("projGeneral.saveFailed"));
     },
   });
 
@@ -112,6 +220,11 @@ export function ProjectGeneralSection({
       setError(t("projGeneral.nameValidation"));
       return;
     }
+    const identRes = validateProjectIdentifier(identifier);
+    if (!identRes.ok) {
+      setError(t("projGeneral.identifierInvalid"));
+      return;
+    }
     if (trimmedDesc.length > 2000) {
       setError(t("projGeneral.descValidation"));
       return;
@@ -119,6 +232,7 @@ export function ProjectGeneralSection({
 
     updateMutation.mutate({
       name: trimmedName,
+      identifier: identRes.value,
       description: trimmedDesc,
       icon,
       is_private: isPrivate,
@@ -150,6 +264,7 @@ export function ProjectGeneralSection({
                       size="sm"
                       onClick={() => {
                         setName(project.name);
+                        setIdentifier(project.identifier);
                         setDescription(project.description ?? "");
                         setIcon(project.icon || "folder");
                         setIsPrivate(project.is_private);
@@ -177,17 +292,22 @@ export function ProjectGeneralSection({
           }
         >
           <div className="space-y-5">
-            <div className="flex items-center gap-4">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-accent-subtle text-accent-primary shrink-0">
-                <ProjectIcon name={icon} className="h-6 w-6" />
-              </div>
-              <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-4">
+              <ProjectLogo
+                name={name || project.name}
+                identifier={identifier || project.identifier}
+                icon={icon}
+                logoUrl={project.logo_url}
+                className="h-12 w-12 rounded-xl"
+                iconClassName="h-6 w-6"
+              />
+              <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="truncate text-15 font-semibold text-primary">
                     {name || project.name}
                   </p>
                   <Badge variant="neutral" size="sm" className="font-code">
-                    {project.identifier}
+                    {identifier || project.identifier}
                   </Badge>
                   {isPrivate && (
                     <Badge variant="warning" size="sm">
@@ -203,7 +323,48 @@ export function ProjectGeneralSection({
                   )}
                 </div>
               </div>
+              {canAdmin && (
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={logoInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    aria-label={t("projGeneral.logoUpload")}
+                    className="sr-only"
+                    onChange={handleLogoSelected}
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    loading={uploadLogoMutation.isPending}
+                    onClick={() => logoInputRef.current?.click()}
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>{t("projGeneral.logoUpload")}</span>
+                  </Button>
+                  {project.logo_url && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      loading={deleteLogoMutation.isPending}
+                      onClick={() => {
+                        setLogoError("");
+                        setLogoSuccess("");
+                        deleteLogoMutation.mutate();
+                      }}
+                      className="text-danger-primary hover:bg-danger-subtle hover:text-danger-primary"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>{t("projGeneral.logoRemove")}</span>
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
+            {logoError && <SettingsNotice variant="danger">{logoError}</SettingsNotice>}
+            {logoSuccess && <SettingsNotice variant="success">{logoSuccess}</SettingsNotice>}
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Input
@@ -221,9 +382,15 @@ export function ProjectGeneralSection({
               <Input
                 id="proj-settings-identifier"
                 label={t("projGeneral.projIdentifierLabel")}
-                value={project.identifier}
-                disabled
+                value={identifier}
+                disabled={!canAdmin}
+                maxLength={PROJECT_IDENTIFIER_MAX_RUNES}
+                onChange={(e) => {
+                  setIdentifier(e.target.value);
+                  setSuccess("");
+                }}
                 className="font-code"
+                required
               />
             </div>
 

@@ -50,7 +50,12 @@ import type { ManagedPrinter } from "../../features/printers/types";
 import { computeApi } from "../../features/compute/api";
 import type { JobDTO } from "../../features/compute/types";
 import { NotificationBellPopover } from "../../features/inbox";
-import { Avatar, Button, cn, Input, Modal, ProjectIcon, RouteProgressBar } from "../ui";
+import { Avatar, Button, cn, Input, Modal, ProjectLogo, RouteProgressBar } from "../ui";
+import {
+  PROJECT_IDENTIFIER_MAX_RUNES,
+  suggestProjectIdentifier,
+  validateProjectIdentifier,
+} from "../../lib/projectIdentifier";
 
 const SIDEBAR_KEY = "infoflow-sidebar-collapsed";
 
@@ -434,13 +439,14 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
   ];
 
   const renderProjectBadge = (project: Project) => (
-    <span className="flex h-5 w-5 items-center justify-center rounded bg-accent-subtle text-accent-primary text-[9px] font-bold shrink-0">
-      {project.icon ? (
-        <ProjectIcon name={project.icon} className="h-3.5 w-3.5" />
-      ) : (
-        project.identifier.slice(0, 2)
-      )}
-    </span>
+    <ProjectLogo
+      name={project.name}
+      identifier={project.identifier}
+      icon={project.icon}
+      logoUrl={project.logo_url}
+      className="h-5 w-5 rounded text-[9px]"
+      iconClassName="h-3.5 w-3.5"
+    />
   );
 
   const renderSidebar = (isMobileDrawer: boolean) => {
@@ -469,6 +475,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
               <Avatar
                 name={activeWorkspace?.name ?? t("appName")}
                 color="var(--bg-accent-primary)"
+                src={activeWorkspace?.logo_url}
                 size="md"
                 shape="square"
               />
@@ -498,7 +505,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                       }}
                       className="flex w-full items-center gap-2 rounded-md px-2 py-2 lg:py-1.5 text-13 text-primary hover:bg-layer-transparent-hover transition-colors"
                     >
-                      <Avatar name={ws.name} size="sm" shape="square" />
+                      <Avatar name={ws.name} src={ws.logo_url} size="sm" shape="square" />
                       <span className="truncate flex-1 text-left">{ws.name}</span>
                       {ws.id === activeWorkspace?.id && (
                         <Check className="h-3.5 w-3.5 text-accent-primary shrink-0" />
@@ -1215,6 +1222,14 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                     to={`/w/${wsId}/projects/${activeProject.id}/issues`}
                     className="flex items-center gap-1.5 min-w-0 rounded px-1 py-0.5 hover:bg-layer-transparent-hover transition-colors"
                   >
+                    <ProjectLogo
+                      name={activeProject.name}
+                      identifier={activeProject.identifier}
+                      icon={activeProject.icon}
+                      logoUrl={activeProject.logo_url}
+                      className="h-4 w-4 rounded text-[8px]"
+                      iconClassName="h-3 w-3"
+                    />
                     <span className="truncate max-w-[140px] sm:max-w-[180px] font-semibold text-primary">
                       {activeProject.name}
                     </span>
@@ -1367,9 +1382,14 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                   setNewProjError(t("modals.createProject.validationError"));
                   return;
                 }
+                const identRes = validateProjectIdentifier(newProjIdent);
+                if (!identRes.ok) {
+                  setNewProjError(t("modals.createProject.identifierInvalid"));
+                  return;
+                }
                 createProjectMutation.mutate({
                   name: newProjName.trim(),
-                  identifier: newProjIdent.trim().toUpperCase(),
+                  identifier: identRes.value,
                 });
               }}
             >
@@ -1389,11 +1409,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
               const val = e.target.value;
               setNewProjName(val);
               if (!newProjIdentEdited) {
-                const auto = val
-                  .replace(/[^a-zA-Z0-9]/g, "")
-                  .slice(0, 4)
-                  .toUpperCase();
-                setNewProjIdent(auto);
+                setNewProjIdent(suggestProjectIdentifier(val));
               }
             }}
           />
@@ -1401,12 +1417,12 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
             id="new-proj-ident"
             label={t("modals.createProject.identifierLabel")}
             placeholder={t("modals.createProject.identifierPlaceholder")}
-            maxLength={8}
+            maxLength={PROJECT_IDENTIFIER_MAX_RUNES}
             value={newProjIdent}
             onChange={(e) => {
-              const cleaned = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
-              setNewProjIdent(cleaned);
-              setNewProjIdentEdited(cleaned.length > 0);
+              const val = e.target.value;
+              setNewProjIdent(val);
+              setNewProjIdentEdited(val.trim().length > 0);
             }}
           />
           {newProjError && <p className="text-12 text-danger-primary">{newProjError}</p>}

@@ -20,15 +20,21 @@ import { nodesApi } from "../nodes/api";
 import { printersApi } from "../printers/api";
 import type { Page, Project, Workspace } from "../../types/api";
 import {
+  Avatar,
   Badge,
   Button,
   EmptyState,
   Input,
   Modal,
-  ProjectIcon,
+  ProjectLogo,
   Skeleton,
   SkeletonCard,
 } from "../../components/ui";
+import {
+  PROJECT_IDENTIFIER_MAX_RUNES,
+  suggestProjectIdentifier,
+  validateProjectIdentifier,
+} from "../../lib/projectIdentifier";
 
 export function WorkspaceOverviewPage() {
   const { t } = useTranslation("common");
@@ -115,9 +121,20 @@ export function WorkspaceOverviewPage() {
     <div className="p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto space-y-5 sm:space-y-6">
       {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-20 font-semibold tracking-tight text-primary truncate">
-          {workspace?.name ?? t("home.overviewTitle")}
-        </h1>
+        <div className="flex items-center gap-2.5 min-w-0">
+          {workspace && (
+            <Avatar
+              name={workspace.name}
+              color="var(--bg-accent-primary)"
+              src={workspace.logo_url}
+              size="lg"
+              shape="square"
+            />
+          )}
+          <h1 className="text-20 font-semibold tracking-tight text-primary truncate">
+            {workspace?.name ?? t("home.overviewTitle")}
+          </h1>
+        </div>
         {wsId && (
           <div className="flex items-center gap-2 shrink-0">
             <Link
@@ -287,13 +304,14 @@ export function WorkspaceOverviewPage() {
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-subtle text-accent-primary text-12 font-bold shrink-0">
-                        {p.icon ? (
-                          <ProjectIcon name={p.icon} className="h-4 w-4" />
-                        ) : (
-                          p.identifier.slice(0, 2)
-                        )}
-                      </span>
+                      <ProjectLogo
+                        name={p.name}
+                        identifier={p.identifier}
+                        icon={p.icon}
+                        logoUrl={p.logo_url}
+                        className="h-8 w-8 text-12"
+                        iconClassName="h-4 w-4"
+                      />
                       <div className="min-w-0">
                         <p className="text-14 font-semibold text-primary truncate group-hover:text-accent-primary transition-colors">
                           {p.name}
@@ -383,9 +401,14 @@ export function WorkspaceOverviewPage() {
                   setNewProjError(t("modals.createProject.validationError"));
                   return;
                 }
+                const identRes = validateProjectIdentifier(newProjIdent);
+                if (!identRes.ok) {
+                  setNewProjError(t("modals.createProject.identifierInvalid"));
+                  return;
+                }
                 createProjectMutation.mutate({
                   name: newProjName.trim(),
-                  identifier: newProjIdent.trim().toUpperCase(),
+                  identifier: identRes.value,
                 });
               }}
             >
@@ -405,11 +428,7 @@ export function WorkspaceOverviewPage() {
               const val = e.target.value;
               setNewProjName(val);
               if (!newProjIdentEdited) {
-                const auto = val
-                  .replace(/[^a-zA-Z0-9]/g, "")
-                  .slice(0, 4)
-                  .toUpperCase();
-                setNewProjIdent(auto);
+                setNewProjIdent(suggestProjectIdentifier(val));
               }
             }}
           />
@@ -417,12 +436,12 @@ export function WorkspaceOverviewPage() {
             id="overview-new-proj-ident"
             label={t("modals.createProject.identifierLabel")}
             placeholder={t("modals.createProject.identifierPlaceholder")}
-            maxLength={8}
+            maxLength={PROJECT_IDENTIFIER_MAX_RUNES}
             value={newProjIdent}
             onChange={(e) => {
-              const cleaned = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
-              setNewProjIdent(cleaned);
-              setNewProjIdentEdited(cleaned.length > 0);
+              const val = e.target.value;
+              setNewProjIdent(val);
+              setNewProjIdentEdited(val.trim().length > 0);
             }}
           />
           {newProjError && <p className="text-12 text-danger-primary">{newProjError}</p>}

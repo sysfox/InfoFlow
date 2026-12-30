@@ -59,6 +59,7 @@ export interface Workspace {
   description: string;
   owner_id: string;
   role?: WorkspaceRole;
+  logo_url?: string;
   created_at: string;
   updated_at: string;
 }
@@ -134,6 +135,7 @@ export interface Project {
   identifier: string;
   description: string;
   icon: string;
+  logo_url?: string;
   is_private: boolean;
   is_archived: boolean;
   issue_counter: number;

@@ -1,8 +1,8 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { Save, Trash2 } from "lucide-react";
+import { Save, Trash2, Upload } from "lucide-react";
 import { api, ApiError } from "../../../api/client";
 import type { Workspace } from "../../../types/api";
 import { Avatar, Button, Input } from "../../../components/ui";
@@ -12,6 +12,14 @@ import {
   SettingsNotice,
 } from "../SettingsComponents";
 import { formatDate } from "../constants";
+
+const MAX_LOGO_BYTES = 2 * 1024 * 1024;
+const ALLOWED_LOGO_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
 
 export function GeneralSection({ workspace }: { workspace: Workspace }) {
   const { t } = useTranslation("settings");
@@ -27,8 +35,78 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
   const [description, setDescription] = useState(workspace.description ?? "");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [logoError, setLogoError] = useState("");
+  const [logoSuccess, setLogoSuccess] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const logoInputRef = useRef<HTMLInputElement>(null);
+
+  const uploadLogoMutation = useMutation({
+    mutationFn: (file: File) => {
+      const formData = new FormData();
+      formData.append("file", file);
+      return api.upload<Workspace>(`/api/v1/workspaces/${workspace.id}/logo`, formData);
+    },
+    onSuccess: (updated) => {
+      setLogoError("");
+      setLogoSuccess(t("wsGeneral.logoUploaded"));
+      queryClient.setQueryData(["workspace", workspace.id], updated);
+      void queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+    },
+    onError: (err) => {
+      setLogoSuccess("");
+      if (err instanceof ApiError) {
+        if (err.code === "CONTENT_MODERATION_REJECTED") {
+          setLogoError(t("wsGeneral.logoModerationRejected"));
+          return;
+        }
+        if (err.code === "MODERATION_UNAVAILABLE") {
+          setLogoError(t("wsGeneral.logoModerationUnavailable"));
+          return;
+        }
+        setLogoError(err.message);
+        return;
+      }
+      setLogoError(t("wsGeneral.logoUploadFailed"));
+    },
+  });
+
+  const deleteLogoMutation = useMutation({
+    mutationFn: () => api.delete<{ data: Workspace }>(`/api/v1/workspaces/${workspace.id}/logo`),
+    onSuccess: (res) => {
+      setLogoError("");
+      setLogoSuccess(t("wsGeneral.logoRemoved"));
+      if (res && typeof res === "object" && "data" in res && res.data) {
+        queryClient.setQueryData(["workspace", workspace.id], res.data);
+      } else {
+        queryClient.setQueryData<Workspace | null>(["workspace", workspace.id], (prev) =>
+          prev ? { ...prev, logo_url: "" } : prev
+        );
+      }
+      void queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+    },
+    onError: (err) => {
+      setLogoSuccess("");
+      setLogoError(err instanceof ApiError ? err.message : t("wsGeneral.logoRemoveFailed"));
+    },
+  });
+
+  const handleLogoSelected = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setLogoError("");
+    setLogoSuccess("");
+    if (!ALLOWED_LOGO_MIMES.has(file.type.toLowerCase())) {
+      setLogoError(t("wsGeneral.logoTypeError"));
+      return;
+    }
+    if (file.size > MAX_LOGO_BYTES) {
+      setLogoError(t("wsGeneral.logoSizeError"));
+      return;
+    }
+    uploadLogoMutation.mutate(file);
+  };
 
   useEffect(() => {
     setName(workspace.name);
@@ -157,21 +235,63 @@ export function GeneralSection({ workspace }: { workspace: Workspace }) {
           }
         >
           <div className="space-y-5">
-            <div className="flex items-center gap-4">
+            <div className="flex flex-wrap items-center gap-4">
               <Avatar
                 name={name || workspace.name}
                 color="var(--bg-accent-primary)"
+                src={workspace.logo_url}
                 size="lg"
                 shape="square"
                 className="h-12 w-12 text-16"
               />
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <p className="truncate text-14 font-semibold text-primary">
                   {name || workspace.name}
                 </p>
                 <p className="text-12 font-code text-tertiary">/{slug || workspace.slug}</p>
               </div>
+              {canEdit && (
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={logoInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    aria-label={t("wsGeneral.logoUpload")}
+                    className="sr-only"
+                    onChange={handleLogoSelected}
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    loading={uploadLogoMutation.isPending}
+                    onClick={() => logoInputRef.current?.click()}
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>{t("wsGeneral.logoUpload")}</span>
+                  </Button>
+                  {workspace.logo_url && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      loading={deleteLogoMutation.isPending}
+                      onClick={() => {
+                        setLogoError("");
+                        setLogoSuccess("");
+                        deleteLogoMutation.mutate();
+                      }}
+                      className="text-danger-primary hover:bg-danger-subtle hover:text-danger-primary"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>{t("wsGeneral.logoRemove")}</span>
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
+            {logoError && <SettingsNotice variant="danger">{logoError}</SettingsNotice>}
+            {logoSuccess && <SettingsNotice variant="success">{logoSuccess}</SettingsNotice>}
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Input

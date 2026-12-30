@@ -207,6 +207,7 @@ export interface ProjectDetail {
   identifier: string;
   description: string;
   icon: string;
+  logo_url?: string;
   is_private: boolean;
   is_archived: boolean;
   issue_counter: number;

@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Globe, Link2, Mail, Plus, Trash2 } from "lucide-react";
 import { api, ApiError } from "../../../api/client";
 import type { Project, Workspace, WorkspaceRole } from "../../../types/api";
-import { Badge, Button, EmptyState, Input, Modal, Spinner } from "../../../components/ui";
+import { Badge, Button, EmptyState, Input, Modal, ProjectLogo, Spinner } from "../../../components/ui";
 import {
   ConfirmDeleteModal,
   CopyableSecretBanner,
@@ -476,9 +476,14 @@ export function InvitesSection({ workspace }: { workspace: Workspace }) {
                         onChange={() => toggleProject(proj.id)}
                         className="h-3.5 w-3.5 rounded border-subtle accent-[var(--bg-accent-primary)]"
                       />
-                      <span className="inline-flex h-5 w-5 items-center justify-center rounded bg-accent-subtle text-[10px] font-bold text-accent-primary shrink-0">
-                        {proj.identifier.slice(0, 2)}
-                      </span>
+                      <ProjectLogo
+                        name={proj.name}
+                        identifier={proj.identifier}
+                        icon={proj.icon}
+                        logoUrl={proj.logo_url}
+                        className="h-5 w-5 rounded text-[10px]"
+                        iconClassName="h-3.5 w-3.5"
+                      />
                       <span className="min-w-0 flex-1 truncate font-medium text-primary">
                         {proj.name}
                       </span>
