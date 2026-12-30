@@ -6,6 +6,13 @@ import { api, ApiError, setBearerToken } from "../../../api/client";
 import { authQueryKeys, useAuth } from "../../../hooks/useAuth";
 import type { User } from "../../../types/api";
 import { Avatar, Button, Input } from "../../../components/ui";
+import { PasswordStrengthIndicator } from "../../../components/PasswordStrengthIndicator";
+import {
+  getFirstPasswordErrorKey,
+  isStrongPassword,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+} from "../../../lib/passwordPolicy";
 import {
   ColorSwatchPicker,
   SettingsCard,
@@ -22,7 +29,7 @@ const ALLOWED_AVATAR_MIMES = new Set([
 ]);
 
 export function ProfileSection() {
-  const { t } = useTranslation("settings");
+  const { t } = useTranslation(["settings", "auth"]);
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -181,6 +188,11 @@ export function ProfileSection() {
     });
   };
 
+  const newPasswordErrorKey = getFirstPasswordErrorKey(newPassword);
+  const newPasswordValid = isStrongPassword(newPassword);
+  const passwordsMatch = newPassword === confirmPassword;
+  const canSubmitPassword = Boolean(currentPassword && newPasswordValid && passwordsMatch);
+
   const handlePasswordSubmit = (e: FormEvent) => {
     e.preventDefault();
     setPwError("");
@@ -189,15 +201,16 @@ export function ProfileSection() {
       setPwError(t("profile.currentPasswordRequired"));
       return;
     }
-    if (newPassword.length < 8) {
-      setPwError(t("profile.newPasswordTooShort"));
+    if (newPasswordErrorKey) {
+      setPwError(
+        t(`auth:passwordPolicy.errors.${newPasswordErrorKey}`, {
+          min: PASSWORD_MIN_LENGTH,
+          max: PASSWORD_MAX_LENGTH,
+        })
+      );
       return;
     }
-    if (newPassword.length > 128) {
-      setPwError(t("profile.newPasswordTooLong"));
-      return;
-    }
-    if (newPassword !== confirmPassword) {
+    if (!passwordsMatch) {
       setPwError(t("profile.passwordMismatch"));
       return;
     }
@@ -348,6 +361,7 @@ export function ProfileSection() {
                 variant="primary"
                 size="sm"
                 loading={changePasswordMutation.isPending}
+                disabled={!canSubmitPassword}
               >
                 <KeyRound className="h-3.5 w-3.5" />
                 <span>{t("profile.updatePasswordButton")}</span>
@@ -368,30 +382,37 @@ export function ProfileSection() {
               }}
               required
             />
-            <Input
-              id="new-password"
-              type="password"
-              label={t("profile.newPasswordLabel")}
-              autoComplete="new-password"
-              placeholder={t("profile.newPasswordPlaceholder")}
-              minLength={8}
-              maxLength={128}
-              value={newPassword}
-              onChange={(e) => {
-                setNewPassword(e.target.value);
-                setPwSuccess("");
-              }}
-              required
-            />
+            <div className="space-y-2">
+              <Input
+                id="new-password"
+                type="password"
+                label={t("profile.newPasswordLabel")}
+                autoComplete="new-password"
+                placeholder={t("profile.newPasswordPlaceholder")}
+                minLength={PASSWORD_MIN_LENGTH}
+                maxLength={PASSWORD_MAX_LENGTH}
+                aria-describedby="new-password-policy"
+                value={newPassword}
+                onChange={(e) => {
+                  setNewPassword(e.target.value);
+                  setPwError("");
+                  setPwSuccess("");
+                }}
+                required
+              />
+              <PasswordStrengthIndicator id="new-password-policy" password={newPassword} />
+            </div>
             <Input
               id="confirm-password"
               type="password"
               label={t("profile.confirmPasswordLabel")}
               autoComplete="new-password"
               placeholder={t("profile.confirmPasswordPlaceholder")}
+              error={confirmPassword && !passwordsMatch ? t("profile.passwordMismatch") : undefined}
               value={confirmPassword}
               onChange={(e) => {
                 setConfirmPassword(e.target.value);
+                setPwError("");
                 setPwSuccess("");
               }}
               required

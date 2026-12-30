@@ -5,6 +5,13 @@ import { useTranslation } from "react-i18next";
 import { ApiError } from "../../api/client";
 import { authQueryKeys, useAuth } from "../../hooks/useAuth";
 import { Button, Input, Spinner } from "../../components/ui";
+import { PasswordStrengthIndicator } from "../../components/PasswordStrengthIndicator";
+import {
+  getFirstPasswordErrorKey,
+  isStrongPassword,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+} from "../../lib/passwordPolicy";
 import { AuthLayout } from "./AuthLayout";
 
 export function RegisterPage() {
@@ -20,11 +27,19 @@ export function RegisterPage() {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
+  const passwordErrorKey = getFirstPasswordErrorKey(password);
+  const passwordValid = isStrongPassword(password);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError("");
-    if (password.length < 8) {
-      setError(t("register.passwordMinLength"));
+    if (passwordErrorKey) {
+      setError(
+        t(`passwordPolicy.errors.${passwordErrorKey}`, {
+          min: PASSWORD_MIN_LENGTH,
+          max: PASSWORD_MAX_LENGTH,
+        })
+      );
       return;
     }
     setSubmitting(true);
@@ -128,17 +143,25 @@ export function RegisterPage() {
           onChange={(e) => setEmail(e.target.value)}
           required
         />
-        <Input
-          id="register-password"
-          type="password"
-          label={t("register.passwordLabel")}
-          placeholder={t("register.passwordPlaceholder")}
-          autoComplete="new-password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          required
-          minLength={8}
-        />
+        <div className="space-y-2">
+          <Input
+            id="register-password"
+            type="password"
+            label={t("register.passwordLabel")}
+            placeholder={t("register.passwordPlaceholder")}
+            autoComplete="new-password"
+            value={password}
+            onChange={(e) => {
+              setPassword(e.target.value);
+              if (error) setError("");
+            }}
+            aria-describedby="register-password-policy"
+            required
+            minLength={PASSWORD_MIN_LENGTH}
+            maxLength={PASSWORD_MAX_LENGTH}
+          />
+          <PasswordStrengthIndicator id="register-password-policy" password={password} />
+        </div>
 
         {error && (
           <div className="rounded-md bg-danger-subtle border border-danger-subtle px-3 py-2 text-12 text-danger-primary">
@@ -146,7 +169,14 @@ export function RegisterPage() {
           </div>
         )}
 
-        <Button type="submit" variant="primary" size="lg" loading={submitting} className="w-full">
+        <Button
+          type="submit"
+          variant="primary"
+          size="lg"
+          loading={submitting}
+          disabled={!passwordValid}
+          className="w-full"
+        >
           {t("register.submit")}
         </Button>
       </form>

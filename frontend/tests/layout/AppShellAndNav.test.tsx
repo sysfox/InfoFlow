@@ -375,9 +375,11 @@ describe("AppShell, WorkspaceOverviewPage, CommandPalette & URL-synced tabs", ()
     const qc = createQueryClient();
     const { unmount } = render(
       <QueryClientProvider client={qc}>
-        <MemoryRouter initialEntries={["/w/ws-1"]}>
-          <CommandPalette open={true} onClose={vi.fn()} workspaceId="ws-1" />
-        </MemoryRouter>
+        <AuthProvider>
+          <MemoryRouter initialEntries={["/w/ws-1"]}>
+            <CommandPalette open={true} onClose={vi.fn()} workspaceId="ws-1" />
+          </MemoryRouter>
+        </AuthProvider>
       </QueryClientProvider>
     );
 
@@ -395,9 +397,11 @@ describe("AppShell, WorkspaceOverviewPage, CommandPalette & URL-synced tabs", ()
     mockWorkspaceApi({ role: "guest" });
     render(
       <QueryClientProvider client={createQueryClient()}>
-        <MemoryRouter initialEntries={["/w/ws-1"]}>
-          <CommandPalette open={true} onClose={vi.fn()} workspaceId="ws-1" />
-        </MemoryRouter>
+        <AuthProvider>
+          <MemoryRouter initialEntries={["/w/ws-1"]}>
+            <CommandPalette open={true} onClose={vi.fn()} workspaceId="ws-1" />
+          </MemoryRouter>
+        </AuthProvider>
       </QueryClientProvider>
     );
 

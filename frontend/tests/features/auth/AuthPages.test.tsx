@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -241,20 +241,22 @@ describe("InviteAcceptPage", () => {
     await user.type(screen.getByLabelText("Full name"), "  Carol  ");
     await user.type(screen.getByLabelText("Email"), "  carol@example.com  ");
     await user.type(screen.getByLabelText("Password"), "short");
-    // Bypass HTML5 minLength constraint to verify React handler validation as well
+    // Bypass HTML5 minLength and disabled button to verify React handler validation as well
     screen.getByLabelText("Password").removeAttribute("minLength");
-    await user.click(screen.getByRole("button", { name: "Create account & join" }));
+    const submitBtn = screen.getByRole("button", { name: "Create account & join" });
+    expect(submitBtn).toBeDisabled();
+    fireEvent.submit(submitBtn.closest("form")!);
 
-    expect(await screen.findByText("Password must be at least 8 characters.")).toBeInTheDocument();
+    expect(await screen.findByText("Password must be at least 12 characters.")).toBeInTheDocument();
     expect(acceptBodies).toHaveLength(0);
 
     await user.clear(screen.getByLabelText("Password"));
-    await user.type(screen.getByLabelText("Password"), "strongpass123");
-    await user.click(screen.getByRole("button", { name: "Create account & join" }));
+    await user.type(screen.getByLabelText("Password"), "Str0ng!Pass123");
+    await user.click(submitBtn);
 
     expect(await screen.findByTestId("dest-path")).toHaveTextContent("/w/ws-new-9");
     expect(acceptBodies).toEqual([
-      { name: "Carol", email: "carol@example.com", password: "strongpass123" },
+      { name: "Carol", email: "carol@example.com", password: "Str0ng!Pass123" },
     ]);
     expect(getBearerToken()).toBe("carol-session-token");
     expect(qc.getQueryData(["issues", "ws-old", "p-old"])).toBeUndefined();
@@ -605,7 +607,7 @@ describe("SetupPage", () => {
 
     await user.type(await screen.findByLabelText("Full name"), "Alice Admin");
     await user.type(screen.getByLabelText("Work email"), "alice@example.com");
-    await user.type(screen.getByLabelText("Password"), "strongpass123");
+    await user.type(screen.getByLabelText("Password"), "Str0ng!Pass123");
     await user.click(screen.getByRole("button", { name: "Initialize InfoFlow" }));
 
     expect(await screen.findByTestId("dest-path")).toHaveTextContent("/w/ws-init-1");
@@ -644,7 +646,7 @@ describe("SetupPage", () => {
 
     await user.type(await screen.findByLabelText("Full name"), "Alice Admin");
     await user.type(screen.getByLabelText("Work email"), "alice@example.com");
-    await user.type(screen.getByLabelText("Password"), "strongpass123");
+    await user.type(screen.getByLabelText("Password"), "Str0ng!Pass123");
     await user.click(screen.getByRole("button", { name: "Initialize InfoFlow" }));
 
     expect(await screen.findByTestId("dest-path")).toHaveTextContent("/login");

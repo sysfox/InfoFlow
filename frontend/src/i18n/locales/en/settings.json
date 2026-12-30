@@ -251,15 +251,15 @@
     "updatePasswordButton": "Update password",
     "currentPasswordLabel": "Current password",
     "newPasswordLabel": "New password",
-    "newPasswordPlaceholder": "At least 8 characters",
+    "newPasswordPlaceholder": "At least 12 characters",
     "confirmPasswordLabel": "Confirm new password",
     "confirmPasswordPlaceholder": "Re-enter new password",
     "passwordChanged": "Password updated. Sessions on other devices have been revoked.",
     "invalidCurrentPassword": "Current password is incorrect. Please try again.",
     "passwordUpdateFailed": "Failed to change password.",
     "currentPasswordRequired": "Please enter your current password.",
-    "newPasswordTooShort": "New password must be at least 8 characters.",
-    "newPasswordTooLong": "New password cannot exceed 128 characters.",
+    "newPasswordTooShort": "New password must be at least 12 characters.",
+    "newPasswordTooLong": "New password cannot exceed 128 bytes.",
     "passwordMismatch": "The two new passwords do not match."
   },
   "tokens": {

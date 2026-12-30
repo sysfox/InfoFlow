@@ -6,6 +6,13 @@ import { ApiError } from "../../api/client";
 import { authQueryKeys, useAuth } from "../../hooks/useAuth";
 import type { SystemStatus } from "../../types/api";
 import { Button, Input, Spinner } from "../../components/ui";
+import { PasswordStrengthIndicator } from "../../components/PasswordStrengthIndicator";
+import {
+  getFirstPasswordErrorKey,
+  isStrongPassword,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+} from "../../lib/passwordPolicy";
 import { AuthLayout } from "./AuthLayout";
 
 export function SetupPage() {
@@ -23,11 +30,19 @@ export function SetupPage() {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
+  const passwordErrorKey = getFirstPasswordErrorKey(password);
+  const passwordValid = isStrongPassword(password);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError("");
-    if (password.length < 8) {
-      setError(t("setup.passwordMinLength"));
+    if (passwordErrorKey) {
+      setError(
+        t(`passwordPolicy.errors.${passwordErrorKey}`, {
+          min: PASSWORD_MIN_LENGTH,
+          max: PASSWORD_MAX_LENGTH,
+        })
+      );
       return;
     }
     setSubmitting(true);
@@ -109,17 +124,25 @@ export function SetupPage() {
           onChange={(e) => setEmail(e.target.value)}
           required
         />
-        <Input
-          id="setup-password"
-          type="password"
-          label={t("setup.passwordLabel")}
-          placeholder={t("setup.passwordPlaceholder")}
-          autoComplete="new-password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          required
-          minLength={8}
-        />
+        <div className="space-y-2">
+          <Input
+            id="setup-password"
+            type="password"
+            label={t("setup.passwordLabel")}
+            placeholder={t("setup.passwordPlaceholder")}
+            autoComplete="new-password"
+            value={password}
+            onChange={(e) => {
+              setPassword(e.target.value);
+              if (error) setError("");
+            }}
+            aria-describedby="setup-password-policy"
+            required
+            minLength={PASSWORD_MIN_LENGTH}
+            maxLength={PASSWORD_MAX_LENGTH}
+          />
+          <PasswordStrengthIndicator id="setup-password-policy" password={password} />
+        </div>
         <div className="pt-2 border-t border-subtle space-y-3">
           <Input
             id="setup-ws-name"
@@ -157,7 +180,14 @@ export function SetupPage() {
           </div>
         )}
 
-        <Button type="submit" variant="primary" size="lg" loading={submitting} className="w-full">
+        <Button
+          type="submit"
+          variant="primary"
+          size="lg"
+          loading={submitting}
+          disabled={!passwordValid}
+          className="w-full"
+        >
           {t("setup.submit")}
         </Button>
       </form>

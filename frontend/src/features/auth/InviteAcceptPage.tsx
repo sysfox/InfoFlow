@@ -6,6 +6,13 @@ import { api, ApiError } from "../../api/client";
 import { authQueryKeys, useAuth } from "../../hooks/useAuth";
 import type { AcceptInviteResponse, InvitePreview } from "../../types/api";
 import { Badge, Button, Input, Spinner } from "../../components/ui";
+import { PasswordStrengthIndicator } from "../../components/PasswordStrengthIndicator";
+import {
+  getFirstPasswordErrorKey,
+  isStrongPassword,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+} from "../../lib/passwordPolicy";
 import { AuthLayout } from "./AuthLayout";
 
 export function InviteAcceptPage() {
@@ -48,12 +55,20 @@ export function InviteAcceptPage() {
     }
   };
 
+  const passwordErrorKey = getFirstPasswordErrorKey(password);
+  const passwordValid = isStrongPassword(password);
+
   const handleSignupAndAccept = async (e: FormEvent) => {
     e.preventDefault();
     if (!token) return;
     setError("");
-    if (password.length < 8) {
-      setError(t("invite.passwordMinLength"));
+    if (passwordErrorKey) {
+      setError(
+        t(`passwordPolicy.errors.${passwordErrorKey}`, {
+          min: PASSWORD_MIN_LENGTH,
+          max: PASSWORD_MAX_LENGTH,
+        })
+      );
       return;
     }
     setSubmitting(true);
@@ -197,22 +212,38 @@ export function InviteAcceptPage() {
             onChange={(e) => setEmail(e.target.value)}
             required
           />
-          <Input
-            id="invite-password"
-            type="password"
-            label={t("invite.passwordLabel")}
-            placeholder={t("invite.passwordPlaceholder")}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            required
-            minLength={8}
-          />
+          <div className="space-y-2">
+            <Input
+              id="invite-password"
+              type="password"
+              label={t("invite.passwordLabel")}
+              placeholder={t("invite.passwordPlaceholder")}
+              autoComplete="new-password"
+              value={password}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (error) setError("");
+              }}
+              aria-describedby="invite-password-policy"
+              required
+              minLength={PASSWORD_MIN_LENGTH}
+              maxLength={PASSWORD_MAX_LENGTH}
+            />
+            <PasswordStrengthIndicator id="invite-password-policy" password={password} />
+          </div>
           {error && (
             <div className="rounded-md bg-danger-subtle px-3 py-2 text-12 text-danger-primary">
               {error}
             </div>
           )}
-          <Button type="submit" variant="primary" size="lg" loading={submitting} className="w-full">
+          <Button
+            type="submit"
+            variant="primary"
+            size="lg"
+            loading={submitting}
+            disabled={!passwordValid}
+            className="w-full"
+          >
             {t("invite.createAndJoin")}
           </Button>
         </form>
