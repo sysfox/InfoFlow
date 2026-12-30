@@ -100,7 +100,7 @@ func TestStreamJobLogsRejectsForeignWorkspaceAndOtherMember(t *testing.T) {
 	job := JobDTO{
 		ID:          jobID,
 		WorkspaceID: wsA,
-		NodeID:      nodeID,
+		NodeID:      &nodeID,
 		SubmittedBy: &submitter,
 		Status:      "running",
 	}
@@ -228,7 +228,7 @@ func TestPreviewArtifactBlocksSVGAndHTML(t *testing.T) {
 		return JobDTO{
 			ID:           jobID,
 			WorkspaceID:  wsID,
-			NodeID:       nodeID,
+			NodeID:       &nodeID,
 			SubmittedBy:  &userID,
 			Status:       "succeeded",
 			OutputSubdir: "outputs",
@@ -384,7 +384,7 @@ func TestArtifactPurgedReturns410AndOfflineReturns503(t *testing.T) {
 		return JobDTO{
 			ID:              jobID,
 			WorkspaceID:     wsID,
-			NodeID:          nodeID,
+			NodeID:          &nodeID,
 			SubmittedBy:     &userID,
 			Status:          "succeeded",
 			ArtifactsPurged: true,
@@ -407,7 +407,7 @@ func TestArtifactPurgedReturns410AndOfflineReturns503(t *testing.T) {
 		return JobDTO{
 			ID:              jobID,
 			WorkspaceID:     wsID,
-			NodeID:          nodeID,
+			NodeID:          &nodeID,
 			SubmittedBy:     &userID,
 			Status:          "succeeded",
 			ArtifactsPurged: false,
@@ -536,7 +536,7 @@ func TestSignAndServeSignedArtifactDownload(t *testing.T) {
 	}
 	loadJobForArtifactFn = func(_ *Handler, _ context.Context, ws, j uuid.UUID) (JobDTO, error) {
 		if ws == wsID && j == jobID {
-			return JobDTO{ID: jobID, WorkspaceID: wsID, NodeID: nodeID, SubmittedBy: &userID, Status: "succeeded"}, nil
+			return JobDTO{ID: jobID, WorkspaceID: wsID, NodeID: &nodeID, SubmittedBy: &userID, Status: "succeeded"}, nil
 		}
 		return JobDTO{}, httpx.NotFound("compute job not found")
 	}
@@ -644,7 +644,7 @@ func TestReadArtifactTextRespectsMaxBytesAndWhitelist(t *testing.T) {
 	}
 	isMemberAuthorizedFn = func(_ context.Context, _ *db.Manager, _, _, _ uuid.UUID) (bool, error) { return true, nil }
 	loadJobForArtifactFn = func(_ *Handler, _ context.Context, _, _ uuid.UUID) (JobDTO, error) {
-		return JobDTO{ID: jobID, WorkspaceID: wsID, NodeID: nodeID, SubmittedBy: &userID, Status: "succeeded"}, nil
+		return JobDTO{ID: jobID, WorkspaceID: wsID, NodeID: &nodeID, SubmittedBy: &userID, Status: "succeeded"}, nil
 	}
 	nodeIsOnlineFn = func(_ *Handler, _ uuid.UUID) bool { return true }
 
@@ -718,7 +718,7 @@ func TestGetJobLogsFallbackAndTailLimits(t *testing.T) {
 		return JobDTO{
 			ID:          jobID,
 			WorkspaceID: wsID,
-			NodeID:      nodeID,
+			NodeID:      &nodeID,
 			SubmittedBy: &userID,
 			Status:      "succeeded",
 			LogTail:     "l1\nl2\nl3\nl4\n",
@@ -752,7 +752,7 @@ func TestGetJobLogsFallbackAndTailLimits(t *testing.T) {
 		return JobDTO{
 			ID:          jobID,
 			WorkspaceID: wsID,
-			NodeID:      nodeID,
+			NodeID:      &nodeID,
 			SubmittedBy: &userID,
 			Status:      "running",
 		}, nil
@@ -840,7 +840,7 @@ func TestLogHubEnforcesMaxJobsMaxSubsAndDropsPostEOF(t *testing.T) {
 	}
 	isMemberAuthorizedFn = func(_ context.Context, _ *db.Manager, _, _, _ uuid.UUID) (bool, error) { return true, nil }
 	loadJobForLogFn = func(_ *Handler, _ context.Context, _, jID uuid.UUID) (JobDTO, error) {
-		return JobDTO{ID: jID, WorkspaceID: wsID, NodeID: nodeID, SubmittedBy: &userID, Status: "running"}, nil
+		return JobDTO{ID: jID, WorkspaceID: wsID, NodeID: &nodeID, SubmittedBy: &userID, Status: "running"}, nil
 	}
 
 	h := NewHandler(nil, node.NewHub(), nil, Options{SigningSecret: "cap-secret"})
@@ -947,7 +947,7 @@ func TestTruncateLogTailAndReadArtifactTextHonorMaxBytesWithInvalidUTF8(t *testi
 		return gotWS == wsID && gotNode == nodeID && gotUser == userID, nil
 	}
 	loadJobForArtifactFn = func(_ *Handler, _ context.Context, gotWS, gotJob uuid.UUID) (JobDTO, error) {
-		return JobDTO{ID: gotJob, WorkspaceID: gotWS, NodeID: nodeID, SubmittedBy: &userID, Status: "succeeded"}, nil
+		return JobDTO{ID: gotJob, WorkspaceID: gotWS, NodeID: &nodeID, SubmittedBy: &userID, Status: "succeeded"}, nil
 	}
 	nodeIsOnlineFn = func(_ *Handler, _ uuid.UUID) bool { return true }
 
@@ -1002,7 +1002,7 @@ func TestHandleArtifactErrorAbortsPushTicketImmediately(t *testing.T) {
 	}
 	isMemberAuthorizedFn = func(_ context.Context, _ *db.Manager, _, _, _ uuid.UUID) (bool, error) { return true, nil }
 	loadJobForArtifactFn = func(_ *Handler, _ context.Context, _, _ uuid.UUID) (JobDTO, error) {
-		return JobDTO{ID: jobID, WorkspaceID: wsID, NodeID: nodeA, SubmittedBy: &userID, Status: "succeeded"}, nil
+		return JobDTO{ID: jobID, WorkspaceID: wsID, NodeID: &nodeA, SubmittedBy: &userID, Status: "succeeded"}, nil
 	}
 	nodeIsOnlineFn = func(_ *Handler, _ uuid.UUID) bool { return true }
 

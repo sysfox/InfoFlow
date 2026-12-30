@@ -346,7 +346,7 @@ func (h *Handler) authorizeJobLogAccess(ctx context.Context, wsID, jobID, userID
 	if err != nil {
 		return JobDTO{}, err
 	}
-	access, err := h.authorizeJobNode(ctx, wsID, job.NodeID, userID, false)
+	access, err := h.authorizeJobNodePtr(ctx, wsID, job, userID, false)
 	if err != nil {
 		return JobDTO{}, err
 	}
@@ -470,8 +470,8 @@ func (h *Handler) GetJobLogsData(ctx context.Context, wsID, jobID, userID uuid.U
 		}, nil
 	}
 
-	if !isTerminalJobStatus(job.Status) && nodeIsOnlineFn(h, job.NodeID) {
-		resp, rpcErr := callNodeRPCFn(h, ctx, job.NodeID, "compute.job_log_tail", map[string]any{
+	if !isTerminalJobStatus(job.Status) && job.NodeID != nil && nodeIsOnlineFn(h, *job.NodeID) {
+		resp, rpcErr := callNodeRPCFn(h, ctx, *job.NodeID, "compute.job_log_tail", map[string]any{
 			"job_id":       job.ID.String(),
 			"workspace_id": wsID.String(),
 			"task_dir":     job.TaskDir,

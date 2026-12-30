@@ -20,10 +20,15 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/modules/node"
 	"github.com/infoflow/infoflow/backend/internal/ota"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
+	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/jackc/pgx/v5"
 )
 
-const maxJobOwnerCache = 4096
+const (
+	maxJobOwnerCache      = 4096
+	maxMultipartStateSize = 1024
+	maxArchiveStateSize   = 1024
+)
 
 type activeJobRef struct {
 	nodeID      uuid.UUID
@@ -34,11 +39,12 @@ type activeJobRef struct {
 // Handler serves compute node discovery, multi-workspace bindings, member ACL,
 // streaming transfers, job CRUD, and masked queue endpoints.
 type Handler struct {
-	db          *db.Manager
-	hub         *node.Hub
-	broker      *realtime.Broker
-	opts        Options
-	transfers   *TransferRegistry
+	db                     *db.Manager
+	hub                    *node.Hub
+	broker                 *realtime.Broker
+	storage                storage.Service
+	opts                   Options
+	transfers              *TransferRegistry
 	logSink                LogSink
 	logHub                 *LogHub
 	envOps                 *EnvOpHub
@@ -47,6 +53,12 @@ type Handler struct {
 
 	bundleAcksMu sync.Mutex
 	bundleAcks   map[uuid.UUID]pendingBundleAck
+
+	multipartMu      sync.Mutex
+	multipartUploads map[uuid.UUID]pendingMultipartUpload
+
+	archiveStatesMu sync.Mutex
+	archiveStates   map[uuid.UUID]*archiveJobState
 
 	jobOwnersMu sync.RWMutex
 	jobOwners   map[uuid.UUID]activeJobRef
@@ -80,9 +92,72 @@ func NewHandler(dbMgr *db.Manager, hub *node.Hub, broker *realtime.Broker, opts 
 		logHub:      lh,
 		envOps:      NewEnvOpHub(),
 		artifactKey: deriveArtifactSigningKey(opts.SigningSecret),
-		bundleAcks:  make(map[uuid.UUID]pendingBundleAck),
-		jobOwners:   make(map[uuid.UUID]activeJobRef),
+		bundleAcks:       make(map[uuid.UUID]pendingBundleAck),
+		multipartUploads: make(map[uuid.UUID]pendingMultipartUpload),
+		archiveStates:    make(map[uuid.UUID]*archiveJobState),
+		jobOwners:        make(map[uuid.UUID]activeJobRef),
 	}
+}
+
+type computeBundleUsageProvider struct {
+	db *db.Manager
+}
+
+func (p computeBundleUsageProvider) Name() string { return "compute_bundles" }
+
+func (p computeBundleUsageProvider) CountS3Objects(ctx context.Context, bucket string) (int64, error) {
+	if p.db == nil || p.db.ActivePool() == nil {
+		return 0, nil
+	}
+	var cnt int64
+	err := p.db.QueryRow(ctx, `
+		SELECT COUNT(*)::bigint
+		FROM compute_bundles
+		WHERE storage_backend = 's3'
+		  AND storage_mode = 's3_stored'
+		  AND upload_status IN ('pending', 'ready')
+		  AND ($1 = '' OR storage_bucket = $1)
+	`, bucket).Scan(&cnt)
+	return cnt, err
+}
+
+type computeOutputUsageProvider struct {
+	db *db.Manager
+}
+
+func (p computeOutputUsageProvider) Name() string { return "compute_outputs" }
+
+func (p computeOutputUsageProvider) CountS3Objects(ctx context.Context, bucket string) (int64, error) {
+	if p.db == nil || p.db.ActivePool() == nil {
+		return 0, nil
+	}
+	var cnt int64
+	err := p.db.QueryRow(ctx, `
+		SELECT COUNT(*)::bigint
+		FROM compute_jobs
+		WHERE artifacts_storage_backend = 's3'
+		  AND artifacts_purged = FALSE
+		  AND ($1 = '' OR artifacts_storage_bucket = $1)
+	`, bucket).Scan(&cnt)
+	return cnt, err
+}
+
+// WithStorage wires the shared storage.Service and registers compute UsageProviders.
+func (h *Handler) WithStorage(svc storage.Service) *Handler {
+	h.storage = svc
+	if svc != nil {
+		svc.RegisterUsageProvider(computeBundleUsageProvider{db: h.db})
+		svc.RegisterUsageProvider(computeOutputUsageProvider{db: h.db})
+	}
+	return h
+}
+
+func (h *Handler) storageReadyForWrite() bool {
+	return h.storage != nil && h.storage.IsWriteS3()
+}
+
+func (h *Handler) storageReadyForRead() bool {
+	return h.storage != nil && h.storage.HasReadableS3()
 }
 
 // LogHub returns the handler's per-job live log subscription hub.

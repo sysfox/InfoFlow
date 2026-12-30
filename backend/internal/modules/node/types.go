@@ -71,6 +71,7 @@ type ComputeCapabilities struct {
 	CondaAvailable bool               `json:"conda_available,omitempty"`
 	CondaBin       string             `json:"conda_bin,omitempty"`
 	CUDAVersion    string             `json:"cuda_version,omitempty"`
+	S3Transfer     bool               `json:"s3_transfer,omitempty"`
 }
 
 // ComputeConfig mirrors the node-local compute configuration reported by the agent.

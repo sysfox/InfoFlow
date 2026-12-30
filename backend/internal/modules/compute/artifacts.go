@@ -1,6 +1,7 @@
 package compute
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -15,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -23,6 +25,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/modules/node"
+	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -30,6 +33,7 @@ const (
 	maxArtifactPathLen        = 1024
 	maxPreviewTextBytes       = int64(2 << 20)  // 2 MiB
 	maxPreviewImageBytes      = int64(20 << 20) // 20 MiB
+	maxS3ArchiveZipBytes      = int64(2 << 30)  // 2 GiB
 	defaultReadArtifactBytes  = int64(256 << 10)
 	artifactListRPCTimeout    = 15 * time.Second
 	artifactSignedURLTTL      = 10 * time.Minute
@@ -189,7 +193,7 @@ func (h *Handler) authorizeJobArtifactRead(ctx context.Context, wsID, jobID, use
 	if err != nil {
 		return JobDTO{}, err
 	}
-	access, err := h.authorizeJobNode(ctx, wsID, job.NodeID, userID, false)
+	access, err := h.authorizeJobNodePtr(ctx, wsID, job, userID, false)
 	if err != nil {
 		return JobDTO{}, err
 	}
@@ -203,10 +207,101 @@ func (h *Handler) ensureArtifactsAvailable(job JobDTO) error {
 	if job.ArtifactsPurged {
 		return httpx.NewError(http.StatusGone, "ARTIFACTS_PURGED", "job artifacts have been purged")
 	}
-	if !nodeIsOnlineFn(h, job.NodeID) {
+	if job.ArtifactsStorageBackend == storage.BackendS3 {
+		if !h.storageReadyForRead() {
+			return httpx.NewError(http.StatusServiceUnavailable, "STORAGE_NOT_CONFIGURED", "S3 object storage is not configured")
+		}
+		return nil
+	}
+	if job.NodeID == nil || !nodeIsOnlineFn(h, *job.NodeID) {
+		if job.NodeID == nil {
+			return httpx.NewError(http.StatusGone, "ARTIFACTS_UNAVAILABLE", "compute node has been deleted and outputs were not archived")
+		}
 		return httpx.NewError(http.StatusServiceUnavailable, "NODE_OFFLINE", "compute node is offline")
 	}
 	return nil
+}
+
+func listArtifactsFromManifest(manifest []ArtifactManifestEntry, relPath string) []ArtifactEntryDTO {
+	prefix := ""
+	if relPath != "" {
+		prefix = relPath + "/"
+	}
+	dirs := make(map[string]ArtifactEntryDTO)
+	files := make([]ArtifactEntryDTO, 0)
+	for _, entry := range manifest {
+		p := strings.TrimPrefix(entry.Path, "/")
+		if prefix != "" {
+			if !strings.HasPrefix(p, prefix) {
+				continue
+			}
+			p = strings.TrimPrefix(p, prefix)
+		}
+		if p == "" {
+			continue
+		}
+		if idx := strings.IndexByte(p, '/'); idx >= 0 {
+			dirName := p[:idx]
+			dirPath := dirName
+			if prefix != "" {
+				dirPath = prefix + dirName
+			}
+			d := dirs[dirName]
+			d.Name = dirName
+			d.Path = dirPath
+			d.IsDir = true
+			d.SizeBytes += entry.SizeBytes
+			dirs[dirName] = d
+		} else {
+			fullPath := p
+			if prefix != "" {
+				fullPath = prefix + p
+			}
+			files = append(files, ArtifactEntryDTO{
+				Name:      p,
+				Path:      fullPath,
+				SizeBytes: entry.SizeBytes,
+				IsDir:     false,
+				MimeType:  entry.MimeType,
+			})
+		}
+	}
+	entries := make([]ArtifactEntryDTO, 0, len(dirs)+len(files))
+	for _, d := range dirs {
+		entries = append(entries, d)
+	}
+	entries = append(entries, files...)
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		return entries[i].Name < entries[j].Name
+	})
+	return entries
+}
+
+func findManifestEntry(manifest []ArtifactManifestEntry, relPath string) (ArtifactManifestEntry, bool) {
+	for _, entry := range manifest {
+		if entry.Path == relPath {
+			return entry, true
+		}
+	}
+	return ArtifactManifestEntry{}, false
+}
+
+func (h *Handler) s3ArtifactRef(job JobDTO, relPath string) (storage.ObjectRef, error) {
+	cleanPath, err := storage.ValidateRelPath(relPath)
+	if err != nil {
+		return storage.ObjectRef{}, httpx.BadRequest("INVALID_PATH", "invalid artifact path")
+	}
+	if job.ArtifactsStoragePrefix == "" {
+		return storage.ObjectRef{}, httpx.NotFound("artifact storage prefix not found")
+	}
+	return storage.ObjectRef{
+		Backend: storage.BackendS3,
+		Bucket:  job.ArtifactsStorageBucket,
+		Key:     job.ArtifactsStoragePrefix + cleanPath,
+	}, nil
 }
 
 func mapArtifactRPCError(msg string) error {
@@ -267,12 +362,19 @@ func (h *Handler) ListArtifactsData(ctx context.Context, wsID, jobID, userID uui
 	if err := h.ensureArtifactsAvailable(job); err != nil {
 		return ArtifactListDTO{}, err
 	}
+	if job.ArtifactsStorageBackend == storage.BackendS3 {
+		return ArtifactListDTO{
+			JobID:   job.ID,
+			Path:    relPath,
+			Entries: listArtifactsFromManifest(job.ArtifactsManifest, relPath),
+		}, nil
+	}
 
 	outputSubdir := job.OutputSubdir
 	if outputSubdir == "" {
 		outputSubdir = "outputs"
 	}
-	resp, err := callNodeRPCFn(h, ctx, job.NodeID, "compute.job_files", map[string]any{
+	resp, err := callNodeRPCFn(h, ctx, *job.NodeID, "compute.job_files", map[string]any{
 		"job_id":        job.ID.String(),
 		"workspace_id":  wsID.String(),
 		"path":          relPath,
@@ -337,7 +439,7 @@ func (h *Handler) openArtifactStream(ctx context.Context, job JobDTO, relPath, m
 
 	pr, pw := io.Pipe()
 	ticket, expiresAt, err := h.transfers.CreatePushTicket(TransferMeta{
-		NodeID:      job.NodeID,
+		NodeID:      *job.NodeID,
 		WorkspaceID: job.WorkspaceID,
 		JobID:       &job.ID,
 		RelPath:     relPath,
@@ -376,7 +478,7 @@ func (h *Handler) openArtifactStream(ctx context.Context, job JobDTO, relPath, m
 		return nil, nil, err
 	}
 
-	if err := sendNodeEnvelopeFn(h, job.NodeID, node.Envelope{
+	if err := sendNodeEnvelopeFn(h, *job.NodeID, node.Envelope{
 		Type:    "compute.artifact_stream",
 		ID:      job.ID.String(),
 		Payload: payload,
@@ -470,6 +572,62 @@ func (h *Handler) PreviewArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if job.ArtifactsStorageBackend == storage.BackendS3 {
+		entry, ok := findManifestEntry(job.ArtifactsManifest, relPath)
+		if !ok {
+			httpx.WriteError(w, httpx.NotFound("artifact not found"))
+			return
+		}
+		ref, rErr := h.s3ArtifactRef(job, relPath)
+		if rErr != nil {
+			httpx.WriteError(w, rErr)
+			return
+		}
+		if isImage {
+			// IMPORTANT: Compute output previews MUST use PresignOriginGet (direct COS presigned GET), NOT EdgeOne.
+			signedURL, _, sErr := h.storage.PresignOriginGet(r.Context(), ref, storage.PresignOptions{
+				ContentDisposition: storage.BuildContentDisposition("inline", path.Base(relPath)),
+			})
+			if sErr != nil {
+				httpx.WriteError(w, sErr)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, signedURL, http.StatusFound)
+			return
+		}
+		if entry.SizeBytes > maxBytes {
+			httpx.WriteError(w, httpx.NewError(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE",
+				fmt.Sprintf("artifact exceeds preview limit of %d bytes", maxBytes)))
+			return
+		}
+		rc, oErr := h.storage.OpenObject(r.Context(), ref)
+		if oErr != nil {
+			httpx.WriteError(w, oErr)
+			return
+		}
+		defer func() { _ = rc.Close() }()
+		data, dErr := io.ReadAll(io.LimitReader(rc, maxBytes+1))
+		if dErr != nil {
+			httpx.WriteError(w, httpx.NewError(http.StatusBadGateway, "TRANSFER_FAILED", "failed to read artifact from storage"))
+			return
+		}
+		if int64(len(data)) > maxBytes {
+			httpx.WriteError(w, httpx.NewError(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE",
+				fmt.Sprintf("artifact exceeds preview limit of %d bytes", maxBytes)))
+			return
+		}
+		data = []byte(strings.ToValidUTF8(string(data), "\uFFFD"))
+		w.Header().Set("Content-Type", mediaType)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", previewCSPHeader)
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+		return
+	}
+
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Time{})
 
@@ -533,6 +691,34 @@ func (h *Handler) ReadArtifactText(ctx context.Context, wsID, jobID, userID uuid
 	}
 	if limit > maxPreviewTextBytes {
 		limit = maxPreviewTextBytes
+	}
+
+	if job.ArtifactsStorageBackend == storage.BackendS3 {
+		if _, ok := findManifestEntry(job.ArtifactsManifest, cleanPath); !ok {
+			return "", httpx.NotFound("artifact not found")
+		}
+		ref, rErr := h.s3ArtifactRef(job, cleanPath)
+		if rErr != nil {
+			return "", rErr
+		}
+		rc, oErr := h.storage.OpenObject(ctx, ref)
+		if oErr != nil {
+			return "", oErr
+		}
+		defer func() { _ = rc.Close() }()
+		data, dErr := io.ReadAll(io.LimitReader(rc, limit+1))
+		if dErr != nil {
+			return "", httpx.NewError(http.StatusBadGateway, "TRANSFER_FAILED", "failed to read artifact from storage")
+		}
+		if int64(len(data)) > limit {
+			return "", httpx.NewError(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE",
+				fmt.Sprintf("artifact exceeds limit of %d bytes", limit))
+		}
+		sanitized := strings.ToValidUTF8(string(data), "\uFFFD")
+		if int64(len(sanitized)) > limit {
+			sanitized = truncateUTF8Prefix(sanitized, int(limit))
+		}
+		return sanitized, nil
 	}
 
 	pr, cleanup, err := h.openArtifactStream(ctx, job, cleanPath, "file", limit)
@@ -614,7 +800,119 @@ func (h *Handler) streamArtifactDownload(w http.ResponseWriter, r *http.Request,
 	}
 }
 
-// DownloadArtifact streams a single output file directly from the compute node as an attachment.
+func (h *Handler) streamS3ArtifactDownload(w http.ResponseWriter, r *http.Request, job JobDTO, relPath string) {
+	if _, ok := findManifestEntry(job.ArtifactsManifest, relPath); !ok {
+		httpx.WriteError(w, httpx.NotFound("artifact not found"))
+		return
+	}
+	ref, rErr := h.s3ArtifactRef(job, relPath)
+	if rErr != nil {
+		httpx.WriteError(w, rErr)
+		return
+	}
+	filename := sanitizeArtifactDownloadFilename(relPath)
+	safeCD := storage.BuildContentDisposition("attachment", filename)
+	// IMPORTANT: Compute output downloads MUST use PresignOriginGet (direct COS presigned GET), NOT EdgeOne.
+	signedURL, _, sErr := h.storage.PresignOriginGet(r.Context(), ref, storage.PresignOptions{
+		ContentDisposition: safeCD,
+	})
+	if sErr != nil {
+		httpx.WriteError(w, sErr)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, signedURL, http.StatusFound)
+}
+
+func (h *Handler) streamS3ArtifactArchive(w http.ResponseWriter, r *http.Request, job JobDTO, relPath string) {
+	var selected []ArtifactManifestEntry
+	var totalBytes int64
+	prefix := ""
+	if relPath != "" {
+		prefix = relPath + "/"
+	}
+	for _, entry := range job.ArtifactsManifest {
+		if relPath == "" || entry.Path == relPath || strings.HasPrefix(entry.Path, prefix) {
+			if _, vErr := storage.ValidateRelPath(entry.Path); vErr != nil {
+				continue
+			}
+			totalBytes += entry.SizeBytes
+			selected = append(selected, entry)
+		}
+	}
+	if len(selected) == 0 {
+		httpx.WriteError(w, httpx.NotFound("artifact not found"))
+		return
+	}
+	if totalBytes > maxS3ArchiveZipBytes {
+		httpx.WriteError(w, httpx.NewError(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE",
+			"archive exceeds maximum streaming zip size"))
+		return
+	}
+
+	short := job.ID.String()
+	if len(short) > 8 {
+		short = short[:8]
+	}
+	filename := fmt.Sprintf("job-%s-artifacts.zip", short)
+	if relPath != "" {
+		filename = sanitizeArtifactDownloadFilename(path.Base(relPath)) + ".zip"
+	}
+
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
+
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	if cd := mime.FormatMediaType("attachment", map[string]string{"filename": filename}); cd != "" {
+		w.Header().Set("Content-Disposition", cd)
+	}
+	w.WriteHeader(http.StatusOK)
+
+	zw := zip.NewWriter(w)
+	buf := make([]byte, streamBufSize)
+	var writtenTotal int64
+	for _, entry := range selected {
+		if r.Context().Err() != nil {
+			break
+		}
+		ref, rErr := h.s3ArtifactRef(job, entry.Path)
+		if rErr != nil {
+			continue
+		}
+		obj, oErr := h.storage.OpenObject(r.Context(), ref)
+		if oErr != nil {
+			continue
+		}
+		zipName := entry.Path
+		if prefix != "" && strings.HasPrefix(zipName, prefix) {
+			zipName = strings.TrimPrefix(zipName, prefix)
+		} else if relPath != "" && zipName == relPath {
+			zipName = path.Base(zipName)
+		}
+		fw, zErr := zw.Create(zipName)
+		if zErr != nil {
+			_ = obj.Close()
+			break
+		}
+		remaining := maxS3ArchiveZipBytes - writtenTotal
+		if remaining <= 0 {
+			_ = obj.Close()
+			break
+		}
+		n, _ := io.CopyBuffer(fw, io.LimitReader(obj, remaining), buf)
+		writtenTotal += n
+		_ = obj.Close()
+	}
+	_ = zw.Close()
+	if fl, ok := w.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+// DownloadArtifact streams a single output file directly from the compute node as an attachment,
+// or redirects to a direct COS presigned GET URL for S3-archived jobs.
 func (h *Handler) DownloadArtifact(w http.ResponseWriter, r *http.Request) {
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
 	if err != nil {
@@ -640,6 +938,10 @@ func (h *Handler) DownloadArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.ensureArtifactsAvailable(job); err != nil {
 		httpx.WriteError(w, err)
+		return
+	}
+	if job.ArtifactsStorageBackend == storage.BackendS3 {
+		h.streamS3ArtifactDownload(w, r, job, relPath)
 		return
 	}
 	h.streamArtifactDownload(w, r, job, relPath, "file")
@@ -671,6 +973,10 @@ func (h *Handler) DownloadArtifactArchive(w http.ResponseWriter, r *http.Request
 	}
 	if err := h.ensureArtifactsAvailable(job); err != nil {
 		httpx.WriteError(w, err)
+		return
+	}
+	if job.ArtifactsStorageBackend == storage.BackendS3 {
+		h.streamS3ArtifactArchive(w, r, job, relPath)
 		return
 	}
 	h.streamArtifactDownload(w, r, job, relPath, "archive")
@@ -812,6 +1118,15 @@ func (h *Handler) ServeSignedArtifactDownload(w http.ResponseWriter, r *http.Req
 	}
 	if err := h.ensureArtifactsAvailable(job); err != nil {
 		httpx.WriteError(w, err)
+		return
+	}
+
+	if job.ArtifactsStorageBackend == storage.BackendS3 {
+		if tok.RelPath == "" {
+			h.streamS3ArtifactArchive(w, r, job, "")
+			return
+		}
+		h.streamS3ArtifactDownload(w, r, job, tok.RelPath)
 		return
 	}
 

@@ -270,59 +270,80 @@ func BuildQueueEntry(row QueueJobRow, viewerWSID, viewerUserID uuid.UUID, isAdmi
 	}
 }
 
-// BundleDTO represents an input code/project bundle cached on a compute node (zero disk on master).
+// ArtifactManifestEntry describes an archived output file recorded in compute_jobs.artifacts_manifest.
+type ArtifactManifestEntry struct {
+	Path      string `json:"path"`
+	SizeBytes int64  `json:"size_bytes"`
+	MimeType  string `json:"mime_type"`
+	SHA256    string `json:"sha256,omitempty"`
+}
+
+// BundleDTO represents an input code/project bundle cached on a compute node or stored in S3/COS.
 type BundleDTO struct {
-	ID          uuid.UUID  `json:"id"`
-	WorkspaceID uuid.UUID  `json:"workspace_id"`
-	NodeID      uuid.UUID  `json:"node_id"`
-	UploadedBy  *uuid.UUID `json:"uploaded_by,omitempty"`
-	Filename    string     `json:"filename"`
-	SizeBytes   int64      `json:"size_bytes"`
-	SHA256      string     `json:"sha256"`
-	StorageMode string     `json:"storage_mode"`
-	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
+	ID             uuid.UUID  `json:"id"`
+	WorkspaceID    uuid.UUID  `json:"workspace_id"`
+	NodeID         *uuid.UUID `json:"node_id"`
+	UploadedBy     *uuid.UUID `json:"uploaded_by,omitempty"`
+	Filename       string     `json:"filename"`
+	SizeBytes      int64      `json:"size_bytes"`
+	SHA256         string     `json:"sha256"`
+	StorageMode    string     `json:"storage_mode"`
+	StorageBackend string     `json:"storage_backend"`
+	StorageKey     string     `json:"storage_key,omitempty"`
+	StorageBucket  string     `json:"storage_bucket,omitempty"`
+	UploadStatus   string     `json:"upload_status"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
 }
 
 // JobDTO represents a compute job returned by job CRUD endpoints.
 type JobDTO struct {
-	ID                      uuid.UUID         `json:"id"`
-	WorkspaceID             uuid.UUID         `json:"workspace_id"`
-	NodeID                  uuid.UUID         `json:"node_id"`
-	NodeName                string            `json:"node_name,omitempty"`
-	SubmittedBy             *uuid.UUID        `json:"submitted_by,omitempty"`
-	SubmitterName           string            `json:"submitter_name,omitempty"`
-	Source                  string            `json:"source"`
-	Name                    string            `json:"name"`
-	Command                 string            `json:"command"`
-	EnvPreset               string            `json:"env_preset"`
-	AutoInstallRequirements bool              `json:"auto_install_requirements"`
-	ExtraEnv                map[string]string `json:"extra_env"`
-	BundleID                *uuid.UUID        `json:"bundle_id,omitempty"`
-	WorkingSubdir           string            `json:"working_subdir"`
-	OutputSubdir            string            `json:"output_subdir"`
-	TaskDir                 string            `json:"task_dir,omitempty"`
-	CondaEnvMode            string            `json:"conda_env_mode,omitempty"`
-	CondaPythonVersion      string            `json:"conda_python_version,omitempty"`
-	CondaPackages           []string          `json:"conda_packages,omitempty"`
-	CondaPipPackages        []string          `json:"conda_pip_packages,omitempty"`
-	CondaTorchGPU           string            `json:"conda_torch_gpu,omitempty"`
-	Status                  string            `json:"status"`
-	Priority                int               `json:"priority"`
-	TimeoutSec              int               `json:"timeout_sec"`
-	ExitCode                *int              `json:"exit_code,omitempty"`
-	ErrorMessage            string            `json:"error_message"`
-	LogTail                 string            `json:"log_tail"`
-	ArtifactsPurged         bool              `json:"artifacts_purged"`
-	ArtifactsSummary        map[string]any    `json:"artifacts_summary"`
-	GPUPeakUtil             *float64          `json:"gpu_peak_util,omitempty"`
-	GPUPeakMemMB            *int64            `json:"gpu_peak_mem_mb,omitempty"`
-	QueuedAt                time.Time         `json:"queued_at"`
-	StartedAt               *time.Time        `json:"started_at,omitempty"`
-	FinishedAt              *time.Time        `json:"finished_at,omitempty"`
-	CreatedAt               time.Time         `json:"created_at"`
-	UpdatedAt               time.Time         `json:"updated_at"`
-	IsMine                  bool              `json:"is_mine"`
+	ID                      uuid.UUID               `json:"id"`
+	WorkspaceID             uuid.UUID               `json:"workspace_id"`
+	NodeID                  *uuid.UUID              `json:"node_id"`
+	NodeName                string                  `json:"node_name,omitempty"`
+	NodeNameSnapshot        string                  `json:"node_name_snapshot,omitempty"`
+	SubmittedBy             *uuid.UUID              `json:"submitted_by,omitempty"`
+	SubmitterName           string                  `json:"submitter_name,omitempty"`
+	Source                  string                  `json:"source"`
+	Name                    string                  `json:"name"`
+	Command                 string                  `json:"command"`
+	EnvPreset               string                  `json:"env_preset"`
+	AutoInstallRequirements bool                    `json:"auto_install_requirements"`
+	ExtraEnv                map[string]string       `json:"extra_env"`
+	BundleID                *uuid.UUID              `json:"bundle_id,omitempty"`
+	WorkingSubdir           string                  `json:"working_subdir"`
+	OutputSubdir            string                  `json:"output_subdir"`
+	TaskDir                 string                  `json:"task_dir,omitempty"`
+	CondaEnvMode            string                  `json:"conda_env_mode,omitempty"`
+	CondaPythonVersion      string                  `json:"conda_python_version,omitempty"`
+	CondaPackages           []string                `json:"conda_packages,omitempty"`
+	CondaPipPackages        []string                `json:"conda_pip_packages,omitempty"`
+	CondaTorchGPU           string                  `json:"conda_torch_gpu,omitempty"`
+	Status                  string                  `json:"status"`
+	Priority                int                     `json:"priority"`
+	TimeoutSec              int                     `json:"timeout_sec"`
+	ExitCode                *int                    `json:"exit_code,omitempty"`
+	ErrorMessage            string                  `json:"error_message"`
+	LogTail                 string                  `json:"log_tail"`
+	ArtifactsPurged         bool                    `json:"artifacts_purged"`
+	ArtifactsSummary        map[string]any          `json:"artifacts_summary"`
+	ArtifactsStorageBackend string                  `json:"artifacts_storage_backend"`
+	ArtifactsStorageBucket  string                  `json:"artifacts_storage_bucket,omitempty"`
+	ArtifactsStoragePrefix  string                  `json:"artifacts_storage_prefix,omitempty"`
+	ArtifactsArchiveStatus  string                  `json:"artifacts_archive_status"`
+	ArtifactsArchiveError   string                  `json:"artifacts_archive_error,omitempty"`
+	ArtifactsManifest       []ArtifactManifestEntry `json:"artifacts_manifest"`
+	ArtifactsArchivedAt     *time.Time              `json:"artifacts_archived_at,omitempty"`
+	ArtifactsExpiresAt      *time.Time              `json:"artifacts_expires_at,omitempty"`
+	GPUPeakUtil             *float64                `json:"gpu_peak_util,omitempty"`
+	GPUPeakMemMB            *int64                  `json:"gpu_peak_mem_mb,omitempty"`
+	QueuedAt                time.Time               `json:"queued_at"`
+	StartedAt               *time.Time              `json:"started_at,omitempty"`
+	FinishedAt              *time.Time              `json:"finished_at,omitempty"`
+	CreatedAt               time.Time               `json:"created_at"`
+	UpdatedAt               time.Time               `json:"updated_at"`
+	IsMine                  bool                    `json:"is_mine"`
 }
 
 // LogChunk represents a streaming stdout/stderr/system log chunk from a compute agent.

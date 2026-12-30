@@ -349,12 +349,16 @@ func validateJobSubmission(req SubmitJobRequest) (validatedJobSubmission, error)
 }
 
 const jobSelectCols = `
-	j.id, j.workspace_id, j.node_id, n.name, j.submitted_by, COALESCE(u.name, ''),
+	j.id, j.workspace_id, j.node_id, COALESCE(n.name, j.node_name_snapshot, ''), j.node_name_snapshot,
+	j.submitted_by, COALESCE(u.name, ''),
 	j.source, j.name, j.command, j.env_preset, j.auto_install_requirements,
 	j.extra_env, j.bundle_id, j.working_subdir, j.output_subdir,
 	j.task_dir, j.conda_env_mode, j.conda_python_version, j.conda_packages, j.conda_pip_packages, j.conda_torch_gpu,
 	j.status, j.priority, j.timeout_sec, j.exit_code, j.error_message,
 	j.log_tail, j.artifacts_purged, j.artifacts_summary,
+	j.artifacts_storage_backend, j.artifacts_storage_bucket, j.artifacts_storage_prefix,
+	j.artifacts_archive_status, j.artifacts_archive_error, j.artifacts_manifest,
+	j.artifacts_archived_at, j.artifacts_expires_at,
 	j.gpu_peak_util, j.gpu_peak_mem_mb,
 	j.queued_at, j.started_at, j.finished_at, j.created_at, j.updated_at
 `
@@ -362,12 +366,12 @@ const jobSelectCols = `
 const insertJobSQL = `
 	WITH inserted AS (
 		INSERT INTO compute_jobs (
-			id, workspace_id, node_id, submitted_by, source, name, command,
+			id, workspace_id, node_id, node_name_snapshot, submitted_by, source, name, command,
 			env_preset, auto_install_requirements, extra_env, bundle_id,
 			working_subdir, output_subdir, task_dir, conda_env_mode, conda_python_version, conda_packages, conda_pip_packages, conda_torch_gpu,
 			status, priority, timeout_sec
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7,
+			$1, $2, $3, COALESCE((SELECT name FROM nodes WHERE id = $3), ''), $4, $5, $6, $7,
 			$8, $9, $10::jsonb, $11,
 			$12, $13, $14, $15, $16, $17::jsonb, $18::jsonb, $19,
 			'queued', $20, $21
@@ -376,7 +380,7 @@ const insertJobSQL = `
 	)
 	SELECT ` + jobSelectCols + `
 	FROM inserted j
-	JOIN nodes n ON n.id = j.node_id
+	LEFT JOIN nodes n ON n.id = j.node_id
 	LEFT JOIN users u ON u.id = j.submitted_by
 `
 
@@ -389,7 +393,7 @@ const cancelQueuedJobSQL = `
 	)
 	SELECT ` + jobSelectCols + `
 	FROM updated j
-	JOIN nodes n ON n.id = j.node_id
+	LEFT JOIN nodes n ON n.id = j.node_id
 	LEFT JOIN users u ON u.id = j.submitted_by
 `
 
@@ -402,7 +406,7 @@ const cancelActiveJobSQL = `
 	)
 	SELECT ` + jobSelectCols + `
 	FROM updated j
-	JOIN nodes n ON n.id = j.node_id
+	LEFT JOIN nodes n ON n.id = j.node_id
 	LEFT JOIN users u ON u.id = j.submitted_by
 `
 
@@ -415,20 +419,24 @@ const updateJobPrioritySQL = `
 	)
 	SELECT ` + jobSelectCols + `
 	FROM updated j
-	JOIN nodes n ON n.id = j.node_id
+	LEFT JOIN nodes n ON n.id = j.node_id
 	LEFT JOIN users u ON u.id = j.submitted_by
 `
 
 func scanJobDTO(row interface{ Scan(dest ...any) error }) (JobDTO, error) {
 	var dto JobDTO
-	var envRaw, condaPkgsRaw, condaPipPkgsRaw, summaryRaw []byte
+	var envRaw, condaPkgsRaw, condaPipPkgsRaw, summaryRaw, manifestRaw []byte
 	err := row.Scan(
-		&dto.ID, &dto.WorkspaceID, &dto.NodeID, &dto.NodeName, &dto.SubmittedBy, &dto.SubmitterName,
+		&dto.ID, &dto.WorkspaceID, &dto.NodeID, &dto.NodeName, &dto.NodeNameSnapshot,
+		&dto.SubmittedBy, &dto.SubmitterName,
 		&dto.Source, &dto.Name, &dto.Command, &dto.EnvPreset, &dto.AutoInstallRequirements,
 		&envRaw, &dto.BundleID, &dto.WorkingSubdir, &dto.OutputSubdir,
 		&dto.TaskDir, &dto.CondaEnvMode, &dto.CondaPythonVersion, &condaPkgsRaw, &condaPipPkgsRaw, &dto.CondaTorchGPU,
 		&dto.Status, &dto.Priority, &dto.TimeoutSec, &dto.ExitCode, &dto.ErrorMessage,
 		&dto.LogTail, &dto.ArtifactsPurged, &summaryRaw,
+		&dto.ArtifactsStorageBackend, &dto.ArtifactsStorageBucket, &dto.ArtifactsStoragePrefix,
+		&dto.ArtifactsArchiveStatus, &dto.ArtifactsArchiveError, &manifestRaw,
+		&dto.ArtifactsArchivedAt, &dto.ArtifactsExpiresAt,
 		&dto.GPUPeakUtil, &dto.GPUPeakMemMB,
 		&dto.QueuedAt, &dto.StartedAt, &dto.FinishedAt, &dto.CreatedAt, &dto.UpdatedAt,
 	)
@@ -453,6 +461,12 @@ func scanJobDTO(row interface{ Scan(dest ...any) error }) (JobDTO, error) {
 	if dto.ArtifactsSummary == nil {
 		dto.ArtifactsSummary = map[string]any{}
 	}
+	if len(manifestRaw) > 0 {
+		_ = json.Unmarshal(manifestRaw, &dto.ArtifactsManifest)
+	}
+	if dto.ArtifactsManifest == nil {
+		dto.ArtifactsManifest = []ArtifactManifestEntry{}
+	}
 	return dto, nil
 }
 
@@ -473,6 +487,10 @@ func redactJobForViewer(dto JobDTO, viewerUserID uuid.UUID, isAdmin bool) JobDTO
 		dto.ErrorMessage = ""
 		dto.LogTail = ""
 		dto.ArtifactsSummary = map[string]any{}
+		dto.ArtifactsStorageBucket = ""
+		dto.ArtifactsStoragePrefix = ""
+		dto.ArtifactsArchiveError = ""
+		dto.ArtifactsManifest = []ArtifactManifestEntry{}
 	}
 	return dto
 }
@@ -480,7 +498,7 @@ func redactJobForViewer(dto JobDTO, viewerUserID uuid.UUID, isAdmin bool) JobDTO
 const queryJobReadSQL = `
 	SELECT ` + jobSelectCols + `
 	FROM compute_jobs j
-	JOIN nodes n ON n.id = j.node_id
+	LEFT JOIN nodes n ON n.id = j.node_id
 	LEFT JOIN users u ON u.id = j.submitted_by
 	WHERE j.id = $1 AND j.workspace_id = $2
 `
@@ -488,16 +506,16 @@ const queryJobReadSQL = `
 const queryJobForWriteSQL = `
 	SELECT ` + jobSelectCols + `
 	FROM compute_jobs j
-	JOIN nodes n ON n.id = j.node_id
+	LEFT JOIN nodes n ON n.id = j.node_id
 	LEFT JOIN users u ON u.id = j.submitted_by
 	WHERE j.id = $1 AND j.workspace_id = $2
 	FOR KEY SHARE OF j
 `
 
 const validateBundleSQL = `
-	SELECT storage_mode
+	SELECT storage_mode, node_id, upload_status
 	FROM compute_bundles
-	WHERE id = $1 AND workspace_id = $2 AND node_id = $3
+	WHERE id = $1 AND workspace_id = $2
 	FOR KEY SHARE
 `
 
@@ -535,19 +553,59 @@ func (h *Handler) authorizeJobNode(ctx context.Context, wsID, nodeID, userID uui
 	return ComputeAccess{}, err
 }
 
+func (h *Handler) authorizeJobNodePtr(ctx context.Context, wsID uuid.UUID, job JobDTO, userID uuid.UUID, requireAdmin bool) (ComputeAccess, error) {
+	if job.NodeID != nil {
+		return h.authorizeJobNode(ctx, wsID, *job.NodeID, userID, requireAdmin)
+	}
+	wsRole, err := getWorkspaceRoleFn(ctx, h.db, wsID, userID)
+	if err != nil {
+		return ComputeAccess{}, err
+	}
+	if wsRole != auth.RoleOwner && wsRole != auth.RoleAdmin && wsRole != auth.RoleMember {
+		return ComputeAccess{}, httpx.Forbidden("FORBIDDEN", "guests cannot access compute jobs")
+	}
+	isSysAdmin, err := isInstanceOwnerFn(ctx, h.db, userID)
+	if err != nil {
+		return ComputeAccess{}, err
+	}
+	isWSAdmin := auth.IsWorkspaceManager(wsRole)
+	if requireAdmin && !isWSAdmin {
+		return ComputeAccess{}, httpx.Forbidden("FORBIDDEN", "workspace owner or admin role is required")
+	}
+	if !isWSAdmin && (job.SubmittedBy == nil || *job.SubmittedBy != userID) {
+		return ComputeAccess{}, httpx.Forbidden("FORBIDDEN", "not authorized to access this compute job")
+	}
+	return ComputeAccess{
+		WorkspaceRole: wsRole,
+		IsSystemAdmin: isSysAdmin,
+		IsAdmin:       isWSAdmin,
+	}, nil
+}
+
 func (h *Handler) validateBundleForJob(ctx context.Context, wsID, nodeID, bundleID uuid.UUID) error {
-	var storageMode string
-	err := h.db.QueryRow(ctx, validateBundleSQL, bundleID, wsID, nodeID).Scan(&storageMode)
+	var storageMode, uploadStatus string
+	var bundleNodeID *uuid.UUID
+	err := h.db.QueryRow(ctx, validateBundleSQL, bundleID, wsID).Scan(&storageMode, &bundleNodeID, &uploadStatus)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return httpx.NotFound("bundle not found on this compute node")
+			return httpx.NotFound("bundle not found")
 		}
 		return err
 	}
-	if storageMode != "node_cached" {
-		return httpx.NewError(http.StatusGone, "BUNDLE_PURGED", "bundle has been purged from the compute node cache")
+	switch storageMode {
+	case "s3_stored":
+		if uploadStatus != "ready" {
+			return httpx.Conflict("BUNDLE_NOT_READY", "S3 bundle upload is not yet complete")
+		}
+		return nil
+	case "node_cached":
+		if bundleNodeID == nil || *bundleNodeID != nodeID {
+			return httpx.NotFound("bundle not found on this compute node")
+		}
+		return nil
+	default:
+		return httpx.NewError(http.StatusGone, "BUNDLE_PURGED", "bundle has been purged")
 	}
-	return nil
 }
 
 // LoadJob loads a compute job scoped to a workspace without applying viewer redaction.
@@ -752,11 +810,14 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 	whereACL := ""
 	if !isAdmin {
 		whereACL = `
-		  AND EXISTS (
-			SELECT 1 FROM node_workspace_bindings b
-			JOIN compute_node_members m
-			  ON m.workspace_id = b.workspace_id AND m.node_id = b.node_id AND m.user_id = $5
-			WHERE b.workspace_id = j.workspace_id AND b.node_id = j.node_id AND b.enabled = TRUE
+		  AND (
+			(j.node_id IS NULL AND j.submitted_by = $5)
+			OR EXISTS (
+				SELECT 1 FROM node_workspace_bindings b
+				JOIN compute_node_members m
+				  ON m.workspace_id = b.workspace_id AND m.node_id = b.node_id AND m.user_id = $5
+				WHERE b.workspace_id = j.workspace_id AND b.node_id = j.node_id AND b.enabled = TRUE
+			)
 		  )`
 	}
 
@@ -777,7 +838,7 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 	listSQL := `
 		SELECT ` + jobSelectCols + `
 		FROM compute_jobs j
-		JOIN nodes n ON n.id = j.node_id
+		LEFT JOIN nodes n ON n.id = j.node_id
 		LEFT JOIN users u ON u.id = j.submitted_by
 		WHERE j.workspace_id = $1
 		  AND ($2::uuid IS NULL OR j.node_id = $2::uuid)
@@ -829,7 +890,7 @@ func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	access, err := h.authorizeJobNode(r.Context(), wsID, dto.NodeID, p.UserID, false)
+	access, err := h.authorizeJobNodePtr(r.Context(), wsID, dto, p.UserID, false)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -858,7 +919,10 @@ func (h *Handler) CancelJobForActor(ctx context.Context, wsID, jobID, userID uui
 		}
 		var access ComputeAccess
 		if requireAllowMCP {
-			access, err = h.AuthorizeComputeAccess(ctx, wsID, job.NodeID, userID, false)
+			if job.NodeID == nil {
+				return JobDTO{}, "", httpx.Conflict("JOB_NODE_DELETED", "compute node has been deleted")
+			}
+			access, err = h.AuthorizeComputeAccess(ctx, wsID, *job.NodeID, userID, false)
 			if err != nil {
 				return JobDTO{}, "", err
 			}
@@ -866,7 +930,7 @@ func (h *Handler) CancelJobForActor(ctx context.Context, wsID, jobID, userID uui
 				return JobDTO{}, "", httpx.Forbidden("MCP_DISABLED", "MCP access is disabled for this compute node")
 			}
 		} else {
-			access, err = h.authorizeJobNode(ctx, wsID, job.NodeID, userID, false)
+			access, err = h.authorizeJobNodePtr(ctx, wsID, job, userID, false)
 			if err != nil {
 				return JobDTO{}, "", err
 			}
@@ -907,7 +971,9 @@ func (h *Handler) CancelJobForActor(ctx context.Context, wsID, jobID, userID uui
 			return JobDTO{}, "", uErr
 		}
 		updated.IsMine = isOwner
-		h.sendJobCancel(updated.NodeID, updated.WorkspaceID, updated.ID)
+		if updated.NodeID != nil {
+			h.sendJobCancel(*updated.NodeID, updated.WorkspaceID, updated.ID)
+		}
 		return updated, job.Status, nil
 	}
 
@@ -935,7 +1001,7 @@ func (h *Handler) CancelJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if prevStatus != "" {
-		h.recordAudit(r.Context(), wsID, &updated.NodeID, &p.UserID, "compute.job.cancel", updated.Name, map[string]any{
+		h.recordAudit(r.Context(), wsID, updated.NodeID, &p.UserID, "compute.job.cancel", updated.Name, map[string]any{
 			"job_id": updated.ID.String(),
 			"prev":   prevStatus,
 			"status": updated.Status,
@@ -995,7 +1061,11 @@ func (h *Handler) UpdateJobPriority(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if _, err := h.AuthorizeComputeAccess(r.Context(), wsID, job.NodeID, p.UserID, true); err != nil {
+	if job.NodeID == nil {
+		httpx.WriteError(w, httpx.Conflict("JOB_NODE_DELETED", "compute node has been deleted"))
+		return
+	}
+	if _, err := h.AuthorizeComputeAccess(r.Context(), wsID, *job.NodeID, p.UserID, true); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -1011,7 +1081,7 @@ func (h *Handler) UpdateJobPriority(w http.ResponseWriter, r *http.Request) {
 	}
 	updated.IsMine = updated.SubmittedBy != nil && *updated.SubmittedBy == p.UserID
 
-	h.recordAudit(r.Context(), wsID, &updated.NodeID, &p.UserID, "compute.job.priority", updated.Name, map[string]any{
+	h.recordAudit(r.Context(), wsID, updated.NodeID, &p.UserID, "compute.job.priority", updated.Name, map[string]any{
 		"job_id":   updated.ID.String(),
 		"priority": updated.Priority,
 	}, httpx.ClientIP(r))

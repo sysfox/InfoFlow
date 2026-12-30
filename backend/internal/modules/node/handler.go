@@ -749,6 +749,11 @@ func (h *Handler) DeleteNode(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, err)
 			return
 		}
+		_, _ = h.db.Exec(r.Context(), `
+			UPDATE compute_jobs
+			SET node_name_snapshot = $2
+			WHERE node_id = $1 AND node_name_snapshot = ''
+		`, nodeID, existing.Name)
 	}
 
 	var name string

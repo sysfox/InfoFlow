@@ -712,7 +712,7 @@ const workspaceArtifactBytesSQL = `
 		9223372036854775807::numeric
 	)::bigint
 	FROM compute_jobs
-	WHERE workspace_id = $1 AND node_id = $2 AND artifacts_purged = FALSE
+	WHERE workspace_id = $1 AND node_id = $2 AND artifacts_purged = FALSE AND artifacts_storage_backend = 'node'
 `
 
 func (h *Handler) queryWorkspaceUsedBytes(ctx context.Context, wsID, nodeID uuid.UUID) (int64, error) {
@@ -763,12 +763,13 @@ func clampRetentionDays(days int) int {
 
 const insertBundleSQL = `
 	INSERT INTO compute_bundles (
-		id, workspace_id, node_id, uploaded_by, filename, size_bytes, sha256, storage_mode, expires_at
+		id, workspace_id, node_id, uploaded_by, filename, size_bytes, sha256,
+		storage_mode, storage_backend, storage_key, storage_bucket, upload_status, expires_at
 	) VALUES (
-		$1, $2, $3, $4, $5, $6, $7, 'node_cached', $8
+		$1, $2, $3, $4, $5, $6, $7,
+		'node_cached', 'local', '', '', 'ready', $8
 	)
-	RETURNING id, workspace_id, node_id, uploaded_by, filename, size_bytes, sha256, storage_mode, expires_at, created_at
-`
+	RETURNING ` + bundleSelectCols
 
 // StreamBundleFromReader streams an input archive straight from r through an io.Pipe
 // and a single-use HMAC pull ticket to an online compute node without writing to master disk.
@@ -977,14 +978,9 @@ func (h *Handler) StreamBundleFromReader(
 		bundleExpiresAt = ack.ExpiresAt.UTC()
 	}
 
-	var dto BundleDTO
-	err = h.db.QueryRow(ctx, insertBundleSQL,
+	dto, err := scanBundleDTO(h.db.QueryRow(ctx, insertBundleSQL,
 		bundleID, wsID, nodeID, userID, safeName, written, expectedSHA, bundleExpiresAt,
-	).Scan(
-		&dto.ID, &dto.WorkspaceID, &dto.NodeID, &dto.UploadedBy,
-		&dto.Filename, &dto.SizeBytes, &dto.SHA256, &dto.StorageMode,
-		&dto.ExpiresAt, &dto.CreatedAt,
-	)
+	))
 	if err != nil {
 		return BundleDTO{}, err
 	}
@@ -1125,7 +1121,7 @@ func (h *Handler) ListBundles(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := h.db.Query(r.Context(), `
-		SELECT id, workspace_id, node_id, uploaded_by, filename, size_bytes, sha256, storage_mode, expires_at, created_at
+		SELECT `+bundleSelectCols+`
 		FROM compute_bundles
 		WHERE workspace_id = $1 AND node_id = $2
 		ORDER BY created_at DESC
@@ -1139,12 +1135,8 @@ func (h *Handler) ListBundles(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]BundleDTO, 0)
 	for rows.Next() {
-		var dto BundleDTO
-		if scanErr := rows.Scan(
-			&dto.ID, &dto.WorkspaceID, &dto.NodeID, &dto.UploadedBy,
-			&dto.Filename, &dto.SizeBytes, &dto.SHA256, &dto.StorageMode,
-			&dto.ExpiresAt, &dto.CreatedAt,
-		); scanErr != nil {
+		dto, scanErr := scanBundleDTO(rows)
+		if scanErr != nil {
 			httpx.WriteError(w, scanErr)
 			return
 		}
