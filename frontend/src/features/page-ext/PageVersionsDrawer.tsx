@@ -135,7 +135,13 @@ export function PageVersionsDrawer({
   const versions = versionsQuery.data ?? [];
 
   return (
-    <Drawer open={open} onClose={onClose} title={t("versions.title")} size="lg">
+    <Drawer
+      open={open}
+      onClose={onClose}
+      title={t("versions.title")}
+      size="lg"
+      bodyClassName="p-4 sm:p-5"
+    >
       <div className="flex flex-col gap-4">
         {canWrite && (
           <div className="flex justify-end">
@@ -203,14 +209,15 @@ export function PageVersionsDrawer({
                 </p>
               ) : selectedId && detailQuery.data ? (
                 <>
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-h-7 items-center justify-between gap-2">
                     <span className="text-12 font-semibold text-primary">
                       {t("versions.diff")}
                     </span>
                     {canWrite && (
                       <Button
                         variant="primary"
-                        size="xs"
+                        size="sm"
+                        className="h-7 shrink-0"
                         loading={restoreMutation.isPending}
                         onClick={() => restoreMutation.mutate(selectedId)}
                       >
