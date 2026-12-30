@@ -144,17 +144,29 @@ pub struct FileEntry {
 
 /// Options applied when uploading or starting a print job.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PrintOptions {
+    #[serde(default = "default_true")]
     pub bed_leveling: bool,
+    #[serde(default)]
     pub flow_calibration: bool,
+    #[serde(default)]
     pub vibration_calibration: bool,
+    #[serde(default)]
     pub first_layer_inspection: bool,
+    #[serde(default)]
     pub timelapse: bool,
+    #[serde(default)]
     pub use_material_system: bool,
     /// Mapping from logical tool/filament index to physical slot index.
     #[serde(default)]
     pub material_mapping: Vec<i32>,
+    #[serde(default)]
     pub start_immediately: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for PrintOptions {

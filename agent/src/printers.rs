@@ -2,7 +2,11 @@ use crate::protocol::{CameraExitPayload, CameraFramePayload, CameraOpenPayload, 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use printer_kit::bambulab::{
-    BambuClient, BambuCloudClient, BambuModel, BambuRegion, HmsCatalog, RtspsCameraInfo,
+    extract_plate_thumbnail, mqtt::commands as bambu_commands, resolve_upload_md5,
+    AmsChangeFilamentParams, AmsDryingParams, AmsFilamentSettingParams, AmsUserSettingParams,
+    BambuClient, BambuCloudClient, BambuModel, BambuRegion, ExtrusionCaliGetParams,
+    ExtrusionCaliSelParams, ExtrusionCaliSetFilament, ExtrusionCaliSetLegacyParams, HmsCatalog,
+    RtspsCameraInfo, DEFAULT_JOG_FEEDRATE_E, DEFAULT_JOG_FEEDRATE_XYZ,
 };
 use printer_kit::flashforge::{
     FlashForgeClient, FlashForgeCloudClient, FlashForgeModel, LegacyTcpClient, MaterialMapping,
@@ -849,11 +853,23 @@ impl PrinterHub {
             session.printer.connect().await.map_err(|e| e.to_string())?;
         } else if let UnifiedPrinter::FlashForge(ff) = &session.printer {
             if let Some(tcp) = ff.tcp() {
-                if matches!(
-                    action.as_str(),
-                    "send_gcode" | "set_fan_speed" | "pause" | "resume" | "cancel" | "home" | "jog"
-                ) && ff.http().is_none()
-                {
+                // HTTP 8898 models route all controls over HTTP /control (FlashNetwork.dll);
+                // only open TCP 8899 for explicit send_gcode or legacy TCP-only models.
+                let needs_tcp = action == "send_gcode"
+                    || (ff.http().is_none()
+                        && matches!(
+                            action.as_str(),
+                            "set_nozzle_temp"
+                                | "set_bed_temp"
+                                | "set_fan_speed"
+                                | "pause"
+                                | "resume"
+                                | "cancel"
+                                | "set_light"
+                                | "home"
+                                | "jog"
+                        ));
+                if needs_tcp {
                     tcp.connect().await.map_err(|e| e.to_string())?;
                 }
             }
@@ -931,10 +947,14 @@ impl PrinterHub {
             "jog" => {
                 let axis = parse_axis(&req_str(&params, "axis")?)?;
                 let distance_mm = req_f32(&params, "distance_mm")?;
+                let default_feed = match (&session.printer, axis) {
+                    (UnifiedPrinter::BambuLab(_), Axis::E) => DEFAULT_JOG_FEEDRATE_E as f64,
+                    _ => DEFAULT_JOG_FEEDRATE_XYZ as f64,
+                };
                 let feedrate = params
                     .get("feedrate_mm_per_min")
                     .and_then(Value::as_f64)
-                    .unwrap_or(3000.0) as f32;
+                    .unwrap_or(default_feed) as f32;
                 session
                     .printer
                     .jog(axis, distance_mm, feedrate)
@@ -944,6 +964,15 @@ impl PrinterHub {
             }
             "send_gcode" => {
                 let gcode = req_str(&params, "gcode")?;
+                if let UnifiedPrinter::BambuLab(bl) = &session.printer {
+                    if let Some(user_id) = params.get("user_id").and_then(Value::as_str) {
+                        bl.mqtt()
+                            .gcode_line_with_user(&gcode, user_id)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        return Ok(json!({ "ok": true, "response": "" }));
+                    }
+                }
                 let response = session
                     .printer
                     .send_gcode(&gcode)
@@ -987,15 +1016,23 @@ impl PrinterHub {
     async fn rpc_fetch_thumbnail(&self, p: Value) -> Result<Value, String> {
         let target = parse_target(&p)?;
         let filename = req_str(&p, "filename")?;
+        let plate_idx = parse_plate_idx(&p)?;
         let session = self.get_or_create_session(&target).await?;
         if matches!(&session.printer, UnifiedPrinter::FlashForge(ff) if ff.http().is_none()) {
             session.printer.connect().await.map_err(|e| e.to_string())?;
         }
-        let bytes = session
+        let mut bytes = session
             .printer
             .fetch_thumbnail(&filename)
             .await
             .map_err(|e| e.to_string())?;
+        if bytes.starts_with(b"PK\x03\x04") {
+            bytes = extract_plate_thumbnail(&bytes, plate_idx)
+                .map_err(|e| format!("failed to extract .3mf thumbnail: {e}"))?
+                .ok_or_else(|| {
+                    format!("no Metadata/plate_{plate_idx}.png thumbnail found in {filename}")
+                })?;
+        }
         let content_type = detect_image_mime(&bytes);
         Ok(json!({
             "content_b64": B64.encode(&bytes),
@@ -1006,24 +1043,47 @@ impl PrinterHub {
     async fn rpc_start_print(&self, p: Value) -> Result<Value, String> {
         let target = parse_target(&p)?;
         let filename = req_str(&p, "filename")?;
-        let options = parse_print_options(p.get("options"));
+        let options = parse_print_options(p.get("options"))?;
         let session = self.get_or_create_session(&target).await?;
 
         match &session.printer {
             UnifiedPrinter::FlashForge(ff) => {
-                if let Some(http) = ff.http() {
-                    let mappings = parse_material_mappings(p.get("material_mappings"));
-                    http.print_gcode(&filename, &options, mappings.as_deref())
-                        .await
-                        .map_err(|e| e.to_string())?;
+                let explicit_mappings = parse_material_mappings(p.get("material_mappings"))?;
+                let gcode_tool_cnt = parse_gcode_tool_cnt(&p)?;
+                let resolved_mappings = if explicit_mappings.is_some() {
+                    explicit_mappings
+                } else if let Some(http) = ff.http() {
+                    if options.use_material_system && !options.material_mapping.is_empty() {
+                        let detail = http.detail().await.ok();
+                        FlashForgeClient::resolve_mappings_from_detail(&options, detail.as_ref())
+                    } else {
+                        None
+                    }
                 } else {
+                    None
+                };
+                if ff.http().is_none() {
                     ff.connect().await.map_err(|e| e.to_string())?;
-                    ff.start_print(&filename, &options)
-                        .await
-                        .map_err(|e| e.to_string())?;
                 }
+                ff.start_print_with_mappings(
+                    &filename,
+                    &options,
+                    resolved_mappings.as_deref(),
+                    gcode_tool_cnt,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
             }
             UnifiedPrinter::BambuLab(bl) => {
+                let plate_idx = parse_plate_idx(&p)?;
+                let bed_type = opt_non_empty_str(&p, "bed_type").unwrap_or_else(|| "auto".into());
+                let dual_mapping = parse_ams_mapping2(p.get("ams_mapping2"))?;
+                if let Some(uid) = opt_non_empty_str(&p, "user_id") {
+                    debug!(
+                        user_id = %uid,
+                        "user_id provided for project_file; bambulab crate does not attach user_id on project_file"
+                    );
+                }
                 bl.connect().await.map_err(|e| e.to_string())?;
                 let project_url = bl.project_file_url(&filename);
                 let md5 = p
@@ -1032,15 +1092,27 @@ impl PrinterHub {
                     .unwrap_or("")
                     .trim()
                     .to_ascii_uppercase();
-                let dual_mapping = parse_ams_mapping2(p.get("ams_mapping2"));
                 if !dual_mapping.is_empty() {
                     bl.mqtt()
-                        .start_project_file_dual(&project_url, &options, &dual_mapping, &md5)
+                        .start_project_file_dual_with_params(
+                            &project_url,
+                            &options,
+                            &dual_mapping,
+                            &md5,
+                            plate_idx,
+                            &bed_type,
+                        )
                         .await
                         .map_err(|e| e.to_string())?;
                 } else {
                     bl.mqtt()
-                        .start_project_file(&project_url, &options, &md5)
+                        .start_project_file_with_params(
+                            &project_url,
+                            &options,
+                            &md5,
+                            plate_idx,
+                            &bed_type,
+                        )
                         .await
                         .map_err(|e| e.to_string())?;
                 }
@@ -1127,6 +1199,7 @@ impl PrinterHub {
             match printer_kit::bambulab::inspect_3mf(&data) {
                 Ok(m) => Some(json!({
                     "plates": m.plates,
+                    "plate_md5s": m.plate_md5s,
                     "md5_hex": m.md5_hex,
                     "thumbnail_png_b64": m.thumbnail_png.as_ref().map(|b| B64.encode(b)),
                     "object_ids": m.object_ids.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect::<Vec<_>>(),
@@ -1149,24 +1222,48 @@ impl PrinterHub {
         }
 
         let target = parse_target(&p)?;
-        let options = parse_print_options(p.get("options"));
+        let options = parse_print_options(p.get("options"))?;
         let session = self.get_or_create_session(&target).await?;
 
         match &session.printer {
             UnifiedPrinter::FlashForge(ff) => {
-                if let Some(http) = ff.http() {
-                    let mappings = parse_material_mappings(p.get("material_mappings"));
-                    http.upload_gcode(&filename, &data, &options, mappings.as_deref())
-                        .await
-                        .map_err(|e| e.to_string())?;
+                let explicit_mappings = parse_material_mappings(p.get("material_mappings"))?;
+                let gcode_tool_cnt = parse_gcode_tool_cnt(&p)?;
+                let resolved_mappings = if explicit_mappings.is_some() {
+                    explicit_mappings
+                } else if let Some(http) = ff.http() {
+                    if options.use_material_system && !options.material_mapping.is_empty() {
+                        let detail = http.detail().await.ok();
+                        FlashForgeClient::resolve_mappings_from_detail(&options, detail.as_ref())
+                    } else {
+                        None
+                    }
                 } else {
+                    None
+                };
+                if ff.http().is_none() {
                     ff.connect().await.map_err(|e| e.to_string())?;
-                    ff.upload_file(&filename, &data, &options)
-                        .await
-                        .map_err(|e| e.to_string())?;
                 }
+                ff.upload_file_with_mappings(
+                    &filename,
+                    &data,
+                    &options,
+                    resolved_mappings.as_deref(),
+                    gcode_tool_cnt,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
             }
             UnifiedPrinter::BambuLab(bl) => {
+                let plate_idx = parse_plate_idx(&p)?;
+                let bed_type = opt_non_empty_str(&p, "bed_type").unwrap_or_else(|| "auto".into());
+                let dual_mapping = parse_ams_mapping2(p.get("ams_mapping2"))?;
+                if let Some(uid) = opt_non_empty_str(&p, "user_id") {
+                    debug!(
+                        user_id = %uid,
+                        "user_id provided for project_file; bambulab crate does not attach user_id on project_file"
+                    );
+                }
                 let remote = if filename.starts_with('/') {
                     filename.clone()
                 } else {
@@ -1179,16 +1276,28 @@ impl PrinterHub {
                 if options.start_immediately {
                     bl.connect().await.map_err(|e| e.to_string())?;
                     let project_url = bl.project_file_url(&remote);
-                    let md5 = printer_kit::bambulab::md5_hex(&data).to_ascii_uppercase();
-                    let dual_mapping = parse_ams_mapping2(p.get("ams_mapping2"));
+                    let md5 = resolve_upload_md5(&filename, &data, plate_idx);
                     if !dual_mapping.is_empty() {
                         bl.mqtt()
-                            .start_project_file_dual(&project_url, &options, &dual_mapping, &md5)
+                            .start_project_file_dual_with_params(
+                                &project_url,
+                                &options,
+                                &dual_mapping,
+                                &md5,
+                                plate_idx,
+                                &bed_type,
+                            )
                             .await
                             .map_err(|e| e.to_string())?;
                     } else {
                         bl.mqtt()
-                            .start_project_file(&project_url, &options, &md5)
+                            .start_project_file_with_params(
+                                &project_url,
+                                &options,
+                                &md5,
+                                plate_idx,
+                                &bed_type,
+                            )
                             .await
                             .map_err(|e| e.to_string())?;
                     }
@@ -1581,19 +1690,63 @@ async fn exec_flashforge_command(
             Ok(json!({ "ok": true }))
         }
         "clear_error_code" => {
-            http.clear_error_code().await.map_err(|e| e.to_string())?;
+            if let Some(code) = opt_non_empty_str(params, "error_code") {
+                http.clear_error_code_by_id(&code)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            } else {
+                http.clear_error_code().await.map_err(|e| e.to_string())?;
+            }
             Ok(json!({ "ok": true }))
         }
         "load_filament" => {
-            let temp = params.get("temp_c").and_then(Value::as_u64).unwrap_or(220) as u16;
-            let len = params.get("length_mm").and_then(Value::as_f64).unwrap_or(50.0) as f32;
-            http.load_filament(temp, len).await.map_err(|e| e.to_string())?;
+            let temp_f = params.get("temp_c").and_then(Value::as_f64).unwrap_or(0.0);
+            let temp = if temp_f > 0.0 {
+                temp_f.round() as u16
+            } else {
+                0
+            };
+            let len = params
+                .get("length_mm")
+                .and_then(Value::as_f64)
+                .unwrap_or(50.0) as f32;
+            if temp > 0 {
+                let extruder = params
+                    .get("extruder_index")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                http.set_nozzle_temp(extruder, temp as f32)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            http.load_filament(temp, len)
+                .await
+                .map_err(|e| e.to_string())?;
             Ok(json!({ "ok": true }))
         }
         "unload_filament" => {
-            let temp = params.get("temp_c").and_then(Value::as_u64).unwrap_or(220) as u16;
-            let len = params.get("length_mm").and_then(Value::as_f64).unwrap_or(50.0) as f32;
-            http.unload_filament(temp, len).await.map_err(|e| e.to_string())?;
+            let temp_f = params.get("temp_c").and_then(Value::as_f64).unwrap_or(0.0);
+            let temp = if temp_f > 0.0 {
+                temp_f.round() as u16
+            } else {
+                0
+            };
+            let len = params
+                .get("length_mm")
+                .and_then(Value::as_f64)
+                .unwrap_or(50.0) as f32;
+            if temp > 0 {
+                let extruder = params
+                    .get("extruder_index")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                http.set_nozzle_temp(extruder, temp as f32)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            http.unload_filament(temp, len)
+                .await
+                .map_err(|e| e.to_string())?;
             Ok(json!({ "ok": true }))
         }
         "set_circulation" => {
@@ -1681,7 +1834,7 @@ async fn exec_flashforge_command(
             let client_type = params
                 .get("client_type")
                 .and_then(Value::as_str)
-                .unwrap_or("infoflow-web");
+                .unwrap_or("pc");
             http.trigger_log_upload(&feedback_id, client_type)
                 .await
                 .map_err(|e| e.to_string())
@@ -1699,199 +1852,744 @@ async fn exec_flashforge_command(
     }
 }
 
+fn opt_u8_checked(params: &Value, key: &str, default: u8) -> Result<u8, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => parse_u8_value(v, key),
+    }
+}
+
+fn opt_u8_alt_checked(params: &Value, keys: &[&str]) -> Result<Option<u8>, String> {
+    for &key in keys {
+        if let Some(v) = params.get(key) {
+            if !v.is_null() {
+                return parse_u8_value(v, key).map(Some);
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn opt_u16_checked(params: &Value, key: &str, default: u16) -> Result<u16, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => {
+            let n = v
+                .as_u64()
+                .ok_or_else(|| format!("invalid {key}: expected unsigned integer"))?;
+            u16::try_from(n).map_err(|_| format!("invalid {key}: value {n} out of range (0..=65535)"))
+        }
+    }
+}
+
+fn opt_u16_alt_checked(params: &Value, keys: &[&str], default: u16) -> Result<u16, String> {
+    for &key in keys {
+        if let Some(v) = params.get(key) {
+            if !v.is_null() {
+                let n = v
+                    .as_u64()
+                    .ok_or_else(|| format!("invalid {key}: expected unsigned integer"))?;
+                return u16::try_from(n)
+                    .map_err(|_| format!("invalid {key}: value {n} out of range (0..=65535)"));
+            }
+        }
+    }
+    Ok(default)
+}
+
+fn opt_u32_checked(params: &Value, key: &str, default: u32) -> Result<u32, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => {
+            let n = v
+                .as_u64()
+                .ok_or_else(|| format!("invalid {key}: expected unsigned integer"))?;
+            u32::try_from(n).map_err(|_| format!("invalid {key}: value {n} out of range"))
+        }
+    }
+}
+
+fn opt_i32_checked(params: &Value, key: &str, default: i32) -> Result<i32, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => {
+            let n = v
+                .as_i64()
+                .ok_or_else(|| format!("invalid {key}: expected integer"))?;
+            i32::try_from(n).map_err(|_| format!("invalid {key}: value {n} out of range"))
+        }
+    }
+}
+
+fn opt_f32_checked(params: &Value, key: &str, default: f32) -> Result<f32, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => {
+            let n = v
+                .as_f64()
+                .ok_or_else(|| format!("invalid {key}: expected number"))?;
+            if !n.is_finite() {
+                return Err(format!("invalid {key}: must be finite"));
+            }
+            Ok(n as f32)
+        }
+    }
+}
+
+fn build_print_option_payloads(
+    params: &Value,
+    next_seq: &mut impl FnMut() -> u64,
+) -> Result<Vec<Value>, String> {
+    let mut out = Vec::new();
+    let has_direct_auto_recovery = params
+        .get("auto_recovery")
+        .is_some_and(|v| !v.is_null());
+
+    // Emit standard PrinterOptions fields via bambulab::print_option_messages
+    // unless overridden by the raw BambuStudio.dll key names below.
+    let air_purif_raw = params.get("air_purification").filter(|v| !v.is_null());
+    let mut base_params = params.clone();
+    if let (Some(Value::Number(_)), Some(map)) = (air_purif_raw, base_params.as_object_mut()) {
+        map.remove("air_purification");
+    }
+    let opts: PrinterOptions = serde_json::from_value(base_params)
+        .map_err(|e| format!("invalid print_options: {}", e))?;
+    let base_opts = PrinterOptions {
+        auto_recovery_step_loss: if has_direct_auto_recovery {
+            None
+        } else {
+            opts.auto_recovery_step_loss
+        },
+        air_purification: match air_purif_raw {
+            Some(Value::Number(_)) => None,
+            _ => opts.air_purification,
+        },
+        ..opts
+    };
+    out.extend(bambu_commands::print_option_messages(&mut *next_seq, &base_opts));
+
+    if has_direct_auto_recovery {
+        let enabled = params
+            .get("auto_recovery")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| "invalid auto_recovery: expected boolean".to_string())?;
+        let option = opt_i32_checked(params, "option", 0)?;
+        out.push(bambu_commands::print_option_auto_recovery(
+            next_seq(),
+            option,
+            enabled,
+        ));
+    }
+    if let Some(Value::Number(n)) = air_purif_raw {
+        let mode = n
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or_else(|| "invalid air_purification: expected integer mode".to_string())?;
+        out.push(bambu_commands::print_option_air_purification(
+            next_seq(),
+            mode,
+        ));
+    }
+    if let Some(v) = params.get("air_print_detect").filter(|v| !v.is_null()) {
+        let enable = v
+            .as_bool()
+            .ok_or_else(|| "invalid air_print_detect: expected boolean".to_string())?;
+        out.push(bambu_commands::print_option_air_print_detect(
+            next_seq(),
+            enable,
+        ));
+    }
+    if let Some(v) = params.get("air_printing_detection").filter(|v| !v.is_null()) {
+        let enable = v
+            .as_bool()
+            .ok_or_else(|| "invalid air_printing_detection: expected boolean".to_string())?;
+        out.push(bambu_commands::print_option_air_printing_detection(
+            next_seq(),
+            enable,
+        ));
+    }
+    if let Some(v) = params.get("nozzle_blob_detect").filter(|v| !v.is_null()) {
+        let enable = v
+            .as_bool()
+            .ok_or_else(|| "invalid nozzle_blob_detect: expected boolean".to_string())?;
+        out.push(bambu_commands::print_option_nozzle_blob_detect(
+            next_seq(),
+            enable,
+        ));
+    }
+    if let Some(v) = params.get("nozzle_blob_detect_v2").filter(|v| !v.is_null()) {
+        let mode = v
+            .as_i64()
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or_else(|| "invalid nozzle_blob_detect_v2: expected integer".to_string())?;
+        out.push(bambu_commands::print_option_nozzle_blob_detect_v2(
+            next_seq(),
+            mode,
+        ));
+    }
+    if out.is_empty() {
+        return Err("set_print_options requires at least one supported option field".into());
+    }
+    Ok(out)
+}
+
+fn parse_extrusion_cali_filament(v: &Value, idx: usize) -> Result<ExtrusionCaliSetFilament, String> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| format!("invalid filaments[{idx}]: expected object"))?;
+    let label = |k: &str| format!("filaments[{idx}].{k}");
+    let tray_id = match obj.get("tray_id").filter(|x| !x.is_null()) {
+        Some(x) => parse_u8_value(x, &label("tray_id"))?,
+        None => 0,
+    };
+    let (derived_ams, derived_slot) = if tray_id >= 254 {
+        (255u8, 255u8)
+    } else {
+        (tray_id / 4, tray_id % 4)
+    };
+    let ams_id = match obj.get("ams_id").filter(|x| !x.is_null()) {
+        Some(x) => parse_u8_value(x, &label("ams_id"))?,
+        None => derived_ams,
+    };
+    let slot_id = match obj.get("slot_id").filter(|x| !x.is_null()) {
+        Some(x) => parse_u8_value(x, &label("slot_id"))?,
+        None => derived_slot,
+    };
+    let n_coef = match obj.get("n_coef") {
+        None | Some(Value::Null) => None,
+        Some(x) => {
+            let f = x
+                .as_f64()
+                .ok_or_else(|| format!("invalid {}: expected number", label("n_coef")))?;
+            if !f.is_finite() {
+                return Err(format!("invalid {}: must be finite", label("n_coef")));
+            }
+            Some(f as f32)
+        }
+    };
+    Ok(ExtrusionCaliSetFilament {
+        tray_id,
+        cali_idx: opt_i32_checked(v, "cali_idx", -1)?,
+        extruder_id: opt_i32_checked(v, "extruder_id", 0)?,
+        nozzle_id: obj
+            .get("nozzle_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        nozzle_diameter: opt_f32_checked(v, "nozzle_diameter", 0.4)?,
+        ams_id,
+        slot_id,
+        filament_id: obj
+            .get("filament_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        setting_id: obj
+            .get("setting_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        name: obj
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        k_value: opt_f32_checked(v, "k_value", 0.0)?,
+        n_coef,
+        nozzle_pos: opt_i32_checked(v, "nozzle_pos", 0)?,
+        nozzle_sn: obj
+            .get("nozzle_sn")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+    })
+}
+
+/// Build one or more official-format Bambu Lab MQTT command JSON payloads for a gateway `printer_command`.
+///
+/// Multi-message actions (`ledctrl` with omitted `node`, `set_print_options`) emit the exact
+/// sequence of individual MQTT payloads sent by `BambuStudio.dll` (`02.09.02.62`).
+pub fn build_bambu_command_payloads(
+    action: &str,
+    params: &Value,
+    mut next_seq: impl FnMut() -> u64,
+) -> Result<Vec<Value>, String> {
+    match action {
+        "ledctrl" => {
+            let mode = params.get("mode").and_then(Value::as_str).unwrap_or("on");
+            if let Some(node) = opt_non_empty_str(params, "node") {
+                Ok(vec![bambu_commands::ledctrl(next_seq(), &node, mode)])
+            } else {
+                // Matches BambuStudio.dll caller 0x352e8e0: unconditional pair.
+                Ok(vec![
+                    bambu_commands::ledctrl(next_seq(), "chamber_light", mode),
+                    bambu_commands::ledctrl(next_seq(), "chamber_light2", mode),
+                ])
+            }
+        }
+        "set_print_options" => build_print_option_payloads(params, &mut next_seq),
+        _ => build_bambu_command_payload(action, params, next_seq()).map(|v| vec![v]),
+    }
+}
+
+/// Build the official-format Bambu Lab MQTT command JSON payload for a gateway `printer_command`.
+///
+/// Exposed for integration testing of exact wire payloads without requiring a live TLS broker.
+pub fn build_bambu_command_payload(
+    action: &str,
+    params: &Value,
+    seq: u64,
+) -> Result<Value, String> {
+    match action {
+        "set_speed_level" => {
+            let level = opt_u8_checked(params, "level", 2)?;
+            Ok(bambu_commands::print_speed(seq, level))
+        }
+        "ledctrl" => {
+            let node = params
+                .get("node")
+                .and_then(Value::as_str)
+                .unwrap_or("chamber_light");
+            let mode = params.get("mode").and_then(Value::as_str).unwrap_or("on");
+            Ok(bambu_commands::ledctrl(seq, node, mode))
+        }
+        "skip_objects" => {
+            let ids: Vec<u32> = match params.get("obj_ids") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(arr)) => {
+                    let mut out = Vec::with_capacity(arr.len());
+                    for (i, v) in arr.iter().enumerate() {
+                        let n = v
+                            .as_u64()
+                            .ok_or_else(|| format!("invalid obj_ids[{i}]: expected unsigned integer"))?;
+                        out.push(
+                            u32::try_from(n)
+                                .map_err(|_| format!("invalid obj_ids[{i}]: value {n} out of range"))?,
+                        );
+                    }
+                    out
+                }
+                Some(_) => return Err("invalid obj_ids: expected array".into()),
+            };
+            Ok(bambu_commands::skip_objects(seq, &ids))
+        }
+        "set_ams_filament" | "ams_filament_setting" => {
+            let ams_id = opt_u8_checked(params, "ams_id", 0)?;
+            let tray_id = opt_u8_checked(params, "tray_id", 0)?;
+            let slot_id = opt_u8_checked(params, "slot_id", tray_id)?;
+            let tray_info_idx = params
+                .get("tray_info_idx")
+                .and_then(Value::as_str)
+                .unwrap_or("GFA00")
+                .to_string();
+            let setting_id = params
+                .get("setting_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let tray_type = params
+                .get("tray_type")
+                .and_then(Value::as_str)
+                .unwrap_or("PLA")
+                .to_string();
+            let tray_color = params
+                .get("tray_color")
+                .and_then(Value::as_str)
+                .unwrap_or("FFFFFFFF")
+                .to_string();
+            let cols = match params.get("cols") {
+                Some(Value::Array(arr)) => {
+                    let mut out = Vec::with_capacity(arr.len());
+                    for (i, v) in arr.iter().enumerate() {
+                        let s = v
+                            .as_str()
+                            .ok_or_else(|| format!("invalid cols[{i}]: expected string"))?;
+                        out.push(s.to_string());
+                    }
+                    out
+                }
+                Some(Value::Null) | None => vec![tray_color.clone()],
+                Some(_) => return Err("invalid cols: expected array of strings".into()),
+            };
+            let ctype = opt_i32_checked(params, "ctype", 0)?;
+            let nozzle_temp_min = opt_u16_checked(params, "nozzle_temp_min", 190)?;
+            let nozzle_temp_max = opt_u16_checked(params, "nozzle_temp_max", 230)?;
+            Ok(bambu_commands::ams_filament_setting_with_params(
+                seq,
+                &AmsFilamentSettingParams {
+                    ams_id,
+                    slot_id,
+                    tray_id,
+                    tray_info_idx,
+                    setting_id,
+                    tray_color,
+                    nozzle_temp_min,
+                    nozzle_temp_max,
+                    tray_type,
+                    cols,
+                    ctype,
+                },
+            ))
+        }
+        "ams_filament_drying" | "start_ams_drying" | "stop_ams_drying" => {
+            let mode = match action {
+                "stop_ams_drying" => 0,
+                "start_ams_drying" => 1,
+                _ => {
+                    if let Some(v) = params.get("mode").filter(|v| !v.is_null()) {
+                        let m = v
+                            .as_i64()
+                            .ok_or_else(|| "invalid mode: expected integer".to_string())?;
+                        i32::try_from(m)
+                            .map_err(|_| format!("invalid mode: value {m} out of range"))?
+                    } else if params
+                        .get("action")
+                        .and_then(Value::as_str)
+                        .is_some_and(|a| a.eq_ignore_ascii_case("stop"))
+                    {
+                        0
+                    } else {
+                        1
+                    }
+                }
+            };
+            let ams_id = opt_u8_checked(params, "ams_id", 0)?;
+            let filament = params
+                .get("filament")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let temp = opt_u16_alt_checked(params, &["temp", "temp_c"], if mode == 0 { 0 } else { 55 })?;
+            // Bambu Studio `duration` is integer hours; `hours` is accepted for backward compat.
+            let duration =
+                opt_u16_alt_checked(params, &["duration", "hours"], if mode == 0 { 0 } else { 8 })?;
+            let humidity = opt_u16_checked(params, "humidity", 0)?;
+            let rotate_tray = params
+                .get("rotate_tray")
+                .and_then(Value::as_bool)
+                .unwrap_or(mode != 0);
+            let cooling_temp = opt_u16_checked(params, "cooling_temp", 0)?;
+            let close_power_conflict = params
+                .get("close_power_conflict")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Ok(bambu_commands::ams_filament_drying_with_params(
+                seq,
+                &AmsDryingParams {
+                    ams_id,
+                    mode,
+                    filament,
+                    temp,
+                    duration,
+                    humidity,
+                    rotate_tray,
+                    cooling_temp,
+                    close_power_conflict,
+                },
+            ))
+        }
+        "ams_control" => {
+            let param = req_str(params, "param")?;
+            let mc_remind_disable = params
+                .get("mc_remind_disable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Ok(bambu_commands::ams_control_with_options(
+                seq,
+                &param,
+                mc_remind_disable,
+            ))
+        }
+        "ams_user_setting" => {
+            let ams_id = opt_i32_checked(params, "ams_id", -1)?;
+            let startup_read_option = params
+                .get("startup_read_option")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let tray_read_option = params
+                .get("tray_read_option")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let calibrate_remain_flag = params
+                .get("calibrate_remain_flag")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let filament_tab_auto_read_rfid = params
+                .get("filament_tab_auto_read_rfid")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Ok(bambu_commands::ams_user_setting_with_params(
+                seq,
+                &AmsUserSettingParams {
+                    ams_id,
+                    startup_read_option,
+                    tray_read_option,
+                    calibrate_remain_flag,
+                    filament_tab_auto_read_rfid,
+                },
+            ))
+        }
+        "ams_change_filament" => {
+            let target_opt = opt_u8_alt_checked(params, &["target", "target_tray"])?;
+            let (derived_ams, derived_slot) = match target_opt {
+                Some(t) if t >= 254 => (255u8, 255u8),
+                Some(t) => (t / 4, t % 4),
+                None => (0u8, 255u8),
+            };
+            let ams_id = opt_u8_checked(params, "ams_id", derived_ams)?;
+            let slot_id = opt_u8_checked(params, "slot_id", derived_slot)?;
+            let target = target_opt.unwrap_or(255);
+            let temper_check = params
+                .get("temper_check")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let curr_temp = opt_u16_checked(params, "curr_temp", 220)?;
+            let tar_temp = opt_u16_checked(params, "tar_temp", 220)?;
+            let extruder_id = opt_u8_checked(params, "extruder_id", 0)?;
+            Ok(bambu_commands::ams_change_filament_with_params(
+                seq,
+                &AmsChangeFilamentParams {
+                    temper_check,
+                    curr_temp,
+                    tar_temp,
+                    ams_id,
+                    target,
+                    slot_id,
+                    extruder_id,
+                },
+            ))
+        }
+        "unload_filament" => Ok(bambu_commands::unload_filament(seq)),
+        "set_nozzle_accessory" => {
+            let diameter = opt_f32_checked(params, "diameter_mm", 0.4)?;
+            let nozzle_type = params
+                .get("nozzle_type")
+                .and_then(Value::as_str)
+                .unwrap_or("hardened_steel");
+            Ok(bambu_commands::set_nozzle_accessory(
+                seq,
+                diameter,
+                nozzle_type,
+            ))
+        }
+        "run_calibration" => {
+            let bitmask = opt_u32_checked(params, "option_bitmask", 0)?;
+            Ok(bambu_commands::calibration(seq, bitmask))
+        }
+        "set_print_options" => {
+            let mut next = seq;
+            let mut msgs = build_print_option_payloads(params, &mut || {
+                let cur = next;
+                next += 1;
+                cur
+            })?;
+            Ok(msgs.remove(0))
+        }
+        "extrusion_cali_get" => {
+            if params
+                .get("result_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                let d = opt_f32_checked(params, "nozzle_diameter", 0.4)?;
+                return Ok(bambu_commands::extrusion_cali_get_result(seq, d));
+            }
+            let p = ExtrusionCaliGetParams {
+                filament_id: params
+                    .get("filament_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                extruder_id: opt_i32_checked(params, "extruder_id", 0)?,
+                nozzle_id: params
+                    .get("nozzle_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                nozzle_diameter: opt_f32_checked(params, "nozzle_diameter", 0.4)?,
+                nozzle_pos: opt_i32_checked(params, "nozzle_pos", 0)?,
+                nozzle_sn: params
+                    .get("nozzle_sn")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            };
+            Ok(bambu_commands::extrusion_cali_get_with_params(seq, &p))
+        }
+        "extrusion_cali_get_result" => {
+            let d = opt_f32_checked(params, "nozzle_diameter", 0.4)?;
+            Ok(bambu_commands::extrusion_cali_get_result(seq, d))
+        }
+        "extrusion_cali_sel" => {
+            let tray_id = opt_u8_checked(params, "tray_id", 0)?;
+            let (derived_ams, derived_slot) = if tray_id >= 254 {
+                (255u8, 255u8)
+            } else {
+                (tray_id / 4, tray_id % 4)
+            };
+            let p = ExtrusionCaliSelParams {
+                tray_id,
+                ams_id: opt_u8_checked(params, "ams_id", derived_ams)?,
+                slot_id: opt_u8_checked(params, "slot_id", derived_slot)?,
+                cali_idx: opt_i32_checked(params, "cali_idx", -1)?,
+                filament_id: params
+                    .get("filament_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                nozzle_pos: opt_i32_checked(params, "nozzle_pos", 0)?,
+                nozzle_sn: params
+                    .get("nozzle_sn")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                nozzle_diameter: opt_f32_checked(params, "nozzle_diameter", 0.4)?,
+            };
+            Ok(bambu_commands::extrusion_cali_sel_with_params(seq, &p))
+        }
+        "extrusion_cali_set_multi" => {
+            let nozzle_diameter = opt_f32_checked(params, "nozzle_diameter", 0.4)?;
+            let arr = params
+                .get("filaments")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "invalid extrusion_cali_set_multi: missing filaments array".to_string())?;
+            let mut filaments = Vec::with_capacity(arr.len());
+            for (i, v) in arr.iter().enumerate() {
+                filaments.push(parse_extrusion_cali_filament(v, i)?);
+            }
+            Ok(bambu_commands::extrusion_cali_set_multi(
+                seq,
+                nozzle_diameter,
+                &filaments,
+            ))
+        }
+        "extrusion_cali_set_legacy" => {
+            let p = ExtrusionCaliSetLegacyParams {
+                tray_id: opt_u8_checked(params, "tray_id", 0)?,
+                k_value: opt_f32_checked(params, "k_value", 0.0)?,
+                n_coef: opt_f32_checked(params, "n_coef", 0.0)?,
+                bed_temp: opt_i32_checked(params, "bed_temp", 0)?,
+                nozzle_temp: opt_i32_checked(params, "nozzle_temp", 0)?,
+                max_volumetric_speed: opt_f32_checked(params, "max_volumetric_speed", 0.0)?,
+            };
+            Ok(bambu_commands::extrusion_cali_set_legacy(seq, &p))
+        }
+        "extrusion_cali_set" => {
+            if params.get("filaments").is_some_and(Value::is_array) {
+                let nozzle_diameter = opt_f32_checked(params, "nozzle_diameter", 0.4)?;
+                let arr = params["filaments"].as_array().unwrap();
+                let mut filaments = Vec::with_capacity(arr.len());
+                for (i, v) in arr.iter().enumerate() {
+                    filaments.push(parse_extrusion_cali_filament(v, i)?);
+                }
+                Ok(bambu_commands::extrusion_cali_set_multi(
+                    seq,
+                    nozzle_diameter,
+                    &filaments,
+                ))
+            } else if params.get("bed_temp").is_some_and(|v| !v.is_null())
+                || params.get("nozzle_temp").is_some_and(|v| !v.is_null())
+                || params
+                    .get("max_volumetric_speed")
+                    .is_some_and(|v| !v.is_null())
+            {
+                let p = ExtrusionCaliSetLegacyParams {
+                    tray_id: opt_u8_checked(params, "tray_id", 0)?,
+                    k_value: opt_f32_checked(params, "k_value", 0.0)?,
+                    n_coef: opt_f32_checked(params, "n_coef", 0.0)?,
+                    bed_temp: opt_i32_checked(params, "bed_temp", 0)?,
+                    nozzle_temp: opt_i32_checked(params, "nozzle_temp", 0)?,
+                    max_volumetric_speed: opt_f32_checked(params, "max_volumetric_speed", 0.0)?,
+                };
+                Ok(bambu_commands::extrusion_cali_set_legacy(seq, &p))
+            } else {
+                let profile: ExtrusionCalibrationProfile = serde_json::from_value(params.clone())
+                    .map_err(|e| format!("invalid extrusion calibration profile: {}", e))?;
+                Ok(bambu_commands::extrusion_cali_set(seq, &profile))
+            }
+        }
+        "xcam_control" => {
+            let module = req_str(params, "module_name")?;
+            let enable = params
+                .get("enable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let control = params
+                .get("control")
+                .and_then(Value::as_bool)
+                .unwrap_or(enable);
+            let print_halt = params
+                .get("print_halt")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let sens = opt_non_empty_str(params, "halt_print_sensitivity")
+                .or_else(|| opt_non_empty_str(params, "sensitivity"));
+            Ok(bambu_commands::xcam_control_full(
+                seq,
+                &module,
+                control,
+                enable,
+                print_halt,
+                sens.as_deref(),
+            ))
+        }
+        "get_version" => Ok(bambu_commands::get_version(seq)),
+        "confirm_upgrade" | "upgrade_confirm" => {
+            let module = params
+                .get("module")
+                .and_then(Value::as_str)
+                .unwrap_or("ota");
+            if let Some(url) = opt_non_empty_str(params, "url") {
+                let version = req_str(params, "version")?;
+                let src_id = opt_i32_checked(params, "src_id", 1)?;
+                Ok(bambu_commands::upgrade_start(
+                    seq, &url, module, &version, src_id,
+                ))
+            } else {
+                let version = params.get("version").and_then(Value::as_str).unwrap_or("");
+                Ok(bambu_commands::upgrade_confirm(seq, module, version))
+            }
+        }
+        "upgrade_start" => {
+            let url = req_str(params, "url")?;
+            let module = params
+                .get("module")
+                .and_then(Value::as_str)
+                .unwrap_or("ota");
+            let version = req_str(params, "version")?;
+            let src_id = opt_i32_checked(params, "src_id", 1)?;
+            Ok(bambu_commands::upgrade_start(
+                seq, &url, module, &version, src_id,
+            ))
+        }
+        "confirm_consistency" => Ok(bambu_commands::consistency_confirm(seq)),
+        "send_gcode" => {
+            let gcode = req_str(params, "gcode")?;
+            let user_id = params.get("user_id").and_then(Value::as_str).unwrap_or("");
+            Ok(bambu_commands::gcode_line_with_user(seq, &gcode, user_id))
+        }
+        other => Err(format!("unsupported Bambu Lab command: {}", other)),
+    }
+}
+
 async fn exec_bambu_command(
     bl: &BambuClient,
     action: &str,
     params: &Value,
 ) -> Result<Value, String> {
     let mqtt = bl.mqtt();
-    match action {
-        "set_speed_level" => {
-            let level = params.get("level").and_then(Value::as_u64).unwrap_or(2) as u8;
-            mqtt.set_speed_level(level).await.map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "ledctrl" => {
-            let node = params.get("node").and_then(Value::as_str).unwrap_or("chamber_light");
-            let mode = params.get("mode").and_then(Value::as_str).unwrap_or("on");
-            mqtt.set_light(node, mode).await.map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "skip_objects" => {
-            let ids: Vec<u32> = params
-                .get("obj_ids")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_u64().map(|n| n as u32))
-                        .collect()
-                })
-                .unwrap_or_default();
-            mqtt.skip_objects(&ids).await.map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "set_ams_filament" => {
-            let ams_id = params.get("ams_id").and_then(Value::as_u64).unwrap_or(0) as u8;
-            let tray_id = params.get("tray_id").and_then(Value::as_u64).unwrap_or(0) as u8;
-            let tray_info_idx = params
-                .get("tray_info_idx")
-                .and_then(Value::as_str)
-                .unwrap_or("GFA00");
-            let tray_type = params
-                .get("tray_type")
-                .and_then(Value::as_str)
-                .unwrap_or("PLA");
-            let tray_color = params
-                .get("tray_color")
-                .and_then(Value::as_str)
-                .unwrap_or("FFFFFFFF");
-            let min_t = params.get("nozzle_temp_min").and_then(Value::as_u64).unwrap_or(190) as u16;
-            let max_t = params.get("nozzle_temp_max").and_then(Value::as_u64).unwrap_or(230) as u16;
-            mqtt.set_ams_filament(ams_id, tray_id, tray_info_idx, tray_type, tray_color, min_t, max_t)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "start_ams_drying" => {
-            let ams_id = params.get("ams_id").and_then(Value::as_u64).unwrap_or(0) as u8;
-            let temp_c = params.get("temp_c").and_then(Value::as_u64).unwrap_or(55) as u16;
-            let hours = params.get("hours").and_then(Value::as_u64).unwrap_or(8) as u16;
-            let rotate = params.get("rotate_tray").and_then(Value::as_bool).unwrap_or(true);
-            mqtt.start_ams_drying(ams_id, temp_c, hours, rotate)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "stop_ams_drying" => {
-            let ams_id = params.get("ams_id").and_then(Value::as_u64).unwrap_or(0) as u8;
-            mqtt.stop_ams_drying(ams_id)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "ams_control" => {
-            let param = req_str(params, "param")?;
-            mqtt.ams_control(&param).await.map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "ams_user_setting" => {
-            let ams_id = params.get("ams_id").and_then(Value::as_u64).unwrap_or(0) as u8;
-            let startup = params
-                .get("startup_read_option")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let tray = params
-                .get("tray_read_option")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            mqtt.ams_user_setting(ams_id, startup, tray)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "ams_change_filament" => {
-            let target_tray = params.get("target_tray").and_then(Value::as_u64).unwrap_or(0) as u8;
-            let curr_temp = params.get("curr_temp").and_then(Value::as_u64).unwrap_or(220) as u16;
-            let tar_temp = params.get("tar_temp").and_then(Value::as_u64).unwrap_or(220) as u16;
-            mqtt.ams_change_filament(target_tray, curr_temp, tar_temp)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "unload_filament" => {
-            mqtt.unload_filament().await.map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "set_nozzle_accessory" => {
-            let diameter = params
-                .get("diameter_mm")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.4) as f32;
-            let nozzle_type = params
-                .get("nozzle_type")
-                .and_then(Value::as_str)
-                .unwrap_or("hardened_steel");
-            mqtt.set_nozzle_accessory(diameter, nozzle_type)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "run_calibration" => {
-            let bitmask = params.get("option_bitmask").and_then(Value::as_u64).unwrap_or(0) as u32;
-            mqtt.run_calibration(bitmask)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "set_print_options" => {
-            let opts: PrinterOptions = serde_json::from_value(params.clone())
-                .map_err(|e| format!("invalid print_options: {}", e))?;
-            mqtt.set_print_options(&opts)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "extrusion_cali_get" => {
-            let d = params
-                .get("nozzle_diameter")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.4) as f32;
-            mqtt.extrusion_cali_get(d).await.map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "extrusion_cali_sel" => {
-            let tray_id = params.get("tray_id").and_then(Value::as_u64).unwrap_or(0) as u8;
-            let cali_idx = params.get("cali_idx").and_then(Value::as_i64).unwrap_or(-1) as i32;
-            mqtt.extrusion_cali_sel(tray_id, cali_idx)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "extrusion_cali_set" => {
-            let profile: ExtrusionCalibrationProfile = serde_json::from_value(params.clone())
-                .map_err(|e| format!("invalid extrusion calibration profile: {}", e))?;
-            mqtt.extrusion_cali_set(&profile)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "xcam_control" => {
-            let module = req_str(params, "module_name")?;
-            let enable = params.get("enable").and_then(Value::as_bool).unwrap_or(false);
-            if let Some(sens) = opt_non_empty_str(params, "sensitivity") {
-                mqtt.xcam_control_with_sensitivity(&module, enable, &sens)
-                    .await
-                    .map_err(|e| e.to_string())?;
-            } else {
-                mqtt.xcam_control(&module, enable)
-                    .await
-                    .map_err(|e| e.to_string())?;
-            }
-            Ok(json!({ "ok": true }))
-        }
-        "pushall" => {
-            let force = params.get("force").and_then(Value::as_bool).unwrap_or(true);
-            mqtt.pushall(force).await.map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "get_version" => {
-            mqtt.get_version().await.map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "confirm_upgrade" => {
-            let module = params.get("module").and_then(Value::as_str).unwrap_or("ota");
-            let version = req_str(params, "version")?;
-            mqtt.confirm_upgrade(module, &version)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        "confirm_consistency" => {
-            mqtt.confirm_consistency().await.map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true }))
-        }
-        other => Err(format!("unsupported Bambu Lab command: {}", other)),
+    if action == "pushall" {
+        let force = params.get("force").and_then(Value::as_bool).unwrap_or(true);
+        mqtt.pushall(force).await.map_err(|e| e.to_string())?;
+        return Ok(json!({ "ok": true }));
     }
+    let payloads = build_bambu_command_payloads(action, params, || mqtt.next_seq())?;
+    for payload in payloads {
+        mqtt.publish_command(payload)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(json!({ "ok": true }))
 }
 
 fn build_unified_printer(target: &PrinterTarget) -> Result<UnifiedPrinter, String> {
@@ -1929,11 +2627,17 @@ fn build_unified_printer(target: &PrinterTarget) -> Result<UnifiedPrinter, Strin
             Ok(UnifiedPrinter::FlashForge(client))
         }
         Brand::BambuLab => {
-            let model = target
-                .model
-                .as_deref()
-                .and_then(|s| BambuModel::from_dev_model(s).or_else(|| parse_bambu_model_variant(s)))
-                .unwrap_or(BambuModel::P1S);
+            let model = resolve_bambu_model(target.model.as_deref())?;
+            if let Some(port) = target.port {
+                if port != BambuModel::default_mqtt_port() && port != BambuModel::default_ftps_port()
+                {
+                    warn!(
+                        printer_id = %target.printer_id,
+                        port,
+                        "BambuClient::lan uses fixed MQTT 8883 / FTPS 990; custom target.port is ignored"
+                    );
+                }
+            }
             let serial = target
                 .serial
                 .clone()
@@ -1963,11 +2667,7 @@ fn build_camera_client(target: &PrinterTarget) -> Result<Box<dyn CameraClient>, 
             }
         }
         Brand::BambuLab => {
-            let model = target
-                .model
-                .as_deref()
-                .and_then(|s| BambuModel::from_dev_model(s).or_else(|| parse_bambu_model_variant(s)))
-                .unwrap_or(BambuModel::P1S);
+            let model = resolve_bambu_model(target.model.as_deref())?;
             let code = target
                 .access_code
                 .clone()
@@ -2006,11 +2706,15 @@ fn camera_info_for_target(target: &PrinterTarget) -> Value {
             })
         }
         Brand::BambuLab => {
-            let model = target
-                .model
-                .as_deref()
-                .and_then(|s| BambuModel::from_dev_model(s).or_else(|| parse_bambu_model_variant(s)))
-                .unwrap_or(BambuModel::P1S);
+            let model = match resolve_bambu_model(target.model.as_deref()) {
+                Ok(m) => m,
+                Err(e) => {
+                    return json!({
+                        "supported": false,
+                        "error": e,
+                    });
+                }
+            };
             match model.camera_protocol() {
                 printer_kit::bambulab::CameraProtocol::Port6000Jpeg => json!({
                     "supported": true,
@@ -2105,36 +2809,114 @@ fn parse_fan_target(s: &str) -> Result<FanTarget, String> {
     }
 }
 
-fn parse_print_options(val: Option<&Value>) -> PrintOptions {
-    val.and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default()
+fn resolve_bambu_model(model: Option<&str>) -> Result<BambuModel, String> {
+    match model.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => BambuModel::from_dev_model(s)
+            .or_else(|| parse_bambu_model_variant(s))
+            .ok_or_else(|| format!("unknown Bambu Lab model: '{s}'")),
+        None => {
+            warn!("target.model omitted for Bambu Lab printer; defaulting to P1S");
+            Ok(BambuModel::P1S)
+        }
+    }
 }
 
-fn parse_material_mappings(val: Option<&Value>) -> Option<Vec<MaterialMapping>> {
-    val.and_then(|v| serde_json::from_value::<Vec<MaterialMapping>>(v.clone()).ok())
-        .filter(|v| !v.is_empty())
+fn parse_print_options(val: Option<&Value>) -> Result<PrintOptions, String> {
+    match val {
+        None | Some(Value::Null) => Ok(PrintOptions::default()),
+        Some(v) => serde_json::from_value(v.clone())
+            .map_err(|e| format!("invalid print options: {e}")),
+    }
 }
 
-fn parse_ams_mapping2(val: Option<&Value>) -> Vec<(u8, u8)> {
-    val.and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| {
-                    if let Some(pair) = item.as_array() {
-                        if pair.len() == 2 {
-                            return Some((
-                                pair[0].as_u64()? as u8,
-                                pair[1].as_u64()? as u8,
-                            ));
-                        }
+fn parse_material_mappings(val: Option<&Value>) -> Result<Option<Vec<MaterialMapping>>, String> {
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let mappings: Vec<MaterialMapping> = serde_json::from_value(v.clone())
+                .map_err(|e| format!("invalid material_mappings: {e}"))?;
+            if mappings.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(mappings))
+            }
+        }
+    }
+}
+
+fn parse_ams_mapping2(val: Option<&Value>) -> Result<Vec<(u8, u8)>, String> {
+    match val {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(v) => {
+            let arr = v
+                .as_array()
+                .ok_or_else(|| "invalid ams_mapping2: expected array".to_string())?;
+            let mut out = Vec::with_capacity(arr.len());
+            for (idx, item) in arr.iter().enumerate() {
+                if let Some(pair) = item.as_array() {
+                    if pair.len() != 2 {
+                        return Err(format!(
+                            "invalid ams_mapping2[{idx}]: expected 2-element [ams_id, slot_id] array"
+                        ));
                     }
-                    let ams_id = item.get("ams_id")?.as_u64()? as u8;
-                    let slot_id = item.get("slot_id")?.as_u64()? as u8;
-                    Some((ams_id, slot_id))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+                    let ams_id = parse_u8_value(&pair[0], &format!("ams_mapping2[{idx}][0]"))?;
+                    let slot_id = parse_u8_value(&pair[1], &format!("ams_mapping2[{idx}][1]"))?;
+                    out.push((ams_id, slot_id));
+                } else if let Some(obj) = item.as_object() {
+                    let ams_id = obj
+                        .get("ams_id")
+                        .ok_or_else(|| format!("invalid ams_mapping2[{idx}]: missing ams_id"))
+                        .and_then(|x| parse_u8_value(x, &format!("ams_mapping2[{idx}].ams_id")))?;
+                    let slot_id = obj
+                        .get("slot_id")
+                        .ok_or_else(|| format!("invalid ams_mapping2[{idx}]: missing slot_id"))
+                        .and_then(|x| parse_u8_value(x, &format!("ams_mapping2[{idx}].slot_id")))?;
+                    out.push((ams_id, slot_id));
+                } else {
+                    return Err(format!(
+                        "invalid ams_mapping2[{idx}]: expected [ams_id, slot_id] or {{ams_id, slot_id}}"
+                    ));
+                }
+            }
+            Ok(out)
+        }
+    }
+}
+
+fn parse_u8_value(v: &Value, label: &str) -> Result<u8, String> {
+    let n = v
+        .as_u64()
+        .ok_or_else(|| format!("invalid {label}: expected unsigned integer"))?;
+    u8::try_from(n).map_err(|_| format!("invalid {label}: value {n} out of range (0..=255)"))
+}
+
+fn parse_plate_idx(p: &Value) -> Result<u32, String> {
+    match p.get("plate_idx") {
+        None | Some(Value::Null) => Ok(1),
+        Some(v) => {
+            let n = v
+                .as_u64()
+                .ok_or_else(|| "invalid plate_idx: expected positive integer".to_string())?;
+            if n == 0 {
+                return Err("invalid plate_idx: must be >= 1".into());
+            }
+            u32::try_from(n).map_err(|_| "invalid plate_idx: out of range".into())
+        }
+    }
+}
+
+fn parse_gcode_tool_cnt(p: &Value) -> Result<Option<u32>, String> {
+    match p.get("gcode_tool_cnt").or_else(|| p.get("gcodeToolCnt")) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let n = v
+                .as_u64()
+                .ok_or_else(|| "invalid gcode_tool_cnt: expected unsigned integer".to_string())?;
+            Ok(Some(
+                u32::try_from(n).map_err(|_| "invalid gcode_tool_cnt: out of range".to_string())?,
+            ))
+        }
+    }
 }
 
 fn parse_hms_ecode_string(raw: &str) -> Result<(u64, u64), String> {
@@ -2175,7 +2957,7 @@ fn sanitize_filename(raw: &str) -> String {
 }
 
 fn detect_image_mime(bytes: &[u8]) -> &'static str {
-    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
         "image/png"
     } else if bytes.starts_with(&[0xFF, 0xD8]) {
         "image/jpeg"
