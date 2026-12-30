@@ -69,7 +69,7 @@ export function RolloverModal({
             value={effectiveTargetId}
             onChange={(e) => setTargetId(e.target.value)}
             required
-            className="h-9 w-full rounded-md border border-subtle bg-surface-1 px-2 text-sm text-primary"
+            className="h-9 w-full rounded-md border border-subtle bg-surface-1 px-2 text-13 text-primary"
           >
             <option value="">--</option>
             {candidates.map((c) => (

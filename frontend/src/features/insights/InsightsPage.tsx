@@ -110,7 +110,7 @@ export function InsightsPage() {
               aria-label={t("burndown.selectCycle")}
               value={activeCycleId}
               onChange={(e) => setSelectedCycleId(e.target.value)}
-              className="h-8 rounded-md border border-subtle bg-surface-1 px-2 text-xs text-primary"
+              className="h-8 rounded-md border border-subtle bg-surface-1 px-2 text-12 text-primary"
             >
               {cycles.map((c) => (
                 <option key={c.id} value={c.id}>
