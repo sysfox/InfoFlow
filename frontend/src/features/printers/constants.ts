@@ -1,4 +1,4 @@
-import type { PrinterBrand, PrinterStateValue, PrintOptions } from "./types";
+import type { ManagedPrinter, PrinterBrand, PrinterStateValue, PrintOptions } from "./types";
 
 export interface FlashForgeModelSpec {
   id: string;
@@ -157,6 +157,15 @@ export function normalizeHexColor(raw?: string | null): string {
   if (clean.length === 8) return `#${clean.slice(0, 6)}`;
   if (clean.length === 6 || clean.length === 3) return `#${clean}`;
   return "#888888";
+}
+
+export function isPrinterOnline(
+  printer: Pick<ManagedPrinter, "node_connected" | "online" | "last_state">
+): boolean {
+  if (!printer.node_connected) return false;
+  if (typeof printer.online === "boolean") return printer.online;
+  const state = normalizePrinterState(printer.last_state);
+  return state !== "offline" && state !== "";
 }
 
 export function brandLabel(brand: PrinterBrand | string): string {

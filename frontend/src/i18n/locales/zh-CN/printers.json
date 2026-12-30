@@ -36,8 +36,8 @@
   },
   "fleet": {
     "emptyTitle": "尚未添加 3D 打印机",
-    "nodeOnline": "子节点在线",
-    "nodeOffline": "子节点离线",
+    "printerOnline": "打印机在线",
+    "printerOffline": "打印机离线",
     "nozzle": "喷头",
     "bed": "热床",
     "chamber": "腔体",

@@ -87,6 +87,7 @@ export interface ManagedPrinter {
   node_id: string;
   node_name?: string;
   node_connected: boolean;
+  online?: boolean;
   brand: PrinterBrand;
   model: string;
   name: string;
@@ -117,6 +118,7 @@ export interface PrinterFleetSummary {
   paused_count: number;
   error_count: number;
   online_node_count: number;
+  online_printer_count?: number;
 }
 
 export interface PrintersListResponse {

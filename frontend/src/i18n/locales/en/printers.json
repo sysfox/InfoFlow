@@ -36,8 +36,8 @@
   },
   "fleet": {
     "emptyTitle": "No 3D printers added yet",
-    "nodeOnline": "Node Online",
-    "nodeOffline": "Node Offline",
+    "printerOnline": "Printer Online",
+    "printerOffline": "Printer Offline",
     "nozzle": "Nozzle",
     "bed": "Bed",
     "chamber": "Chamber",

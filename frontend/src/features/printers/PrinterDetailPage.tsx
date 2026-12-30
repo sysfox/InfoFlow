@@ -19,7 +19,7 @@ import {
 import { api } from "../../api/client";
 import { nodesApi } from "../nodes/api";
 import { printersApi } from "./api";
-import { brandLabel, normalizePrinterState, stateBadgeVariant } from "./constants";
+import { brandLabel, isPrinterOnline, normalizePrinterState, stateBadgeVariant } from "./constants";
 import { PrinterOverviewTab } from "./PrinterOverviewTab";
 import { PrinterMotionTab } from "./PrinterMotionTab";
 import { PrinterMaterialTab } from "./PrinterMaterialTab";
@@ -90,7 +90,10 @@ export function PrinterDetailPage() {
     queryKey: ["printer-status", wsId, printerId],
     queryFn: () => printersApi.status(wsId, printerId),
     enabled: Boolean(wsId && printerId && printer?.node_connected),
-    refetchInterval: (q) => (q.state.error || !printer?.node_connected ? false : 4000),
+    refetchInterval: (q) => {
+      if (!printer?.node_connected) return false;
+      return q.state.error ? 10_000 : 4000;
+    },
   });
 
   const deleteMutation = useMutation({
@@ -141,10 +144,19 @@ export function PrinterDetailPage() {
     );
   }
 
-  const liveStatus = statusQuery.data?.status ?? printer.last_status ?? null;
+  const printerOnline = !printer.node_connected
+    ? false
+    : statusQuery.isError
+      ? false
+      : statusQuery.isSuccess
+        ? normalizePrinterState(statusQuery.data.status.state) !== "offline"
+        : isPrinterOnline(printer);
+  const liveStatus = statusQuery.isError ? null : (statusQuery.data?.status ?? printer.last_status ?? null);
   const cameraInfo = statusQuery.data?.camera_info ?? null;
   const hmsDecoded = statusQuery.data?.hms_decoded ?? [];
-  const stateKey = normalizePrinterState(liveStatus?.state ?? printer.last_state);
+  const stateKey = printerOnline
+    ? normalizePrinterState(liveStatus?.state ?? printer.last_state)
+    : "offline";
   const nodes: ManagedNode[] = nodesQuery.data?.data ?? [];
 
   const tabs: Array<{ id: DetailTab; label: string; icon: typeof Activity; adminOnly?: boolean }> = [
@@ -170,8 +182,8 @@ export function PrinterDetailPage() {
             <Badge variant={stateBadgeVariant(stateKey)}>
               {t(`states.${stateKey}` as "states.idle", { defaultValue: stateKey })}
             </Badge>
-            <Badge variant={printer.node_connected ? "success" : "neutral"}>
-              {printer.node_connected ? t("fleet.nodeOnline") : t("fleet.nodeOffline")}
+            <Badge variant={printerOnline ? "success" : "neutral"}>
+              {printerOnline ? t("fleet.printerOnline") : t("fleet.printerOffline")}
             </Badge>
           </div>
           <p className="text-12 font-code text-tertiary">
@@ -206,7 +218,11 @@ export function PrinterDetailPage() {
                 onClick={() =>
                   void printersApi
                     .connect(wsId, printerId)
-                    .then(() => setFeedback(t("overview.commandOk", { action: "connect" })))
+                    .then(() => {
+                      setFeedback(t("overview.commandOk", { action: "connect" }));
+                      void statusQuery.refetch();
+                      void printerQuery.refetch();
+                    })
                     .catch((e: Error) => setFeedback(e.message))
                 }
               >

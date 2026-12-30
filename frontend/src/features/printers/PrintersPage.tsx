@@ -10,6 +10,7 @@ import {
   BAMBU_MODELS,
   brandLabel,
   FLASHFORGE_MODELS,
+  isPrinterOnline,
   normalizeHexColor,
   normalizePrinterState,
   stateBadgeVariant,
@@ -363,7 +364,8 @@ export function PrintersPage() {
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
               {printers.map((p) => {
                 const st = p.last_status;
-                const stateKey = normalizePrinterState(st?.state ?? p.last_state);
+                const printerOnline = isPrinterOnline(p);
+                const stateKey = printerOnline ? normalizePrinterState(st?.state ?? p.last_state) : "offline";
                 const nozzle = st?.nozzle_temps?.[0];
                 const pct = st?.progress_percent ?? 0;
                 const slots = st?.material_system?.slots ?? [];
@@ -387,8 +389,8 @@ export function PrintersPage() {
                           {brandLabel(p.brand)} · {p.model || "-"} · {p.ip || p.connection_mode}
                         </p>
                       </div>
-                      <Badge variant={p.node_connected ? "success" : "neutral"}>
-                        {p.node_connected ? t("printers:fleet.nodeOnline") : t("printers:fleet.nodeOffline")}
+                      <Badge variant={printerOnline ? "success" : "neutral"}>
+                        {printerOnline ? t("printers:fleet.printerOnline") : t("printers:fleet.printerOffline")}
                       </Badge>
                     </div>
 

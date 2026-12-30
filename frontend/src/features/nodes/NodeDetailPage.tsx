@@ -28,7 +28,7 @@ import { api } from "../../api/client";
 import { useAuth } from "../../hooks/useAuth";
 import { nodesApi } from "./api";
 import { printersApi } from "../printers/api";
-import { brandLabel, normalizePrinterState, stateBadgeVariant } from "../printers/constants";
+import { brandLabel, isPrinterOnline, normalizePrinterState, stateBadgeVariant } from "../printers/constants";
 import { NodeTerminal } from "./NodeTerminal";
 import { NodeUninstallGuide } from "./NodeUninstallGuide";
 import { MetricChart } from "./MetricChart";
@@ -1046,7 +1046,7 @@ function NodePrintersPanel({ wsId, nodeId }: { wsId: string; nodeId: string }) {
   const { t } = useTranslation(["printers", "nodes"]);
   const printersQuery = useQuery({
     queryKey: ["printers", wsId, nodeId],
-    queryFn: () => printersApi.list(wsId, { node_id: nodeId }),
+    queryFn: () => printersApi.list(wsId, { node_id: nodeId, refresh: true }),
     enabled: Boolean(wsId && nodeId),
   });
   const list = printersQuery.data?.data ?? [];
@@ -1073,7 +1073,9 @@ function NodePrintersPanel({ wsId, nodeId }: { wsId: string; nodeId: string }) {
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {list.map((p) => {
-            const stateKey = normalizePrinterState(p.last_status?.state ?? p.last_state);
+            const stateKey = isPrinterOnline(p)
+              ? normalizePrinterState(p.last_status?.state ?? p.last_state)
+              : "offline";
             return (
               <Link
                 key={p.id}
