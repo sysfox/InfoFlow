@@ -72,6 +72,6 @@ export function toggleFavoriteSavedView(wsId: string, viewId: string) {
 }
 
 export function useMyIssuesT(): MyIssuesTFn {
-  const { t } = useTranslation("myIssues" as never);
+  const { t } = useTranslation("myIssues");
   return t as unknown as MyIssuesTFn;
 }

@@ -1,4 +1,3 @@
-export { MyIssuesPage } from "./MyIssuesPage";
 export { SavedViewsBar, type SavedViewsBarProps } from "./SavedViewsBar";
 export {
   fetchMyIssues,

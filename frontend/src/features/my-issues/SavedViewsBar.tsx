@@ -177,7 +177,10 @@ export function SavedViewsBar({
       >
         <form onSubmit={handleSubmit} className="flex flex-col gap-3">
           {errorMsg && (
-            <div className="rounded-md border border-danger-subtle bg-danger-subtle px-2.5 py-1.5 text-12 text-danger-primary">
+            <div
+              role="alert"
+              className="rounded-md border border-danger-subtle bg-danger-subtle px-2.5 py-1.5 text-12 text-danger-primary"
+            >
               {errorMsg}
             </div>
           )}
@@ -188,8 +191,11 @@ export function SavedViewsBar({
             required
           />
           <div className="flex flex-col gap-1">
-            <label className="text-12 font-medium text-secondary">{t("views.viewType")}</label>
+            <label htmlFor="saved-view-type" className="text-12 font-medium text-secondary">
+              {t("views.viewType")}
+            </label>
             <select
+              id="saved-view-type"
               value={viewType}
               onChange={(e) => setViewType(e.target.value as SavedViewType)}
               className="h-8 rounded-md border border-subtle bg-surface-1 px-2.5 text-13 text-primary outline-none focus:border-accent-strong"

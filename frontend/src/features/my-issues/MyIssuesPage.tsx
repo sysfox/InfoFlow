@@ -152,6 +152,7 @@ export function MyIssuesPage() {
         </div>
 
         <select
+          aria-label={t("filters.allProjects")}
           value={projectId}
           onChange={(e) => {
             setProjectId(e.target.value);
@@ -168,6 +169,7 @@ export function MyIssuesPage() {
         </select>
 
         <select
+          aria-label={t("filters.allStates")}
           value={stateGroup}
           onChange={(e) => {
             setStateGroup(e.target.value as "" | StateGroup);
@@ -184,6 +186,7 @@ export function MyIssuesPage() {
         </select>
 
         <select
+          aria-label={t("filters.allPriorities")}
           value={priority}
           onChange={(e) => {
             setPriority(e.target.value as "" | IssuePriority);
