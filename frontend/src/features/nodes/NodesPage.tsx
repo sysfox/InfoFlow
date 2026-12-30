@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Server,
   Terminal,
+  Trash2,
 } from "lucide-react";
 import { api } from "../../api/client";
 import { useAuth } from "../../hooks/useAuth";
@@ -41,7 +42,7 @@ import {
   triggerSignedDownload,
   usageBarColor,
 } from "./utils";
-import type { ManagedNode, NodeAlertRule, NodeAuthCodeCreateResult, NodeKind, NodeRelease, NodeTaskRun, Workspace } from "../../types/api";
+import type { ManagedNode, NodeAlertRule, NodeAuthCode, NodeAuthCodeCreateResult, NodeKind, NodeRelease, NodeTaskRun, Workspace } from "../../types/api";
 import { Badge, Button, cn, EmptyState, Input, Modal, PageSkeleton, SkeletonCard } from "../../components/ui";
 
 type HubTab = "fleet" | "auth-codes" | "tasks" | "monitors" | "alerts" | "releases" | "audit";
@@ -206,12 +207,20 @@ function FleetTab({
   onAddNode: () => void;
 }) {
   const { t } = useTranslation("nodes");
+  const qc = useQueryClient();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [kindFilter, setKindFilter] = useState<"" | NodeKind>("");
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
   const fleetUpdate = useFleetUpdate(wsId);
   const telemetry = useTelemetryStream({ wsId, scope: "nodes", enabled: Boolean(wsId) });
+
+  const deleteNodeMut = useMutation({
+    mutationFn: (nodeId: string) => nodesApi.deleteNode(wsId, nodeId),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["nodes", wsId] });
+    },
+  });
 
   const nodesQuery = useQuery({
     queryKey: ["nodes", wsId, search, statusFilter],
@@ -380,7 +389,17 @@ function FleetTab({
       ) : viewMode === "cards" ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {visibleNodes.map((node) => (
-            <NodeCard key={node.id} wsId={wsId} node={node} />
+            <NodeCard
+              key={node.id}
+              wsId={wsId}
+              node={node}
+              canDeleteRevoked={canManage && node.status === "revoked"}
+              onDelete={() => {
+                if (window.confirm(t("detail.confirmDelete", { name: node.name }))) {
+                  deleteNodeMut.mutate(node.id);
+                }
+              }}
+            />
           ))}
         </div>
       ) : (
@@ -435,6 +454,21 @@ function FleetTab({
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-code text-tertiary">{formatVersion(n.agent_version)}</span>
                         <NodeUpdateStatusBadge status={n.update_status} availableVersion={n.available_version} />
+                        {canManage && n.status === "revoked" && (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            className="text-danger-primary hover:bg-danger-subtle hover:text-danger-primary"
+                            onClick={() => {
+                              if (window.confirm(t("detail.confirmDelete", { name: n.name }))) {
+                                deleteNodeMut.mutate(n.id);
+                              }
+                            }}
+                          >
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
+                            {t("detail.delete")}
+                          </Button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -459,11 +493,21 @@ function KpiCard({ label, value, accent }: { label: string; value: string; accen
   );
 }
 
-function NodeCard({ wsId, node }: { wsId: string; node: ManagedNode }) {
+function NodeCard({
+  wsId,
+  node,
+  canDeleteRevoked = false,
+  onDelete,
+}: {
+  wsId: string;
+  node: ManagedNode;
+  canDeleteRevoked?: boolean;
+  onDelete?: () => void;
+}) {
   const { t } = useTranslation("nodes");
   const m = node.latest_metrics;
   const online = node.status === "online";
-  const showUpdateRow = Boolean(node.update_status || node.available_version);
+  const showUpdateRow = Boolean(node.update_status || node.available_version || canDeleteRevoked);
 
   return (
     <div className="group rounded-xl border border-subtle bg-surface-1 hover:border-strong transition-colors shadow-raised-100 flex flex-col">
@@ -503,6 +547,17 @@ function NodeCard({ wsId, node }: { wsId: string; node: ManagedNode }) {
       {showUpdateRow && (
         <div className="px-4 py-2 border-t border-subtle/60 bg-surface-2/50 rounded-b-xl flex items-center justify-between gap-2">
           <NodeUpdateStatusBadge status={node.update_status} availableVersion={node.available_version} />
+          {canDeleteRevoked && onDelete && (
+            <Button
+              size="xs"
+              variant="ghost"
+              className="ml-auto text-danger-primary hover:bg-danger-subtle hover:text-danger-primary"
+              onClick={onDelete}
+            >
+              <Trash2 className="h-3 w-3" aria-hidden="true" />
+              {t("detail.delete")}
+            </Button>
+          )}
         </div>
       )}
     </div>
@@ -550,6 +605,7 @@ function AuthCodesTab({
   const [copiedKey, setCopiedKey] = useState("");
   const [downloadingId, setDownloadingId] = useState("");
   const [downloadErr, setDownloadErr] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<NodeAuthCode | null>(null);
 
   const codesQuery = useQuery({
     queryKey: ["node-auth-codes", wsId],
@@ -609,9 +665,12 @@ function AuthCodesTab({
     },
   });
 
-  const revokeMut = useMutation({
-    mutationFn: (id: string) => nodesApi.revokeAuthCode(wsId, id),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["node-auth-codes", wsId] }),
+  const deleteMut = useMutation({
+    mutationFn: (id: string) => nodesApi.deleteAuthCode(wsId, id),
+    onSuccess: () => {
+      setDeleteTarget(null);
+      void qc.invalidateQueries({ queryKey: ["node-auth-codes", wsId] });
+    },
   });
 
   const doCopy = async (key: string, text: string) => {
@@ -711,9 +770,9 @@ function AuthCodesTab({
           {errorMessage(codesQuery.error, t("authCodes.loadFailed"))}
         </div>
       )}
-      {revokeMut.isError && (
+      {deleteMut.isError && (
         <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary">
-          {errorMessage(revokeMut.error, t("authCodes.revokeFailed"))}
+          {errorMessage(deleteMut.error, t("authCodes.deleteFailed"))}
         </div>
       )}
 
@@ -753,9 +812,18 @@ function AuthCodesTab({
                     <Badge variant={status === "active" ? "success" : status === "revoked" ? "danger" : "neutral"}>{t(`authCodes.status.${status}`)}</Badge>
                   </td>
                   <td className="px-3 py-2 text-right">
-                    {canManage && !c.revoked_at && (
-                      <Button size="sm" variant="ghost" onClick={() => revokeMut.mutate(c.id)}>
-                        {t("authCodes.revoke")}
+                    {canManage && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-danger-primary hover:bg-danger-subtle hover:text-danger-primary"
+                        onClick={() => {
+                          deleteMut.reset();
+                          setDeleteTarget(c);
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        {t("authCodes.delete")}
                       </Button>
                     )}
                   </td>
@@ -775,6 +843,42 @@ function AuthCodesTab({
           <NodeUninstallGuide />
         </div>
       </details>
+
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => {
+          if (!deleteMut.isPending) setDeleteTarget(null);
+        }}
+        title={t("authCodes.deleteModalTitle")}
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" disabled={deleteMut.isPending} onClick={() => setDeleteTarget(null)}>
+              {t("detail.close")}
+            </Button>
+            <Button
+              variant="danger"
+              loading={deleteMut.isPending}
+              onClick={() => {
+                if (deleteTarget) deleteMut.mutate(deleteTarget.id);
+              }}
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("authCodes.delete")}
+            </Button>
+          </>
+        }
+      >
+        {deleteTarget && (
+          <p className="text-13 text-secondary leading-relaxed">
+            {!deleteTarget.revoked_at &&
+            new Date(deleteTarget.expires_at).getTime() >= Date.now() &&
+            deleteTarget.used_count < deleteTarget.max_uses
+              ? t("authCodes.confirmDeleteActive", { label: deleteTarget.label })
+              : t("authCodes.confirmDelete", { label: deleteTarget.label })}
+          </p>
+        )}
+      </Modal>
 
       <Modal open={Boolean(created)} onClose={() => setCreated(null)} title={t("authCodes.modalTitle")}>
         {created && (

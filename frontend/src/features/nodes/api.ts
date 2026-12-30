@@ -63,8 +63,6 @@ export const nodesApi = {
       >
     >
   ) => api.patchData<ManagedNode>(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}`, payload),
-  revokeNode: (wsId: string, nodeId: string) =>
-    api.post(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}/revoke`),
   deleteNode: (wsId: string, nodeId: string) =>
     api.delete(`/api/v1/workspaces/${enc(wsId)}/nodes/${enc(nodeId)}`),
   getMetrics: (wsId: string, nodeId: string, range: "15m" | "1h" | "6h" | "24h" | "7d") =>
@@ -77,7 +75,7 @@ export const nodesApi = {
     wsId: string,
     payload: { label: string; node_group: string; node_kind?: NodeKind; max_uses: number; expires_in_hours: number }
   ) => api.postData<NodeAuthCodeCreateResult>(`/api/v1/workspaces/${enc(wsId)}/nodes/auth-codes`, payload),
-  revokeAuthCode: (wsId: string, codeId: string) =>
+  deleteAuthCode: (wsId: string, codeId: string) =>
     api.delete(`/api/v1/workspaces/${enc(wsId)}/nodes/auth-codes/${enc(codeId)}`),
 
   // Terminal ticket

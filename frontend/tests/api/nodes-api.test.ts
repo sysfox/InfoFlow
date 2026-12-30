@@ -156,7 +156,7 @@ describe("nodesApi", () => {
       await nodesApi.createTerminalTicket(ws, node);
       await nodesApi.controlService(ws, node, "nginx@prod.service", "re start");
       await nodesApi.signalProcess(ws, node, 1234, "SIGTERM");
-      await nodesApi.revokeAuthCode(ws, "code/1#a");
+      await nodesApi.deleteAuthCode(ws, "code/1#a");
       await nodesApi.deleteTask(ws, "task/1");
       await nodesApi.deleteMonitor(ws, "mon/1");
       await nodesApi.resolveAlertEvent(ws, "evt/1");

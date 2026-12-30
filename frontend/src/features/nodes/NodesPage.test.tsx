@@ -783,6 +783,82 @@ describe("Nodes taxonomy, dual-platform install, releases & bindings", () => {
     });
   });
 
+  it("allows deleting both revoked and active auth codes with confirmation", async () => {
+    const deletedIds: string[] = [];
+    const authCodes: NodeAuthCode[] = [
+      {
+        id: "ac-revoked",
+        workspace_id: "ws-1",
+        label: "old-revoked-code",
+        code_prefix: "ifac_old",
+        node_group: "default",
+        node_kind: "gateway",
+        max_uses: 1,
+        used_count: 0,
+        expires_at: "2029-01-01T00:00:00Z",
+        revoked_at: "2026-06-01T00:00:00Z",
+        created_at: "2026-05-01T00:00:00Z",
+      },
+      {
+        id: "ac-active",
+        workspace_id: "ws-1",
+        label: "active-code",
+        code_prefix: "ifac_act",
+        node_group: "default",
+        node_kind: "gateway",
+        max_uses: 5,
+        used_count: 0,
+        expires_at: "2029-01-01T00:00:00Z",
+        revoked_at: null,
+        created_at: "2026-06-01T00:00:00Z",
+      },
+    ];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/v1/system/status")) return okJson({ data: SYSTEM_STATUS });
+      if (url.endsWith("/api/v1/auth/me")) return okJson({ data: makeUser(false) });
+      if (url === "/api/v1/workspaces/ws-1") return okJson({ data: WORKSPACE });
+      if (url === "/api/v1/workspaces/ws-1/nodes/auth-codes" && method === "GET") {
+        return okJson({
+          data: authCodes.filter((c) => !deletedIds.includes(c.id)),
+          meta: { total: authCodes.length - deletedIds.length, limit: 50, offset: 0 },
+        });
+      }
+      if (url.startsWith("/api/v1/workspaces/ws-1/nodes/auth-codes/") && method === "DELETE") {
+        const id = url.split("/").pop() ?? "";
+        deletedIds.push(id);
+        return new Response(null, { status: 204 });
+      }
+      if (url.startsWith("/api/v1/workspaces/ws-1/nodes/releases")) {
+        return okJson({ data: [], meta: { total: 0, limit: 50, offset: 0 } });
+      }
+      return okJson({ error: { code: "NOT_FOUND", message: url } }, 404);
+    });
+
+    const user = userEvent.setup();
+    renderNodesRoute("/w/ws-1/nodes?tab=auth-codes");
+
+    const table = await screen.findByRole("table");
+    const revokedRow = within(table).getByText("old-revoked-code").closest("tr")!;
+    expect(within(revokedRow).getByText("revoked")).toBeInTheDocument();
+    await user.click(within(revokedRow).getByRole("button", { name: "Delete" }));
+
+    const dlg1 = await screen.findByRole("dialog");
+    expect(within(dlg1).getByText(/Permanently delete authorization code 'old-revoked-code'/)).toBeInTheDocument();
+    await user.click(within(dlg1).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(deletedIds).toEqual(["ac-revoked"]));
+
+    const activeRow = within(await screen.findByRole("table")).getByText("active-code").closest("tr")!;
+    await user.click(within(activeRow).getByRole("button", { name: "Delete" }));
+
+    const dlg2 = await screen.findByRole("dialog");
+    expect(within(dlg2).getByText(/New nodes will immediately be unable to enroll with it/)).toBeInTheDocument();
+    await user.click(within(dlg2).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(deletedIds).toEqual(["ac-revoked", "ac-active"]));
+  });
+
   it("maintains identical keys, non-empty values, and matching placeholders between en and zh-CN nodes.json", () => {
     const enMap = flattenStrings(enNodes);
     const zhMap = flattenStrings(zhNodes);

@@ -19,7 +19,6 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
-  ShieldOff,
   Terminal,
   Trash2,
   Upload,
@@ -158,16 +157,6 @@ export function NodeDetailPage() {
       setFeedback(t("detail.powerDispatched", { action }));
     },
     onError: (e: Error) => setFeedback(t("detail.powerError", { message: e.message })),
-  });
-
-  const revokeMutation = useMutation({
-    mutationFn: () => nodesApi.revokeNode(wsId, nodeId),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["node", wsId, nodeId] });
-      void queryClient.invalidateQueries({ queryKey: ["nodes", wsId] });
-      setFeedback(t("detail.revokedMessage"));
-    },
-    onError: (e: Error) => setFeedback(t("detail.revokeError", { message: e.message })),
   });
 
   const deleteMutation = useMutation({
@@ -344,19 +333,6 @@ export function NodeDetailPage() {
             >
               <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
               {t("detail.uninstall")}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={node.status === "revoked"}
-              onClick={() => {
-                if (window.confirm(t("detail.confirmRevoke", { name: node.name }))) {
-                  revokeMutation.mutate();
-                }
-              }}
-            >
-              <ShieldOff className="h-3.5 w-3.5" />
-              {t("detail.revoke")}
             </Button>
             <Button
               size="sm"

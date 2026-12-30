@@ -496,7 +496,7 @@ describe("NodesPage & NodeDetailPage RBAC UI gating", () => {
     expect(await screen.findByRole("button", { name: "Set Latest" })).toBeInTheDocument();
   });
 
-  it("enforces read-only UI for regular workspace members in NodesPage (no Add Node, Generate Code, Revoke, or Batch Update)", async () => {
+  it("enforces read-only UI for regular workspace members in NodesPage (no Add Node, Generate Code, Delete, or Batch Update)", async () => {
     mockBackend({ role: "member", isSystemAdmin: false });
     const user = userEvent.setup();
     renderNodesRoute("/w/ws-1/nodes");
@@ -507,12 +507,12 @@ describe("NodesPage & NodeDetailPage RBAC UI gating", () => {
     await user.click(screen.getByRole("button", { name: "Auth Codes & Install" }));
     expect(
       await screen.findByText(
-        "Read-only view: workspace admins and owners can generate or revoke node authorization codes."
+        "Read-only view: workspace admins and owners can generate or delete node authorization codes."
       )
     ).toBeInTheDocument();
     expect(await screen.findByText("sg-batch")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Generate Code" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Revoke" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Releases" }));
     expect(
@@ -563,7 +563,7 @@ describe("NodesPage & NodeDetailPage RBAC UI gating", () => {
     expect(screen.getByRole("button", { name: "Check & Update" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Restart Agent" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Reboot" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Revoke" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Revoke" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Delete" })).toBeInTheDocument();
     adminView.unmount();
   });
