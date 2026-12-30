@@ -18,6 +18,12 @@ import enCompute from "./locales/en/compute.json";
 import enPrinters from "./locales/en/printers.json";
 import enSlicer from "./locales/en/slicer.json";
 import enSettings from "./locales/en/settings.json";
+import enInbox from "./locales/en/inbox.json";
+import enIntake from "./locales/en/intake.json";
+import enMyIssues from "./locales/en/myIssues.json";
+import enIssueExt from "./locales/en/issueExt.json";
+import enPageExt from "./locales/en/pageExt.json";
+import enWhiteboard from "./locales/en/whiteboard.json";
 
 import zhCommon from "./locales/zh-CN/common.json";
 import zhAuth from "./locales/zh-CN/auth.json";
@@ -30,6 +36,12 @@ import zhCompute from "./locales/zh-CN/compute.json";
 import zhPrinters from "./locales/zh-CN/printers.json";
 import zhSlicer from "./locales/zh-CN/slicer.json";
 import zhSettings from "./locales/zh-CN/settings.json";
+import zhInbox from "./locales/zh-CN/inbox.json";
+import zhIntake from "./locales/zh-CN/intake.json";
+import zhMyIssues from "./locales/zh-CN/myIssues.json";
+import zhIssueExt from "./locales/zh-CN/issueExt.json";
+import zhPageExt from "./locales/zh-CN/pageExt.json";
+import zhWhiteboard from "./locales/zh-CN/whiteboard.json";
 
 export {
   I18N_NAMESPACES,
@@ -91,6 +103,12 @@ export const resources = {
     printers: enPrinters,
     slicer: enSlicer,
     settings: enSettings,
+    inbox: enInbox,
+    intake: enIntake,
+    myIssues: enMyIssues,
+    issueExt: enIssueExt,
+    pageExt: enPageExt,
+    whiteboard: enWhiteboard,
   },
   "zh-CN": {
     common: zhCommon,
@@ -104,6 +122,12 @@ export const resources = {
     printers: zhPrinters,
     slicer: zhSlicer,
     settings: zhSettings,
+    inbox: zhInbox,
+    intake: zhIntake,
+    myIssues: zhMyIssues,
+    issueExt: zhIssueExt,
+    pageExt: zhPageExt,
+    whiteboard: zhWhiteboard,
   },
 } as const;
 

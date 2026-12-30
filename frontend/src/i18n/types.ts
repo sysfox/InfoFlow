@@ -9,6 +9,12 @@ import type compute from "./locales/en/compute.json";
 import type printers from "./locales/en/printers.json";
 import type slicer from "./locales/en/slicer.json";
 import type settings from "./locales/en/settings.json";
+import type inbox from "./locales/en/inbox.json";
+import type intake from "./locales/en/intake.json";
+import type myIssues from "./locales/en/myIssues.json";
+import type issueExt from "./locales/en/issueExt.json";
+import type pageExt from "./locales/en/pageExt.json";
+import type whiteboard from "./locales/en/whiteboard.json";
 
 export type SupportedLanguage = "en" | "zh-CN";
 export type LanguagePreference = SupportedLanguage | "system";
@@ -33,6 +39,12 @@ export const I18N_NAMESPACES = [
   "printers",
   "slicer",
   "settings",
+  "inbox",
+  "intake",
+  "myIssues",
+  "issueExt",
+  "pageExt",
+  "whiteboard",
 ] as const;
 
 export type I18nNamespace = (typeof I18N_NAMESPACES)[number];
@@ -52,6 +64,12 @@ declare module "i18next" {
       printers: typeof printers;
       slicer: typeof slicer;
       settings: typeof settings;
+      inbox: typeof inbox;
+      intake: typeof intake;
+      myIssues: typeof myIssues;
+      issueExt: typeof issueExt;
+      pageExt: typeof pageExt;
+      whiteboard: typeof whiteboard;
     };
   }
 }
