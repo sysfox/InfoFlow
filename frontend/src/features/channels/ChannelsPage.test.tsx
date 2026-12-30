@@ -75,6 +75,12 @@ describe("ChannelsPage", () => {
 
     expect(await screen.findByText("Hello team")).toBeInTheDocument();
 
+    await user.click(screen.getByRole("button", { name: "Add reaction" }));
+    const emojiBtn = await screen.findByRole("button", { name: "👍" });
+    expect(emojiBtn.parentElement).toHaveClass("top-full");
+    expect(emojiBtn.parentElement).not.toHaveClass("bottom-7");
+    await user.click(screen.getByRole("button", { name: "Add reaction" }));
+
     const composer = screen.getByLabelText("Write a message (Markdown supported)...");
     await user.type(composer, "Hi there");
     await user.click(screen.getByRole("button", { name: "Send" }));
@@ -140,5 +146,10 @@ describe("CommentReactionsBar", () => {
     const btn = await screen.findByRole("button", { name: /👍/ });
     await user.click(btn);
     expect(await screen.findByRole("alert")).toHaveTextContent("Operation failed");
+
+    await user.click(screen.getByRole("button", { name: "Add reaction" }));
+    const pickerEmoji = await screen.findByRole("button", { name: "🎉" });
+    expect(pickerEmoji.parentElement).toHaveClass("top-full");
+    expect(pickerEmoji.parentElement).not.toHaveClass("bottom-6");
   });
 });

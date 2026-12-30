@@ -86,7 +86,7 @@ export function CommentReactionsBar({
             <SmilePlus className="h-3 w-3" />
           </button>
           {pickerOpen && (
-            <div className="absolute left-0 bottom-6 z-20 flex items-center gap-0.5 rounded-lg border border-subtle bg-surface-1 p-1 shadow-md">
+            <div className="absolute left-0 top-full mt-1 z-30 flex items-center gap-0.5 rounded-lg border border-subtle bg-surface-1 p-1 shadow-md">
               {QUICK_EMOJIS.map((emoji) => {
                 const existing = reactions.find((r) => r.emoji === emoji);
                 return (

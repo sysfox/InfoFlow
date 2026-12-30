@@ -281,7 +281,7 @@ export function ChannelsPage() {
                   <SmilePlus className="h-3.5 w-3.5" />
                 </button>
                 {emojiMenuId === msg.id && (
-                  <div className="absolute left-0 bottom-7 z-20 flex items-center gap-0.5 rounded-lg border border-subtle bg-surface-1 p-1 shadow-md">
+                  <div className="absolute left-0 top-full mt-1 z-30 flex items-center gap-0.5 rounded-lg border border-subtle bg-surface-1 p-1 shadow-md">
                     {QUICK_EMOJIS.map((em) => (
                       <button
                         key={em}
