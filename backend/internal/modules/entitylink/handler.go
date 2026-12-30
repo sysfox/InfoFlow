@@ -700,6 +700,12 @@ func (h *Handler) ListIssuesByEntity(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "guests cannot inspect infrastructure entity links"))
 		return
 	}
+	if entityType == "page" {
+		if _, err := h.ensureEntityAccessible(ctx, wsID, principal.UserID, wsRole, entityType, entityID); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+	}
 	if !allProjects && len(allowedMap) == 0 {
 		httpx.WriteJSON(w, http.StatusOK, make([]LinkedIssueSummary, 0))
 		return
@@ -717,7 +723,7 @@ func (h *Handler) ListIssuesByEntity(w http.ResponseWriter, r *http.Request) {
 		query += ` AND i.project_id = ANY($4)`
 		args = append(args, mapToSlice(allowedMap))
 	}
-	query += ` ORDER BY el.created_at DESC, el.id DESC`
+	query += ` ORDER BY el.created_at DESC, el.id DESC LIMIT 500`
 
 	rows, err := h.db.Query(ctx, query, args...)
 	if err != nil {
