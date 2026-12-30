@@ -10,7 +10,7 @@ import { Button, cn } from "../../../components/ui";
 type TFn = (key: string, opts?: Record<string, unknown>) => string;
 
 function useIssueExtT(): TFn {
-  const { t } = useTranslation("issueExt" as never);
+  const { t } = useTranslation("issueExt");
   return t as unknown as TFn;
 }
 
@@ -99,6 +99,7 @@ export function BulkActionBar({
 
       {states.length > 0 && (
         <select
+          aria-label={t("bulk.state")}
           defaultValue=""
           disabled={bulkMutation.isPending}
           onChange={(e) => {
@@ -118,6 +119,7 @@ export function BulkActionBar({
       )}
 
       <select
+        aria-label={t("bulk.priority")}
         defaultValue=""
         disabled={bulkMutation.isPending}
         onChange={(e) => {
@@ -137,6 +139,7 @@ export function BulkActionBar({
 
       {members.length > 0 && (
         <select
+          aria-label={t("bulk.assignee")}
           defaultValue=""
           disabled={bulkMutation.isPending}
           onChange={(e) => {
@@ -159,6 +162,7 @@ export function BulkActionBar({
 
       {cycles.length > 0 && (
         <select
+          aria-label={t("bulk.cycle")}
           defaultValue=""
           disabled={bulkMutation.isPending}
           onChange={(e) => {
@@ -179,6 +183,7 @@ export function BulkActionBar({
 
       {modules.length > 0 && (
         <select
+          aria-label={t("bulk.module")}
           defaultValue=""
           disabled={bulkMutation.isPending}
           onChange={(e) => {
@@ -243,7 +248,11 @@ export function BulkActionBar({
         <X className="h-3.5 w-3.5" />
       </Button>
 
-      {errorMsg && <span className="w-full text-11 text-danger-primary">{errorMsg}</span>}
+      {errorMsg && (
+        <span role="alert" className="w-full text-11 text-danger-primary">
+          {errorMsg}
+        </span>
+      )}
     </div>
   );
 }

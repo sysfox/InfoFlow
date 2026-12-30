@@ -7,7 +7,7 @@ import { Button, cn } from "../../../components/ui";
 type TFn = (key: string, opts?: Record<string, unknown>) => string;
 
 function useIssueExtT(): TFn {
-  const { t } = useTranslation("issueExt" as never);
+  const { t } = useTranslation("issueExt");
   return t as unknown as TFn;
 }
 

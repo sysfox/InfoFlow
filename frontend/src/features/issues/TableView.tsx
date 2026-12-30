@@ -30,8 +30,10 @@ export interface TableViewProps {
   states: State[];
   issues: IssueItem[];
   selectedIssueId?: string | null;
+  selectedIssueIds?: string[];
   canWrite: boolean;
   onSelectIssue: (issueId: string) => void;
+  onToggleSelectIssue?: (issueId: string) => void;
   onQuickUpdateIssue: (issueId: string, payload: UpdateIssuePayload) => void;
 }
 
@@ -39,8 +41,10 @@ export function TableView({
   states,
   issues,
   selectedIssueId,
+  selectedIssueIds = [],
   canWrite,
   onSelectIssue,
+  onToggleSelectIssue,
   onQuickUpdateIssue,
 }: TableViewProps) {
   const { t } = useTranslation(["issues", "common"]);
@@ -114,6 +118,8 @@ export function TableView({
       }
     });
   }, [issues, sortKey, sortDir, stateRank]);
+
+  const selectedSet = useMemo(() => new Set(selectedIssueIds), [selectedIssueIds]);
 
   const renderSortIcon = (key: SortKey) => {
     if (sortKey !== key) {
@@ -246,7 +252,19 @@ export function TableView({
                     scrollState.left && "shadow-[4px_0_8px_-4px_rgba(0,0,0,0.12)]"
                   )}
                 >
-                  {issue.identifier}
+                  <div className="flex items-center gap-1.5">
+                    {canWrite && onToggleSelectIssue && (
+                      <input
+                        type="checkbox"
+                        aria-label={issue.identifier}
+                        checked={selectedSet.has(issue.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => onToggleSelectIssue(issue.id)}
+                        className="h-3.5 w-3.5 rounded border-strong accent-[var(--bg-accent-primary)]"
+                      />
+                    )}
+                    <span>{issue.identifier}</span>
+                  </div>
                 </td>
 
                 <td className="px-3 py-3 sm:py-2 border-r border-subtle/40">

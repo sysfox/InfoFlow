@@ -8,7 +8,7 @@ import { Button, Input, Spinner, cn } from "../../../components/ui";
 type TFn = (key: string, opts?: Record<string, unknown>) => string;
 
 function useIssueExtT(): TFn {
-  const { t } = useTranslation("issueExt" as never);
+  const { t } = useTranslation("issueExt");
   return t as unknown as TFn;
 }
 
@@ -167,7 +167,10 @@ export function IssueChecklistPanel({
       )}
 
       {errorMsg && (
-        <div className="rounded-md border border-danger-subtle bg-danger-subtle px-2.5 py-1.5 text-11 text-danger-primary">
+        <div
+          role="alert"
+          className="rounded-md border border-danger-subtle bg-danger-subtle px-2.5 py-1.5 text-11 text-danger-primary"
+        >
           {errorMsg}
         </div>
       )}
@@ -177,7 +180,9 @@ export function IssueChecklistPanel({
           <Spinner size="xs" tone="muted" />
         </div>
       ) : checklistQuery.isError ? (
-        <div className="text-12 text-danger-primary">{t("errors.loadFailed")}</div>
+        <div role="alert" className="text-12 text-danger-primary">
+          {t("errors.loadFailed")}
+        </div>
       ) : items.length === 0 ? (
         <div className="text-12 text-tertiary">{t("checklist.empty")}</div>
       ) : (
@@ -189,6 +194,7 @@ export function IssueChecklistPanel({
             >
               <input
                 type="checkbox"
+                aria-label={item.title}
                 checked={item.is_done}
                 disabled={!canWrite}
                 onChange={() =>

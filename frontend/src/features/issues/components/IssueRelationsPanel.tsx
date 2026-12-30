@@ -10,7 +10,7 @@ import { PriorityIcon, StateGroupIcon } from "../issueMeta";
 type TFn = (key: string, opts?: Record<string, unknown>) => string;
 
 function useIssueExtT(): TFn {
-  const { t } = useTranslation("issueExt" as never);
+  const { t } = useTranslation("issueExt");
   return t as unknown as TFn;
 }
 
@@ -198,7 +198,10 @@ export function IssueRelationsPanel({
       </div>
 
       {errorMsg && (
-        <div className="rounded-md border border-danger-subtle bg-danger-subtle px-2.5 py-1.5 text-11 text-danger-primary">
+        <div
+          role="alert"
+          className="rounded-md border border-danger-subtle bg-danger-subtle px-2.5 py-1.5 text-11 text-danger-primary"
+        >
           {errorMsg}
         </div>
       )}
@@ -208,7 +211,9 @@ export function IssueRelationsPanel({
           <Spinner size="xs" tone="muted" />
         </div>
       ) : relationsQuery.isError ? (
-        <div className="text-12 text-danger-primary">{t("errors.loadFailed")}</div>
+        <div role="alert" className="text-12 text-danger-primary">
+          {t("errors.loadFailed")}
+        </div>
       ) : totalCount === 0 ? (
         <div className="text-12 text-tertiary">{t("relations.empty")}</div>
       ) : (
@@ -221,6 +226,7 @@ export function IssueRelationsPanel({
       {canWrite && (
         <form onSubmit={handleSubmit} className="flex flex-wrap items-center gap-1.5">
           <select
+            aria-label={t("relations.title")}
             value={relationType}
             onChange={(e) => setRelationType(e.target.value as IssueRelationType)}
             className="h-8 rounded-md border border-subtle bg-surface-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"

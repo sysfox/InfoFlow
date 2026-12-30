@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { ApiError } from "../../api/client";
-import type { Issue, ListResponse } from "../../types/api";
+import type { ListResponse } from "../../types/api";
 import {
   Badge,
   Button,
@@ -143,7 +143,7 @@ function computeOptimisticPosition(afterPos: string, beforePos: string): string 
 }
 
 export function ProjectIssuesPage() {
-  const { t } = useTranslation(["issues", "common"]);
+  const { t } = useTranslation(["issues", "common", "issueExt"]);
   const { t: tMyIssues } = useTranslation("myIssues");
   const { wsId = "", projId = "" } = useParams<{ wsId: string; projId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -866,7 +866,7 @@ export function ProjectIssuesPage() {
             >
               {bulkSelectedIds.length > 0
                 ? t("common:actions.clear")
-                : t("common:actions.select")}
+                : t("issueExt:bulk.selectAll")}
             </Button>
           )}
         </div>
@@ -985,7 +985,7 @@ export function ProjectIssuesPage() {
             ) : viewMode === "timeline" ? (
               <div className="h-full overflow-auto p-3 sm:p-4">
                 <TimelineView
-                  issues={issues as unknown as Issue[]}
+                  issues={issues}
                   states={states}
                   canWrite={canWrite}
                   onSelectIssue={(issue) => openIssueDrawer(issue.id)}
@@ -997,7 +997,7 @@ export function ProjectIssuesPage() {
             ) : viewMode === "calendar" ? (
               <div className="h-full overflow-auto p-3 sm:p-4">
                 <CalendarView
-                  issues={issues as unknown as Issue[]}
+                  issues={issues}
                   states={states}
                   canWrite={canWrite}
                   onSelectIssue={(issue) => openIssueDrawer(issue.id)}
@@ -1009,7 +1009,7 @@ export function ProjectIssuesPage() {
             ) : viewMode === "gallery" ? (
               <div className="h-full overflow-auto p-3 sm:p-4">
                 <GalleryView
-                  issues={issues as unknown as Issue[]}
+                  issues={issues}
                   states={states}
                   onSelectIssue={(issue) => openIssueDrawer(issue.id)}
                 />
@@ -1019,8 +1019,16 @@ export function ProjectIssuesPage() {
                 states={states}
                 issues={issues}
                 selectedIssueId={selectedIssueId}
+                selectedIssueIds={bulkSelectedIds}
                 canWrite={canWrite}
                 onSelectIssue={openIssueDrawer}
+                onToggleSelectIssue={(issueId) =>
+                  setBulkSelectedIds((prev) =>
+                    prev.includes(issueId)
+                      ? prev.filter((id) => id !== issueId)
+                      : [...prev, issueId]
+                  )
+                }
                 onQuickUpdateIssue={(issueId, payload) =>
                   quickUpdateMutation.mutate({ issueId, payload })
                 }

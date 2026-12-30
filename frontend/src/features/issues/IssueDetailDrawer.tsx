@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { useInRouterContext, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import ReactMarkdown from "react-markdown";
@@ -98,6 +99,37 @@ import {
   type State,
   type UpdateIssuePayload,
 } from "./types";
+
+function IssueRelationsRouterSection({
+  wsId,
+  projId,
+  issueId,
+  canWrite,
+  onSelectIssue,
+}: {
+  wsId: string;
+  projId: string;
+  issueId: string;
+  canWrite: boolean;
+  onSelectIssue?: (issueId: string) => void;
+}) {
+  const navigate = useNavigate();
+  return (
+    <IssueRelationsPanel
+      workspaceId={wsId}
+      projectId={projId}
+      issueId={issueId}
+      canWrite={canWrite}
+      onNavigateIssue={(targetProjId, targetIssueId) => {
+        if (targetProjId === projId && onSelectIssue) {
+          onSelectIssue(targetIssueId);
+        } else {
+          navigate(`/w/${wsId}/projects/${targetProjId}/issues?issue=${targetIssueId}`);
+        }
+      }}
+    />
+  );
+}
 
 export interface IssueDetailDrawerProps {
   wsId: string;
@@ -309,6 +341,7 @@ export function IssueDetailDrawer({
   onRequestCreateSubIssue,
 }: IssueDetailDrawerProps) {
   const { t } = useTranslation(["issues", "common"]);
+  const inRouter = useInRouterContext();
   const queryClient = useQueryClient();
   const { user } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1081,17 +1114,27 @@ export function IssueDetailDrawer({
 
               {/* Relations Section */}
               <div className="border-t border-subtle pt-5">
-                <IssueRelationsPanel
-                  workspaceId={wsId}
-                  projectId={projId}
-                  issueId={issue.id}
-                  canWrite={canWrite}
-                  onNavigateIssue={(targetProjId, targetIssueId) => {
-                    if (targetProjId === projId && onSelectIssue) {
-                      onSelectIssue(targetIssueId);
-                    }
-                  }}
-                />
+                {inRouter ? (
+                  <IssueRelationsRouterSection
+                    wsId={wsId}
+                    projId={projId}
+                    issueId={issue.id}
+                    canWrite={canWrite}
+                    onSelectIssue={onSelectIssue}
+                  />
+                ) : (
+                  <IssueRelationsPanel
+                    workspaceId={wsId}
+                    projectId={projId}
+                    issueId={issue.id}
+                    canWrite={canWrite}
+                    onNavigateIssue={(targetProjId, targetIssueId) => {
+                      if (targetProjId === projId && onSelectIssue) {
+                        onSelectIssue(targetIssueId);
+                      }
+                    }}
+                  />
+                )}
               </div>
 
               {/* Custom Fields Section */}
