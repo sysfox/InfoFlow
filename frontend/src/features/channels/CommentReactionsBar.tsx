@@ -32,9 +32,10 @@ export function CommentReactionsBar({
   const t = useChannelsT();
   const queryClient = useQueryClient();
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const key = channelKeys.commentReactions(workspaceId, projectId, issueId, commentId);
-  const { data: reactions = [] } = useQuery({
+  const { data: reactions = [], isError } = useQuery({
     queryKey: key,
     queryFn: () => fetchCommentReactions(workspaceId, projectId, issueId, commentId),
     enabled: Boolean(workspaceId && projectId && issueId && commentId),
@@ -49,8 +50,10 @@ export function CommentReactionsBar({
       }
     },
     onSuccess: () => {
+      setActionError(null);
       void queryClient.invalidateQueries({ queryKey: key });
     },
+    onError: () => setActionError(t("errors.saveFailed")),
   });
 
   return (
@@ -90,6 +93,7 @@ export function CommentReactionsBar({
                   <button
                     key={emoji}
                     type="button"
+                    aria-label={emoji}
                     onClick={() => {
                       toggleMutation.mutate({
                         emoji,
@@ -106,6 +110,11 @@ export function CommentReactionsBar({
             </div>
           )}
         </div>
+      )}
+      {(isError || actionError) && (
+        <span role="alert" className="text-11 text-danger-primary">
+          {actionError ?? t("errors.loadFailed")}
+        </span>
       )}
     </div>
   );

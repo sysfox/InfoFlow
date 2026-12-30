@@ -58,5 +58,3 @@ export interface UpdateChannelPayload {
   is_private?: boolean;
   is_archived?: boolean;
 }
-
-export type ChannelsTFn = (key: string, options?: Record<string, unknown>) => string;

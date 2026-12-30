@@ -3,7 +3,6 @@ import { api } from "../../api/client";
 import type {
   ChannelItem,
   ChannelMessage,
-  ChannelsTFn,
   CreateChannelPayload,
   ReactionSummary,
   UpdateChannelPayload,
@@ -132,7 +131,6 @@ export function removeCommentReaction(
   );
 }
 
-export function useChannelsT(): ChannelsTFn {
-  const { t } = useTranslation("channels" as never);
-  return t as unknown as ChannelsTFn;
+export function useChannelsT() {
+  return useTranslation("channels").t;
 }

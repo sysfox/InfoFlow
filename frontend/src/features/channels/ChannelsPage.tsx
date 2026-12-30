@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import {
   Archive,
   Hash,
@@ -45,6 +46,7 @@ const QUICK_EMOJIS = ["👍", "❤️", "🎉", "👀", "🚀"];
 export function ChannelsPage() {
   const { wsId } = useParams<{ wsId: string }>();
   const t = useChannelsT();
+  const { t: tCommon } = useTranslation("common");
   const queryClient = useQueryClient();
 
   const [showArchived, setShowArchived] = useState(false);
@@ -177,9 +179,11 @@ export function ChannelsPage() {
     mutationFn: ({ id, emoji }: { id: string; emoji: string }) =>
       toggleMessageReaction(wsId!, activeChannel!.id, id, emoji),
     onSuccess: () => {
+      setErrorMsg(null);
       setEmojiMenuId(null);
       invalidateChannels();
     },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   if (!wsId) return null;
@@ -224,6 +228,7 @@ export function ChannelsPage() {
               <div className="mt-1.5 flex flex-col gap-1.5">
                 <textarea
                   value={editingBody}
+                  aria-label={t("edit")}
                   onChange={(e) => setEditingBody(e.target.value)}
                   rows={2}
                   className="w-full rounded-md border border-subtle bg-surface-1 px-2.5 py-1.5 text-13 text-primary focus:outline-none focus:ring-1 focus:ring-accent-primary"
@@ -281,6 +286,7 @@ export function ChannelsPage() {
                       <button
                         key={em}
                         type="button"
+                        aria-label={em}
                         onClick={() => reactMut.mutate({ id: msg.id, emoji: em })}
                         className="rounded px-1.5 py-0.5 text-13 hover:bg-layer-2"
                       >
@@ -357,6 +363,18 @@ export function ChannelsPage() {
             <div className="space-y-1.5">
               <SkeletonRow />
               <SkeletonRow />
+            </div>
+          ) : channelsQuery.isError ? (
+            <div role="alert" className="px-2 py-4 text-center text-12 text-danger-primary">
+              <p>{t("errors.loadFailed")}</p>
+              <Button
+                variant="ghost"
+                size="xs"
+                className="mt-1"
+                onClick={() => void channelsQuery.refetch()}
+              >
+                {tCommon("actions.retry")}
+              </Button>
             </div>
           ) : channels.length === 0 ? (
             <p className="px-2 py-4 text-center text-12 text-tertiary">{t("noChannels")}</p>
@@ -474,6 +492,20 @@ export function ChannelsPage() {
                   <SkeletonRow />
                   <SkeletonRow />
                 </div>
+              ) : messagesQuery.isError ? (
+                <EmptyState
+                  icon={<MessageSquare className="h-5 w-5" />}
+                  title={t("errors.loadFailed")}
+                  action={
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void messagesQuery.refetch()}
+                    >
+                      {tCommon("actions.retry")}
+                    </Button>
+                  }
+                />
               ) : messages.length === 0 ? (
                 <EmptyState icon={<MessageSquare className="h-5 w-5" />} title={t("noMessages")} />
               ) : (
@@ -493,6 +525,7 @@ export function ChannelsPage() {
                 <div className="flex items-end gap-2">
                   <textarea
                     value={composer}
+                    aria-label={t("messagePlaceholder")}
                     onChange={(e) => setComposer(e.target.value)}
                     placeholder={t("messagePlaceholder")}
                     rows={2}
@@ -521,6 +554,7 @@ export function ChannelsPage() {
             <h3 className="text-13 font-semibold text-primary">{t("thread")}</h3>
             <button
               type="button"
+              aria-label={tCommon("actions.close")}
               onClick={() => setThreadParent(null)}
               className="rounded p-1 text-tertiary hover:bg-layer-2 hover:text-primary"
             >
@@ -532,6 +566,10 @@ export function ChannelsPage() {
             <div className="border-t border-subtle pt-2">
               {threadQuery.isLoading ? (
                 <SkeletonRow />
+              ) : threadQuery.isError ? (
+                <p role="alert" className="py-2 text-center text-12 text-danger-primary">
+                  {t("errors.loadFailed")}
+                </p>
               ) : (
                 replies.map((r) => renderMessage(r, true))
               )}
@@ -549,6 +587,7 @@ export function ChannelsPage() {
               <div className="flex gap-1.5">
                 <Input
                   value={replyComposer}
+                  aria-label={t("replyPlaceholder")}
                   onChange={(e) => setReplyComposer(e.target.value)}
                   placeholder={t("replyPlaceholder")}
                   className="flex-1"
@@ -572,8 +611,11 @@ export function ChannelsPage() {
           className="space-y-3"
         >
           <div className="space-y-1">
-            <label className="text-12 font-medium text-secondary">{t("nameLabel")}</label>
+            <label htmlFor="channel-name" className="text-12 font-medium text-secondary">
+              {t("nameLabel")}
+            </label>
             <Input
+              id="channel-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t("namePlaceholder")}
@@ -581,8 +623,11 @@ export function ChannelsPage() {
             />
           </div>
           <div className="space-y-1">
-            <label className="text-12 font-medium text-secondary">{t("descriptionLabel")}</label>
+            <label htmlFor="channel-description" className="text-12 font-medium text-secondary">
+              {t("descriptionLabel")}
+            </label>
             <Input
+              id="channel-description"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder={t("descriptionPlaceholder")}
