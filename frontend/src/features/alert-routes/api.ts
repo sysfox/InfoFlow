@@ -2,7 +2,6 @@ import { useTranslation } from "react-i18next";
 import { api } from "../../api/client";
 import type {
   AlertRoute,
-  AlertRoutesTFn,
   CreateAlertRoutePayload,
   UpdateAlertRoutePayload,
 } from "./types";
@@ -39,7 +38,6 @@ export function deleteAlertRoute(wsId: string, projId: string, routeId: string) 
   return api.delete<{ deleted: boolean; id: string }>(`${base(wsId, projId)}/${routeId}`);
 }
 
-export function useAlertRoutesT(): AlertRoutesTFn {
-  const { t } = useTranslation("alertRoutes" as never);
-  return t as unknown as AlertRoutesTFn;
+export function useAlertRoutesT() {
+  return useTranslation("alertRoutes").t;
 }

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BellRing, Pencil, Plus, Trash2 } from "lucide-react";
 import {
@@ -30,7 +30,12 @@ import type {
 
 const SOURCE_TYPES: AlertSourceType[] = ["node_alert", "printer_fail", "compute_fail", "any"];
 const PRIORITIES: AlertPriority[] = ["urgent", "high", "medium", "low", "none"];
-const SEVERITIES = ["info", "warning", "critical"];
+type KnownSeverity = "info" | "warning" | "critical";
+const SEVERITIES: KnownSeverity[] = ["info", "warning", "critical"];
+
+function isKnownSeverity(value: string): value is KnownSeverity {
+  return value === "info" || value === "warning" || value === "critical";
+}
 
 function priorityVariant(p: AlertPriority): BadgeVariant {
   switch (p) {
@@ -106,12 +111,14 @@ export function AlertRoutesPanel({
   className,
 }: AlertRoutesPanelProps) {
   const t = useAlertRoutesT();
+  const idPrefix = useId();
   const queryClient = useQueryClient();
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<AlertRoute | null>(null);
   const [form, setForm] = useState<FormState>(DEFAULT_FORM);
   const [formError, setFormError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const queryKey = alertRouteKeys.list(wsId, projId);
 
@@ -154,18 +161,26 @@ export function AlertRoutesPanel({
     mutationFn: (rt: AlertRoute) =>
       updateAlertRoute(wsId, projId, rt.id, { is_enabled: !rt.is_enabled }),
     onSuccess: (updated) => {
+      setActionError(null);
       queryClient.setQueryData<AlertRoute[]>(queryKey, (prev) =>
         prev ? prev.map((item) => (item.id === updated.id ? updated : item)) : [updated]
       );
+    },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : t("saveError"));
     },
   });
 
   const deleteMutation = useMutation({
     mutationFn: (routeId: string) => deleteAlertRoute(wsId, projId, routeId),
     onSuccess: (_res, routeId) => {
+      setActionError(null);
       queryClient.setQueryData<AlertRoute[]>(queryKey, (prev) =>
         prev ? prev.filter((item) => item.id !== routeId) : []
       );
+    },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : t("saveError"));
     },
   });
 
@@ -173,6 +188,7 @@ export function AlertRoutesPanel({
     setEditing(null);
     setForm(DEFAULT_FORM);
     setFormError(null);
+    setActionError(null);
     setModalOpen(true);
   };
 
@@ -180,6 +196,7 @@ export function AlertRoutesPanel({
     setEditing(rt);
     setForm(routeToForm(rt));
     setFormError(null);
+    setActionError(null);
     setModalOpen(true);
   };
 
@@ -227,6 +244,10 @@ export function AlertRoutesPanel({
           </Button>
         )}
       </div>
+
+      {actionError && (
+        <p className="text-12 text-danger-primary">{actionError}</p>
+      )}
 
       {routesQuery.isLoading ? (
         <div className="flex flex-col gap-2">
@@ -284,7 +305,7 @@ export function AlertRoutesPanel({
                   <div className="flex flex-wrap items-center gap-1">
                     {rt.severity_filter.map((sev) => (
                       <Badge key={sev} variant="neutral" size="sm">
-                        {t(`severities.${sev}`, { defaultValue: sev })}
+                        {isKnownSeverity(sev) ? t(`severities.${sev}`) : sev}
                       </Badge>
                     ))}
                   </div>
@@ -350,6 +371,7 @@ export function AlertRoutesPanel({
       >
         <form id="alert-route-form" onSubmit={handleSubmit} className="flex flex-col gap-3">
           <Input
+            id={`${idPrefix}-name`}
             label={t("name")}
             value={form.name}
             onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
@@ -358,9 +380,14 @@ export function AlertRoutesPanel({
           />
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <label className="flex flex-col gap-1.5 text-12 font-medium text-secondary">
+            <label
+              htmlFor={`${idPrefix}-source-type`}
+              className="flex flex-col gap-1.5 text-12 font-medium text-secondary"
+            >
               {t("sourceType")}
               <select
+                id={`${idPrefix}-source-type`}
+                aria-label={t("sourceType")}
                 value={form.source_type}
                 onChange={(e) =>
                   setForm((p) => ({ ...p, source_type: e.target.value as AlertSourceType }))
@@ -375,9 +402,14 @@ export function AlertRoutesPanel({
               </select>
             </label>
 
-            <label className="flex flex-col gap-1.5 text-12 font-medium text-secondary">
+            <label
+              htmlFor={`${idPrefix}-priority`}
+              className="flex flex-col gap-1.5 text-12 font-medium text-secondary"
+            >
               {t("priority")}
               <select
+                id={`${idPrefix}-priority`}
+                aria-label={t("priority")}
                 value={form.default_priority}
                 onChange={(e) =>
                   setForm((p) => ({ ...p, default_priority: e.target.value as AlertPriority }))
@@ -393,6 +425,7 @@ export function AlertRoutesPanel({
             </label>
 
             <Input
+              id={`${idPrefix}-cooldown`}
               label={t("cooldown")}
               type="number"
               min={0}
@@ -413,6 +446,7 @@ export function AlertRoutesPanel({
                   <button
                     key={sev}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => toggleSeverity(sev)}
                     className={cn(
                       "rounded-full border px-2.5 py-1 text-12 transition-colors",
@@ -434,9 +468,14 @@ export function AlertRoutesPanel({
           {(states.length > 0 || members.length > 0) && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {states.length > 0 && (
-                <label className="flex flex-col gap-1.5 text-12 font-medium text-secondary">
+                <label
+                  htmlFor={`${idPrefix}-default-state`}
+                  className="flex flex-col gap-1.5 text-12 font-medium text-secondary"
+                >
                   {t("defaultState")}
                   <select
+                    id={`${idPrefix}-default-state`}
+                    aria-label={t("defaultState")}
                     value={form.default_state_id}
                     onChange={(e) =>
                       setForm((p) => ({ ...p, default_state_id: e.target.value }))
@@ -454,9 +493,14 @@ export function AlertRoutesPanel({
               )}
 
               {members.length > 0 && (
-                <label className="flex flex-col gap-1.5 text-12 font-medium text-secondary">
+                <label
+                  htmlFor={`${idPrefix}-default-assignee`}
+                  className="flex flex-col gap-1.5 text-12 font-medium text-secondary"
+                >
                   {t("defaultAssignee")}
                   <select
+                    id={`${idPrefix}-default-assignee`}
+                    aria-label={t("defaultAssignee")}
                     value={form.default_assignee_id}
                     onChange={(e) =>
                       setForm((p) => ({ ...p, default_assignee_id: e.target.value }))
