@@ -1,0 +1,82 @@
+import { useTranslation } from "react-i18next";
+import { api } from "../../api/client";
+import type {
+  InboxListResult,
+  InboxQueryParams,
+  InboxTFn,
+  NotificationItem,
+  UpdateNotificationPayload,
+} from "./types";
+
+const inboxBase = (wsId: string) => `/api/v1/workspaces/${wsId}/inbox`;
+
+export const inboxKeys = {
+  all: (wsId: string) => ["inbox", wsId] as const,
+  list: (wsId: string, params: InboxQueryParams) => ["inbox", wsId, "list", params] as const,
+  unreadCount: (wsId: string) => ["inbox", wsId, "unread"] as const,
+};
+
+interface RawInboxResponse {
+  data?: NotificationItem[] | { items?: NotificationItem[]; total?: number; unread_count?: number };
+  meta?: { total?: number; unread_count?: number; limit?: number; offset?: number };
+  unread_count?: number;
+}
+
+export async function fetchInbox(wsId: string, params: InboxQueryParams = {}): Promise<InboxListResult> {
+  const res = await api.get<RawInboxResponse>(inboxBase(wsId), {
+    is_read: params.is_read,
+    is_archived: params.is_archived,
+    snoozed: params.snoozed,
+    kind: params.kind,
+    limit: params.limit ?? 50,
+    offset: params.offset ?? 0,
+  });
+
+  if (Array.isArray(res?.data)) {
+    const items = res.data;
+    const total = res.meta?.total ?? items.length;
+    const unread =
+      res.meta?.unread_count ??
+      res.unread_count ??
+      items.filter((n) => !n.is_read && !n.is_archived).length;
+    return { items, total, unread_count: unread };
+  }
+
+  const nested = res?.data;
+  const items = nested?.items ?? [];
+  return {
+    items,
+    total: nested?.total ?? res?.meta?.total ?? items.length,
+    unread_count:
+      nested?.unread_count ??
+      res?.meta?.unread_count ??
+      res?.unread_count ??
+      items.filter((n) => !n.is_read && !n.is_archived).length,
+  };
+}
+
+export function updateNotification(
+  wsId: string,
+  notifId: string,
+  payload: UpdateNotificationPayload
+) {
+  return api.patchData<NotificationItem>(`${inboxBase(wsId)}/${notifId}`, payload);
+}
+
+export function markAllNotificationsRead(wsId: string) {
+  return api.post<void>(`${inboxBase(wsId)}/read-all`);
+}
+
+export function deleteNotification(wsId: string, notifId: string) {
+  return api.delete<void>(`${inboxBase(wsId)}/${notifId}`);
+}
+
+export function isSafeInternalUrl(url?: string | null): boolean {
+  if (!url) return false;
+  return url.startsWith("/") && !url.startsWith("//");
+}
+
+export function useInboxT(): InboxTFn {
+  const { t } = useTranslation("inbox" as never);
+  return t as unknown as InboxTFn;
+}
