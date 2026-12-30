@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { ApiError } from "../../api/client";
-import type { ListResponse } from "../../types/api";
+import type { Issue, ListResponse } from "../../types/api";
 import {
   Badge,
   Button,
@@ -985,7 +985,7 @@ export function ProjectIssuesPage() {
             ) : viewMode === "timeline" ? (
               <div className="h-full overflow-auto p-3 sm:p-4">
                 <TimelineView
-                  issues={issues}
+                  issues={issues as unknown as Issue[]}
                   states={states}
                   canWrite={canWrite}
                   onSelectIssue={(issue) => openIssueDrawer(issue.id)}
@@ -997,7 +997,7 @@ export function ProjectIssuesPage() {
             ) : viewMode === "calendar" ? (
               <div className="h-full overflow-auto p-3 sm:p-4">
                 <CalendarView
-                  issues={issues}
+                  issues={issues as unknown as Issue[]}
                   states={states}
                   canWrite={canWrite}
                   onSelectIssue={(issue) => openIssueDrawer(issue.id)}
@@ -1009,7 +1009,7 @@ export function ProjectIssuesPage() {
             ) : viewMode === "gallery" ? (
               <div className="h-full overflow-auto p-3 sm:p-4">
                 <GalleryView
-                  issues={issues}
+                  issues={issues as unknown as Issue[]}
                   states={states}
                   onSelectIssue={(issue) => openIssueDrawer(issue.id)}
                 />
