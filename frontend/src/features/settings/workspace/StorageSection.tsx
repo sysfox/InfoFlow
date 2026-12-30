@@ -171,10 +171,9 @@ function isForceRequiredError(err: unknown): boolean {
 }
 
 const KNOWN_USAGE_KEYS = [
-  "attachments_local",
-  "attachments_s3",
-  "compute_bundles_s3",
-  "compute_outputs_s3",
+  "attachments",
+  "compute_bundles",
+  "compute_outputs",
 ] as const;
 
 export function StorageSection() {
@@ -217,7 +216,7 @@ export function StorageSection() {
   const s3ObjectCount = useMemo(() => {
     let total = 0;
     for (const [k, v] of Object.entries(usage)) {
-      if (k !== "attachments_local" && k.includes("s3") && Number.isFinite(v)) {
+      if (k !== "attachments_local" && Number.isFinite(v)) {
         total += v;
       }
     }

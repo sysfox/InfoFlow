@@ -79,10 +79,9 @@ const SAMPLE_STORAGE_RESPONSE: StorageSettingsResponse = {
   effective_mode: "s3",
   signing_secret_persistent: false,
   usage: {
-    attachments_local: 5,
-    attachments_s3: 12,
-    compute_bundles_s3: 3,
-    compute_outputs_s3: 7,
+    attachments: 12,
+    compute_bundles: 3,
+    compute_outputs: 7,
   },
 };
 
@@ -155,6 +154,9 @@ describe("StorageSection & admin gating", () => {
     );
 
     expect(await screen.findByText("Ephemeral signing secret")).toBeInTheDocument();
+    expect(screen.getByText("S3 attachments")).toBeInTheDocument();
+    expect(screen.getByText("S3 bundles")).toBeInTheDocument();
+    expect(screen.getByText("Archived jobs")).toBeInTheDocument();
     expect(screen.getByText("12")).toBeInTheDocument();
     expect(screen.getByText("3")).toBeInTheDocument();
     expect(screen.getByText("7")).toBeInTheDocument();

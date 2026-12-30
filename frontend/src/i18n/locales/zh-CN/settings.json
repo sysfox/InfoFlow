@@ -450,9 +450,9 @@
     "readFallbackBadge": "保留只读回退",
     "usage": {
       "attachments_local": "本地附件",
-      "attachments_s3": "S3 附件",
-      "compute_bundles_s3": "S3 代码包",
-      "compute_outputs_s3": "已归档任务"
+      "attachments": "S3 附件",
+      "compute_bundles": "S3 代码包",
+      "compute_outputs": "已归档任务"
     },
     "cardTitle": "对象存储（COS / S3）",
     "instanceBadge": "全局实例",

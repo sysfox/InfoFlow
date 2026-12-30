@@ -450,9 +450,9 @@
     "readFallbackBadge": "Read fallback active",
     "usage": {
       "attachments_local": "Local attachments",
-      "attachments_s3": "S3 attachments",
-      "compute_bundles_s3": "S3 bundles",
-      "compute_outputs_s3": "Archived jobs"
+      "attachments": "S3 attachments",
+      "compute_bundles": "S3 bundles",
+      "compute_outputs": "Archived jobs"
     },
     "cardTitle": "Object storage (COS / S3)",
     "instanceBadge": "Global instance",
