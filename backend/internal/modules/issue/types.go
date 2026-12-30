@@ -45,6 +45,7 @@ type UserSummary struct {
 	Name        string    `json:"name"`
 	Email       string    `json:"email"`
 	AvatarColor string    `json:"avatar_color"`
+	AvatarURL   string    `json:"avatar_url"`
 }
 
 type SubIssueSummary struct {

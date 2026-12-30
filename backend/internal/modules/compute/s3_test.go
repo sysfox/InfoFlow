@@ -161,6 +161,9 @@ func (f *fakeStorageService) SignDownloadURL(_ context.Context, ref storage.Obje
 	f.mu.Lock()
 	f.signDownloadCalls++
 	f.mu.Unlock()
+	if ref.Bucket != "" && f.bucket != "" && ref.Bucket != f.bucket {
+		return "", time.Time{}, storage.ErrBucketMismatch
+	}
 	return "https://cdn-edgeone.example.com/" + ref.Key, time.Now().UTC().Add(10 * time.Minute), nil
 }
 
@@ -187,6 +190,16 @@ func (f *fakeStorageService) UsageSummary(_ context.Context) (map[string]int64, 
 }
 
 func (f *fakeStorageService) StartSyncLoop(_ context.Context) {}
+
+func (f *fakeStorageService) ModerationEnabled() bool { return false }
+
+func (f *fakeStorageService) ModerateImage(_ context.Context, _ storage.ObjectRef) (storage.ModerationResult, error) {
+	return storage.ModerationResult{Allowed: true, Skipped: true}, nil
+}
+
+func (f *fakeStorageService) TestModeration(_ context.Context, _ *storage.SettingsInput) (*storage.ModerationTestResult, error) {
+	return &storage.ModerationTestResult{OK: true}, nil
+}
 
 func withChiParams(r *http.Request, params map[string]string) *http.Request {
 	rctx := chi.NewRouteContext()

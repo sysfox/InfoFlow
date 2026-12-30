@@ -29,11 +29,12 @@ var (
 )
 
 type Handler struct {
-	db     *db.Manager
-	redis  *redisx.Client
-	broker *realtime.Broker
-	store  storage.ObjectStore
-	svc    storage.Service
+	db            *db.Manager
+	redis         *redisx.Client
+	broker        *realtime.Broker
+	store         storage.ObjectStore
+	svc           storage.Service
+	signingSecret string
 }
 
 func NewHandler(db *db.Manager, redis *redisx.Client, broker *realtime.Broker) *Handler {
@@ -51,6 +52,11 @@ func (h *Handler) WithStorage(store storage.ObjectStore) *Handler {
 
 func (h *Handler) WithStorageService(svc storage.Service) *Handler {
 	h.svc = svc
+	return h
+}
+
+func (h *Handler) WithSigningSecret(secret string) *Handler {
+	h.signingSecret = secret
 	return h
 }
 
@@ -98,6 +104,7 @@ type ProjectMember struct {
 	Email       string    `json:"email"`
 	Name        string    `json:"name"`
 	AvatarColor string    `json:"avatar_color"`
+	AvatarURL   string    `json:"avatar_url"`
 	Role        string    `json:"role"`
 	JoinedAt    time.Time `json:"joined_at"`
 }
@@ -701,7 +708,9 @@ func (h *Handler) ListMembers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := h.db.Query(r.Context(), `
-		SELECT pm.project_id, u.id, u.email, u.name, u.avatar_color, pm.role, pm.joined_at
+		SELECT pm.project_id, u.id, u.email, u.name, u.avatar_color,
+		       u.avatar_storage_backend, u.avatar_storage_bucket, u.avatar_storage_key, u.avatar_content_type,
+		       pm.role, pm.joined_at
 		FROM project_members pm
 		JOIN users u ON u.id = pm.user_id
 		WHERE pm.project_id = $1
@@ -723,10 +732,12 @@ func (h *Handler) ListMembers(w http.ResponseWriter, r *http.Request) {
 	members := []ProjectMember{}
 	for rows.Next() {
 		var m ProjectMember
-		if err := rows.Scan(&m.ProjectID, &m.UserID, &m.Email, &m.Name, &m.AvatarColor, &m.Role, &m.JoinedAt); err != nil {
+		var avBackend, avBucket, avKey, avCT string
+		if err := rows.Scan(&m.ProjectID, &m.UserID, &m.Email, &m.Name, &m.AvatarColor, &avBackend, &avBucket, &avKey, &avCT, &m.Role, &m.JoinedAt); err != nil {
 			httpx.WriteError(w, err)
 			return
 		}
+		m.AvatarURL = storage.ResolveAvatarURL(r.Context(), h.svc, h.signingSecret, m.UserID, avBackend, avBucket, avKey, avCT)
 		members = append(members, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -798,6 +809,7 @@ func (h *Handler) AddMember(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var m ProjectMember
+	var avBackend, avBucket, avKey, avCT string
 	err = h.db.QueryRow(r.Context(), `
 		WITH upserted AS (
 			INSERT INTO project_members (project_id, user_id, role)
@@ -806,16 +818,21 @@ func (h *Handler) AddMember(w http.ResponseWriter, r *http.Request) {
 			SET role = EXCLUDED.role
 			RETURNING project_id, user_id, role, joined_at
 		)
-		SELECT up.project_id, u.id, u.email, u.name, u.avatar_color, up.role, up.joined_at
+		SELECT up.project_id, u.id, u.email, u.name, u.avatar_color,
+		       u.avatar_storage_backend, u.avatar_storage_bucket, u.avatar_storage_key, u.avatar_content_type,
+		       up.role, up.joined_at
 		FROM upserted up
 		JOIN users u ON u.id = up.user_id
 	`, projID, req.UserID, role).Scan(
-		&m.ProjectID, &m.UserID, &m.Email, &m.Name, &m.AvatarColor, &m.Role, &m.JoinedAt,
+		&m.ProjectID, &m.UserID, &m.Email, &m.Name, &m.AvatarColor,
+		&avBackend, &avBucket, &avKey, &avCT,
+		&m.Role, &m.JoinedAt,
 	)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
+	m.AvatarURL = storage.ResolveAvatarURL(r.Context(), h.svc, h.signingSecret, m.UserID, avBackend, avBucket, avKey, avCT)
 
 	h.broker.Publish(r.Context(), realtime.Event{
 		Type:        "member.updated",
@@ -887,14 +904,19 @@ func (h *Handler) UpdateMember(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var m ProjectMember
+	var avBackend, avBucket, avKey, avCT string
 	err = h.db.QueryRow(r.Context(), `
 		UPDATE project_members pm
 		SET role = $3
 		FROM users u
 		WHERE pm.project_id = $1 AND pm.user_id = $2 AND u.id = pm.user_id
-		RETURNING pm.project_id, u.id, u.email, u.name, u.avatar_color, pm.role, pm.joined_at
+		RETURNING pm.project_id, u.id, u.email, u.name, u.avatar_color,
+		          u.avatar_storage_backend, u.avatar_storage_bucket, u.avatar_storage_key, u.avatar_content_type,
+		          pm.role, pm.joined_at
 	`, projID, targetUserID, role).Scan(
-		&m.ProjectID, &m.UserID, &m.Email, &m.Name, &m.AvatarColor, &m.Role, &m.JoinedAt,
+		&m.ProjectID, &m.UserID, &m.Email, &m.Name, &m.AvatarColor,
+		&avBackend, &avBucket, &avKey, &avCT,
+		&m.Role, &m.JoinedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -904,6 +926,7 @@ func (h *Handler) UpdateMember(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	m.AvatarURL = storage.ResolveAvatarURL(r.Context(), h.svc, h.signingSecret, m.UserID, avBackend, avBucket, avKey, avCT)
 
 	h.broker.Publish(r.Context(), realtime.Event{
 		Type:        "member.updated",

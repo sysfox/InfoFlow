@@ -35,13 +35,14 @@ var (
 )
 
 type Handler struct {
-	db        *db.Manager
-	redis     *redisx.Client
-	sessions  *auth.SessionStore
-	cookieCfg auth.CookieConfig
-	broker    *realtime.Broker
-	store     storage.ObjectStore
-	svc       storage.Service
+	db            *db.Manager
+	redis         *redisx.Client
+	sessions      *auth.SessionStore
+	cookieCfg     auth.CookieConfig
+	broker        *realtime.Broker
+	store         storage.ObjectStore
+	svc           storage.Service
+	signingSecret string
 }
 
 func NewHandler(db *db.Manager, redis *redisx.Client, sessions *auth.SessionStore, cookieCfg auth.CookieConfig, broker *realtime.Broker) *Handler {
@@ -61,6 +62,11 @@ func (h *Handler) WithStorage(store storage.ObjectStore) *Handler {
 
 func (h *Handler) WithStorageService(svc storage.Service) *Handler {
 	h.svc = svc
+	return h
+}
+
+func (h *Handler) WithSigningSecret(secret string) *Handler {
+	h.signingSecret = secret
 	return h
 }
 
@@ -186,6 +192,7 @@ type Member struct {
 	Email       string    `json:"email"`
 	Name        string    `json:"name"`
 	AvatarColor string    `json:"avatar_color"`
+	AvatarURL   string    `json:"avatar_url"`
 	Role        string    `json:"role"`
 	JoinedAt    time.Time `json:"joined_at"`
 }
@@ -217,6 +224,7 @@ type AcceptedUser struct {
 	Email       string    `json:"email"`
 	Name        string    `json:"name"`
 	AvatarColor string    `json:"avatar_color"`
+	AvatarURL   string    `json:"avatar_url"`
 }
 
 type AcceptInviteResponse struct {
@@ -659,14 +667,18 @@ func (h *Handler) ListMembers(w http.ResponseWriter, r *http.Request) {
 	var rows pgx.Rows
 	if wsRole == auth.RoleGuest {
 		rows, err = h.db.Query(r.Context(), `
-			SELECT u.id, u.email, u.name, u.avatar_color, wm.role, wm.joined_at
+			SELECT u.id, u.email, u.name, u.avatar_color,
+			       u.avatar_storage_backend, u.avatar_storage_bucket, u.avatar_storage_key, u.avatar_content_type,
+			       wm.role, wm.joined_at
 			FROM workspace_members wm
 			JOIN users u ON u.id = wm.user_id
 			WHERE wm.workspace_id = $1 AND wm.user_id = $2
 		`, wsID, principal.UserID)
 	} else {
 		rows, err = h.db.Query(r.Context(), `
-			SELECT u.id, u.email, u.name, u.avatar_color, wm.role, wm.joined_at
+			SELECT u.id, u.email, u.name, u.avatar_color,
+			       u.avatar_storage_backend, u.avatar_storage_bucket, u.avatar_storage_key, u.avatar_content_type,
+			       wm.role, wm.joined_at
 			FROM workspace_members wm
 			JOIN users u ON u.id = wm.user_id
 			WHERE wm.workspace_id = $1
@@ -690,10 +702,12 @@ func (h *Handler) ListMembers(w http.ResponseWriter, r *http.Request) {
 	members := []Member{}
 	for rows.Next() {
 		var m Member
-		if err := rows.Scan(&m.UserID, &m.Email, &m.Name, &m.AvatarColor, &m.Role, &m.JoinedAt); err != nil {
+		var avBackend, avBucket, avKey, avCT string
+		if err := rows.Scan(&m.UserID, &m.Email, &m.Name, &m.AvatarColor, &avBackend, &avBucket, &avKey, &avCT, &m.Role, &m.JoinedAt); err != nil {
 			httpx.WriteError(w, err)
 			return
 		}
+		m.AvatarURL = storage.ResolveAvatarURL(r.Context(), h.svc, h.signingSecret, m.UserID, avBackend, avBucket, avKey, avCT)
 		members = append(members, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -785,19 +799,25 @@ func (h *Handler) UpdateMember(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var member Member
+	var avBackend, avBucket, avKey, avCT string
 	err = tx.QueryRow(r.Context(), `
 		UPDATE workspace_members wm
 		SET role = $3
 		FROM users u
 		WHERE wm.workspace_id = $1 AND wm.user_id = $2 AND u.id = wm.user_id
-		RETURNING u.id, u.email, u.name, u.avatar_color, wm.role, wm.joined_at
+		RETURNING u.id, u.email, u.name, u.avatar_color,
+		          u.avatar_storage_backend, u.avatar_storage_bucket, u.avatar_storage_key, u.avatar_content_type,
+		          wm.role, wm.joined_at
 	`, wsID, targetUserID, newRole).Scan(
-		&member.UserID, &member.Email, &member.Name, &member.AvatarColor, &member.Role, &member.JoinedAt,
+		&member.UserID, &member.Email, &member.Name, &member.AvatarColor,
+		&avBackend, &avBucket, &avKey, &avCT,
+		&member.Role, &member.JoinedAt,
 	)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
+	member.AvatarURL = storage.ResolveAvatarURL(r.Context(), h.svc, h.signingSecret, member.UserID, avBackend, avBucket, avKey, avCT)
 
 	if err := tx.Commit(r.Context()); err != nil {
 		httpx.WriteError(w, err)
@@ -1282,15 +1302,19 @@ func (h *Handler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 	var user AcceptedUser
 	if authenticated {
 		var isActive bool
+		var avBackend, avBucket, avKey, avCT string
 		err = tx.QueryRow(r.Context(), `
-			SELECT id, email, name, avatar_color, is_active
+			SELECT id, email, name, avatar_color,
+			       avatar_storage_backend, avatar_storage_bucket, avatar_storage_key, avatar_content_type,
+			       is_active
 			FROM users
 			WHERE id = $1
-		`, principal.UserID).Scan(&user.ID, &user.Email, &user.Name, &user.AvatarColor, &isActive)
+		`, principal.UserID).Scan(&user.ID, &user.Email, &user.Name, &user.AvatarColor, &avBackend, &avBucket, &avKey, &avCT, &isActive)
 		if err != nil {
 			httpx.WriteError(w, httpx.Unauthorized("account not found"))
 			return
 		}
+		user.AvatarURL = storage.ResolveAvatarURL(r.Context(), h.svc, h.signingSecret, user.ID, avBackend, avBucket, avKey, avCT)
 		if !isActive {
 			httpx.WriteError(w, httpx.Forbidden("ACCOUNT_DISABLED", "account is disabled"))
 			return

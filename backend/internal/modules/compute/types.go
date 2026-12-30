@@ -66,6 +66,7 @@ type ComputeNodeMemberDTO struct {
 	UserName    string     `json:"user_name,omitempty"`
 	UserEmail   string     `json:"user_email,omitempty"`
 	AvatarColor string     `json:"avatar_color,omitempty"`
+	AvatarURL   string     `json:"avatar_url"`
 	GrantedBy   *uuid.UUID `json:"granted_by,omitempty"`
 	CreatedAt   time.Time  `json:"created_at"`
 }

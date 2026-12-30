@@ -10,20 +10,33 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
+	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/jackc/pgx/v5"
-	"github.com/infoflow/infoflow/backend/internal/db"
 )
 
 type Handler struct {
-	db     *db.Manager
-	broker *realtime.Broker
+	db            *db.Manager
+	broker        *realtime.Broker
+	svc           storage.Service
+	signingSecret string
 }
 
 func NewHandler(db *db.Manager, broker *realtime.Broker) *Handler {
 	return &Handler{db: db, broker: broker}
+}
+
+func (h *Handler) WithStorageService(svc storage.Service) *Handler {
+	h.svc = svc
+	return h
+}
+
+func (h *Handler) WithSigningSecret(secret string) *Handler {
+	h.signingSecret = secret
+	return h
 }
 
 type LeadSummary struct {
@@ -31,6 +44,7 @@ type LeadSummary struct {
 	Name        string    `json:"name"`
 	Email       string    `json:"email"`
 	AvatarColor string    `json:"avatar_color"`
+	AvatarURL   string    `json:"avatar_url"`
 }
 
 type Module struct {
@@ -138,6 +152,7 @@ func verifyLeadMember(ctx context.Context, q db.Querier, wsID uuid.UUID, leadID 
 const moduleSelectSQL = `
 	SELECT m.id, m.project_id, m.name, m.description, m.status,
 	       m.lead_id, u.name, u.email, u.avatar_color,
+	       u.avatar_storage_backend, u.avatar_storage_bucket, u.avatar_storage_key, u.avatar_content_type,
 	       TO_CHAR(m.start_date, 'YYYY-MM-DD'),
 	       TO_CHAR(m.target_date, 'YYYY-MM-DD'),
 	       m.created_by,
@@ -152,12 +167,25 @@ const moduleSelectSQL = `
 	LEFT JOIN states s ON s.id = i.state_id
 `
 
+func derefStr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
 func scanModule(row pgx.Row) (Module, error) {
+	return scanModuleWithAvatar(context.Background(), row, nil, "")
+}
+
+func scanModuleWithAvatar(ctx context.Context, row pgx.Row, svc storage.Service, signingSecret string) (Module, error) {
 	var m Module
 	var leadName, leadEmail, leadColor *string
+	var avBackend, avBucket, avKey, avCT *string
 	err := row.Scan(
 		&m.ID, &m.ProjectID, &m.Name, &m.Description, &m.Status,
 		&m.LeadID, &leadName, &leadEmail, &leadColor,
+		&avBackend, &avBucket, &avKey, &avCT,
 		&m.StartDate, &m.TargetDate, &m.CreatedBy,
 		&m.TotalIssues, &m.CompletedIssues, &m.StartedIssues,
 		&m.CreatedAt, &m.UpdatedAt,
@@ -171,6 +199,10 @@ func scanModule(row pgx.Row) (Module, error) {
 			Name:        *leadName,
 			Email:       *leadEmail,
 			AvatarColor: *leadColor,
+			AvatarURL: storage.ResolveAvatarURL(
+				ctx, svc, signingSecret, *m.LeadID,
+				derefStr(avBackend), derefStr(avBucket), derefStr(avKey), derefStr(avCT),
+			),
 		}
 	}
 	return m, nil
@@ -181,7 +213,7 @@ func (h *Handler) fetchModule(ctx context.Context, projID, moduleID uuid.UUID) (
 		WHERE m.id = $1 AND m.project_id = $2
 		GROUP BY m.id, u.id
 	`, moduleID, projID)
-	m, err := scanModule(row)
+	m, err := scanModuleWithAvatar(ctx, row, h.svc, h.signingSecret)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Module{}, httpx.NotFound("module not found")
@@ -221,7 +253,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]Module, 0)
 	for rows.Next() {
-		m, scanErr := scanModule(rows)
+		m, scanErr := scanModuleWithAvatar(r.Context(), rows, h.svc, h.signingSecret)
 		if scanErr != nil {
 			httpx.WriteError(w, scanErr)
 			return

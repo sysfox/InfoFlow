@@ -43,6 +43,7 @@ type Handler struct {
 	hub                    *node.Hub
 	broker                 *realtime.Broker
 	storage                storage.Service
+	signingSecret          string
 	opts                   Options
 	transfers              *TransferRegistry
 	logSink                LogSink
@@ -83,10 +84,11 @@ func deriveArtifactSigningKey(secret string) []byte {
 func NewHandler(dbMgr *db.Manager, hub *node.Hub, broker *realtime.Broker, opts Options) *Handler {
 	lh := NewLogHub()
 	return &Handler{
-		db:          dbMgr,
-		hub:         hub,
-		broker:      broker,
-		opts:        opts,
+		db:               dbMgr,
+		hub:              hub,
+		broker:           broker,
+		signingSecret:    opts.SigningSecret,
+		opts:             opts,
 		transfers:   NewTransferRegistry(opts.SigningSecret, defaultMaxTransfers),
 		logSink:     lh,
 		logHub:      lh,
@@ -149,6 +151,12 @@ func (h *Handler) WithStorage(svc storage.Service) *Handler {
 		svc.RegisterUsageProvider(computeBundleUsageProvider{db: h.db})
 		svc.RegisterUsageProvider(computeOutputUsageProvider{db: h.db})
 	}
+	return h
+}
+
+// WithSigningSecret overrides the signing secret used for resolving signed avatar URLs.
+func (h *Handler) WithSigningSecret(secret string) *Handler {
+	h.signingSecret = secret
 	return h
 }
 

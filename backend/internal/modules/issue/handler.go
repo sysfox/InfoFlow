@@ -45,11 +45,12 @@ var validPriorities = map[string]bool{
 }
 
 type Handler struct {
-	db     *db.Manager
-	redis  *redisx.Client
-	broker *realtime.Broker
-	store  storage.ObjectStore
-	svc    storage.Service
+	db            *db.Manager
+	redis         *redisx.Client
+	broker        *realtime.Broker
+	store         storage.ObjectStore
+	svc           storage.Service
+	signingSecret string
 }
 
 func NewHandler(db *db.Manager, broker *realtime.Broker) *Handler {
@@ -68,6 +69,11 @@ func (h *Handler) WithStorage(store storage.ObjectStore) *Handler {
 
 func (h *Handler) WithStorageService(svc storage.Service) *Handler {
 	h.svc = svc
+	return h
+}
+
+func (h *Handler) WithSigningSecret(secret string) *Handler {
+	h.signingSecret = secret
 	return h
 }
 
@@ -275,7 +281,8 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 			i.reporter_id, i.parent_id, i.position, i.start_date, i.due_date,
 			i.estimate, i.created_at, i.updated_at,
 			s.id, s.name, s.color, s.state_group,
-			u.id, u.name, u.email, u.avatar_color
+			u.id, u.name, u.email, u.avatar_color,
+			u.avatar_storage_backend, u.avatar_storage_bucket, u.avatar_storage_key, u.avatar_content_type
 		FROM issues i
 		JOIN states s ON s.id = i.state_id
 		LEFT JOIN users u ON u.id = i.assignee_id
@@ -293,7 +300,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]Issue, 0)
 	for rows.Next() {
-		item, scanErr := scanIssueRow(rows)
+		item, scanErr := scanIssueRowWithAvatar(ctx, rows, h.svc, h.signingSecret)
 		if scanErr != nil {
 			httpx.WriteError(w, scanErr)
 			return
@@ -1155,7 +1162,8 @@ func (h *Handler) ListComments(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := h.db.Query(ctx, `
 		SELECT c.id, c.issue_id, c.author_id, c.body, c.created_at, c.updated_at,
-		       u.id, u.name, u.email, u.avatar_color
+		       u.id, u.name, u.email, u.avatar_color,
+		       u.avatar_storage_backend, u.avatar_storage_bucket, u.avatar_storage_key, u.avatar_content_type
 		FROM issue_comments c
 		JOIN users u ON u.id = c.author_id
 		WHERE c.issue_id = $1
@@ -1171,13 +1179,16 @@ func (h *Handler) ListComments(w http.ResponseWriter, r *http.Request) {
 	comments := make([]Comment, 0)
 	for rows.Next() {
 		var c Comment
+		var avBackend, avBucket, avKey, avCT string
 		if err := rows.Scan(
 			&c.ID, &c.IssueID, &c.AuthorID, &c.Body, &c.CreatedAt, &c.UpdatedAt,
 			&c.Author.ID, &c.Author.Name, &c.Author.Email, &c.Author.AvatarColor,
+			&avBackend, &avBucket, &avKey, &avCT,
 		); err != nil {
 			httpx.WriteError(w, err)
 			return
 		}
+		c.Author.AvatarURL = storage.ResolveAvatarURL(ctx, h.svc, h.signingSecret, c.Author.ID, avBackend, avBucket, avKey, avCT)
 		comments = append(comments, c)
 	}
 	if err := rows.Err(); err != nil {
@@ -1243,11 +1254,17 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := tx.QueryRow(ctx, `SELECT id, name, email, avatar_color FROM users WHERE id = $1`, principal.UserID).
-		Scan(&c.Author.ID, &c.Author.Name, &c.Author.Email, &c.Author.AvatarColor); err != nil {
+	var avBackend, avBucket, avKey, avCT string
+	if err := tx.QueryRow(ctx, `
+		SELECT id, name, email, avatar_color,
+		       avatar_storage_backend, avatar_storage_bucket, avatar_storage_key, avatar_content_type
+		FROM users WHERE id = $1
+	`, principal.UserID).
+		Scan(&c.Author.ID, &c.Author.Name, &c.Author.Email, &c.Author.AvatarColor, &avBackend, &avBucket, &avKey, &avCT); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
+	c.Author.AvatarURL = storage.ResolveAvatarURL(ctx, h.svc, h.signingSecret, c.Author.ID, avBackend, avBucket, avKey, avCT)
 
 	if err := insertActivity(ctx, tx, issueID, &principal.UserID, "comment.created", "comment", nil, map[string]any{
 		"comment_id": commentID,
@@ -1328,21 +1345,25 @@ func (h *Handler) UpdateComment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var c Comment
+	var avBackend, avBucket, avKey, avCT string
 	err = h.db.QueryRow(ctx, `
 		UPDATE issue_comments c
 		SET body = $1, updated_at = NOW()
 		FROM users u
 		WHERE c.id = $2 AND c.issue_id = $3 AND u.id = c.author_id
 		RETURNING c.id, c.issue_id, c.author_id, c.body, c.created_at, c.updated_at,
-		          u.id, u.name, u.email, u.avatar_color
+		          u.id, u.name, u.email, u.avatar_color,
+		          u.avatar_storage_backend, u.avatar_storage_bucket, u.avatar_storage_key, u.avatar_content_type
 	`, body, commentID, issueID).Scan(
 		&c.ID, &c.IssueID, &c.AuthorID, &c.Body, &c.CreatedAt, &c.UpdatedAt,
 		&c.Author.ID, &c.Author.Name, &c.Author.Email, &c.Author.AvatarColor,
+		&avBackend, &avBucket, &avKey, &avCT,
 	)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
+	c.Author.AvatarURL = storage.ResolveAvatarURL(ctx, h.svc, h.signingSecret, c.Author.ID, avBackend, avBucket, avKey, avCT)
 
 	h.broker.Publish(ctx, realtime.Event{
 		Type:        "comment.updated",
@@ -1434,7 +1455,8 @@ func (h *Handler) ListActivities(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := h.db.Query(ctx, `
 		SELECT a.id, a.issue_id, a.actor_id, a.action, a.field, a.old_value, a.new_value, a.created_at,
-		       u.id, u.name, u.email, u.avatar_color
+		       u.id, u.name, u.email, u.avatar_color,
+		       u.avatar_storage_backend, u.avatar_storage_bucket, u.avatar_storage_key, u.avatar_content_type
 		FROM issue_activities a
 		LEFT JOIN users u ON u.id = a.actor_id
 		WHERE a.issue_id = $1
@@ -1453,9 +1475,11 @@ func (h *Handler) ListActivities(w http.ResponseWriter, r *http.Request) {
 		var oldVal, newVal []byte
 		var actorUID *uuid.UUID
 		var actorName, actorEmail, actorColor *string
+		var avBackend, avBucket, avKey, avCT *string
 		if err := rows.Scan(
 			&a.ID, &a.IssueID, &a.ActorID, &a.Action, &a.Field, &oldVal, &newVal, &a.CreatedAt,
 			&actorUID, &actorName, &actorEmail, &actorColor,
+			&avBackend, &avBucket, &avKey, &avCT,
 		); err != nil {
 			httpx.WriteError(w, err)
 			return
@@ -1472,6 +1496,10 @@ func (h *Handler) ListActivities(w http.ResponseWriter, r *http.Request) {
 				Name:        derefString(actorName),
 				Email:       derefString(actorEmail),
 				AvatarColor: derefString(actorColor),
+				AvatarURL: storage.ResolveAvatarURL(
+					ctx, h.svc, h.signingSecret, *actorUID,
+					derefString(avBackend), derefString(avBucket), derefString(avKey), derefString(avCT),
+				),
 			}
 		}
 		activities = append(activities, a)
@@ -1508,7 +1536,8 @@ func (h *Handler) loadIssue(ctx context.Context, wsID, projID, issueID uuid.UUID
 			i.reporter_id, i.parent_id, i.position, i.start_date, i.due_date,
 			i.estimate, i.created_at, i.updated_at,
 			s.id, s.name, s.color, s.state_group,
-			u.id, u.name, u.email, u.avatar_color
+			u.id, u.name, u.email, u.avatar_color,
+			u.avatar_storage_backend, u.avatar_storage_bucket, u.avatar_storage_key, u.avatar_content_type
 		FROM issues i
 		JOIN states s ON s.id = i.state_id
 		LEFT JOIN users u ON u.id = i.assignee_id
@@ -1525,7 +1554,7 @@ func (h *Handler) loadIssue(ctx context.Context, wsID, projID, issueID uuid.UUID
 		}
 		return Issue{}, httpx.NotFound("issue not found")
 	}
-	item, err := scanIssueRow(rows)
+	item, err := scanIssueRowWithAvatar(ctx, rows, h.svc, h.signingSecret)
 	if err != nil {
 		return Issue{}, err
 	}
@@ -1542,6 +1571,10 @@ func (h *Handler) loadIssue(ctx context.Context, wsID, projID, issueID uuid.UUID
 }
 
 func scanIssueRow(rows pgx.Rows) (Issue, error) {
+	return scanIssueRowWithAvatar(context.Background(), rows, nil, "")
+}
+
+func scanIssueRowWithAvatar(ctx context.Context, rows pgx.Rows, svc storage.Service, signingSecret string) (Issue, error) {
 	var (
 		item       Issue
 		startDate  *time.Time
@@ -1550,6 +1583,10 @@ func scanIssueRow(rows pgx.Rows) (Issue, error) {
 		aName      *string
 		aEmail     *string
 		aColor     *string
+		avBackend  *string
+		avBucket   *string
+		avKey      *string
+		avCT       *string
 	)
 	err := rows.Scan(
 		&item.ID, &item.WorkspaceID, &item.ProjectID, &item.SequenceID, &item.Identifier,
@@ -1558,6 +1595,7 @@ func scanIssueRow(rows pgx.Rows) (Issue, error) {
 		&item.Estimate, &item.CreatedAt, &item.UpdatedAt,
 		&item.State.ID, &item.State.Name, &item.State.Color, &item.State.StateGroup,
 		&assigneeID, &aName, &aEmail, &aColor,
+		&avBackend, &avBucket, &avKey, &avCT,
 	)
 	if err != nil {
 		return Issue{}, err
@@ -1570,6 +1608,10 @@ func scanIssueRow(rows pgx.Rows) (Issue, error) {
 			Name:        derefString(aName),
 			Email:       derefString(aEmail),
 			AvatarColor: derefString(aColor),
+			AvatarURL: storage.ResolveAvatarURL(
+				ctx, svc, signingSecret, *assigneeID,
+				derefString(avBackend), derefString(avBucket), derefString(avKey), derefString(avCT),
+			),
 		}
 	}
 	item.Labels = make([]LabelSummary, 0)
@@ -1721,7 +1763,8 @@ func (h *Handler) loadSubIssues(ctx context.Context, projID, parentID uuid.UUID)
 	rows, err := h.db.Query(ctx, `
 		SELECT i.id, i.sequence_id, i.identifier, i.title, i.priority, i.state_id, i.position,
 		       s.id, s.name, s.color, s.state_group,
-		       u.id, u.name, u.email, u.avatar_color
+		       u.id, u.name, u.email, u.avatar_color,
+		       u.avatar_storage_backend, u.avatar_storage_bucket, u.avatar_storage_key, u.avatar_content_type
 		FROM issues i
 		JOIN states s ON s.id = i.state_id
 		LEFT JOIN users u ON u.id = i.assignee_id
@@ -1738,10 +1781,12 @@ func (h *Handler) loadSubIssues(ctx context.Context, projID, parentID uuid.UUID)
 		var sub SubIssueSummary
 		var aID *uuid.UUID
 		var aName, aEmail, aColor *string
+		var avBackend, avBucket, avKey, avCT *string
 		if err := rows.Scan(
 			&sub.ID, &sub.SequenceID, &sub.Identifier, &sub.Title, &sub.Priority, &sub.StateID, &sub.Position,
 			&sub.State.ID, &sub.State.Name, &sub.State.Color, &sub.State.StateGroup,
 			&aID, &aName, &aEmail, &aColor,
+			&avBackend, &avBucket, &avKey, &avCT,
 		); err != nil {
 			return nil, err
 		}
@@ -1751,6 +1796,10 @@ func (h *Handler) loadSubIssues(ctx context.Context, projID, parentID uuid.UUID)
 				Name:        derefString(aName),
 				Email:       derefString(aEmail),
 				AvatarColor: derefString(aColor),
+				AvatarURL: storage.ResolveAvatarURL(
+					ctx, h.svc, h.signingSecret, *aID,
+					derefString(avBackend), derefString(avBucket), derefString(avKey), derefString(avCT),
+				),
 			}
 		}
 		subs = append(subs, sub)

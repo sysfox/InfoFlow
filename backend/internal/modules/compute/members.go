@@ -9,6 +9,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -21,7 +22,9 @@ const grantNodeMemberInsertSQL = `
 
 const grantNodeMemberSelectSQL = `
 	SELECT m.id, m.workspace_id, m.node_id, m.user_id,
-	       u.name, u.email, u.avatar_color, m.granted_by, m.created_at
+	       u.name, u.email, u.avatar_color,
+	       u.avatar_storage_backend, u.avatar_storage_bucket, u.avatar_storage_key, u.avatar_content_type,
+	       m.granted_by, m.created_at
 	FROM compute_node_members m
 	JOIN users u ON u.id = m.user_id
 	WHERE m.workspace_id = $1 AND m.node_id = $2 AND m.user_id = $3
@@ -33,6 +36,10 @@ type txQuerier interface {
 }
 
 func grantNodeMemberInTx(ctx context.Context, tx txQuerier, wsID, nodeID, userID, actorID uuid.UUID) (ComputeNodeMemberDTO, bool, error) {
+	return grantNodeMemberInTxWithAvatar(ctx, tx, wsID, nodeID, userID, actorID, nil, "")
+}
+
+func grantNodeMemberInTxWithAvatar(ctx context.Context, tx txQuerier, wsID, nodeID, userID, actorID uuid.UUID, svc storage.Service, signingSecret string) (ComputeNodeMemberDTO, bool, error) {
 	tag, err := tx.Exec(ctx, grantNodeMemberInsertSQL, id.New(), wsID, nodeID, userID, actorID)
 	if err != nil {
 		return ComputeNodeMemberDTO{}, false, err
@@ -40,13 +47,17 @@ func grantNodeMemberInTx(ctx context.Context, tx txQuerier, wsID, nodeID, userID
 	created := tag.RowsAffected() > 0
 
 	var dto ComputeNodeMemberDTO
+	var avBackend, avBucket, avKey, avCT string
 	err = tx.QueryRow(ctx, grantNodeMemberSelectSQL, wsID, nodeID, userID).Scan(
 		&dto.ID, &dto.WorkspaceID, &dto.NodeID, &dto.UserID,
-		&dto.UserName, &dto.UserEmail, &dto.AvatarColor, &dto.GrantedBy, &dto.CreatedAt,
+		&dto.UserName, &dto.UserEmail, &dto.AvatarColor,
+		&avBackend, &avBucket, &avKey, &avCT,
+		&dto.GrantedBy, &dto.CreatedAt,
 	)
 	if err != nil {
 		return ComputeNodeMemberDTO{}, false, err
 	}
+	dto.AvatarURL = storage.ResolveAvatarURL(ctx, svc, signingSecret, dto.UserID, avBackend, avBucket, avKey, avCT)
 	return dto, created, nil
 }
 
@@ -78,7 +89,9 @@ func (h *Handler) ListNodeMembers(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := h.db.Query(r.Context(), `
 		SELECT m.id, m.workspace_id, m.node_id, m.user_id,
-		       u.name, u.email, u.avatar_color, m.granted_by, m.created_at
+		       u.name, u.email, u.avatar_color,
+		       u.avatar_storage_backend, u.avatar_storage_bucket, u.avatar_storage_key, u.avatar_content_type,
+		       m.granted_by, m.created_at
 		FROM compute_node_members m
 		JOIN users u ON u.id = m.user_id
 		WHERE m.workspace_id = $1 AND m.node_id = $2
@@ -93,13 +106,17 @@ func (h *Handler) ListNodeMembers(w http.ResponseWriter, r *http.Request) {
 	items := make([]ComputeNodeMemberDTO, 0)
 	for rows.Next() {
 		var dto ComputeNodeMemberDTO
+		var avBackend, avBucket, avKey, avCT string
 		if scanErr := rows.Scan(
 			&dto.ID, &dto.WorkspaceID, &dto.NodeID, &dto.UserID,
-			&dto.UserName, &dto.UserEmail, &dto.AvatarColor, &dto.GrantedBy, &dto.CreatedAt,
+			&dto.UserName, &dto.UserEmail, &dto.AvatarColor,
+			&avBackend, &avBucket, &avKey, &avCT,
+			&dto.GrantedBy, &dto.CreatedAt,
 		); scanErr != nil {
 			httpx.WriteError(w, scanErr)
 			return
 		}
+		dto.AvatarURL = storage.ResolveAvatarURL(r.Context(), h.storage, h.signingSecret, dto.UserID, avBackend, avBucket, avKey, avCT)
 		items = append(items, dto)
 	}
 	if err := rows.Err(); err != nil {
@@ -176,7 +193,7 @@ func (h *Handler) GrantNodeMember(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	dto, created, err := grantNodeMemberInTx(ctx, tx, wsID, nodeID, req.UserID, p.UserID)
+	dto, created, err := grantNodeMemberInTxWithAvatar(ctx, tx, wsID, nodeID, req.UserID, p.UserID, h.storage, h.signingSecret)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

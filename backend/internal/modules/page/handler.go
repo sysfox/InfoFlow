@@ -21,10 +21,11 @@ import (
 )
 
 type Handler struct {
-	db     *db.Manager
-	broker *realtime.Broker
-	store  storage.ObjectStore
-	svc    storage.Service
+	db            *db.Manager
+	broker        *realtime.Broker
+	store         storage.ObjectStore
+	svc           storage.Service
+	signingSecret string
 }
 
 func NewHandler(db *db.Manager, broker *realtime.Broker) *Handler {
@@ -38,6 +39,11 @@ func (h *Handler) WithStorage(store storage.ObjectStore) *Handler {
 
 func (h *Handler) WithStorageService(svc storage.Service) *Handler {
 	h.svc = svc
+	return h
+}
+
+func (h *Handler) WithSigningSecret(secret string) *Handler {
+	h.signingSecret = secret
 	return h
 }
 
@@ -83,6 +89,7 @@ type AuthorSummary struct {
 	ID          uuid.UUID `json:"id"`
 	Name        string    `json:"name"`
 	AvatarColor string    `json:"avatar_color"`
+	AvatarURL   string    `json:"avatar_url"`
 }
 
 type Page struct {
@@ -220,18 +227,25 @@ const pageSelectSQL = `
 	SELECT p.id, p.workspace_id, p.project_id, p.parent_id,
 	       p.title, p.content, p.is_locked,
 	       p.author_id, u.name, u.avatar_color,
+	       u.avatar_storage_backend, u.avatar_storage_bucket, u.avatar_storage_key, u.avatar_content_type,
 	       p.updated_by, p.created_at, p.updated_at
 	FROM pages p
 	JOIN users u ON u.id = p.author_id
 `
 
 func scanPage(row pgx.Row) (Page, error) {
+	return scanPageWithAvatar(context.Background(), row, nil, "")
+}
+
+func scanPageWithAvatar(ctx context.Context, row pgx.Row, svc storage.Service, signingSecret string) (Page, error) {
 	var p Page
 	var authorName, authorColor string
+	var avBackend, avBucket, avKey, avCT string
 	err := row.Scan(
 		&p.ID, &p.WorkspaceID, &p.ProjectID, &p.ParentID,
 		&p.Title, &p.Content, &p.IsLocked,
 		&p.AuthorID, &authorName, &authorColor,
+		&avBackend, &avBucket, &avKey, &avCT,
 		&p.UpdatedBy, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
@@ -241,6 +255,7 @@ func scanPage(row pgx.Row) (Page, error) {
 		ID:          p.AuthorID,
 		Name:        authorName,
 		AvatarColor: authorColor,
+		AvatarURL:   storage.ResolveAvatarURL(ctx, svc, signingSecret, p.AuthorID, avBackend, avBucket, avKey, avCT),
 	}
 	return p, nil
 }
@@ -249,7 +264,7 @@ func (h *Handler) fetchPage(ctx context.Context, wsID, pageID uuid.UUID) (Page, 
 	row := h.db.QueryRow(ctx, pageSelectSQL+`
 		WHERE p.id = $1 AND p.workspace_id = $2
 	`, pageID, wsID)
-	p, err := scanPage(row)
+	p, err := scanPageWithAvatar(ctx, row, h.svc, h.signingSecret)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Page{}, httpx.NotFound("page not found")
@@ -327,7 +342,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]Page, 0)
 	for rows.Next() {
-		p, scanErr := scanPage(rows)
+		p, scanErr := scanPageWithAvatar(r.Context(), rows, h.svc, h.signingSecret)
 		if scanErr != nil {
 			httpx.WriteError(w, scanErr)
 			return

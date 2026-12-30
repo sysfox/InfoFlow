@@ -919,6 +919,10 @@ type stubTxQuerier struct {
 	queryRowCalls []string
 	rowsAffected  int64
 	memberDTO     ComputeNodeMemberDTO
+	avatarBackend string
+	avatarBucket  string
+	avatarKey     string
+	avatarCT      string
 }
 
 func (s *stubTxQuerier) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
@@ -937,8 +941,12 @@ func (s *stubTxQuerier) QueryRow(_ context.Context, sql string, _ ...any) pgx.Ro
 		*(dest[4].(*string)) = m.UserName
 		*(dest[5].(*string)) = m.UserEmail
 		*(dest[6].(*string)) = m.AvatarColor
-		*(dest[7].(**uuid.UUID)) = m.GrantedBy
-		*(dest[8].(*time.Time)) = m.CreatedAt
+		*(dest[7].(*string)) = s.avatarBackend
+		*(dest[8].(*string)) = s.avatarBucket
+		*(dest[9].(*string)) = s.avatarKey
+		*(dest[10].(*string)) = s.avatarCT
+		*(dest[11].(**uuid.UUID)) = m.GrantedBy
+		*(dest[12].(*time.Time)) = m.CreatedAt
 		return nil
 	}}
 }
@@ -992,5 +1000,37 @@ func TestWriteReadbackSQLRoutesToWritePool(t *testing.T) {
 	_, dupCreated, err := grantNodeMemberInTx(context.Background(), txDup, wsID, nodeID, userID, actorID)
 	if err != nil || dupCreated {
 		t.Fatalf("expected idempotent conflict created=false err=nil, got created=%v err=%v", dupCreated, err)
+	}
+
+	// Verify local avatar resolves signed avatar_url and unset/mismatched S3 gracefully return "".
+	txLocal := &stubTxQuerier{
+		rowsAffected:  1,
+		memberDTO:     tx.memberDTO,
+		avatarBackend: "local",
+		avatarKey:     "avatars/" + userID.String() + "/av1.png",
+		avatarCT:      "image/png",
+	}
+	dtoLocal, _, err := grantNodeMemberInTxWithAvatar(context.Background(), txLocal, wsID, nodeID, userID, actorID, nil, "test-secret")
+	if err != nil {
+		t.Fatalf("grantNodeMemberInTxWithAvatar local error: %v", err)
+	}
+	if dtoLocal.AvatarURL == "" {
+		t.Fatal("expected non-empty signed avatar_url for local avatar")
+	}
+
+	txMismatch := &stubTxQuerier{
+		rowsAffected:  1,
+		memberDTO:     tx.memberDTO,
+		avatarBackend: "s3",
+		avatarBucket:  "other-bucket",
+		avatarKey:     "avatars/" + userID.String() + "/av2.png",
+		avatarCT:      "image/png",
+	}
+	dtoMismatch, _, err := grantNodeMemberInTxWithAvatar(context.Background(), txMismatch, wsID, nodeID, userID, actorID, newFakeStorage(false), "test-secret")
+	if err != nil {
+		t.Fatalf("expected no error on S3 bucket mismatch avatar: %v", err)
+	}
+	if dtoMismatch.AvatarURL != "" {
+		t.Fatalf("expected empty avatar_url on S3 bucket mismatch, got %q", dtoMismatch.AvatarURL)
 	}
 }

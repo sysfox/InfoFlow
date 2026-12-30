@@ -193,6 +193,7 @@ func TestScanModule(t *testing.T) {
 		row := mockModuleRow{values: []any{
 			mid, pid, "Auth Rewrite", "OAuth2 & PAT", "in_progress",
 			leadID, "Alice", "alice@example.com", "#3f76ff",
+			nil, nil, nil, nil,
 			"2026-04-01", "2026-05-01", creatorID,
 			int64(8), int64(2), int64(4), now, now,
 		}}
@@ -200,7 +201,7 @@ func TestScanModule(t *testing.T) {
 		if err != nil {
 			t.Fatalf("scanModule: %v", err)
 		}
-		if got.Lead == nil || got.Lead.ID != leadID || got.Lead.Name != "Alice" || got.Lead.Email != "alice@example.com" || got.Lead.AvatarColor != "#3f76ff" {
+		if got.Lead == nil || got.Lead.ID != leadID || got.Lead.Name != "Alice" || got.Lead.Email != "alice@example.com" || got.Lead.AvatarColor != "#3f76ff" || got.Lead.AvatarURL != "" {
 			t.Fatalf("unexpected LeadSummary: %+v", got.Lead)
 		}
 		if got.TotalIssues != 8 || got.CompletedIssues != 2 || got.StartedIssues != 4 {
@@ -208,9 +209,27 @@ func TestScanModule(t *testing.T) {
 		}
 	})
 
+	t.Run("with local avatar resolves signed avatar_url", func(t *testing.T) {
+		row := mockModuleRow{values: []any{
+			mid, pid, "Avatar Mod", "", "planned",
+			leadID, "Alice", "alice@example.com", "#3f76ff",
+			"local", "", "avatars/" + leadID.String() + "/av1.png", "image/png",
+			nil, nil, creatorID,
+			int64(0), int64(0), int64(0), now, now,
+		}}
+		got, err := scanModuleWithAvatar(context.Background(), row, nil, "test-secret")
+		if err != nil {
+			t.Fatalf("scanModuleWithAvatar: %v", err)
+		}
+		if got.Lead == nil || got.Lead.AvatarURL == "" {
+			t.Fatalf("expected signed local avatar_url, got %+v", got.Lead)
+		}
+	})
+
 	t.Run("without lead leaves Lead nil", func(t *testing.T) {
 		row := mockModuleRow{values: []any{
 			mid, pid, "Infra", "", "planned",
+			nil, nil, nil, nil,
 			nil, nil, nil, nil,
 			nil, nil, creatorID,
 			int64(0), int64(0), int64(0), now, now,
