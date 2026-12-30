@@ -227,6 +227,7 @@ func (h *Handler) ListWorkspace(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.db.Query(r.Context(), viewSelectSQL+fmt.Sprintf(`
 		WHERE %s
 		ORDER BY is_favorite DESC, updated_at DESC
+		LIMIT 500
 	`, strings.Join(clauses, " AND ")), args...)
 	if err != nil {
 		httpx.WriteError(w, err)
@@ -271,6 +272,7 @@ func (h *Handler) ListProject(w http.ResponseWriter, r *http.Request) {
 		WHERE workspace_id = $1 AND project_id = $2
 		  AND (owner_id = $3 OR is_shared = TRUE)
 		ORDER BY is_favorite DESC, updated_at DESC
+		LIMIT 500
 	`, wsID, projID, principal.UserID)
 	if err != nil {
 		httpx.WriteError(w, err)
