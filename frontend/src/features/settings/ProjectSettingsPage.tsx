@@ -4,9 +4,12 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   Archive,
+  BellRing,
   CircleDot,
+  GitBranch,
   Lock,
   Settings,
+  SlidersHorizontal,
   Tag,
   Users,
 } from "lucide-react";
@@ -25,14 +28,27 @@ import { ProjectGeneralSection } from "./project/ProjectGeneralSection";
 import { StatesSection } from "./project/StatesSection";
 import { LabelsSection } from "./project/LabelsSection";
 import { ProjectMembersSection } from "./project/ProjectMembersSection";
+import { AlertRoutesPanel } from "../alert-routes";
+import { CustomFieldsManager } from "../custom-fields";
+import { GitIntegrationsPanel } from "../git-links";
 
-export type ProjectSettingsTab = "general" | "states" | "labels" | "members";
+export type ProjectSettingsTab =
+  | "general"
+  | "states"
+  | "labels"
+  | "members"
+  | "alert-routes"
+  | "custom-fields"
+  | "git-links";
 
 const VALID_TABS: readonly ProjectSettingsTab[] = [
   "general",
   "states",
   "labels",
   "members",
+  "alert-routes",
+  "custom-fields",
+  "git-links",
 ];
 
 function isValidTab(value: string | null): value is ProjectSettingsTab {
@@ -41,6 +57,9 @@ function isValidTab(value: string | null): value is ProjectSettingsTab {
 
 export function ProjectSettingsPage() {
   const { t } = useTranslation(["settings", "common"]);
+  const { t: tAlertRoutes } = useTranslation("alertRoutes" as never);
+  const { t: tCustomFields } = useTranslation("customFields" as never);
+  const { t: tGitLinks } = useTranslation("gitLinks" as never);
   const { wsId, projId } = useParams<{ wsId: string; projId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -87,8 +106,26 @@ export function ProjectSettingsPage() {
         icon: <Users className="h-4 w-4" />,
         group: t("settings:project.group"),
       },
+      {
+        id: "alert-routes",
+        label: (tAlertRoutes as (k: string) => string)("title"),
+        icon: <BellRing className="h-4 w-4" />,
+        group: t("settings:project.group"),
+      },
+      {
+        id: "custom-fields",
+        label: (tCustomFields as (k: string) => string)("title"),
+        icon: <SlidersHorizontal className="h-4 w-4" />,
+        group: t("settings:project.group"),
+      },
+      {
+        id: "git-links",
+        label: (tGitLinks as (k: string) => string)("title"),
+        icon: <GitBranch className="h-4 w-4" />,
+        group: t("settings:project.group"),
+      },
     ],
-    [t]
+    [t, tAlertRoutes, tCustomFields, tGitLinks]
   );
 
   if (projectQuery.isLoading) {
@@ -162,6 +199,28 @@ export function ProjectSettingsPage() {
       )}
       {activeTab === "members" && (
         <ProjectMembersSection workspaceId={wsId} project={project} />
+      )}
+      {activeTab === "alert-routes" && (
+        <AlertRoutesPanel
+          wsId={wsId}
+          projId={project.id}
+          canWrite={project.access.can_write}
+          states={project.states}
+        />
+      )}
+      {activeTab === "custom-fields" && (
+        <CustomFieldsManager
+          workspaceId={wsId}
+          projectId={project.id}
+          readOnly={!project.access.can_admin}
+        />
+      )}
+      {activeTab === "git-links" && (
+        <GitIntegrationsPanel
+          workspaceId={wsId}
+          projectId={project.id}
+          readOnly={!project.access.can_admin}
+        />
       )}
     </SettingsLayout>
   );
