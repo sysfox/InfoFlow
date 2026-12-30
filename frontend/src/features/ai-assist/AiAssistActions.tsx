@@ -17,6 +17,18 @@ import type {
   SummarizePageResult,
 } from "./types";
 
+type KnownPriority = "urgent" | "high" | "medium" | "low" | "none";
+
+function isKnownPriority(value: string): value is KnownPriority {
+  return (
+    value === "urgent" ||
+    value === "high" ||
+    value === "medium" ||
+    value === "low" ||
+    value === "none"
+  );
+}
+
 function priorityVariant(priority: string): BadgeVariant {
   switch (priority) {
     case "urgent":
@@ -277,7 +289,9 @@ export function AiAssistActions({
                         {item.title}
                       </span>
                       <Badge variant={priorityVariant(item.priority)} size="sm">
-                        {t(`priorities.${item.priority}`, { defaultValue: item.priority })}
+                        {isKnownPriority(item.priority)
+                          ? t(`priorities.${item.priority}`)
+                          : item.priority}
                       </Badge>
                     </div>
                     {item.description && (

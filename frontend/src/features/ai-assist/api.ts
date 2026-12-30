@@ -1,7 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { api } from "../../api/client";
 import type {
-  AiAssistTFn,
   AISettingsView,
   AIStatusView,
   DraftUpdatePayload,
@@ -56,7 +55,6 @@ export function draftUpdate(wsId: string, payload: DraftUpdatePayload) {
   );
 }
 
-export function useAiAssistT(): AiAssistTFn {
-  const { t } = useTranslation("aiAssist" as never);
-  return t as unknown as AiAssistTFn;
+export function useAiAssistT() {
+  return useTranslation("aiAssist").t;
 }

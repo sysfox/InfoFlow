@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, KeyRound, PlugZap, Sparkles, Trash2 } from "lucide-react";
 import { ApiError } from "../../api/client";
@@ -60,6 +60,7 @@ export interface AiSettingsPanelProps {
 
 export function AiSettingsPanel({ className }: AiSettingsPanelProps) {
   const t = useAiAssistT();
+  const idPrefix = useId();
   const queryClient = useQueryClient();
 
   const [form, setForm] = useState<FormState | null>(null);
@@ -189,9 +190,14 @@ export function AiSettingsPanel({ className }: AiSettingsPanelProps) {
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <label className="flex flex-col gap-1.5 text-12 font-medium text-secondary">
+        <label
+          htmlFor={`${idPrefix}-provider`}
+          className="flex flex-col gap-1.5 text-12 font-medium text-secondary"
+        >
           {t("provider")}
           <select
+            id={`${idPrefix}-provider`}
+            aria-label={t("provider")}
             value={form.provider}
             onChange={(e) =>
               setForm((p) => (p ? { ...p, provider: e.target.value as AIProvider } : p))
@@ -207,6 +213,7 @@ export function AiSettingsPanel({ className }: AiSettingsPanelProps) {
         </label>
 
         <Input
+          id={`${idPrefix}-model`}
           label={t("model")}
           value={form.model}
           onChange={(e) => setForm((p) => (p ? { ...p, model: e.target.value } : p))}
@@ -215,6 +222,7 @@ export function AiSettingsPanel({ className }: AiSettingsPanelProps) {
       </div>
 
       <Input
+        id={`${idPrefix}-base-url`}
         label={t("baseUrl")}
         value={form.base_url}
         onChange={(e) => setForm((p) => (p ? { ...p, base_url: e.target.value } : p))}
@@ -224,7 +232,12 @@ export function AiSettingsPanel({ className }: AiSettingsPanelProps) {
 
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center justify-between gap-2">
-          <label className="text-12 font-medium text-secondary">{t("apiKey")}</label>
+          <label
+            htmlFor={`${idPrefix}-api-key`}
+            className="text-12 font-medium text-secondary"
+          >
+            {t("apiKey")}
+          </label>
           {current.has_api_key && !form.clear_api_key && (
             <div className="flex items-center gap-2">
               <span className="inline-flex items-center gap-1 font-mono text-11 text-tertiary">
@@ -246,6 +259,7 @@ export function AiSettingsPanel({ className }: AiSettingsPanelProps) {
           )}
         </div>
         <Input
+          id={`${idPrefix}-api-key`}
           type="password"
           value={form.api_key}
           onChange={(e) =>
@@ -260,6 +274,7 @@ export function AiSettingsPanel({ className }: AiSettingsPanelProps) {
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <Input
+          id={`${idPrefix}-temperature`}
           label={t("temperature")}
           type="number"
           step="0.1"
@@ -271,6 +286,7 @@ export function AiSettingsPanel({ className }: AiSettingsPanelProps) {
           }
         />
         <Input
+          id={`${idPrefix}-max-tokens`}
           label={t("maxTokens")}
           type="number"
           min={64}
@@ -281,6 +297,7 @@ export function AiSettingsPanel({ className }: AiSettingsPanelProps) {
           }
         />
         <Input
+          id={`${idPrefix}-timeout-sec`}
           label={t("timeoutSec")}
           type="number"
           min={5}
