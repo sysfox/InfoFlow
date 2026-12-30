@@ -1,0 +1,36 @@
+# syntax=docker/dockerfile:1
+# Fast runtime-only Dockerfile used by .github/workflows/release.yml.
+# Reuses pre-compiled multi-arch server binaries and bundled agent releases
+# instead of re-compiling frontend/backend inside QEMU.
+FROM alpine:3.21
+ARG TARGETARCH=amd64
+ARG APP_VERSION=0.1.0
+ARG GIT_COMMIT=dev
+ARG BUILD_DATE=unknown
+LABEL org.opencontainers.image.title="InfoFlow" \
+      org.opencontainers.image.source="https://github.com/sysfox/InfoFlow" \
+      org.opencontainers.image.version="${APP_VERSION}" \
+      org.opencontainers.image.revision="${GIT_COMMIT}" \
+      org.opencontainers.image.created="${BUILD_DATE}"
+RUN apk add --no-cache ca-certificates tzdata su-exec \
+    && adduser -D -H -u 10001 infoflow
+WORKDIR /app
+COPY --from=bin --chown=infoflow:infoflow ${TARGETARCH}/infoflow /app/infoflow
+COPY --from=bundled-agents --chown=infoflow:infoflow . /app/bundled-agent-releases/
+COPY deploy/entrypoint.sh /app/entrypoint.sh
+RUN chmod +x /app/entrypoint.sh \
+    && mkdir -p /app/data/uploads /app/data/backups /app/data/reports /app/data/agent-releases \
+    && chown -R infoflow:infoflow /app/data
+
+ENV INFOFLOW_SERVE_UI=true \
+    INFOFLOW_AUTO_MIGRATE=true \
+    INFOFLOW_UPLOAD_DIR=/app/data/uploads \
+    INFOFLOW_BACKUP_DIR=/app/data/backups \
+    INFOFLOW_REPORT_DIR=/app/data/reports \
+    INFOFLOW_AGENT_RELEASES_DIR=/app/data/agent-releases \
+    INFOFLOW_BUNDLED_AGENT_RELEASES_DIR=/app/bundled-agent-releases
+
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+  CMD wget -qO- "http://127.0.0.1:${PORT:-8080}/healthz" || exit 1
+ENTRYPOINT ["/app/entrypoint.sh"]

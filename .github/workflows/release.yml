@@ -392,9 +392,9 @@ jobs:
 
   build-docker:
     name: Build Docker Image (${{ matrix.name }})
-    needs: validate
+    needs: [validate, build-frontend, build-backend, build-agent, build-compute-agent-windows]
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: write
@@ -403,22 +403,83 @@ jobs:
       matrix:
         include:
           - name: infoflow
-            file: Dockerfile
-            embed_ui: "1"
-            use_build_args: true
+            file: deploy/Dockerfile.infoflow.release
+            use_backend_artifacts: true
           - name: infoflow-backend
-            file: deploy/Dockerfile.backend
-            embed_ui: "0"
-            use_build_args: true
+            file: deploy/Dockerfile.backend.release
+            use_backend_artifacts: true
           - name: infoflow-frontend
-            file: deploy/Dockerfile.frontend
-            embed_ui: ""
-            use_build_args: false
+            file: deploy/Dockerfile.frontend.release
+            use_backend_artifacts: false
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        if: matrix.use_backend_artifacts
+        with:
+          node-version: "24"
+
+      - uses: actions/download-artifact@v4
+        if: matrix.use_backend_artifacts
+        with:
+          name: release-backend
+          path: downloaded-backend
+
+      - uses: actions/download-artifact@v4
+        if: matrix.use_backend_artifacts
+        with:
+          pattern: release-agent-*
+          path: downloaded-agents
+
+      - uses: actions/download-artifact@v4
+        if: matrix.use_backend_artifacts
+        with:
+          name: release-compute-windows-amd64
+          path: downloaded-compute-windows
+
+      - uses: actions/download-artifact@v4
+        if: ${{ !matrix.use_backend_artifacts }}
+        with:
+          name: frontend-dist
+          path: stage-frontend-dist
+
+      - name: Stage pre-compiled server binaries and bundled agent releases
+        if: matrix.use_backend_artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ needs.validate.outputs.version }}"
+          mkdir -p stage-bin/amd64 stage-bin/arm64 stage-bundled-agents
+
+          if [[ "${{ matrix.name }}" == "infoflow" ]]; then
+            tar -xzf "downloaded-backend/infoflow-v${VER}-linux-amd64.tar.gz" -C stage-bin/amd64 infoflow
+            tar -xzf "downloaded-backend/infoflow-v${VER}-linux-arm64.tar.gz" -C stage-bin/arm64 infoflow
+            chmod +x stage-bin/amd64/infoflow stage-bin/arm64/infoflow
+          else
+            tar -xzf "downloaded-backend/infoflow-api-v${VER}-linux-amd64.tar.gz" -C stage-bin/amd64 infoflow-api
+            tar -xzf "downloaded-backend/infoflow-api-v${VER}-linux-arm64.tar.gz" -C stage-bin/arm64 infoflow-api
+            chmod +x stage-bin/amd64/infoflow-api stage-bin/arm64/infoflow-api
+          fi
+
+          shopt -s nullglob
+          for f in downloaded-agents/release-agent-*/infoflow-agent-* downloaded-agents/release-agent-*/infoflow-compute-agent-* downloaded-compute-windows/infoflow-compute-agent-*; do
+            cp "$f" stage-bundled-agents/
+          done
+
+          node scripts/gen-latest-release.mjs \
+            --version "${VER}" \
+            --dir stage-bundled-agents \
+            --repo "${{ github.repository }}" \
+            --changelog CHANGELOG.md \
+            --config release.config.json \
+            --out /tmp/unused-latest-release.json \
+            --agent-out stage-bundled-agents/agent-manifest.json
+
+          rm -f /tmp/unused-latest-release.json
+          ls -lh stage-bin/amd64 stage-bin/arm64 stage-bundled-agents
+
       - uses: docker/setup-qemu-action@v3
-        if: needs.validate.outputs.should_push_docker == 'true' && matrix.use_build_args
+        if: needs.validate.outputs.should_push_docker == 'true' && matrix.use_backend_artifacts
 
       - uses: docker/setup-buildx-action@v3
 
@@ -446,16 +507,18 @@ jobs:
             echo "platforms=linux/amd64" >> "${GITHUB_OUTPUT}"
           fi
 
-      - name: Build & push ${{ matrix.name }} image (with build args)
-        if: matrix.use_build_args
+      - name: Build & push ${{ matrix.name }} image (with bundled agents)
+        if: matrix.use_backend_artifacts
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ${{ matrix.file }}
           platforms: ${{ steps.meta.outputs.platforms }}
           push: ${{ needs.validate.outputs.should_push_docker == 'true' }}
+          build-contexts: |
+            bin=stage-bin
+            bundled-agents=stage-bundled-agents
           build-args: |
-            BUILD_EMBED_UI=${{ matrix.embed_ui }}
             APP_VERSION=${{ needs.validate.outputs.version }}
             GIT_COMMIT=${{ needs.validate.outputs.commit }}
             BUILD_DATE=${{ needs.validate.outputs.build_date }}
@@ -467,13 +530,15 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
 
       - name: Build & push ${{ matrix.name }} image
-        if: ${{ !matrix.use_build_args }}
+        if: ${{ !matrix.use_backend_artifacts }}
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ${{ matrix.file }}
           platforms: ${{ steps.meta.outputs.platforms }}
           push: ${{ needs.validate.outputs.should_push_docker == 'true' }}
+          build-contexts: |
+            frontend-dist=stage-frontend-dist
           tags: |
             ${{ steps.meta.outputs.reg }}/${{ matrix.name }}:v${{ steps.meta.outputs.ver }}
             ${{ steps.meta.outputs.reg }}/${{ matrix.name }}:${{ steps.meta.outputs.minor }}

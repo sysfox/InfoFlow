@@ -25,7 +25,7 @@ COPY backend/go.mod backend/go.sum ./
 RUN --mount=type=cache,id=gomod,target=/go/pkg/mod go mod download
 COPY backend/ ./
 COPY --from=frontend-builder /src/frontend/dist ./internal/webui/dist
-RUN --mount=type=cache,id=gomod,target=/go/pkg/mod --mount=type=cache,id=gobuild,target=/root/.cache/go-build \
+RUN --mount=type=cache,id=gomod,target=/go/pkg/mod --mount=type=cache,id=gobuild-${TARGETARCH},target=/root/.cache/go-build \
     LDFLAGS="-s -w -X github.com/infoflow/infoflow/backend/internal/buildinfo.Version=${APP_VERSION} -X github.com/infoflow/infoflow/backend/internal/buildinfo.Commit=${GIT_COMMIT} -X github.com/infoflow/infoflow/backend/internal/buildinfo.BuildDate=${BUILD_DATE}" \
     && if [ "$BUILD_EMBED_UI" = "1" ]; then \
       CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags embed_ui -trimpath -ldflags="$LDFLAGS" -o /out/infoflow ./cmd/infoflow; \
@@ -48,7 +48,7 @@ WORKDIR /app
 COPY --from=backend-builder /out/infoflow /app/infoflow
 COPY deploy/entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh \
-    && mkdir -p /app/data/uploads /app/data/backups /app/data/reports /app/data/agent-releases \
+    && mkdir -p /app/data/uploads /app/data/backups /app/data/reports /app/data/agent-releases /app/bundled-agent-releases \
     && chown -R infoflow:infoflow /app
 
 ENV INFOFLOW_SERVE_UI=true \
@@ -56,7 +56,8 @@ ENV INFOFLOW_SERVE_UI=true \
     INFOFLOW_UPLOAD_DIR=/app/data/uploads \
     INFOFLOW_BACKUP_DIR=/app/data/backups \
     INFOFLOW_REPORT_DIR=/app/data/reports \
-    INFOFLOW_AGENT_RELEASES_DIR=/app/data/agent-releases
+    INFOFLOW_AGENT_RELEASES_DIR=/app/data/agent-releases \
+    INFOFLOW_BUNDLED_AGENT_RELEASES_DIR=/app/bundled-agent-releases
 
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \

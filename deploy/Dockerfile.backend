@@ -23,7 +23,7 @@ COPY backend/go.mod backend/go.sum ./
 RUN --mount=type=cache,id=gomod,target=/go/pkg/mod go mod download
 COPY backend/ ./
 COPY --from=frontend-builder /src/frontend/dist ./internal/webui/dist
-RUN --mount=type=cache,id=gomod,target=/go/pkg/mod --mount=type=cache,id=gobuild,target=/root/.cache/go-build \
+RUN --mount=type=cache,id=gomod,target=/go/pkg/mod --mount=type=cache,id=gobuild-${TARGETARCH},target=/root/.cache/go-build \
     LDFLAGS="-s -w -X github.com/infoflow/infoflow/backend/internal/buildinfo.Version=${APP_VERSION} -X github.com/infoflow/infoflow/backend/internal/buildinfo.Commit=${GIT_COMMIT} -X github.com/infoflow/infoflow/backend/internal/buildinfo.BuildDate=${BUILD_DATE}" \
     && if [ "$BUILD_EMBED_UI" = "1" ]; then \
       CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags embed_ui -trimpath -ldflags="$LDFLAGS" -o /out/infoflow ./cmd/infoflow; \
@@ -43,7 +43,8 @@ LABEL org.opencontainers.image.title="InfoFlow Backend" \
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -H -u 10001 infoflow
 WORKDIR /app
 COPY --from=backend-builder /out/infoflow /app/infoflow
-RUN mkdir -p /app/data/uploads /app/data/backups /app/data/reports /app/data/agent-releases && chown -R infoflow:infoflow /app
+RUN mkdir -p /app/data/uploads /app/data/backups /app/data/reports /app/data/agent-releases /app/bundled-agent-releases && chown -R infoflow:infoflow /app
+ENV INFOFLOW_BUNDLED_AGENT_RELEASES_DIR=/app/bundled-agent-releases
 USER infoflow
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
