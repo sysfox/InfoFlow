@@ -49,9 +49,10 @@ export function OkrPanel({ workspaceId, projectId, canWrite = true }: OkrPanelPr
   const [krCurrent, setKrCurrent] = useState("0");
   const [krTarget, setKrTarget] = useState("100");
   const [krUnit, setKrUnit] = useState("%");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const queryKey = planningKeys.objectives(workspaceId, projectId);
-  const { data: objectives = [], isLoading } = useQuery({
+  const { data: objectives = [], isLoading, isError, refetch } = useQuery({
     queryKey,
     queryFn: () => fetchObjectives(workspaceId, projectId),
     enabled: Boolean(workspaceId),
@@ -66,17 +67,23 @@ export function OkrPanel({ workspaceId, projectId, canWrite = true }: OkrPanelPr
         project_id: projectId ?? null,
       }),
     onSuccess: () => {
+      setErrorMsg(null);
       void qc.invalidateQueries({ queryKey });
       setObjModal(false);
       setObjTitle("");
       setObjPeriod("");
       setObjDesc("");
     },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const deleteObjMut = useMutation({
     mutationFn: (id: string) => deleteObjective(workspaceId, id),
-    onSuccess: () => void qc.invalidateQueries({ queryKey }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      void qc.invalidateQueries({ queryKey });
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const createKrMut = useMutation({
@@ -90,22 +97,32 @@ export function OkrPanel({ workspaceId, projectId, canWrite = true }: OkrPanelPr
         unit: krUnit.trim(),
       }),
     onSuccess: () => {
+      setErrorMsg(null);
       void qc.invalidateQueries({ queryKey });
       setKrModalObjId(null);
       setKrTitle("");
     },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const updateKrMut = useMutation({
     mutationFn: ({ objId, krId, value }: { objId: string; krId: string; value: number }) =>
       updateKeyResult(workspaceId, objId, krId, { current_value: value }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      void qc.invalidateQueries({ queryKey });
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const deleteKrMut = useMutation({
     mutationFn: ({ objId, krId }: { objId: string; krId: string }) =>
       deleteKeyResult(workspaceId, objId, krId),
-    onSuccess: () => void qc.invalidateQueries({ queryKey }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      void qc.invalidateQueries({ queryKey });
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const handleCreateObj = (e: FormEvent) => {
@@ -135,10 +152,29 @@ export function OkrPanel({ workspaceId, projectId, canWrite = true }: OkrPanelPr
         )}
       </div>
 
+      {errorMsg && (
+        <div
+          role="alert"
+          className="rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-xs text-danger-primary"
+        >
+          {errorMsg}
+        </div>
+      )}
+
       {isLoading ? (
         <div className="flex justify-center py-8">
           <Spinner />
         </div>
+      ) : isError ? (
+        <EmptyState
+          icon={<Target className="h-5 w-5" />}
+          title={t("errors.loadFailed")}
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void refetch()}>
+              {t("common:actions.retry")}
+            </Button>
+          }
+        />
       ) : objectives.length === 0 ? (
         <EmptyState icon={<Target className="h-5 w-5" />} title={t("okr.empty")} />
       ) : (
@@ -183,7 +219,7 @@ export function OkrPanel({ workspaceId, projectId, canWrite = true }: OkrPanelPr
                         size="sm"
                         variant="ghost"
                         onClick={() => deleteObjMut.mutate(obj.id)}
-                        aria-label="Delete"
+                        aria-label={t("common:actions.delete")}
                       >
                         <Trash2 className="h-3.5 w-3.5 text-tertiary" />
                       </Button>
@@ -214,6 +250,7 @@ export function OkrPanel({ workspaceId, projectId, canWrite = true }: OkrPanelPr
                         </div>
                         <input
                           type="number"
+                          aria-label={t("okr.currentValue")}
                           disabled={!canWrite}
                           defaultValue={kr.current_value}
                           onBlur={(e) => {
@@ -233,7 +270,7 @@ export function OkrPanel({ workspaceId, projectId, canWrite = true }: OkrPanelPr
                             type="button"
                             onClick={() => deleteKrMut.mutate({ objId: obj.id, krId: kr.id })}
                             className="text-tertiary hover:text-danger-primary"
-                            aria-label="Delete"
+                            aria-label={t("common:actions.delete")}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -250,27 +287,36 @@ export function OkrPanel({ workspaceId, projectId, canWrite = true }: OkrPanelPr
 
       <Modal open={objModal} onClose={() => setObjModal(false)} title={t("okr.newObjective")}>
         <form onSubmit={handleCreateObj} className="space-y-3">
+          {errorMsg && (
+            <div
+              role="alert"
+              className="rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-xs text-danger-primary"
+            >
+              {errorMsg}
+            </div>
+          )}
           <div>
-            <label className="mb-1 block text-xs font-medium text-secondary">
+            <label htmlFor="okr-obj-title" className="mb-1 block text-xs font-medium text-secondary">
               {t("okr.objectiveTitle")}
             </label>
-            <Input value={objTitle} onChange={(e) => setObjTitle(e.target.value)} required />
+            <Input id="okr-obj-title" value={objTitle} onChange={(e) => setObjTitle(e.target.value)} required />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium text-secondary">
+            <label htmlFor="okr-obj-period" className="mb-1 block text-xs font-medium text-secondary">
               {t("okr.period")}
             </label>
             <Input
+              id="okr-obj-period"
               value={objPeriod}
               placeholder={t("okr.periodPlaceholder")}
               onChange={(e) => setObjPeriod(e.target.value)}
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium text-secondary">
+            <label htmlFor="okr-obj-desc" className="mb-1 block text-xs font-medium text-secondary">
               {t("okr.description")}
             </label>
-            <Input value={objDesc} onChange={(e) => setObjDesc(e.target.value)} />
+            <Input id="okr-obj-desc" value={objDesc} onChange={(e) => setObjDesc(e.target.value)} />
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="ghost" onClick={() => setObjModal(false)}>
@@ -289,18 +335,27 @@ export function OkrPanel({ workspaceId, projectId, canWrite = true }: OkrPanelPr
         title={t("okr.addKr")}
       >
         <form onSubmit={handleCreateKr} className="space-y-3">
+          {errorMsg && (
+            <div
+              role="alert"
+              className="rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-xs text-danger-primary"
+            >
+              {errorMsg}
+            </div>
+          )}
           <div>
-            <label className="mb-1 block text-xs font-medium text-secondary">
+            <label htmlFor="okr-kr-title" className="mb-1 block text-xs font-medium text-secondary">
               {t("okr.krTitle")}
             </label>
-            <Input value={krTitle} onChange={(e) => setKrTitle(e.target.value)} required />
+            <Input id="okr-kr-title" value={krTitle} onChange={(e) => setKrTitle(e.target.value)} required />
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">
+              <label htmlFor="okr-kr-metric" className="mb-1 block text-xs font-medium text-secondary">
                 {t("okr.metricType")}
               </label>
               <select
+                id="okr-kr-metric"
                 value={krMetric}
                 onChange={(e) => setKrMetric(e.target.value as KeyResultMetricType)}
                 className="h-9 w-full rounded-md border border-subtle bg-surface-1 px-2 text-sm text-primary"
@@ -313,38 +368,41 @@ export function OkrPanel({ workspaceId, projectId, canWrite = true }: OkrPanelPr
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">
+              <label htmlFor="okr-kr-unit" className="mb-1 block text-xs font-medium text-secondary">
                 {t("okr.unit")}
               </label>
-              <Input value={krUnit} onChange={(e) => setKrUnit(e.target.value)} />
+              <Input id="okr-kr-unit" value={krUnit} onChange={(e) => setKrUnit(e.target.value)} />
             </div>
           </div>
           <div className="grid grid-cols-3 gap-2">
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">
+              <label htmlFor="okr-kr-start" className="mb-1 block text-xs font-medium text-secondary">
                 {t("okr.startValue")}
               </label>
               <Input
+                id="okr-kr-start"
                 type="number"
                 value={krStart}
                 onChange={(e) => setKrStart(e.target.value)}
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">
+              <label htmlFor="okr-kr-current" className="mb-1 block text-xs font-medium text-secondary">
                 {t("okr.currentValue")}
               </label>
               <Input
+                id="okr-kr-current"
                 type="number"
                 value={krCurrent}
                 onChange={(e) => setKrCurrent(e.target.value)}
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">
+              <label htmlFor="okr-kr-target" className="mb-1 block text-xs font-medium text-secondary">
                 {t("okr.targetValue")}
               </label>
               <Input
+                id="okr-kr-target"
                 type="number"
                 value={krTarget}
                 onChange={(e) => setKrTarget(e.target.value)}

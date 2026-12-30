@@ -91,5 +91,9 @@
     "color": "颜色",
     "note": "备注",
     "position": "位置"
+  },
+  "errors": {
+    "loadFailed": "加载规划数据失败",
+    "saveFailed": "保存更改失败"
   }
 }

@@ -91,5 +91,9 @@
     "color": "Color",
     "note": "Note",
     "position": "Position"
+  },
+  "errors": {
+    "loadFailed": "Failed to load planning data",
+    "saveFailed": "Failed to save changes"
   }
 }

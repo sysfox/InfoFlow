@@ -34,9 +34,10 @@ export function ProjectUpdatesPanel({
   const [health, setHealth] = useState<ProjectHealth>("on_track");
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const queryKey = planningKeys.updates(workspaceId, projectId);
-  const { data: updates = [], isLoading } = useQuery({
+  const { data: updates = [], isLoading, isError, refetch } = useQuery({
     queryKey,
     queryFn: () => fetchProjectUpdates(workspaceId, projectId),
     enabled: Boolean(workspaceId && projectId),
@@ -50,16 +51,22 @@ export function ProjectUpdatesPanel({
         body: body.trim(),
       }),
     onSuccess: () => {
+      setErrorMsg(null);
       void qc.invalidateQueries({ queryKey });
       setOpen(false);
       setTitle("");
       setBody("");
     },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const deleteMut = useMutation({
     mutationFn: (id: string) => deleteProjectUpdate(workspaceId, projectId, id),
-    onSuccess: () => void qc.invalidateQueries({ queryKey }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      void qc.invalidateQueries({ queryKey });
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const handleSubmit = (e: FormEvent) => {
@@ -83,10 +90,29 @@ export function ProjectUpdatesPanel({
         )}
       </div>
 
+      {errorMsg && (
+        <div
+          role="alert"
+          className="mb-3 rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-xs text-danger-primary"
+        >
+          {errorMsg}
+        </div>
+      )}
+
       {isLoading ? (
         <div className="flex justify-center py-6">
           <Spinner />
         </div>
+      ) : isError ? (
+        <EmptyState
+          icon={<Activity className="h-5 w-5" />}
+          title={t("errors.loadFailed")}
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void refetch()}>
+              {t("common:actions.retry")}
+            </Button>
+          }
+        />
       ) : updates.length === 0 ? (
         <EmptyState icon={<Activity className="h-5 w-5" />} title={t("updates.empty")} />
       ) : (
@@ -112,7 +138,7 @@ export function ProjectUpdatesPanel({
                       type="button"
                       onClick={() => deleteMut.mutate(u.id)}
                       className="text-tertiary hover:text-danger-primary"
-                      aria-label="Delete"
+                      aria-label={t("common:actions.delete")}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -127,11 +153,20 @@ export function ProjectUpdatesPanel({
 
       <Modal open={open} onClose={() => setOpen(false)} title={t("updates.new")}>
         <form onSubmit={handleSubmit} className="space-y-3">
+          {errorMsg && (
+            <div
+              role="alert"
+              className="rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-xs text-danger-primary"
+            >
+              {errorMsg}
+            </div>
+          )}
           <div>
-            <label className="mb-1 block text-xs font-medium text-secondary">
+            <label htmlFor="project-update-health" className="mb-1 block text-xs font-medium text-secondary">
               {t("initiatives.status")}
             </label>
             <select
+              id="project-update-health"
               value={health}
               onChange={(e) => setHealth(e.target.value as ProjectHealth)}
               className="h-9 w-full rounded-md border border-subtle bg-surface-1 px-2 text-sm text-primary"
@@ -144,16 +179,17 @@ export function ProjectUpdatesPanel({
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium text-secondary">
+            <label htmlFor="project-update-title" className="mb-1 block text-xs font-medium text-secondary">
               {t("updates.updateTitle")}
             </label>
-            <Input value={title} onChange={(e) => setTitle(e.target.value)} required />
+            <Input id="project-update-title" value={title} onChange={(e) => setTitle(e.target.value)} required />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium text-secondary">
+            <label htmlFor="project-update-body" className="mb-1 block text-xs font-medium text-secondary">
               {t("updates.body")}
             </label>
             <textarea
+              id="project-update-body"
               value={body}
               onChange={(e) => setBody(e.target.value)}
               rows={3}

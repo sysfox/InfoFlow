@@ -41,9 +41,10 @@ export function MilestonesPanel({
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [targetDate, setTargetDate] = useState("");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const queryKey = planningKeys.milestones(workspaceId, projectId);
-  const { data: milestones = [], isLoading } = useQuery({
+  const { data: milestones = [], isLoading, isError, refetch } = useQuery({
     queryKey,
     queryFn: () => fetchMilestones(workspaceId, projectId),
     enabled: Boolean(workspaceId && projectId),
@@ -57,23 +58,33 @@ export function MilestonesPanel({
         target_date: targetDate || null,
       }),
     onSuccess: () => {
+      setErrorMsg(null);
       void qc.invalidateQueries({ queryKey });
       setOpen(false);
       setName("");
       setDescription("");
       setTargetDate("");
     },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const toggleMut = useMutation({
     mutationFn: (m: Milestone) =>
       updateMilestone(workspaceId, projectId, m.id, { status: NEXT_STATUS[m.status] }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      void qc.invalidateQueries({ queryKey });
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const deleteMut = useMutation({
     mutationFn: (id: string) => deleteMilestone(workspaceId, projectId, id),
-    onSuccess: () => void qc.invalidateQueries({ queryKey }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      void qc.invalidateQueries({ queryKey });
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const handleSubmit = (e: FormEvent) => {
@@ -97,10 +108,29 @@ export function MilestonesPanel({
         )}
       </div>
 
+      {errorMsg && (
+        <div
+          role="alert"
+          className="mb-3 rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-xs text-danger-primary"
+        >
+          {errorMsg}
+        </div>
+      )}
+
       {isLoading ? (
         <div className="flex justify-center py-6">
           <Spinner />
         </div>
+      ) : isError ? (
+        <EmptyState
+          icon={<Flag className="h-5 w-5" />}
+          title={t("errors.loadFailed")}
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void refetch()}>
+              {t("common:actions.retry")}
+            </Button>
+          }
+        />
       ) : milestones.length === 0 ? (
         <EmptyState icon={<Flag className="h-5 w-5" />} title={t("milestones.empty")} />
       ) : (
@@ -144,7 +174,7 @@ export function MilestonesPanel({
                     size="sm"
                     variant="ghost"
                     onClick={() => deleteMut.mutate(m.id)}
-                    aria-label="Delete"
+                    aria-label={t("common:actions.delete")}
                   >
                     <Trash2 className="h-3.5 w-3.5 text-tertiary" />
                   </Button>
@@ -157,23 +187,32 @@ export function MilestonesPanel({
 
       <Modal open={open} onClose={() => setOpen(false)} title={t("milestones.new")}>
         <form onSubmit={handleSubmit} className="space-y-3">
+          {errorMsg && (
+            <div
+              role="alert"
+              className="rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-xs text-danger-primary"
+            >
+              {errorMsg}
+            </div>
+          )}
           <div>
-            <label className="mb-1 block text-xs font-medium text-secondary">
+            <label htmlFor="milestone-name" className="mb-1 block text-xs font-medium text-secondary">
               {t("milestones.name")}
             </label>
-            <Input value={name} onChange={(e) => setName(e.target.value)} required />
+            <Input id="milestone-name" value={name} onChange={(e) => setName(e.target.value)} required />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium text-secondary">
+            <label htmlFor="milestone-desc" className="mb-1 block text-xs font-medium text-secondary">
               {t("milestones.description")}
             </label>
-            <Input value={description} onChange={(e) => setDescription(e.target.value)} />
+            <Input id="milestone-desc" value={description} onChange={(e) => setDescription(e.target.value)} />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium text-secondary">
+            <label htmlFor="milestone-target-date" className="mb-1 block text-xs font-medium text-secondary">
               {t("milestones.targetDate")}
             </label>
             <Input
+              id="milestone-target-date"
               type="date"
               value={targetDate}
               onChange={(e) => setTargetDate(e.target.value)}

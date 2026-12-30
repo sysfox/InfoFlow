@@ -247,6 +247,6 @@ export function deleteHillChartDot(wsId: string, projId: string, dotId: string) 
 }
 
 export function usePlanningT(): PlanningTFn {
-  const { t } = useTranslation("planning" as never);
+  const { t } = useTranslation("planning");
   return t as unknown as PlanningTFn;
 }

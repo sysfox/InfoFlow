@@ -59,9 +59,10 @@ export function HillChartPanel({
   const [label, setLabel] = useState("");
   const [color, setColor] = useState("#2563eb");
   const [note, setNote] = useState("");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const queryKey = planningKeys.hillChart(workspaceId, projectId);
-  const { data: dots = [], isLoading } = useQuery({
+  const { data: dots = [], isLoading, isError, refetch } = useQuery({
     queryKey,
     queryFn: () => fetchHillChartDots(workspaceId, projectId),
     enabled: Boolean(workspaceId && projectId),
@@ -76,22 +77,32 @@ export function HillChartPanel({
         note: note.trim(),
       }),
     onSuccess: () => {
+      setErrorMsg(null);
       void qc.invalidateQueries({ queryKey });
       setOpen(false);
       setLabel("");
       setNote("");
     },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const moveMut = useMutation({
     mutationFn: ({ id, position_pct }: { id: string; position_pct: number }) =>
       updateHillChartDot(workspaceId, projectId, id, { position_pct }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      void qc.invalidateQueries({ queryKey });
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const deleteMut = useMutation({
     mutationFn: (id: string) => deleteHillChartDot(workspaceId, projectId, id),
-    onSuccess: () => void qc.invalidateQueries({ queryKey }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      void qc.invalidateQueries({ queryKey });
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const clientXToPct = (clientX: number): number => {
@@ -145,10 +156,29 @@ export function HillChartPanel({
         )}
       </div>
 
+      {errorMsg && (
+        <div
+          role="alert"
+          className="mb-3 rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-xs text-danger-primary"
+        >
+          {errorMsg}
+        </div>
+      )}
+
       {isLoading ? (
         <div className="flex justify-center py-6">
           <Spinner />
         </div>
+      ) : isError ? (
+        <EmptyState
+          icon={<TrendingUp className="h-5 w-5" />}
+          title={t("errors.loadFailed")}
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void refetch()}>
+              {t("common:actions.retry")}
+            </Button>
+          }
+        />
       ) : (
         <div className="space-y-3">
           <svg
@@ -246,7 +276,7 @@ export function HillChartPanel({
                         type="button"
                         onClick={() => deleteMut.mutate(dot.id)}
                         className="text-tertiary hover:text-danger-primary"
-                        aria-label="Delete"
+                        aria-label={t("common:actions.delete")}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -261,18 +291,27 @@ export function HillChartPanel({
 
       <Modal open={open} onClose={() => setOpen(false)} title={t("hillChart.addDot")}>
         <form onSubmit={handleCreate} className="space-y-3">
+          {errorMsg && (
+            <div
+              role="alert"
+              className="rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-xs text-danger-primary"
+            >
+              {errorMsg}
+            </div>
+          )}
           <div>
-            <label className="mb-1 block text-xs font-medium text-secondary">
+            <label htmlFor="hill-dot-label" className="mb-1 block text-xs font-medium text-secondary">
               {t("hillChart.label")}
             </label>
-            <Input value={label} onChange={(e) => setLabel(e.target.value)} required />
+            <Input id="hill-dot-label" value={label} onChange={(e) => setLabel(e.target.value)} required />
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">
+              <label htmlFor="hill-dot-color" className="mb-1 block text-xs font-medium text-secondary">
                 {t("hillChart.color")}
               </label>
               <Input
+                id="hill-dot-color"
                 type="color"
                 value={color}
                 onChange={(e) => setColor(e.target.value)}
@@ -280,10 +319,10 @@ export function HillChartPanel({
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">
+              <label htmlFor="hill-dot-note" className="mb-1 block text-xs font-medium text-secondary">
                 {t("hillChart.note")}
               </label>
-              <Input value={note} onChange={(e) => setNote(e.target.value)} />
+              <Input id="hill-dot-note" value={note} onChange={(e) => setNote(e.target.value)} />
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">

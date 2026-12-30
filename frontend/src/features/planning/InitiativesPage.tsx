@@ -43,9 +43,10 @@ export function InitiativesPage() {
   const [targetDate, setTargetDate] = useState("");
   const [linkInitId, setLinkInitId] = useState<string | null>(null);
   const [linkProjId, setLinkProjId] = useState("");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const initKey = planningKeys.initiatives(wsId);
-  const { data: initiatives = [], isLoading } = useQuery({
+  const { data: initiatives = [], isLoading, isError, refetch } = useQuery({
     queryKey: initKey,
     queryFn: () => fetchInitiatives(wsId),
     enabled: Boolean(wsId),
@@ -67,33 +68,45 @@ export function InitiativesPage() {
         target_date: targetDate || null,
       }),
     onSuccess: () => {
+      setErrorMsg(null);
       void qc.invalidateQueries({ queryKey: initKey });
       setOpen(false);
       setName("");
       setDescription("");
       setTargetDate("");
     },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const deleteMut = useMutation({
     mutationFn: (id: string) => deleteInitiative(wsId, id),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: initKey }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      void qc.invalidateQueries({ queryKey: initKey });
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const attachMut = useMutation({
     mutationFn: ({ initId, projId }: { initId: string; projId: string }) =>
       attachProjectToInitiative(wsId, initId, projId),
     onSuccess: () => {
+      setErrorMsg(null);
       void qc.invalidateQueries({ queryKey: initKey });
       setLinkInitId(null);
       setLinkProjId("");
     },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const detachMut = useMutation({
     mutationFn: ({ initId, projId }: { initId: string; projId: string }) =>
       detachProjectFromInitiative(wsId, initId, projId),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: initKey }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      void qc.invalidateQueries({ queryKey: initKey });
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const handleCreate = (e: FormEvent) => {
@@ -135,12 +148,31 @@ export function InitiativesPage() {
         ))}
       </div>
 
+      {errorMsg && (
+        <div
+          role="alert"
+          className="rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-xs text-danger-primary"
+        >
+          {errorMsg}
+        </div>
+      )}
+
       {tab === "objectives" ? (
         <OkrPanel workspaceId={wsId} />
       ) : isLoading ? (
         <div className="flex justify-center py-12">
           <Spinner />
         </div>
+      ) : isError ? (
+        <EmptyState
+          icon={<Compass className="h-6 w-6" />}
+          title={t("errors.loadFailed")}
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void refetch()}>
+              {t("common:actions.retry")}
+            </Button>
+          }
+        />
       ) : initiatives.length === 0 ? (
         <EmptyState icon={<Compass className="h-6 w-6" />} title={t("initiatives.empty")} />
       ) : (
@@ -174,7 +206,7 @@ export function InitiativesPage() {
                     size="sm"
                     variant="ghost"
                     onClick={() => deleteMut.mutate(init.id)}
-                    aria-label="Delete"
+                    aria-label={t("common:actions.delete")}
                   >
                     <Trash2 className="h-3.5 w-3.5 text-tertiary" />
                   </Button>
@@ -220,24 +252,33 @@ export function InitiativesPage() {
 
       <Modal open={open} onClose={() => setOpen(false)} title={t("initiatives.new")}>
         <form onSubmit={handleCreate} className="space-y-3">
+          {errorMsg && (
+            <div
+              role="alert"
+              className="rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-xs text-danger-primary"
+            >
+              {errorMsg}
+            </div>
+          )}
           <div>
-            <label className="mb-1 block text-xs font-medium text-secondary">
+            <label htmlFor="initiative-name" className="mb-1 block text-xs font-medium text-secondary">
               {t("initiatives.name")}
             </label>
-            <Input value={name} onChange={(e) => setName(e.target.value)} required />
+            <Input id="initiative-name" value={name} onChange={(e) => setName(e.target.value)} required />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium text-secondary">
+            <label htmlFor="initiative-desc" className="mb-1 block text-xs font-medium text-secondary">
               {t("initiatives.description")}
             </label>
-            <Input value={description} onChange={(e) => setDescription(e.target.value)} />
+            <Input id="initiative-desc" value={description} onChange={(e) => setDescription(e.target.value)} />
           </div>
           <div className="grid grid-cols-3 gap-2">
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">
+              <label htmlFor="initiative-status" className="mb-1 block text-xs font-medium text-secondary">
                 {t("initiatives.status")}
               </label>
               <select
+                id="initiative-status"
                 value={status}
                 onChange={(e) => setStatus(e.target.value as InitiativeStatus)}
                 className="h-9 w-full rounded-md border border-subtle bg-surface-1 px-2 text-sm text-primary"
@@ -252,10 +293,11 @@ export function InitiativesPage() {
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">
+              <label htmlFor="initiative-color" className="mb-1 block text-xs font-medium text-secondary">
                 {t("initiatives.color")}
               </label>
               <Input
+                id="initiative-color"
                 type="color"
                 value={color}
                 onChange={(e) => setColor(e.target.value)}
@@ -263,10 +305,11 @@ export function InitiativesPage() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">
+              <label htmlFor="initiative-target-date" className="mb-1 block text-xs font-medium text-secondary">
                 {t("initiatives.targetDate")}
               </label>
               <Input
+                id="initiative-target-date"
                 type="date"
                 value={targetDate}
                 onChange={(e) => setTargetDate(e.target.value)}
@@ -291,6 +334,7 @@ export function InitiativesPage() {
       >
         <div className="space-y-3">
           <select
+            aria-label={t("initiatives.attachProject")}
             value={linkProjId}
             onChange={(e) => setLinkProjId(e.target.value)}
             className="h-9 w-full rounded-md border border-subtle bg-surface-1 px-2 text-sm text-primary"
