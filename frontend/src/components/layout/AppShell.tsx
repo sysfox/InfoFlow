@@ -30,6 +30,7 @@ import {
   Plus,
   Printer,
   Scissors,
+  ScrollText,
   Search,
   Server,
   Settings,
@@ -891,6 +892,33 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                 touch={isMobileDrawer}
                 icon={<Printer className="h-4 w-4" />}
                 label={t("nav.printers")}
+              />
+            </div>
+          )}
+
+          {/* Domain 4: System Admin (explicit is_system_admin only) */}
+          {wsId && user?.is_system_admin === true && (
+            <div className="space-y-0.5">
+              {isCollapsed ? (
+                <div className="my-2 border-t border-subtle" />
+              ) : (
+                <div className="px-2 mb-1 text-11 font-medium text-tertiary uppercase tracking-wider">
+                  {t("nav.groups.admin")}
+                </div>
+              )}
+              <SidebarLink
+                to={`/w/${wsId}/admin/logs`}
+                collapsed={isCollapsed}
+                touch={isMobileDrawer}
+                icon={<ScrollText className="h-4 w-4" />}
+                label={t("nav.systemLogs")}
+              />
+              <SidebarLink
+                to={`/w/${wsId}/admin/reports`}
+                collapsed={isCollapsed}
+                touch={isMobileDrawer}
+                icon={<BarChart3 className="h-4 w-4" />}
+                label={t("nav.systemReports")}
               />
             </div>
           )}

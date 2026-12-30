@@ -65,6 +65,12 @@ const CheckinsPage = lazy(() =>
 const AutomationsPage = lazy(() =>
   import("./features/automations/AutomationsPage").then((m) => ({ default: m.AutomationsPage }))
 );
+const SystemLogsPage = lazy(() =>
+  import("./features/admin/SystemLogsPage").then((m) => ({ default: m.SystemLogsPage }))
+);
+const SystemReportsPage = lazy(() =>
+  import("./features/admin/SystemReportsPage").then((m) => ({ default: m.SystemReportsPage }))
+);
 
 function FullPageLoader() {
   const { t } = useTranslation("common");
@@ -311,6 +317,22 @@ export function App() {
           }
         />
         <Route path="settings" element={<WorkspaceSettingsPage />} />
+        <Route
+          path="admin/logs"
+          element={
+            <Suspense fallback={<PageSkeleton variant="default" />}>
+              <SystemLogsPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="admin/reports"
+          element={
+            <Suspense fallback={<PageSkeleton variant="default" />}>
+              <SystemReportsPage />
+            </Suspense>
+          }
+        />
         <Route path="projects/:projId">
           <Route index element={<Navigate to="issues" replace />} />
           <Route path="issues" element={<ProjectIssuesPage />} />

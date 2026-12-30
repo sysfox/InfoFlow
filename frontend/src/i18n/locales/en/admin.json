@@ -1,0 +1,202 @@
+{
+  "accessDeniedTitle": "System administrator access required",
+  "common": {
+    "refresh": "Refresh",
+    "resetFilters": "Clear",
+    "previous": "Previous",
+    "next": "Next",
+    "pageOf": "Page {{page}} of {{total}}",
+    "copy": "Copy",
+    "copied": "Copied",
+    "cancel": "Cancel",
+    "save": "Save",
+    "delete": "Delete",
+    "close": "Close",
+    "all": "All"
+  },
+  "logs": {
+    "title": "System Logs",
+    "searchPlaceholder": "Search action, message, actor, target, path...",
+    "moreFilters": "Filters",
+    "hideFilters": "Hide filters",
+    "summary": {
+      "total24h": "Events (24h)",
+      "errors24h": "Errors",
+      "warnings24h": "Warnings",
+      "security24h": "Security"
+    },
+    "filters": {
+      "level": "Level",
+      "category": "Category",
+      "outcome": "Outcome",
+      "timeRange": "Time range",
+      "action": "Action",
+      "actor": "Actor",
+      "target": "Target",
+      "ip": "IP address",
+      "requestId": "Request ID",
+      "workspaceId": "Workspace ID",
+      "from": "From",
+      "to": "To"
+    },
+    "ranges": {
+      "1h": "Last 1h",
+      "24h": "Last 24h",
+      "7d": "Last 7d",
+      "30d": "Last 30d",
+      "all": "All time"
+    },
+    "levels": {
+      "debug": "Debug",
+      "info": "Info",
+      "warn": "Warning",
+      "error": "Error",
+      "security": "Security"
+    },
+    "outcomes": {
+      "success": "Success",
+      "failure": "Failure",
+      "denied": "Denied"
+    },
+    "categories": {
+      "auth": "Auth",
+      "user": "User",
+      "workspace": "Workspace",
+      "project": "Project",
+      "node": "Node",
+      "printer": "Printer",
+      "compute": "Compute",
+      "backup": "Backup",
+      "config": "Config",
+      "release": "Release",
+      "security": "Security",
+      "report": "Report",
+      "system": "System"
+    },
+    "table": {
+      "time": "Time",
+      "level": "Level",
+      "category": "Category",
+      "action": "Action",
+      "actor": "Actor",
+      "target": "Target",
+      "outcome": "Outcome",
+      "ip": "IP / Status"
+    },
+    "emptyTitle": "No matching log entries",
+    "loadError": "Failed to load system logs",
+    "detail": {
+      "title": "Log Detail",
+      "message": "Message",
+      "actor": "Actor",
+      "workspace": "Workspace",
+      "target": "Target",
+      "ip": "IP Address",
+      "requestId": "Request ID",
+      "http": "HTTP",
+      "userAgent": "User Agent",
+      "timestamp": "Timestamp",
+      "payload": "Details JSON",
+      "copyJson": "Copy JSON"
+    }
+  },
+  "reports": {
+    "title": "Periodic Reports",
+    "generateNow": "Generate now",
+    "schedule": "Schedule",
+    "downloadMd": "Markdown",
+    "deleteReport": "Delete",
+    "emptyTitle": "No system reports yet",
+    "selectReport": "Select a report to view details",
+    "loadError": "Failed to load system reports",
+    "filters": {
+      "periodType": "Period",
+      "status": "Status"
+    },
+    "periods": {
+      "daily": "Daily",
+      "weekly": "Weekly",
+      "monthly": "Monthly",
+      "manual": "Manual"
+    },
+    "statuses": {
+      "completed": "Completed",
+      "failed": "Failed",
+      "running": "Running"
+    },
+    "triggers": {
+      "scheduled": "Scheduled",
+      "manual": "Manual",
+      "cli": "CLI"
+    },
+    "kpis": {
+      "users": "Users",
+      "activeUsers": "{{active}} active · {{disabled}} disabled",
+      "newUsers": "+{{count}} new",
+      "issues": "Issues",
+      "issuesMeta": "{{created}} created · {{completed}} completed",
+      "issuesOpen": "{{count}} open",
+      "nodes": "Nodes",
+      "nodesMeta": "{{online}} online · {{offline}} offline",
+      "computeMeta": "{{online}}/{{total}} compute",
+      "printers": "Printers",
+      "printersMeta": "{{printing}} printing · {{error}} error",
+      "printersOnline": "{{online}} online",
+      "systemLogs": "System Logs",
+      "logsMeta": "{{error}} error · {{security}} security",
+      "logsAuth": "{{failed}} auth fail · {{rl}} rate limit",
+      "http": "HTTP Traffic",
+      "httpMeta": "{{pct}}% err · P95 {{p95}} ms",
+      "httpTotal": "{{count}} req",
+      "storage": "Storage",
+      "storageMeta": "{{attachments}} files · {{pages}} pages",
+      "alerts": "Alerts",
+      "alertsMeta": "{{firing}} firing · {{period}} in period"
+    },
+    "sections": {
+      "breakdown": "Activity & Health Breakdown",
+      "topActions": "Top Actions",
+      "topErrors": "Top Errors",
+      "runtime": "Runtime & Resilience",
+      "markdown": "Markdown Summary",
+      "database": "Database",
+      "redis": "Redis",
+      "backup": "Backups",
+      "computeJobs": "Compute Jobs",
+      "nodeTasks": "Node Task Runs",
+      "noTopActions": "No log actions in period",
+      "noTopErrors": "No errors recorded"
+    },
+    "generateModal": {
+      "title": "Generate report",
+      "periodLabel": "Period window",
+      "titleLabel": "Custom title (optional)",
+      "titlePlaceholder": "e.g. Ops check",
+      "submit": "Generate"
+    },
+    "scheduleModal": {
+      "title": "Report schedule",
+      "enabled": "Enable scheduled reports",
+      "periodType": "Frequency",
+      "runHourUtc": "Run hour (UTC, 0–23)",
+      "runWeekday": "Weekday",
+      "runDayOfMonth": "Day of month (1–28)",
+      "retentionDays": "Retention (days)",
+      "lastRun": "Last run: {{time}} ({{status}})",
+      "weekdays": {
+        "0": "Sunday",
+        "1": "Monday",
+        "2": "Tuesday",
+        "3": "Wednesday",
+        "4": "Thursday",
+        "5": "Friday",
+        "6": "Saturday"
+      }
+    },
+    "deleteModal": {
+      "title": "Delete report",
+      "description": "Permanently delete \"{{title}}\"?",
+      "confirm": "Delete report"
+    }
+  }
+}

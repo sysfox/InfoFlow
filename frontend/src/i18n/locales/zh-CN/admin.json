@@ -1,0 +1,202 @@
+{
+  "accessDeniedTitle": "需要系统管理员权限",
+  "common": {
+    "refresh": "刷新",
+    "resetFilters": "清空",
+    "previous": "上一页",
+    "next": "下一页",
+    "pageOf": "第 {{page}} / {{total}} 页",
+    "copy": "复制",
+    "copied": "已复制",
+    "cancel": "取消",
+    "save": "保存",
+    "delete": "删除",
+    "close": "关闭",
+    "all": "全部"
+  },
+  "logs": {
+    "title": "系统日志",
+    "searchPlaceholder": "搜索操作、消息、操作者、目标或路径...",
+    "moreFilters": "筛选",
+    "hideFilters": "收起筛选",
+    "summary": {
+      "total24h": "事件数 (24h)",
+      "errors24h": "错误",
+      "warnings24h": "警告",
+      "security24h": "安全"
+    },
+    "filters": {
+      "level": "级别",
+      "category": "模块",
+      "outcome": "结果",
+      "timeRange": "时间范围",
+      "action": "操作类型",
+      "actor": "操作者",
+      "target": "目标",
+      "ip": "IP 地址",
+      "requestId": "请求 ID",
+      "workspaceId": "工作区 ID",
+      "from": "开始时间",
+      "to": "结束时间"
+    },
+    "ranges": {
+      "1h": "近 1 小时",
+      "24h": "近 24 小时",
+      "7d": "近 7 天",
+      "30d": "近 30 天",
+      "all": "全部时间"
+    },
+    "levels": {
+      "debug": "调试",
+      "info": "信息",
+      "warn": "警告",
+      "error": "错误",
+      "security": "安全"
+    },
+    "outcomes": {
+      "success": "成功",
+      "failure": "失败",
+      "denied": "拒绝"
+    },
+    "categories": {
+      "auth": "认证",
+      "user": "用户",
+      "workspace": "工作区",
+      "project": "项目",
+      "node": "节点",
+      "printer": "打印机",
+      "compute": "算力",
+      "backup": "备份",
+      "config": "配置",
+      "release": "发布",
+      "security": "安全",
+      "report": "汇报",
+      "system": "系统"
+    },
+    "table": {
+      "time": "时间",
+      "level": "级别",
+      "category": "模块",
+      "action": "操作",
+      "actor": "操作者",
+      "target": "目标",
+      "outcome": "结果",
+      "ip": "IP / 状态"
+    },
+    "emptyTitle": "暂无匹配的日志记录",
+    "loadError": "加载系统日志失败",
+    "detail": {
+      "title": "日志详情",
+      "message": "消息",
+      "actor": "操作者",
+      "workspace": "工作区",
+      "target": "目标",
+      "ip": "IP 地址",
+      "requestId": "请求 ID",
+      "http": "HTTP",
+      "userAgent": "User Agent",
+      "timestamp": "时间",
+      "payload": "详情 JSON",
+      "copyJson": "复制 JSON"
+    }
+  },
+  "reports": {
+    "title": "定期汇报",
+    "generateNow": "立即生成",
+    "schedule": "定时设置",
+    "downloadMd": "Markdown",
+    "deleteReport": "删除",
+    "emptyTitle": "暂无系统汇报",
+    "selectReport": "选择一条汇报查看详情",
+    "loadError": "加载系统汇报失败",
+    "filters": {
+      "periodType": "周期",
+      "status": "状态"
+    },
+    "periods": {
+      "daily": "日报",
+      "weekly": "周报",
+      "monthly": "月报",
+      "manual": "手动"
+    },
+    "statuses": {
+      "completed": "已完成",
+      "failed": "失败",
+      "running": "生成中"
+    },
+    "triggers": {
+      "scheduled": "定时",
+      "manual": "手动",
+      "cli": "CLI"
+    },
+    "kpis": {
+      "users": "用户",
+      "activeUsers": "{{active}} 活跃 · {{disabled}} 禁用",
+      "newUsers": "新增 +{{count}}",
+      "issues": "任务",
+      "issuesMeta": "新建 {{created}} · 完成 {{completed}}",
+      "issuesOpen": "{{count}} 进行中",
+      "nodes": "子节点",
+      "nodesMeta": "{{online}} 在线 · {{offline}} 离线",
+      "computeMeta": "算力 {{online}}/{{total}}",
+      "printers": "打印机",
+      "printersMeta": "{{printing}} 打印中 · {{error}} 异常",
+      "printersOnline": "{{online}} 在线",
+      "systemLogs": "系统日志",
+      "logsMeta": "{{error}} 错误 · {{security}} 安全",
+      "logsAuth": "认证失败 {{failed}} · 限流 {{rl}}",
+      "http": "HTTP 流量",
+      "httpMeta": "错误率 {{pct}}% · P95 {{p95}} ms",
+      "httpTotal": "{{count}} 请求",
+      "storage": "存储",
+      "storageMeta": "{{attachments}} 附件 · {{pages}} 文档",
+      "alerts": "告警",
+      "alertsMeta": "{{firing}} 告警中 · 周期触发 {{period}}"
+    },
+    "sections": {
+      "breakdown": "运行与活跃度分布",
+      "topActions": "高频操作",
+      "topErrors": "高频错误",
+      "runtime": "运行时与高可用",
+      "markdown": "Markdown 摘要",
+      "database": "数据库",
+      "redis": "Redis",
+      "backup": "备份",
+      "computeJobs": "算力任务",
+      "nodeTasks": "节点任务执行",
+      "noTopActions": "周期内无操作日志",
+      "noTopErrors": "无错误记录"
+    },
+    "generateModal": {
+      "title": "生成汇报",
+      "periodLabel": "统计周期",
+      "titleLabel": "自定义标题（可选）",
+      "titlePlaceholder": "例如：例行巡检",
+      "submit": "生成"
+    },
+    "scheduleModal": {
+      "title": "定时汇报设置",
+      "enabled": "启用定时生成汇报",
+      "periodType": "周期",
+      "runHourUtc": "执行时间 (UTC, 0–23 时)",
+      "runWeekday": "星期",
+      "runDayOfMonth": "每月日期 (1–28)",
+      "retentionDays": "保留天数",
+      "lastRun": "上次执行：{{time}} ({{status}})",
+      "weekdays": {
+        "0": "周日",
+        "1": "周一",
+        "2": "周二",
+        "3": "周三",
+        "4": "周四",
+        "5": "周五",
+        "6": "周六"
+      }
+    },
+    "deleteModal": {
+      "title": "删除汇报",
+      "description": "确认永久删除「{{title}}」？",
+      "confirm": "确认删除"
+    }
+  }
+}

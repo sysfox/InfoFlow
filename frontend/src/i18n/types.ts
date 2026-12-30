@@ -26,6 +26,7 @@ import type gitLinks from "./locales/en/gitLinks.json";
 import type entityLinks from "./locales/en/entityLinks.json";
 import type alertRoutes from "./locales/en/alertRoutes.json";
 import type aiAssist from "./locales/en/aiAssist.json";
+import type admin from "./locales/en/admin.json";
 
 export type SupportedLanguage = "en" | "zh-CN";
 export type LanguagePreference = SupportedLanguage | "system";
@@ -67,6 +68,7 @@ export const I18N_NAMESPACES = [
   "entityLinks",
   "alertRoutes",
   "aiAssist",
+  "admin",
 ] as const;
 
 export type I18nNamespace = (typeof I18N_NAMESPACES)[number];
@@ -103,6 +105,7 @@ declare module "i18next" {
       entityLinks: typeof entityLinks;
       alertRoutes: typeof alertRoutes;
       aiAssist: typeof aiAssist;
+      admin: typeof admin;
     };
   }
 }

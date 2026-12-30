@@ -176,8 +176,11 @@
     "signOut": "Sign out",
     "groups": {
       "workspace": "Workspace",
-      "infrastructure": "Infrastructure"
+      "infrastructure": "Infrastructure",
+      "admin": "System Admin"
     },
+    "systemLogs": "System logs",
+    "systemReports": "Periodic reports",
     "breadcrumb": "Breadcrumb",
     "projectNav": "Project navigation",
     "workspaceSettings": "Workspace settings",

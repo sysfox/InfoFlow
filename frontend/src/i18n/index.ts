@@ -35,6 +35,7 @@ import enGitLinks from "./locales/en/gitLinks.json";
 import enEntityLinks from "./locales/en/entityLinks.json";
 import enAlertRoutes from "./locales/en/alertRoutes.json";
 import enAiAssist from "./locales/en/aiAssist.json";
+import enAdmin from "./locales/en/admin.json";
 
 import zhCommon from "./locales/zh-CN/common.json";
 import zhAuth from "./locales/zh-CN/auth.json";
@@ -64,6 +65,7 @@ import zhGitLinks from "./locales/zh-CN/gitLinks.json";
 import zhEntityLinks from "./locales/zh-CN/entityLinks.json";
 import zhAlertRoutes from "./locales/zh-CN/alertRoutes.json";
 import zhAiAssist from "./locales/zh-CN/aiAssist.json";
+import zhAdmin from "./locales/zh-CN/admin.json";
 
 export {
   I18N_NAMESPACES,
@@ -142,6 +144,7 @@ export const resources = {
     entityLinks: enEntityLinks,
     alertRoutes: enAlertRoutes,
     aiAssist: enAiAssist,
+    admin: enAdmin,
   },
   "zh-CN": {
     common: zhCommon,
@@ -172,6 +175,7 @@ export const resources = {
     entityLinks: zhEntityLinks,
     alertRoutes: zhAlertRoutes,
     aiAssist: zhAiAssist,
+    admin: zhAdmin,
   },
 } as const;
 

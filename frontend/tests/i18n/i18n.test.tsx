@@ -71,7 +71,7 @@ function createQueryClient() {
 }
 
 describe("i18n dictionary parity", () => {
-  it("keeps identical keys, non-empty strings, and interpolation placeholders across all 28 namespaces", () => {
+  it("keeps identical keys, non-empty strings, and interpolation placeholders across all 29 namespaces", () => {
     expect(I18N_NAMESPACES).toEqual([
       "common",
       "auth",
@@ -101,6 +101,7 @@ describe("i18n dictionary parity", () => {
       "entityLinks",
       "alertRoutes",
       "aiAssist",
+      "admin",
     ]);
 
     for (const ns of I18N_NAMESPACES) {
