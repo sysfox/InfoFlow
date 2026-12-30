@@ -1,0 +1,65 @@
+{
+  "title": "收集箱",
+  "newIntake": "新建条目",
+  "manageForms": "表单",
+  "statuses": {
+    "pending": "待处理",
+    "accepted": "已接收",
+    "declined": "已拒绝",
+    "duplicate": "重复",
+    "snoozed": "已推迟"
+  },
+  "sources": {
+    "manual": "手动",
+    "form": "表单",
+    "webhook": "Webhook",
+    "node_alert": "节点告警",
+    "printer_fail": "打印机告警",
+    "compute_fail": "算力告警"
+  },
+  "actions": {
+    "accept": "接收",
+    "decline": "拒绝",
+    "duplicate": "标记重复",
+    "snooze": "推迟",
+    "reopen": "重新打开",
+    "copyLink": "复制链接"
+  },
+  "fields": {
+    "title": "标题",
+    "titlePlaceholder": "简短摘要",
+    "description": "描述",
+    "descriptionPlaceholder": "详细信息或复现步骤",
+    "priority": "优先级",
+    "reporterName": "姓名",
+    "reporterEmail": "邮箱",
+    "duplicateIssueId": "目标任务 ID",
+    "snoozeUntil": "推迟至"
+  },
+  "forms": {
+    "title": "收集表单",
+    "create": "创建表单",
+    "name": "表单名称",
+    "namePlaceholder": "问题反馈",
+    "description": "描述",
+    "enabled": "已启用",
+    "disabled": "已禁用",
+    "enable": "启用",
+    "disable": "禁用",
+    "empty": "暂无收集表单",
+    "tokenOnce": "公开链接",
+    "rotate": "重置链接"
+  },
+  "public": {
+    "submit": "提交",
+    "submitted": "已提交",
+    "submitAnother": "继续提交",
+    "unavailable": "该收集表单不可用"
+  },
+  "empty": "暂无收集条目",
+  "errors": {
+    "loadFailed": "加载收集箱失败",
+    "actionFailed": "操作失败",
+    "requiredTitle": "请填写标题"
+  }
+}
