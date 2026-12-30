@@ -1339,11 +1339,13 @@ describe("Compute Center", () => {
 
   it("uploads workspace-shared S3 bundle via direct single PUT when s3_enabled is true", async () => {
     const putUrls: string[] = [];
+    const sentHeaders: Record<string, string>[] = [];
     const origXHR = globalThis.XMLHttpRequest;
 
     class MockXHR {
       status = 200;
       statusText = "OK";
+      responseText = "";
       withCredentials = true;
       upload: { onprogress: ((ev: ProgressEvent) => void) | null } = { onprogress: null };
       onload: (() => void) | null = null;
@@ -1364,6 +1366,7 @@ describe("Compute Center", () => {
       }
       send() {
         expect(this.withCredentials).toBe(false);
+        sentHeaders.push({ ...this.headers });
         this.upload.onprogress?.({ lengthComputable: true, loaded: 10, total: 10 } as ProgressEvent);
         this.onload?.();
       }
@@ -1384,6 +1387,7 @@ describe("Compute Center", () => {
         created_at: "2026-12-30T00:00:00Z",
       },
       mode: "single",
+      content_type: "application/zip",
       upload_url: "https://cos.example.com/presigned-put",
       expires_at: "2026-12-30T00:15:00Z",
     });
@@ -1407,11 +1411,86 @@ describe("Compute Center", () => {
         new File(["hello"], "train.zip", { type: "application/zip" }),
         { sha256: "a".repeat(64), onProgress: (pct) => progress.push(pct) }
       );
-      expect(initSpy).toHaveBeenCalledTimes(1);
+      expect(initSpy).toHaveBeenCalledWith("ws-1", {
+        filename: "train.zip",
+        size_bytes: 5,
+        sha256: "a".repeat(64),
+        content_type: "application/zip",
+      });
       expect(putUrls).toEqual(["https://cos.example.com/presigned-put"]);
+      expect(sentHeaders).toEqual([{ "Content-Type": "application/zip" }]);
       expect(completeSpy).toHaveBeenCalledWith("ws-1", "b-s3-1", {});
       expect(res.storage_mode).toBe("s3_stored");
       expect(progress[progress.length - 1]).toBe(100);
+    } finally {
+      vi.stubGlobal("XMLHttpRequest", origXHR);
+    }
+  });
+
+  it("falls back to inferred Content-Type and surfaces S3 XML errors on direct PUT failure", async () => {
+    const sentHeaders: Record<string, string>[] = [];
+    const origXHR = globalThis.XMLHttpRequest;
+
+    class MockErrorXHR {
+      status = 403;
+      statusText = "Forbidden";
+      responseText =
+        "<Error><Code>SignatureDoesNotMatch</Code><Message>The request signature we calculated does not match.</Message></Error>";
+      withCredentials = true;
+      upload: { onprogress: ((ev: ProgressEvent) => void) | null } = { onprogress: null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      headers: Record<string, string> = {};
+      open() {}
+      setRequestHeader(k: string, v: string) {
+        this.headers[k] = v;
+      }
+      getResponseHeader() {
+        return null;
+      }
+      abort() {
+        this.onabort?.();
+      }
+      send() {
+        sentHeaders.push({ ...this.headers });
+        this.onload?.();
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", MockErrorXHR as unknown as typeof XMLHttpRequest);
+
+    vi.spyOn(computeApi, "initS3Bundle").mockResolvedValueOnce({
+      bundle: {
+        id: "b-s3-err",
+        workspace_id: "ws-1",
+        node_id: null,
+        filename: "code.tar.gz",
+        size_bytes: 5,
+        sha256: "c".repeat(64),
+        storage_backend: "s3",
+        storage_mode: "s3_stored",
+        upload_status: "pending",
+        created_at: "2026-12-30T00:00:00Z",
+      },
+      mode: "single",
+      upload_url: "https://cos.example.com/presigned-put",
+      expires_at: "2026-12-30T00:15:00Z",
+    });
+    const deleteSpy = vi.spyOn(computeApi, "deleteWorkspaceBundle").mockResolvedValueOnce({
+      deleted: true,
+      id: "b-s3-err",
+    });
+
+    try {
+      await expect(
+        computeApi.uploadBundleDirect(
+          "ws-1",
+          new File(["hello"], "code.tar.gz", { type: "application/octet-stream" }),
+          { sha256: "c".repeat(64) }
+        )
+      ).rejects.toThrow("SignatureDoesNotMatch: The request signature we calculated does not match.");
+      expect(sentHeaders).toEqual([{ "Content-Type": "application/gzip" }]);
+      expect(deleteSpy).toHaveBeenCalledWith("ws-1", "b-s3-err");
     } finally {
       vi.stubGlobal("XMLHttpRequest", origXHR);
     }
@@ -1497,6 +1576,7 @@ describe("Compute Center", () => {
       expect(maxInFlight).toBeLessThanOrEqual(3);
       expect(maxInFlight).toBeGreaterThanOrEqual(2);
       expect(completeSpy).toHaveBeenCalledWith("ws-1", "b-mp-1", {
+        upload_id: "u-1",
         parts: [1, 2, 3, 4, 5].map((n) => ({ part_number: n, etag: `"etag-${n}"` })),
       });
     } finally {

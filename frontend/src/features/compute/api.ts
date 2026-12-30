@@ -98,6 +98,28 @@ export async function computeFileSha256Hex(file: Blob): Promise<string> {
   return hex;
 }
 
+export function inferBundleContentType(filename: string): string {
+  const lower = filename.trim().toLowerCase();
+  if (lower.endsWith(".tar.gz") || lower.endsWith(".tgz")) return "application/gzip";
+  if (lower.endsWith(".tar")) return "application/x-tar";
+  if (lower.endsWith(".zip")) return "application/zip";
+  return "application/octet-stream";
+}
+
+function parseS3ErrorMessage(xhr: XMLHttpRequest): string {
+  const text = typeof xhr.responseText === "string" ? xhr.responseText : "";
+  if (text) {
+    const codeMatch = text.match(/<Code>\s*([^<]+?)\s*<\/Code>/i);
+    const msgMatch = text.match(/<Message>\s*([^<]+?)\s*<\/Message>/i);
+    if (codeMatch && msgMatch) {
+      return `${codeMatch[1]}: ${msgMatch[1]}`;
+    }
+    if (msgMatch) return msgMatch[1];
+    if (codeMatch) return codeMatch[1];
+  }
+  return xhr.statusText || `Direct upload failed (HTTP ${xhr.status})`;
+}
+
 function xhrPutPresigned(
   url: string,
   body: Blob,
@@ -144,7 +166,7 @@ function xhrPutPresigned(
       reject(
         new ApiError(xhr.status, {
           code: "UPLOAD_FAILED",
-          message: xhr.statusText || `Direct upload failed (HTTP ${xhr.status})`,
+          message: parseS3ErrorMessage(xhr),
         })
       );
     };
@@ -275,11 +297,12 @@ export const computeApi = {
       throw new DOMException("Upload aborted", "AbortError");
     }
 
+    const requestedContentType = inferBundleContentType(file.name);
     const initRes = await computeApi.initS3Bundle(wsId, {
       filename: file.name,
       size_bytes: file.size,
       sha256,
-      content_type: "application/octet-stream",
+      content_type: requestedContentType,
     });
 
     const bundleId = initRes.bundle.id;
@@ -294,10 +317,11 @@ export const computeApi = {
             message: "Missing presigned upload URL",
           });
         }
+        const uploadContentType = initRes.content_type?.trim() || requestedContentType;
         await xhrPutPresigned(
           initRes.upload_url,
           file,
-          "application/octet-stream",
+          uploadContentType,
           (loaded) => {
             onProgress?.(Math.min(100, Math.round((loaded / totalBytes) * 100)));
           },
@@ -363,6 +387,7 @@ export const computeApi = {
       completedParts.sort((a, b) => a.part_number - b.part_number);
       onStage?.("completing");
       const completed = await computeApi.completeS3Bundle(wsId, bundleId, {
+        ...(initRes.upload_id ? { upload_id: initRes.upload_id } : {}),
         parts: completedParts,
       });
       onProgress?.(100);

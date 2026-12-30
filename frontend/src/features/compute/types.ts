@@ -233,6 +233,7 @@ export interface InitBundlePart {
 export interface InitBundleResponse {
   bundle: BundleDTO;
   mode: "single" | "multipart";
+  content_type?: string;
   upload_url?: string;
   upload_id?: string;
   part_size?: number;
@@ -246,6 +247,7 @@ export interface CompleteBundlePart {
 }
 
 export interface CompleteBundleRequest {
+  upload_id?: string;
   parts?: CompleteBundlePart[];
 }
 
