@@ -6,6 +6,32 @@ InfoFlow 的所有重要变更均记录于此文件。
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
+### Added
+- **可扩展 S3 / 腾讯云 COS 对象存储与 EdgeOne 签名分发（全栈）**：
+  - **后端存储模块与热切换管理接口**：新增独立 `backend/internal/storage` 模块（基于 `aws-sdk-go-v2`，支持自定义 Endpoint / Region / `force_path_style`）、EdgeOne 短时效 URL 鉴权签名、AES-256-GCM 凭据加密与热切换管理器，并新增数据库迁移 `0015_s3_storage`；在 `admin` 模块提供系统管理员专用的存储配置、连通性测试与热切换 API（强制 `is_system_admin`、`RequireSessionOnly`、CSRF/Origin 与 SSRF IP-pinning 防护），支持热切换后历史本地/旧桶资源零断链读取，并在更换存储桶且存在既有对象时返回 `409 STORAGE_S3_OBJECTS_EXIST` 保护。
+  - **附件与算力任务集成**：附件与 Wiki 图片（`attachments/{category}/...`）接入 `storage.Service`；算力输入包（`compute/bundles/`）支持工作区共享与直传（`node_id` 可空，不计入单节点本地磁盘配额），算力任务结束后自动将输出产物归档至 `compute/outputs/`；删除算力节点时保留已归档任务并支持按工作区清理对象。
+  - **Rust Compute Agent**：支持通过 S3/COS 预签名 URL 下载并缓存算力输入包（强制 SHA-256 校验、禁用重定向并防止认证头泄露），以及任务完成后自动批量上传输出产物并上报进度与回执。
+  - **前端**：新增系统管理员 COS / EdgeOne 存储配置面板（`StorageSection`）与双语 `settings` 语言包；算力中心支持 S3 直传输入包与已归档产物视图。
+- **用户图片头像与腾讯云数据万象（CI）内容安全检测（全栈）**：
+  - 新增数据库迁移 `0016_avatar_and_moderation`；在 `storage` 模块实现头像对象键/签名辅助函数及原生轻量 COS V5 签名 REST 图片审核客户端（`sensitive-content-recognition`，零额外 SDK 依赖，复用现有 SSRF 防护传输层）。
+  - 接入头像上传、替换与删除接口并在全部用户 DTO 中暴露签名 `avatar_url`，对用户头像与附件图片（`category == "images"`）执行同步内容安全检测（违规/疑似拦截不落库），注册 `"avatars"` 用量统计钩子并提供内容安全热切换配置与探针测试 API。
+  - 前端新增 `Avatar` 组件与个人资料头像上传/删除/首字母回退展示，并在 `StorageSection` 中补充 CI 图片审核开关、策略标识（`biz_type`）与疑似拦截配置。
+- **按任务 Conda 环境支持 `conda_pip_packages`**：新增数据库迁移 `0014_compute_conda_pip_packages`，支持在按任务创建 Conda 环境时指定额外 pip 依赖包。
+- **Web 3D 切片引擎升级**：升级前端切片几何处理（`geometry2d`）、支撑生成（`supports`）、Worker 并行重叠与 G-code 写入器（`gcodeWriter`），增强预设库（`profiles`）、`.3mf` 打包器（`threemfPackager`）及发送/存储流程。
+
+### Fixed
+- **3D 切片兼容性与参数隔离（全栈）**：
+  - **Rust Compute Agent**：严格按附着模式（adhesion）隔离 brim/skirt/raft 字段避免陈旧参数泄露，对齐厂商机型规格、多耗材数组与 CLI `--arrange` 参数。
+  - **Go 后端**：切片接口转发 `brand`/`model`/`arrange` 并回传算力切片统计信息。
+  - **前端**：默认关闭附着模式（`none`），清理远端请求载荷并兼容 `FEATURE` 标签解析。
+- **算力与 MCP 修复**：修复 `CondaEnvModal` 在轮询刷新时丢失状态、解析 CUDA UMD 版本并优化节点卡片展示；修复 MCP 工具安全处理可空的算力任务与输入包 `node_id`；对齐前端存储用量键名与后端 provider 一致。
+- **拓竹（Bambu Lab）状态机修复**：当实际打印开始后正确将 `PREPARE` 状态提升为 `printing`。
+
+### Tests & Docs
+- 新增 S3/COS + EdgeOne 存储与用户头像/CI 图片审核设计文档与实施计划（`docs/superpowers/`）；补齐 `compute-agent` 厂商 CLI 探测与 manifest/平台行为测试。
+
 ## [0.4.4] - 2026-12-30
 
 ### Added
@@ -196,7 +222,8 @@ InfoFlow 的所有重要变更均记录于此文件。
 - **前端**：搭建独立 Vitest + Testing Library 测试环境，覆盖 API 客户端、SSE、认证、实时同步、组件与安全回归测试，以及中英语言包一致性、语言切换与格式化测试。
 - **基础设施、E2E 与 CI**：新增隔离测试 Docker Compose 栈、黑盒 HTTP/SSE/安全 E2E 回归套件、静态部署与配置守卫（`tests/e2e/deploy_config_suite.py`）与跨平台统一测试入口 `tests/run-all.{sh,ps1}`；GitHub Actions CI 配置有界并发、保留标准输出、执行 `go vet`、`version-check` 门禁并在 `master` 触发。
 
-[Unreleased]: https://github.com/sysfox/InfoFlow/compare/v0.4.4...HEAD
+[Unreleased]: https://github.com/sysfox/InfoFlow/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/sysfox/InfoFlow/compare/v0.4.4...v0.5.0
 [0.4.4]: https://github.com/sysfox/InfoFlow/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/sysfox/InfoFlow/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/sysfox/InfoFlow/compare/v0.4.1...v0.4.2
