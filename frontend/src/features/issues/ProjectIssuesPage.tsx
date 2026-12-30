@@ -574,21 +574,23 @@ export function ProjectIssuesPage() {
     <div className="flex h-full min-h-0 w-full flex-col bg-canvas">
       {/* Compact Header Toolbar */}
       <header className="shrink-0 border-b border-subtle bg-surface-1 px-3 sm:px-4 py-2 space-y-2">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           {/* Row 1 on mobile (left side on sm+): View Identity + mobile CTA */}
-          <div className="flex items-center justify-between gap-2 min-w-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <h1 className="text-15 font-semibold text-primary truncate">{t("common:nav.issues")}</h1>
-              <span className="inline-flex h-5 items-center rounded-full bg-layer-1 border border-subtle px-2 text-11 font-medium text-tertiary tabular-nums shrink-0">
+          <div className="flex items-center justify-between gap-2 min-w-0 w-full sm:w-auto shrink-0">
+            <div className="flex items-center gap-2 min-w-0 shrink-0">
+              <h1 className="text-15 font-semibold text-primary whitespace-nowrap shrink-0">
+                {t("common:nav.issues")}
+              </h1>
+              <span className="inline-flex h-5 items-center rounded-full bg-layer-1 border border-subtle px-2 text-11 font-medium text-tertiary tabular-nums shrink-0 whitespace-nowrap">
                 {totalIssues > issues.length ? `${issues.length} / ${totalIssues}` : totalIssues}
               </span>
               {totalIssues > issues.length && (
-                <span className="hidden lg:inline text-11 text-warning-primary shrink-0">
+                <span className="hidden xl:inline text-11 text-warning-primary whitespace-nowrap shrink-0">
                   {t("issues:page.showingPartial", { shown: issues.length, total: totalIssues })}
                 </span>
               )}
               {!canWrite && (
-                <Badge variant="neutral" size="sm">
+                <Badge variant="neutral" size="sm" className="shrink-0 whitespace-nowrap">
                   {t("issues:page.readOnly")}
                 </Badge>
               )}
@@ -599,7 +601,7 @@ export function ProjectIssuesPage() {
                 variant="primary"
                 size="sm"
                 onClick={() => openCreateModal(null)}
-                className="sm:hidden shrink-0"
+                className="sm:hidden h-9 shrink-0 whitespace-nowrap"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>{t("issues:page.newIssue")}</span>
@@ -608,9 +610,9 @@ export function ProjectIssuesPage() {
           </div>
 
           {/* Row 2 on mobile (right side on sm+): Search, Filters Toggle, View Switcher, Desktop CTA */}
-          <div className="flex items-center gap-1.5 sm:gap-2 w-full sm:w-auto min-w-0">
+          <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 w-full sm:w-auto min-w-0 max-w-full ml-auto">
             {/* Search Box */}
-            <div className="relative flex items-center flex-1 min-w-0 sm:flex-initial">
+            <div className="relative flex items-center flex-1 min-w-[140px] max-w-full sm:max-w-[260px] sm:w-[190px] lg:w-[210px] sm:flex-initial">
               <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-icon-tertiary" />
               <input
                 type="search"
@@ -618,7 +620,7 @@ export function ProjectIssuesPage() {
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder={t("issues:page.searchPlaceholder")}
                 aria-label={t("issues:page.searchAria")}
-                className="h-9 sm:h-7 w-full sm:w-[190px] md:w-[210px] rounded-md border border-subtle bg-layer-1 pl-8 pr-7 text-12 text-primary placeholder:text-placeholder outline-none transition-colors focus:bg-surface-1 focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
+                className="h-9 sm:h-8 w-full rounded-md border border-subtle bg-layer-1 pl-8 pr-7 text-12 text-primary placeholder:text-placeholder outline-none transition-colors focus:bg-surface-1 focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
               />
               {searchInput && (
                 <button
@@ -642,7 +644,7 @@ export function ProjectIssuesPage() {
               onClick={() => setFiltersOpen((o) => !o)}
               aria-label={t("issues:page.filters")}
               className={cn(
-                "shrink-0 px-2.5 sm:px-2.5",
+                "h-9 sm:h-8 shrink-0 px-2.5",
                 activeFilterCount > 0 && "border-accent-strong text-accent-primary bg-accent-subtle/50"
               )}
             >
@@ -659,7 +661,7 @@ export function ProjectIssuesPage() {
             <div
               role="group"
               aria-label={t("issues:page.viewModeAria")}
-              className="inline-flex items-center rounded-md border border-subtle bg-layer-1 p-0.5 shrink-0"
+              className="inline-flex h-9 sm:h-8 items-center rounded-md border border-subtle bg-layer-1 p-0.5 shrink-0"
             >
               {(
                 [
@@ -681,14 +683,14 @@ export function ProjectIssuesPage() {
                     title={label}
                     onClick={() => handleViewChange(id)}
                     className={cn(
-                      "inline-flex h-8 sm:h-6 items-center gap-1.5 rounded-[5px] px-2.5 sm:px-2 text-12 font-medium transition-colors",
+                      "inline-flex h-full items-center gap-1.5 rounded-[5px] px-2 text-12 font-medium transition-colors whitespace-nowrap shrink-0",
                       active
                         ? "bg-surface-1 text-primary shadow-raised-100"
                         : "text-tertiary hover:text-primary"
                     )}
                   >
-                    <Icon className="h-3.5 w-3.5" />
-                    <span className="hidden md:inline">{label}</span>
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="hidden xl:inline">{label}</span>
                   </button>
                 );
               })}
@@ -700,6 +702,7 @@ export function ProjectIssuesPage() {
                 <Button
                   variant="primary"
                   size="sm"
+                  className="h-8"
                   onClick={() => openCreateModal(null)}
                 >
                   <Plus className="h-3.5 w-3.5" />
@@ -803,7 +806,7 @@ export function ProjectIssuesPage() {
             )}
 
             {activeFilterCount > 0 && (
-              <Button variant="ghost" size="xs" onClick={clearAllFilters}>
+              <Button variant="ghost" size="sm" className="h-8 sm:h-7" onClick={clearAllFilters}>
                 {t("issues:page.clearFilters")}
               </Button>
             )}
@@ -856,8 +859,8 @@ export function ProjectIssuesPage() {
           {canWrite && issues.length > 0 && (
             <Button
               variant="ghost"
-              size="xs"
-              className="shrink-0"
+              size="sm"
+              className="h-7 shrink-0"
               onClick={() =>
                 setBulkSelectedIds((prev) =>
                   prev.length === issues.length ? [] : issues.slice(0, 200).map((i) => i.id)
