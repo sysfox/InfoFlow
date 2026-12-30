@@ -18,6 +18,7 @@ const (
 	ProviderS3  = "s3"
 
 	DomainAttachments = "attachments"
+	DomainAvatars     = "avatars"
 	DomainCompute     = "compute"
 	DomainBackups     = "backups"
 	DomainReleases    = "releases"
@@ -100,6 +101,16 @@ var (
 		Code:    "STORAGE_INVALID_SETTINGS",
 		Message: "invalid storage settings",
 	}
+	ErrModerationRejected = &StatusError{
+		Status:  http.StatusUnprocessableEntity,
+		Code:    "CONTENT_MODERATION_REJECTED",
+		Message: "image rejected by content moderation",
+	}
+	ErrModerationUnavailable = &StatusError{
+		Status:  http.StatusServiceUnavailable,
+		Code:    "MODERATION_UNAVAILABLE",
+		Message: "content moderation service is unavailable",
+	}
 )
 
 func bucketMismatchError(recordBucket, activeBucket string) error {
@@ -139,6 +150,7 @@ type ObjectRef struct {
 // KeySpec describes a structured top-level domain object key.
 // Layout (no "business/" segment):
 //   - attachments: [{key_prefix}/]attachments/{category}/{workspace_id}/{yyyy}/{mm}/{id}{ext}
+//   - avatars: [{key_prefix}/]avatars/{user_id}/{avatar_id}{ext}
 //   - compute bundles: [{key_prefix}/]compute/bundles/{workspace_id}/{yyyy}/{mm}/{id}{ext}
 //   - compute outputs: [{key_prefix}/]compute/outputs/{workspace_id}/{yyyy}/{mm}/{job_id}/{rel_path}
 type KeySpec struct {
@@ -218,6 +230,10 @@ type Service interface {
 	SignDownloadURL(ctx context.Context, ref ObjectRef, opts PresignOptions) (string, time.Time, error)
 	PresignOriginGet(ctx context.Context, ref ObjectRef, opts PresignOptions) (string, time.Time, error)
 
+	ModerationEnabled() bool
+	ModerateImage(ctx context.Context, ref ObjectRef) (ModerationResult, error)
+	TestModeration(ctx context.Context, candidate *SettingsInput) (*ModerationTestResult, error)
+
 	TestConnection(ctx context.Context, candidate SettingsInput) (*TestResult, error)
 	SaveSettings(ctx context.Context, input SettingsInput, updatedBy *uuid.UUID) (*PublicSettings, error)
 	Reload(ctx context.Context) error
@@ -245,10 +261,15 @@ type StoredSettings struct {
 	UploadURLTTLSec       int
 	OutputArchiveEnabled  bool
 	OutputMaxArchiveMB    int
-	OutputMaxArchiveFiles int
-	RetentionDays         int
-	UpdatedBy             *uuid.UUID
-	UpdatedAt             time.Time
+	OutputMaxArchiveFiles  int
+	RetentionDays          int
+	ModerationEnabled      bool
+	ModerationBizType      string
+	ModerationBlockSuspect bool
+	ModerationFailOpen     bool
+	ModerationTimeoutSec   int
+	UpdatedBy              *uuid.UUID
+	UpdatedAt              time.Time
 }
 
 // PublicSettings is the secret-masked API representation returned to admins and UI.
@@ -276,6 +297,11 @@ type PublicSettings struct {
 	OutputMaxArchiveMB        int        `json:"output_max_archive_mb"`
 	OutputMaxArchiveFiles     int        `json:"output_max_archive_files"`
 	RetentionDays             int        `json:"retention_days"`
+	ModerationEnabled         bool       `json:"moderation_enabled"`
+	ModerationBizType         string     `json:"moderation_biz_type"`
+	ModerationBlockSuspect    bool       `json:"moderation_block_suspect"`
+	ModerationFailOpen        bool       `json:"moderation_fail_open"`
+	ModerationTimeoutSec      int        `json:"moderation_timeout_sec"`
 	UpdatedBy                 *uuid.UUID `json:"updated_by,omitempty"`
 	UpdatedAt                 time.Time  `json:"updated_at"`
 }
@@ -303,9 +329,35 @@ type SettingsInput struct {
 	UploadURLTTLSec       *int    `json:"upload_url_ttl_sec,omitempty"`
 	OutputArchiveEnabled  *bool   `json:"output_archive_enabled,omitempty"`
 	OutputMaxArchiveMB    *int    `json:"output_max_archive_mb,omitempty"`
-	OutputMaxArchiveFiles *int    `json:"output_max_archive_files,omitempty"`
-	RetentionDays         *int    `json:"retention_days,omitempty"`
-	Force                 *bool   `json:"force,omitempty"`
+	OutputMaxArchiveFiles  *int    `json:"output_max_archive_files,omitempty"`
+	RetentionDays          *int    `json:"retention_days,omitempty"`
+	ModerationEnabled      *bool   `json:"moderation_enabled,omitempty"`
+	ModerationBizType      *string `json:"moderation_biz_type,omitempty"`
+	ModerationBlockSuspect *bool   `json:"moderation_block_suspect,omitempty"`
+	ModerationFailOpen     *bool   `json:"moderation_fail_open,omitempty"`
+	ModerationTimeoutSec   *int    `json:"moderation_timeout_sec,omitempty"`
+	Force                  *bool   `json:"force,omitempty"`
+}
+
+// ModerationResult holds the verdict from Tencent Cloud COS CI image moderation.
+type ModerationResult struct {
+	Allowed  bool   `json:"allowed"`
+	Result   int    `json:"result"`
+	Label    string `json:"label"`
+	SubLabel string `json:"sub_label"`
+	Score    int    `json:"score"`
+	JobID    string `json:"job_id"`
+	Skipped  bool   `json:"skipped"`
+}
+
+// ModerationTestResult reports the outcome of a live COS CI image moderation probe.
+type ModerationTestResult struct {
+	OK        bool   `json:"ok"`
+	Result    int    `json:"result"`
+	Label     string `json:"label,omitempty"`
+	Score     int    `json:"score,omitempty"`
+	LatencyMS int64  `json:"latency_ms"`
+	Error     string `json:"error,omitempty"`
 }
 
 // TestResult reports the outcome of a live storage connectivity probe.

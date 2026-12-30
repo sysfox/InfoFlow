@@ -328,6 +328,21 @@ func BuildKey(prefix string, spec KeySpec) (string, error) {
 		}
 		rel = fmt.Sprintf("attachments/%s/%s/%s/%s/%s%s", category, wsID, yyyy, mm, attID, ext)
 
+	case DomainAvatars:
+		userID, err := normalizeUUID(spec.ScopeID, "user_id")
+		if err != nil {
+			return "", err
+		}
+		avatarID, err := normalizeUUID(spec.ObjectID, "avatar_id")
+		if err != nil {
+			return "", err
+		}
+		ext, err := validateExt(spec.Ext)
+		if err != nil {
+			return "", err
+		}
+		rel = fmt.Sprintf("avatars/%s/%s%s", userID, avatarID, ext)
+
 	case DomainCompute:
 		wsID, err := normalizeUUID(spec.ScopeID, "workspace_id")
 		if err != nil {

@@ -347,6 +347,97 @@ func (m *DynamicManager) PresignOriginGet(ctx context.Context, ref ObjectRef, op
 	return snap.s3.PresignGet(ctx, ref.Key, opts)
 }
 
+func (m *DynamicManager) ModerationEnabled() bool {
+	s := m.currentSnap()
+	return s.writeEnabled && s.s3 != nil && s.stored.ModerationEnabled && s.stored.Provider == ProviderCOS
+}
+
+func (m *DynamicManager) ModerateImage(ctx context.Context, ref ObjectRef) (ModerationResult, error) {
+	snap := m.currentSnap()
+	if !snap.writeEnabled || snap.s3 == nil || !snap.stored.ModerationEnabled || snap.stored.Provider != ProviderCOS {
+		return ModerationResult{Allowed: true, Skipped: true}, nil
+	}
+	if strings.ToLower(strings.TrimSpace(ref.Backend)) != BackendS3 {
+		return ModerationResult{Allowed: true, Skipped: true}, nil
+	}
+	if ref.Bucket != "" && snap.bucket != "" && ref.Bucket != snap.bucket {
+		return ModerationResult{Allowed: false}, bucketMismatchError(ref.Bucket, snap.bucket)
+	}
+
+	return callCOSImageModeration(ctx, ciModerationConfig{
+		Endpoint:             snap.stored.Endpoint,
+		Region:               snap.stored.Region,
+		Bucket:               snap.bucket,
+		ForcePathStyle:       snap.stored.ForcePathStyle,
+		AccessKeyID:          snap.accessKey,
+		SecretAccessKey:      snap.secretKey,
+		BizType:              snap.stored.ModerationBizType,
+		BlockSuspect:         snap.stored.ModerationBlockSuspect,
+		FailOpen:             snap.stored.ModerationFailOpen,
+		Timeout:              time.Duration(snap.stored.ModerationTimeoutSec) * time.Second,
+		AllowPrivateEndpoint: m.allowPrivateEndpoint,
+		HTTPClient:           m.s3HTTPClient,
+		Logger:               m.logger,
+	}, ref.Key)
+}
+
+func (m *DynamicManager) TestModeration(ctx context.Context, candidate *SettingsInput) (*ModerationTestResult, error) {
+	start := time.Now()
+	snap := m.currentSnap()
+
+	var input SettingsInput
+	if candidate != nil {
+		input = *candidate
+	}
+	merged, ak, sk, cdnKey := m.mergeSettings(snap.stored, snap.accessKey, snap.secretKey, snap.cdnAuthKey, input)
+	merged.Enabled = true
+	merged.ModerationEnabled = true
+
+	if err := validateStoredSettings(&merged, ak, sk, cdnKey, m.allowPrivateEndpoint); err != nil {
+		return &ModerationTestResult{
+			OK:        false,
+			LatencyMS: time.Since(start).Milliseconds(),
+			Error:     err.Error(),
+		}, nil
+	}
+
+	s3Store, err := NewS3Store(S3Config{
+		Provider:             merged.Provider,
+		Endpoint:             merged.Endpoint,
+		Region:               merged.Region,
+		Bucket:               merged.Bucket,
+		ForcePathStyle:       merged.ForcePathStyle,
+		AccessKeyID:          ak,
+		SecretAccessKey:      sk,
+		AllowPrivateEndpoint: m.allowPrivateEndpoint,
+		HTTPClient:           m.s3HTTPClient,
+	})
+	if err != nil {
+		return &ModerationTestResult{
+			OK:        false,
+			LatencyMS: time.Since(start).Milliseconds(),
+			Error:     err.Error(),
+		}, nil
+	}
+
+	return runModerationProbe(ctx, s3Store, ciModerationConfig{
+		Endpoint:             merged.Endpoint,
+		Region:               merged.Region,
+		Bucket:               merged.Bucket,
+		ForcePathStyle:       merged.ForcePathStyle,
+		AccessKeyID:          ak,
+		SecretAccessKey:      sk,
+		BizType:              merged.ModerationBizType,
+		BlockSuspect:         merged.ModerationBlockSuspect,
+		FailOpen:             false,
+		Timeout:              time.Duration(merged.ModerationTimeoutSec) * time.Second,
+		AllowPrivateEndpoint: m.allowPrivateEndpoint,
+		HTTPClient:           m.s3HTTPClient,
+		Logger:               m.logger,
+		ForceStrict:          true,
+	}, merged.KeyPrefix)
+}
+
 func (m *DynamicManager) mergeSettings(base StoredSettings, baseAK, baseSK, baseCDNKey string, input SettingsInput) (merged StoredSettings, ak, sk, cdnKey string) {
 	merged = base
 	ak, sk, cdnKey = baseAK, baseSK, baseCDNKey
@@ -401,6 +492,21 @@ func (m *DynamicManager) mergeSettings(base StoredSettings, baseAK, baseSK, base
 	}
 	if input.RetentionDays != nil {
 		merged.RetentionDays = *input.RetentionDays
+	}
+	if input.ModerationEnabled != nil {
+		merged.ModerationEnabled = *input.ModerationEnabled
+	}
+	if input.ModerationBizType != nil {
+		merged.ModerationBizType = *input.ModerationBizType
+	}
+	if input.ModerationBlockSuspect != nil {
+		merged.ModerationBlockSuspect = *input.ModerationBlockSuspect
+	}
+	if input.ModerationFailOpen != nil {
+		merged.ModerationFailOpen = *input.ModerationFailOpen
+	}
+	if input.ModerationTimeoutSec != nil {
+		merged.ModerationTimeoutSec = *input.ModerationTimeoutSec
 	}
 
 	// Empty secret strings preserve existing values; only explicit clear_* flags wipe them.

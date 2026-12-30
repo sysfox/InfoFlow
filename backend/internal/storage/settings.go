@@ -288,21 +288,38 @@ func newSafeHTTPClient(timeout time.Duration) *http.Client {
 	}
 }
 
-// DefaultStoredSettings returns the default configuration matching migration 0015_s3_storage.
+// DefaultStoredSettings returns the default configuration matching migrations 0015 & 0016.
 func DefaultStoredSettings() StoredSettings {
 	return StoredSettings{
-		Enabled:               false,
-		Provider:              ProviderCOS,
-		CDNAuthMode:           CDNAuthModePresignedS3,
-		CDNAuthParam:          defaultEdgeOneSignParam,
-		CDNTsParam:            defaultEdgeOneTsParam,
-		CDNURLTTLSec:          600,
-		UploadURLTTLSec:       900,
-		OutputArchiveEnabled:  true,
-		OutputMaxArchiveMB:    1024,
-		OutputMaxArchiveFiles: 1000,
-		RetentionDays:         30,
+		Enabled:                false,
+		Provider:               ProviderCOS,
+		CDNAuthMode:            CDNAuthModePresignedS3,
+		CDNAuthParam:           defaultEdgeOneSignParam,
+		CDNTsParam:             defaultEdgeOneTsParam,
+		CDNURLTTLSec:           600,
+		UploadURLTTLSec:        900,
+		OutputArchiveEnabled:   true,
+		OutputMaxArchiveMB:     1024,
+		OutputMaxArchiveFiles:  1000,
+		RetentionDays:          30,
+		ModerationEnabled:      false,
+		ModerationBizType:      "",
+		ModerationBlockSuspect: true,
+		ModerationFailOpen:     false,
+		ModerationTimeoutSec:   5,
 	}
+}
+
+func isValidModerationBizType(raw string) bool {
+	if len(raw) > 64 {
+		return false
+	}
+	for _, r := range raw {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func validateStoredSettings(s *StoredSettings, accessKey, secretKey, cdnAuthKey string, allowPrivate bool) error {
@@ -384,6 +401,17 @@ func validateStoredSettings(s *StoredSettings, accessKey, secretKey, cdnAuthKey 
 		return invalidSettingsError("retention_days must be between 0 and 3650")
 	}
 
+	s.ModerationBizType = strings.TrimSpace(s.ModerationBizType)
+	if !isValidModerationBizType(s.ModerationBizType) {
+		return invalidSettingsError("moderation_biz_type must match ^[a-zA-Z0-9_-]{0,64}$")
+	}
+	if s.ModerationTimeoutSec < 1 || s.ModerationTimeoutSec > 30 {
+		return invalidSettingsError("moderation_timeout_sec must be between 1 and 30")
+	}
+	if s.ModerationEnabled && s.Provider != ProviderCOS {
+		return invalidSettingsError("moderation_enabled requires provider='cos'")
+	}
+
 	if s.Enabled {
 		if s.Region == "" {
 			return invalidSettingsError("region is required when S3 storage is enabled")
@@ -432,6 +460,11 @@ func toPublicSettings(s StoredSettings, accessKey, secretKey, cdnAuthKey string)
 		OutputMaxArchiveMB:        s.OutputMaxArchiveMB,
 		OutputMaxArchiveFiles:     s.OutputMaxArchiveFiles,
 		RetentionDays:             s.RetentionDays,
+		ModerationEnabled:         s.ModerationEnabled,
+		ModerationBizType:         s.ModerationBizType,
+		ModerationBlockSuspect:    s.ModerationBlockSuspect,
+		ModerationFailOpen:        s.ModerationFailOpen,
+		ModerationTimeoutSec:      s.ModerationTimeoutSec,
 		UpdatedBy:                 s.UpdatedBy,
 		UpdatedAt:                 s.UpdatedAt,
 	}
@@ -468,6 +501,7 @@ func (r *PGSettingsRepo) Load(ctx context.Context) (*StoredSettings, error) {
 		       cdn_base_url, cdn_auth_mode, cdn_auth_key_enc, cdn_auth_param, cdn_ts_param,
 		       cdn_url_ttl_sec, upload_url_ttl_sec,
 		       output_archive_enabled, output_max_archive_mb, output_max_archive_files, retention_days,
+		       moderation_enabled, moderation_biz_type, moderation_block_suspect, moderation_fail_open, moderation_timeout_sec,
 		       updated_by, updated_at
 		FROM storage_settings
 		WHERE id = 1
@@ -477,6 +511,7 @@ func (r *PGSettingsRepo) Load(ctx context.Context) (*StoredSettings, error) {
 		&s.CDNBaseURL, &s.CDNAuthMode, &s.CDNAuthKeyEnc, &s.CDNAuthParam, &s.CDNTsParam,
 		&s.CDNURLTTLSec, &s.UploadURLTTLSec,
 		&s.OutputArchiveEnabled, &s.OutputMaxArchiveMB, &s.OutputMaxArchiveFiles, &s.RetentionDays,
+		&s.ModerationEnabled, &s.ModerationBizType, &s.ModerationBlockSuspect, &s.ModerationFailOpen, &s.ModerationTimeoutSec,
 		&s.UpdatedBy, &s.UpdatedAt,
 	)
 	if err != nil {
@@ -498,6 +533,7 @@ func (r *PGSettingsRepo) Save(ctx context.Context, s *StoredSettings) error {
 			cdn_base_url, cdn_auth_mode, cdn_auth_key_enc, cdn_auth_param, cdn_ts_param,
 			cdn_url_ttl_sec, upload_url_ttl_sec,
 			output_archive_enabled, output_max_archive_mb, output_max_archive_files, retention_days,
+			moderation_enabled, moderation_biz_type, moderation_block_suspect, moderation_fail_open, moderation_timeout_sec,
 			updated_by, updated_at
 		) VALUES (
 			1, $1, $2, $3, $4, $5, $6, $7,
@@ -505,7 +541,8 @@ func (r *PGSettingsRepo) Save(ctx context.Context, s *StoredSettings) error {
 			$10, $11, $12, $13, $14,
 			$15, $16,
 			$17, $18, $19, $20,
-			$21, NOW()
+			$21, $22, $23, $24, $25,
+			$26, NOW()
 		)
 		ON CONFLICT (id) DO UPDATE SET
 			enabled = EXCLUDED.enabled,
@@ -528,6 +565,11 @@ func (r *PGSettingsRepo) Save(ctx context.Context, s *StoredSettings) error {
 			output_max_archive_mb = EXCLUDED.output_max_archive_mb,
 			output_max_archive_files = EXCLUDED.output_max_archive_files,
 			retention_days = EXCLUDED.retention_days,
+			moderation_enabled = EXCLUDED.moderation_enabled,
+			moderation_biz_type = EXCLUDED.moderation_biz_type,
+			moderation_block_suspect = EXCLUDED.moderation_block_suspect,
+			moderation_fail_open = EXCLUDED.moderation_fail_open,
+			moderation_timeout_sec = EXCLUDED.moderation_timeout_sec,
 			updated_by = EXCLUDED.updated_by,
 			updated_at = NOW()
 		RETURNING updated_at
@@ -537,6 +579,7 @@ func (r *PGSettingsRepo) Save(ctx context.Context, s *StoredSettings) error {
 		s.CDNBaseURL, s.CDNAuthMode, s.CDNAuthKeyEnc, s.CDNAuthParam, s.CDNTsParam,
 		s.CDNURLTTLSec, s.UploadURLTTLSec,
 		s.OutputArchiveEnabled, s.OutputMaxArchiveMB, s.OutputMaxArchiveFiles, s.RetentionDays,
+		s.ModerationEnabled, s.ModerationBizType, s.ModerationBlockSuspect, s.ModerationFailOpen, s.ModerationTimeoutSec,
 		s.UpdatedBy,
 	).Scan(&updatedAt)
 	if err != nil {

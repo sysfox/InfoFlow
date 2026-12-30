@@ -477,3 +477,60 @@ func TestMigration0015S3StorageSchema(t *testing.T) {
 		t.Fatal("storage_settings must be registered in ApplicationTables")
 	}
 }
+
+func TestMigration0016AvatarAndModerationSchema(t *testing.T) {
+	migrations, err := LoadMigrations()
+	if err != nil {
+		t.Fatalf("LoadMigrations failed: %v", err)
+	}
+	var m0016 *Migration
+	for i := range migrations {
+		if migrations[i].Version == "0016_avatar_and_moderation" {
+			m0016 = &migrations[i]
+			break
+		}
+	}
+	if m0016 == nil {
+		t.Fatal("expected embedded migration 0016_avatar_and_moderation")
+	}
+
+	up := m0016.UpSQL
+	requiredUp := []string{
+		"moderation_enabled",
+		"moderation_biz_type",
+		"moderation_block_suspect",
+		"moderation_fail_open",
+		"moderation_timeout_sec",
+		"CHECK (moderation_timeout_sec >= 1 AND moderation_timeout_sec <= 30)",
+		"avatar_storage_backend",
+		"CHECK (avatar_storage_backend IN ('', 'local', 's3'))",
+		"avatar_storage_bucket",
+		"avatar_storage_key",
+		"avatar_content_type",
+		"avatar_updated_at",
+	}
+	for _, needle := range requiredUp {
+		if !strings.Contains(up, needle) {
+			t.Errorf("0016_avatar_and_moderation.up.sql missing %q", needle)
+		}
+	}
+
+	down := m0016.DownSQL
+	requiredDown := []string{
+		"DROP COLUMN IF EXISTS moderation_enabled",
+		"DROP COLUMN IF EXISTS moderation_biz_type",
+		"DROP COLUMN IF EXISTS moderation_block_suspect",
+		"DROP COLUMN IF EXISTS moderation_fail_open",
+		"DROP COLUMN IF EXISTS moderation_timeout_sec",
+		"DROP COLUMN IF EXISTS avatar_storage_backend",
+		"DROP COLUMN IF EXISTS avatar_storage_bucket",
+		"DROP COLUMN IF EXISTS avatar_storage_key",
+		"DROP COLUMN IF EXISTS avatar_content_type",
+		"DROP COLUMN IF EXISTS avatar_updated_at",
+	}
+	for _, needle := range requiredDown {
+		if !strings.Contains(down, needle) {
+			t.Errorf("0016_avatar_and_moderation.down.sql missing %q", needle)
+		}
+	}
+}
