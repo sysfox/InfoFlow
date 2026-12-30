@@ -35,6 +35,7 @@ import { NodeUninstallGuide } from "./NodeUninstallGuide";
 import { MetricChart } from "./MetricChart";
 import { NodeUpdateProgressBanner, useUpdateStageLabel } from "./NodeUpdateFeedback";
 import { useSingleNodeUpdate } from "./useNodeUpdates";
+import { EntityLinkedIssuesSection } from "../entity-links";
 import { formatBytes, formatSpeed, formatTimeAgo, formatUptime, formatVersion, isReleaseCompatibleWithNode, isUpdateInProgress, normalizeReleaseOs, usageBarColor } from "./utils";
 import type { ManagedNode, NodeRelease, NodeTaskRun, NodeWorkspaceBinding, RemoteFileEntry, RemoteProcess, RemoteService, Workspace } from "../../types/api";
 import { Badge, Button, cn, Input, Modal, PageSkeleton, Spinner } from "../../components/ui";
@@ -560,6 +561,17 @@ export function NodeDetailPage() {
                 </div>
               )}
             </div>
+          </div>
+
+          <div className="rounded-xl border border-subtle bg-surface-1 p-4">
+            <EntityLinkedIssuesSection
+              wsId={wsId}
+              entityType="node"
+              entityId={nodeId}
+              onOpenIssue={(projId, issueId) =>
+                navigate(`/w/${wsId}/projects/${projId}/issues?issue=${issueId}`)
+              }
+            />
           </div>
         </div>
       )}
