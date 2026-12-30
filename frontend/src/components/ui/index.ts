@@ -1,6 +1,7 @@
 export { cn } from "./cn";
 export { Button, type ButtonProps, type ButtonVariant, type ButtonSize } from "./Button";
 export { Input, type InputProps } from "./Input";
+export { Select, type SelectProps } from "./Select";
 export { Badge, type BadgeProps, type BadgeVariant, type BadgeSize } from "./Badge";
 export { Modal, type ModalProps } from "./Modal";
 export {
