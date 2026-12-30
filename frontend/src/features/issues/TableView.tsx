@@ -149,80 +149,82 @@ export function TableView({
         onScroll={handleScroll}
         className="h-full overflow-auto overscroll-x-contain scrollbar-sm bg-canvas"
       >
-        <table className="w-full min-w-[860px] border-collapse text-left">
+        <table className="w-full min-w-[1160px] table-fixed border-collapse text-left">
           <thead className="sticky top-0 z-20 bg-layer-1 border-b border-subtle">
-            <tr className="text-11 font-semibold uppercase tracking-wide text-tertiary">
+            <tr className="text-11 font-semibold uppercase tracking-wide text-tertiary whitespace-nowrap">
               <th
                 className={cn(
-                  "sticky left-0 z-20 bg-layer-1 w-[78px] sm:w-[100px] px-2.5 sm:px-3 py-2.5 sm:py-2 border-r border-subtle/60 transition-shadow",
+                  "sticky left-0 z-20 bg-layer-1 w-[112px] px-2.5 sm:px-3 py-2.5 sm:py-2 border-r border-subtle/60 align-middle overflow-hidden whitespace-nowrap transition-shadow",
                   scrollState.left && "shadow-[4px_0_8px_-4px_rgba(0,0,0,0.12)]"
                 )}
               >
                 <button
                   type="button"
                   onClick={() => handleSort("identifier")}
-                  className="inline-flex items-center gap-1 hover:text-primary transition-colors whitespace-nowrap"
+                  className="inline-flex shrink-0 items-center gap-1 hover:text-primary transition-colors whitespace-nowrap"
                 >
                   {t("issues:table.columns.id")} {renderSortIcon("identifier")}
                 </button>
               </th>
-              <th className="min-w-[230px] sm:min-w-[260px] px-3 py-2.5 sm:py-2 border-r border-subtle/60">
-              <button
-                type="button"
-                onClick={() => handleSort("title")}
-                className="inline-flex items-center gap-1 hover:text-primary transition-colors"
-              >
-                {t("issues:table.columns.title")} {renderSortIcon("title")}
-              </button>
-            </th>
-            <th className="w-[150px] px-3 py-2 border-r border-subtle/60">
-              <button
-                type="button"
-                onClick={() => handleSort("state")}
-                className="inline-flex items-center gap-1 hover:text-primary transition-colors"
-              >
-                {t("issues:table.columns.state")} {renderSortIcon("state")}
-              </button>
-            </th>
-            <th className="w-[120px] px-3 py-2 border-r border-subtle/60">
-              <button
-                type="button"
-                onClick={() => handleSort("priority")}
-                className="inline-flex items-center gap-1 hover:text-primary transition-colors"
-              >
-                {t("issues:table.columns.priority")} {renderSortIcon("priority")}
-              </button>
-            </th>
-            <th className="w-[160px] px-3 py-2 border-r border-subtle/60">
-              <button
-                type="button"
-                onClick={() => handleSort("assignee")}
-                className="inline-flex items-center gap-1 hover:text-primary transition-colors"
-              >
-                {t("issues:table.columns.assignee")} {renderSortIcon("assignee")}
-              </button>
-            </th>
-            <th className="w-[190px] px-3 py-2 border-r border-subtle/60">{t("issues:table.columns.labels")}</th>
-            <th className="w-[110px] px-3 py-2 border-r border-subtle/60">
-              <button
-                type="button"
-                onClick={() => handleSort("due_date")}
-                className="inline-flex items-center gap-1 hover:text-primary transition-colors"
-              >
-                {t("issues:table.columns.dueDate")} {renderSortIcon("due_date")}
-              </button>
-            </th>
-            <th className="w-[88px] px-3 py-2 text-right">
-              <button
-                type="button"
-                onClick={() => handleSort("estimate")}
-                className="inline-flex items-center justify-end gap-1 hover:text-primary transition-colors"
-              >
-                {t("issues:table.columns.est")} {renderSortIcon("estimate")}
-              </button>
-            </th>
-          </tr>
-        </thead>
+              <th className="w-[240px] px-3 py-2.5 sm:py-2 border-r border-subtle/60 align-middle overflow-hidden whitespace-nowrap">
+                <button
+                  type="button"
+                  onClick={() => handleSort("title")}
+                  className="inline-flex shrink-0 items-center gap-1 hover:text-primary transition-colors whitespace-nowrap"
+                >
+                  {t("issues:table.columns.title")} {renderSortIcon("title")}
+                </button>
+              </th>
+              <th className="w-[172px] px-3 py-2 border-r border-subtle/60 align-middle overflow-hidden whitespace-nowrap">
+                <button
+                  type="button"
+                  onClick={() => handleSort("state")}
+                  className="inline-flex shrink-0 items-center gap-1 hover:text-primary transition-colors whitespace-nowrap"
+                >
+                  {t("issues:table.columns.state")} {renderSortIcon("state")}
+                </button>
+              </th>
+              <th className="w-[140px] px-3 py-2 border-r border-subtle/60 align-middle overflow-hidden whitespace-nowrap">
+                <button
+                  type="button"
+                  onClick={() => handleSort("priority")}
+                  className="inline-flex shrink-0 items-center gap-1 hover:text-primary transition-colors whitespace-nowrap"
+                >
+                  {t("issues:table.columns.priority")} {renderSortIcon("priority")}
+                </button>
+              </th>
+              <th className="w-[168px] px-3 py-2 border-r border-subtle/60 align-middle overflow-hidden whitespace-nowrap">
+                <button
+                  type="button"
+                  onClick={() => handleSort("assignee")}
+                  className="inline-flex shrink-0 items-center gap-1 hover:text-primary transition-colors whitespace-nowrap"
+                >
+                  {t("issues:table.columns.assignee")} {renderSortIcon("assignee")}
+                </button>
+              </th>
+              <th className="w-[152px] px-3 py-2 border-r border-subtle/60 align-middle overflow-hidden whitespace-nowrap">
+                {t("issues:table.columns.labels")}
+              </th>
+              <th className="w-[124px] px-3 py-2 border-r border-subtle/60 align-middle overflow-hidden whitespace-nowrap">
+                <button
+                  type="button"
+                  onClick={() => handleSort("due_date")}
+                  className="inline-flex shrink-0 items-center gap-1 hover:text-primary transition-colors whitespace-nowrap"
+                >
+                  {t("issues:table.columns.dueDate")} {renderSortIcon("due_date")}
+                </button>
+              </th>
+              <th className="w-[92px] px-3 py-2 text-right align-middle overflow-hidden whitespace-nowrap">
+                <button
+                  type="button"
+                  onClick={() => handleSort("estimate")}
+                  className="inline-flex shrink-0 items-center justify-end gap-1 hover:text-primary transition-colors whitespace-nowrap"
+                >
+                  {t("issues:table.columns.est")} {renderSortIcon("estimate")}
+                </button>
+              </th>
+            </tr>
+          </thead>
         <tbody className="divide-y divide-subtle/70 bg-surface-1">
           {sortedIssues.map((issue) => {
             const state = stateMap.get(issue.state_id);
@@ -247,12 +249,12 @@ export function TableView({
               >
                 <td
                   className={cn(
-                    "sticky left-0 z-10 px-2.5 sm:px-3 py-3 sm:py-2 border-r border-subtle/40 font-mono text-11 font-medium text-tertiary whitespace-nowrap transition-shadow",
+                    "sticky left-0 z-10 px-2.5 sm:px-3 py-3 sm:py-2 border-r border-subtle/40 font-mono text-11 font-medium text-tertiary align-middle overflow-hidden whitespace-nowrap transition-shadow",
                     selected ? "bg-accent-subtle" : "bg-surface-1",
                     scrollState.left && "shadow-[4px_0_8px_-4px_rgba(0,0,0,0.12)]"
                   )}
                 >
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     {canWrite && onToggleSelectIssue && (
                       <input
                         type="checkbox"
@@ -260,43 +262,45 @@ export function TableView({
                         checked={selectedSet.has(issue.id)}
                         onClick={(e) => e.stopPropagation()}
                         onChange={() => onToggleSelectIssue(issue.id)}
-                        className="h-3.5 w-3.5 rounded border-strong accent-[var(--bg-accent-primary)]"
+                        className="h-3.5 w-3.5 shrink-0 rounded border-strong accent-[var(--bg-accent-primary)]"
                       />
                     )}
-                    <span>{issue.identifier}</span>
+                    <span className="truncate">{issue.identifier}</span>
                   </div>
                 </td>
 
-                <td className="px-3 py-3 sm:py-2 border-r border-subtle/40">
-                  <div className="flex items-center gap-1.5 min-w-0">
+                <td className="px-3 py-3 sm:py-2 border-r border-subtle/40 align-middle overflow-hidden whitespace-nowrap">
+                  <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
                     {issue.parent_id && (
                       <GitBranch
                         className="h-3 w-3 text-icon-tertiary shrink-0"
                         aria-label={t("issues:table.subIssue")}
                       />
                     )}
-                    <span className="font-medium text-primary truncate max-w-[420px]">
+                    <span className="font-medium text-primary truncate">
                       {issue.title}
                     </span>
                   </div>
                 </td>
 
                 <td
-                  className="px-2 py-1.5 border-r border-subtle/40"
+                  className="px-2.5 py-1.5 border-r border-subtle/40 align-middle overflow-hidden whitespace-nowrap"
                   onClick={(e) => {
                     if (canWrite) e.stopPropagation();
                   }}
                 >
                   {canWrite ? (
-                    <div className="flex items-center gap-1.5 px-1">
-                      <StateGroupIcon group={stateGroup} color={dotColor} />
+                    <div className="flex w-full min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap">
+                      <span className="shrink-0 flex items-center">
+                        <StateGroupIcon group={stateGroup} color={dotColor} />
+                      </span>
                       <select
                         aria-label={t("issues:table.stateFor", { identifier: issue.identifier })}
                         value={issue.state_id}
                         onChange={(e) =>
                           onQuickUpdateIssue(issue.id, { state_id: e.target.value })
                         }
-                        className="w-full bg-transparent text-12 text-primary outline-none cursor-pointer rounded hover:bg-layer-2 px-1 py-0.5"
+                        className="h-7 min-w-0 flex-1 max-w-full truncate bg-transparent text-12 text-primary outline-none cursor-pointer rounded hover:bg-layer-2 pl-0.5 pr-1 whitespace-nowrap"
                       >
                         {sortedStates.map((s) => (
                           <option key={s.id} value={s.id}>
@@ -306,22 +310,26 @@ export function TableView({
                       </select>
                     </div>
                   ) : (
-                    <div className="flex items-center gap-1.5 px-1 text-12 text-secondary">
-                      <StateGroupIcon group={stateGroup} color={dotColor} />
+                    <div className="flex h-7 min-w-0 items-center gap-1.5 px-1 text-12 text-secondary overflow-hidden whitespace-nowrap">
+                      <span className="shrink-0 flex items-center">
+                        <StateGroupIcon group={stateGroup} color={dotColor} />
+                      </span>
                       <span className="truncate">{state?.name ?? issue.state?.name ?? "—"}</span>
                     </div>
                   )}
                 </td>
 
                 <td
-                  className="px-2 py-1.5 border-r border-subtle/40"
+                  className="px-2.5 py-1.5 border-r border-subtle/40 align-middle overflow-hidden whitespace-nowrap"
                   onClick={(e) => {
                     if (canWrite) e.stopPropagation();
                   }}
                 >
                   {canWrite ? (
-                    <div className="flex items-center gap-1.5 px-1">
-                      <PriorityIcon priority={issue.priority} />
+                    <div className="flex w-full min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap">
+                      <span className="shrink-0 flex items-center">
+                        <PriorityIcon priority={issue.priority} />
+                      </span>
                       <select
                         aria-label={t("issues:table.priorityFor", { identifier: issue.identifier })}
                         value={issue.priority}
@@ -330,7 +338,7 @@ export function TableView({
                             priority: e.target.value as IssuePriority,
                           })
                         }
-                        className="w-full bg-transparent text-12 text-primary outline-none cursor-pointer rounded hover:bg-layer-2 px-1 py-0.5"
+                        className="h-7 min-w-0 flex-1 max-w-full truncate bg-transparent text-12 text-primary outline-none cursor-pointer rounded hover:bg-layer-2 pl-0.5 pr-1 whitespace-nowrap"
                       >
                         {PRIORITY_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
@@ -340,30 +348,34 @@ export function TableView({
                       </select>
                     </div>
                   ) : (
-                    <div className="flex items-center gap-1.5 px-1 text-12 text-secondary">
-                      <PriorityIcon priority={issue.priority} />
-                      <span>{t(getPriorityMeta(issue.priority).labelKey)}</span>
+                    <div className="flex h-7 min-w-0 items-center gap-1.5 px-1 text-12 text-secondary overflow-hidden whitespace-nowrap">
+                      <span className="shrink-0 flex items-center">
+                        <PriorityIcon priority={issue.priority} />
+                      </span>
+                      <span className="truncate">{t(getPriorityMeta(issue.priority).labelKey)}</span>
                     </div>
                   )}
                 </td>
 
-                <td className="px-3 py-2 border-r border-subtle/40">
+                <td className="px-3 py-2 border-r border-subtle/40 align-middle overflow-hidden whitespace-nowrap">
                   {issue.assignee ? (
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Avatar
-                        name={issue.assignee.name}
-                        color={issue.assignee.avatar_color}
-                        src={issue.assignee.avatar_url}
-                        size="sm"
-                      />
+                    <div className="flex items-center gap-2 min-w-0 overflow-hidden">
+                      <span className="shrink-0 flex items-center">
+                        <Avatar
+                          name={issue.assignee.name}
+                          color={issue.assignee.avatar_color}
+                          src={issue.assignee.avatar_url}
+                          size="sm"
+                        />
+                      </span>
                       <span className="text-12 text-primary truncate">{issue.assignee.name}</span>
                     </div>
                   ) : (
-                    <span className="text-12 text-tertiary">{t("issues:table.unassigned")}</span>
+                    <span className="text-12 text-tertiary truncate">{t("issues:table.unassigned")}</span>
                   )}
                 </td>
 
-                <td className="px-3 py-2 border-r border-subtle/40">
+                <td className="px-3 py-2 border-r border-subtle/40 align-middle overflow-hidden whitespace-nowrap">
                   {labels.length > 0 ? (
                     <div className="flex items-center gap-1 overflow-hidden">
                       {labels.slice(0, 2).map((label) => (
@@ -385,11 +397,11 @@ export function TableView({
                   )}
                 </td>
 
-                <td className="px-3 py-2 border-r border-subtle/40 whitespace-nowrap">
+                <td className="px-3 py-2 border-r border-subtle/40 align-middle overflow-hidden whitespace-nowrap">
                   {issue.due_date ? (
                     <span
                       className={cn(
-                        "text-12 font-medium tabular-nums",
+                        "text-12 font-medium tabular-nums whitespace-nowrap",
                         overdue ? "text-danger-primary" : "text-secondary"
                       )}
                     >
@@ -400,7 +412,7 @@ export function TableView({
                   )}
                 </td>
 
-                <td className="px-3 py-2 text-right tabular-nums text-12 text-secondary">
+                <td className="px-3 py-2 text-right align-middle overflow-hidden whitespace-nowrap tabular-nums text-12 text-secondary">
                   {issue.estimate !== null && issue.estimate !== undefined ? issue.estimate : "—"}
                 </td>
               </tr>
