@@ -12,6 +12,7 @@ import { JobDetailDrawer } from "./JobDetailDrawer";
 import { SubmitJobModal, type SubmitJobPrefill } from "./SubmitJobModal";
 import {
   formatDurationSec,
+  getJobNodeLabel,
   isActiveJobStatus,
   jobStatusBadgeVariant,
   type JobDTO,
@@ -162,9 +163,9 @@ export function ComputePage() {
 
   const handleRerun = (job: JobDTO) => {
     closeJobDrawer();
-    setSubmitNodeId(job.node_id);
+    setSubmitNodeId(job.node_id || undefined);
     setSubmitPrefill({
-      nodeId: job.node_id,
+      nodeId: job.node_id || undefined,
       name: `${job.name}-rerun`,
       command: job.command,
       envPreset: job.env_preset,
@@ -764,7 +765,8 @@ function JobsTable({
     id: string;
     name: string;
     node_name?: string;
-    node_id: string;
+    node_name_snapshot?: string;
+    node_id: string | null;
     status: string;
     source: string;
     submitter_name?: string;
@@ -838,7 +840,7 @@ function JobsTable({
               </div>
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-11 text-tertiary">
                 <span className="truncate max-w-[160px]">
-                  {job.node_name || job.node_id.slice(0, 8)}
+                  {getJobNodeLabel(job)}
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>{t(`source.${job.source}`, { defaultValue: job.source })}</span>
@@ -908,7 +910,7 @@ function JobsTable({
                   )}
                 </td>
                 <td className="py-2.5 px-3 text-secondary hidden md:table-cell truncate max-w-[140px]">
-                  {job.node_name || job.node_id.slice(0, 8)}
+                  {getJobNodeLabel(job)}
                 </td>
                 <td className="py-2.5 px-3">
                   <Badge variant={jobStatusBadgeVariant(job.status)}>

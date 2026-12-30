@@ -14,9 +14,13 @@ import { ComputeNodeCard } from "./ComputeNodeCard";
 import { ComputeNodeSettingsDrawer } from "./ComputeNodeSettingsDrawer";
 import { ComputePage } from "./ComputePage";
 import { CondaEnvModal } from "./CondaEnvModal";
+import { JobDetailDrawer } from "./JobDetailDrawer";
 import { SubmitJobModal } from "./SubmitJobModal";
 import {
+  archiveStatusBadgeVariant,
+  bundleStorageBadge,
   canAutoInstallRequirements,
+  getJobNodeLabel,
   previewTaskDir,
   type ArtifactEntryDTO,
   type BundleDTO,
@@ -1305,5 +1309,379 @@ describe("Compute Center", () => {
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(onSubmit).not.toHaveBeenCalled();
     expect(onOpenSettings).not.toHaveBeenCalled();
+  });
+
+  it("maps S3 bundle storage badges, archive status variants, and nullable node labels", () => {
+    expect(
+      bundleStorageBadge({ storage_mode: "s3_stored", upload_status: "ready" })
+    ).toEqual({ variant: "accent", labelKey: "submit.bundleBadgeCos" });
+    expect(
+      bundleStorageBadge({ storage_mode: "node_cached", upload_status: "ready" })
+    ).toEqual({ variant: "neutral", labelKey: "submit.bundleBadgeNodeCached" });
+    expect(
+      bundleStorageBadge({ storage_mode: "s3_stored", upload_status: "pending" })
+    ).toEqual({ variant: "info", labelKey: "submit.bundleBadgePending" });
+    expect(
+      bundleStorageBadge({ storage_mode: "s3_stored", upload_status: "failed" })
+    ).toEqual({ variant: "danger", labelKey: "submit.bundleBadgeFailed" });
+
+    expect(archiveStatusBadgeVariant("archived")).toBe("success");
+    expect(archiveStatusBadgeVariant("pending")).toBe("info");
+    expect(archiveStatusBadgeVariant("uploading")).toBe("info");
+    expect(archiveStatusBadgeVariant("skipped_limit")).toBe("warning");
+    expect(archiveStatusBadgeVariant("failed")).toBe("danger");
+
+    expect(
+      getJobNodeLabel({ node_id: null, node_name_snapshot: "deleted-gpu-01" })
+    ).toBe("deleted-gpu-01");
+    expect(getJobNodeLabel({ node_id: null })).toBe("-");
+  });
+
+  it("uploads workspace-shared S3 bundle via direct single PUT when s3_enabled is true", async () => {
+    const putUrls: string[] = [];
+    const origXHR = globalThis.XMLHttpRequest;
+
+    class MockXHR {
+      status = 200;
+      statusText = "OK";
+      withCredentials = true;
+      upload: { onprogress: ((ev: ProgressEvent) => void) | null } = { onprogress: null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      headers: Record<string, string> = {};
+      open(_method: string, url: string) {
+        putUrls.push(url);
+      }
+      setRequestHeader(k: string, v: string) {
+        this.headers[k] = v;
+      }
+      getResponseHeader(name: string) {
+        return name.toLowerCase() === "etag" ? '"etag-single"' : null;
+      }
+      abort() {
+        this.onabort?.();
+      }
+      send() {
+        expect(this.withCredentials).toBe(false);
+        this.upload.onprogress?.({ lengthComputable: true, loaded: 10, total: 10 } as ProgressEvent);
+        this.onload?.();
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", MockXHR as unknown as typeof XMLHttpRequest);
+
+    const initSpy = vi.spyOn(computeApi, "initS3Bundle").mockResolvedValueOnce({
+      bundle: {
+        id: "b-s3-1",
+        workspace_id: "ws-1",
+        node_id: null,
+        filename: "train.zip",
+        size_bytes: 5,
+        sha256: "a".repeat(64),
+        storage_backend: "s3",
+        storage_mode: "s3_stored",
+        upload_status: "pending",
+        created_at: "2026-12-30T00:00:00Z",
+      },
+      mode: "single",
+      upload_url: "https://cos.example.com/presigned-put",
+      expires_at: "2026-12-30T00:15:00Z",
+    });
+    const completeSpy = vi.spyOn(computeApi, "completeS3Bundle").mockResolvedValueOnce({
+      id: "b-s3-1",
+      workspace_id: "ws-1",
+      node_id: null,
+      filename: "train.zip",
+      size_bytes: 5,
+      sha256: "a".repeat(64),
+      storage_backend: "s3",
+      storage_mode: "s3_stored",
+      upload_status: "ready",
+      created_at: "2026-12-30T00:00:00Z",
+    });
+
+    try {
+      const progress: number[] = [];
+      const res = await computeApi.uploadBundleDirect(
+        "ws-1",
+        new File(["hello"], "train.zip", { type: "application/zip" }),
+        { sha256: "a".repeat(64), onProgress: (pct) => progress.push(pct) }
+      );
+      expect(initSpy).toHaveBeenCalledTimes(1);
+      expect(putUrls).toEqual(["https://cos.example.com/presigned-put"]);
+      expect(completeSpy).toHaveBeenCalledWith("ws-1", "b-s3-1", {});
+      expect(res.storage_mode).toBe("s3_stored");
+      expect(progress[progress.length - 1]).toBe(100);
+    } finally {
+      vi.stubGlobal("XMLHttpRequest", origXHR);
+    }
+  });
+
+  it("uploads multipart S3 bundle with bounded concurrency of 3 and completes with sorted ETags", async () => {
+    const origXHR = globalThis.XMLHttpRequest;
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    class MockMultipartXHR {
+      status = 200;
+      statusText = "OK";
+      withCredentials = true;
+      upload: { onprogress: ((ev: ProgressEvent) => void) | null } = { onprogress: null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      partNum = 0;
+      open(_method: string, url: string) {
+        const m = url.match(/part=(\d+)/);
+        this.partNum = m ? Number(m[1]) : 0;
+      }
+      setRequestHeader() {}
+      getResponseHeader(name: string) {
+        return name.toLowerCase() === "etag" ? `"etag-${this.partNum}"` : null;
+      }
+      abort() {
+        this.onabort?.();
+      }
+      send() {
+        inFlight += 1;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+        setTimeout(() => {
+          inFlight -= 1;
+          this.onload?.();
+        }, 10);
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", MockMultipartXHR as unknown as typeof XMLHttpRequest);
+
+    vi.spyOn(computeApi, "initS3Bundle").mockResolvedValueOnce({
+      bundle: {
+        id: "b-mp-1",
+        workspace_id: "ws-1",
+        node_id: null,
+        filename: "big.tar.gz",
+        size_bytes: 50,
+        sha256: "b".repeat(64),
+        storage_backend: "s3",
+        storage_mode: "s3_stored",
+        upload_status: "pending",
+        created_at: "2026-12-30T00:00:00Z",
+      },
+      mode: "multipart",
+      upload_id: "u-1",
+      part_size: 10,
+      parts: [1, 2, 3, 4, 5].map((n) => ({
+        part_number: n,
+        upload_url: `https://cos.example.com/mp?part=${n}`,
+      })),
+      expires_at: "2026-12-30T00:15:00Z",
+    });
+    const completeSpy = vi.spyOn(computeApi, "completeS3Bundle").mockResolvedValueOnce({
+      id: "b-mp-1",
+      workspace_id: "ws-1",
+      node_id: null,
+      filename: "big.tar.gz",
+      size_bytes: 50,
+      sha256: "b".repeat(64),
+      storage_backend: "s3",
+      storage_mode: "s3_stored",
+      upload_status: "ready",
+      created_at: "2026-12-30T00:00:00Z",
+    });
+
+    try {
+      await computeApi.uploadBundleDirect(
+        "ws-1",
+        new File(["x".repeat(50)], "big.tar.gz", { type: "application/gzip" }),
+        { sha256: "b".repeat(64) }
+      );
+      expect(maxInFlight).toBeLessThanOrEqual(3);
+      expect(maxInFlight).toBeGreaterThanOrEqual(2);
+      expect(completeSpy).toHaveBeenCalledWith("ws-1", "b-mp-1", {
+        parts: [1, 2, 3, 4, 5].map((n) => ({ part_number: n, etag: `"etag-${n}"` })),
+      });
+    } finally {
+      vi.stubGlobal("XMLHttpRequest", origXHR);
+    }
+  });
+
+  it("allows browsing archived S3 outputs when node is offline or deleted and shows retry when failed & online", async () => {
+    const entries: ArtifactEntryDTO[] = [
+      {
+        name: "result.json",
+        path: "result.json",
+        size_bytes: 128,
+        is_dir: false,
+      },
+    ];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/artifacts")) {
+        return okJson({ data: { job_id: "job-arch", path: "", entries } });
+      }
+      return okJson({ data: [] });
+    });
+
+    const { rerender } = render(
+      <QueryClientProvider client={createQueryClient()}>
+        <ArtifactBrowser
+          wsId="ws-1"
+          jobId="job-arch"
+          artifactsPurged={false}
+          nodeOnline={false}
+          nodeDeleted={true}
+          artifactsStorageBackend="s3"
+          artifactsArchiveStatus="archived"
+          onRetryArchive={vi.fn()}
+        />
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText("Archived to COS")).toBeInTheDocument();
+    expect(await screen.findByText("result.json")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry archive" })).not.toBeInTheDocument();
+
+    const onRetry = vi.fn();
+    const user = userEvent.setup();
+    rerender(
+      <QueryClientProvider client={createQueryClient()}>
+        <ArtifactBrowser
+          wsId="ws-1"
+          jobId="job-fail"
+          artifactsPurged={false}
+          nodeOnline={true}
+          nodeDeleted={false}
+          artifactsStorageBackend="node"
+          artifactsArchiveStatus="failed"
+          artifactsArchiveError="upload timeout"
+          onRetryArchive={onRetry}
+        />
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText("Archive failed")).toBeInTheDocument();
+    expect(screen.getByText("upload timeout")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Retry archive" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists workspace-shared S3 bundles with badges and warns when node lacks s3_transfer", async () => {
+    vi.spyOn(computeApi, "listWorkspaceBundles").mockResolvedValue({
+      s3_enabled: true,
+      bundles: [
+        {
+          id: "b-cos-1",
+          workspace_id: "ws-1",
+          node_id: null,
+          filename: "shared-code.zip",
+          size_bytes: 2048,
+          sha256: "1234567890abcdef",
+          storage_mode: "s3_stored",
+          upload_status: "ready",
+          created_at: "2026-12-30T00:00:00Z",
+        },
+        {
+          id: "b-pend-1",
+          workspace_id: "ws-1",
+          node_id: null,
+          filename: "uploading.zip",
+          size_bytes: 1024,
+          sha256: "fedcba0987654321",
+          storage_mode: "s3_stored",
+          upload_status: "pending",
+          created_at: "2026-12-30T00:00:00Z",
+        },
+      ],
+    });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <SubmitJobModal
+          open={true}
+          onClose={vi.fn()}
+          wsId="ws-1"
+          nodes={[SAMPLE_NODE]}
+          initialNodeId="node-1"
+        />
+      </QueryClientProvider>
+    );
+
+    await user.click(screen.getByRole("button", { name: "Cached bundle" }));
+    const select = await screen.findByLabelText("Cached bundle");
+    expect(await within(select).findByText(/\[COS\] shared-code\.zip/)).toBeInTheDocument();
+    const pendingOpt = within(select).getByText(/\[Pending\] uploading\.zip/) as HTMLOptionElement;
+    expect(pendingOpt.disabled).toBe(true);
+
+    await user.selectOptions(select, "b-cos-1");
+    expect(
+      await screen.findByText("This node's agent does not support S3 bundles; please upgrade.")
+    ).toBeInTheDocument();
+  });
+
+  it("displays node_name_snapshot in JobDetailDrawer when node_id is null", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/compute/jobs/job-deleted-node/artifacts")) {
+        return okJson({
+          data: {
+            job_id: "job-deleted-node",
+            path: "",
+            entries: [{ name: "weights.pt", path: "weights.pt", size_bytes: 512, is_dir: false }],
+          },
+        });
+      }
+      if (url.includes("/compute/jobs/job-deleted-node")) {
+        return okJson({
+          data: {
+            id: "job-deleted-node",
+            workspace_id: "ws-1",
+            node_id: null,
+            node_name_snapshot: "retired-a100-node",
+            source: "web",
+            name: "archived-run",
+            command: "python eval.py",
+            env_preset: "venv-ws",
+            auto_install_requirements: false,
+            extra_env: {},
+            working_subdir: "",
+            output_subdir: "outputs",
+            status: "succeeded",
+            priority: 0,
+            timeout_sec: 3600,
+            error_message: "",
+            log_tail: "done",
+            artifacts_purged: false,
+            artifacts_summary: {},
+            artifacts_storage_backend: "s3",
+            artifacts_archive_status: "archived",
+            queued_at: "2026-12-30T00:00:00Z",
+            created_at: "2026-12-30T00:00:00Z",
+            updated_at: "2026-12-30T00:05:00Z",
+            is_mine: true,
+          },
+        });
+      }
+      return okJson({ data: [] });
+    });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <JobDetailDrawer
+          open={true}
+          onClose={vi.fn()}
+          wsId="ws-1"
+          jobId="job-deleted-node"
+          nodes={[SAMPLE_NODE]}
+          isAdmin={true}
+        />
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText(/retired-a100-node/)).toBeInTheDocument();
+    expect(screen.getByText("Archived to COS")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Artifacts" }));
+    expect(await screen.findByText("weights.pt")).toBeInTheDocument();
   });
 });

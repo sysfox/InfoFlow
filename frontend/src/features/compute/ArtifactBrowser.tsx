@@ -11,19 +11,31 @@ import {
   FileText,
   Folder,
   RefreshCw,
+  RotateCw,
   X,
 } from "lucide-react";
 import { ApiError } from "../../api/client";
 import { Badge, Button, EmptyState, Spinner } from "../../components/ui";
 import { formatBytes, formatTimeAgo } from "../nodes/utils";
 import { computeApi } from "./api";
-import { classifyArtifactPreview, type ArtifactEntryDTO } from "./types";
+import {
+  archiveStatusBadgeVariant,
+  classifyArtifactPreview,
+  type ArtifactArchiveStatus,
+  type ArtifactEntryDTO,
+} from "./types";
 
 export interface ArtifactBrowserProps {
   wsId: string;
   jobId: string;
   artifactsPurged: boolean;
   nodeOnline: boolean;
+  nodeDeleted?: boolean;
+  artifactsStorageBackend?: "node" | "s3" | string;
+  artifactsArchiveStatus?: ArtifactArchiveStatus | string;
+  artifactsArchiveError?: string;
+  onRetryArchive?: () => void;
+  retryingArchive?: boolean;
 }
 
 export function ArtifactBrowser({
@@ -31,6 +43,12 @@ export function ArtifactBrowser({
   jobId,
   artifactsPurged,
   nodeOnline,
+  nodeDeleted = false,
+  artifactsStorageBackend,
+  artifactsArchiveStatus,
+  artifactsArchiveError,
+  onRetryArchive,
+  retryingArchive = false,
 }: ArtifactBrowserProps) {
   const { t } = useTranslation("compute");
   const [currentPath, setCurrentPath] = useState("");
@@ -77,10 +95,24 @@ export function ArtifactBrowser({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobId]);
 
+  const isArchivedS3 =
+    artifactsStorageBackend === "s3" || artifactsArchiveStatus === "archived";
+  const canBrowse = !artifactsPurged && (isArchivedS3 || (!nodeDeleted && nodeOnline));
+  const showArchiveBanner = Boolean(
+    artifactsArchiveStatus && artifactsArchiveStatus !== "none"
+  );
+  const canRetryArchive = Boolean(
+    onRetryArchive &&
+      artifactsArchiveStatus === "failed" &&
+      !nodeDeleted &&
+      nodeOnline &&
+      !artifactsPurged
+  );
+
   const listQuery = useQuery({
     queryKey: ["compute-artifacts", wsId, jobId, currentPath],
     queryFn: () => computeApi.listArtifacts(wsId, jobId, currentPath),
-    enabled: Boolean(wsId && jobId && !artifactsPurged && nodeOnline),
+    enabled: Boolean(wsId && jobId && canBrowse),
     retry: false,
   });
 
@@ -192,20 +224,54 @@ export function ArtifactBrowser({
     setCurrentPath(parts.join("/"));
   };
 
+  const archiveBanner = showArchiveBanner ? (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-subtle bg-layer-1/60 px-3 py-2 text-12">
+      <div className="flex flex-wrap items-center gap-2 min-w-0">
+        <Badge variant={archiveStatusBadgeVariant(artifactsArchiveStatus)}>
+          {t(`artifacts.archiveStatus.${artifactsArchiveStatus}`, {
+            defaultValue: String(artifactsArchiveStatus),
+          })}
+        </Badge>
+        {artifactsArchiveError && (
+          <span className="text-11 text-secondary break-words font-code">
+            {artifactsArchiveError}
+          </span>
+        )}
+      </div>
+      {canRetryArchive && (
+        <Button
+          size="xs"
+          variant="secondary"
+          loading={retryingArchive}
+          onClick={onRetryArchive}
+        >
+          <RotateCw className="h-3 w-3" aria-hidden="true" />
+          {t("artifacts.retryArchive")}
+        </Button>
+      )}
+    </div>
+  ) : null;
+
   if (artifactsPurged) {
     return (
-      <EmptyState
-        icon={<Archive className="h-5 w-5" aria-hidden="true" />}
-        title={t("empty.artifactsPurged")}
-        description={t("artifacts.purgedNotice")}
-      />
+      <div className="space-y-3">
+        {archiveBanner}
+        <EmptyState
+          icon={<Archive className="h-5 w-5" aria-hidden="true" />}
+          title={t("empty.artifactsPurged")}
+          description={t("artifacts.purgedNotice")}
+        />
+      </div>
     );
   }
 
-  if (!nodeOnline) {
+  if (!canBrowse) {
     return (
-      <div className="rounded-xl border border-warning-subtle bg-warning-subtle/40 px-4 py-3 text-12 text-warning-primary">
-        {t("artifacts.offlineNotice")}
+      <div className="space-y-3">
+        {archiveBanner}
+        <div className="rounded-xl border border-warning-subtle bg-warning-subtle/40 px-4 py-3 text-12 text-warning-primary">
+          {nodeDeleted ? t("artifacts.nodeDeletedNotice") : t("artifacts.offlineNotice")}
+        </div>
       </div>
     );
   }
@@ -215,6 +281,7 @@ export function ArtifactBrowser({
 
   return (
     <div className="space-y-3">
+      {archiveBanner}
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1 min-w-0 text-12 font-code">

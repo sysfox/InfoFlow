@@ -47,6 +47,7 @@ export interface ComputeCapabilities {
   conda_available?: boolean;
   conda_bin?: string;
   cuda_version?: string;
+  s3_transfer?: boolean;
 }
 
 export interface ComputeConfig {
@@ -197,21 +198,70 @@ export type QueueEntry = ForeignQueueEntry | LocalQueueEntry;
 export interface BundleDTO {
   id: string;
   workspace_id: string;
-  node_id: string;
+  node_id: string | null;
   uploaded_by?: string | null;
   filename: string;
   size_bytes: number;
   sha256: string;
-  storage_mode: "node_cached" | "purged" | string;
+  storage_backend?: "local" | "s3" | string;
+  storage_key?: string;
+  storage_bucket?: string;
+  upload_status?: "pending" | "ready" | "failed" | string;
+  storage_mode: "node_cached" | "s3_stored" | "purged" | string;
   expires_at?: string | null;
   created_at: string;
 }
 
+export interface WorkspaceBundlesResponse {
+  bundles: BundleDTO[];
+  s3_enabled: boolean;
+}
+
+export interface InitBundleRequest {
+  filename: string;
+  size_bytes: number;
+  sha256: string;
+  content_type?: string;
+}
+
+export interface InitBundlePart {
+  part_number: number;
+  upload_url: string;
+}
+
+export interface InitBundleResponse {
+  bundle: BundleDTO;
+  mode: "single" | "multipart";
+  upload_url?: string;
+  upload_id?: string;
+  part_size?: number;
+  parts?: InitBundlePart[];
+  expires_at: string;
+}
+
+export interface CompleteBundlePart {
+  part_number: number;
+  etag: string;
+}
+
+export interface CompleteBundleRequest {
+  parts?: CompleteBundlePart[];
+}
+
+export type ArtifactArchiveStatus =
+  | "none"
+  | "pending"
+  | "uploading"
+  | "archived"
+  | "skipped_limit"
+  | "failed";
+
 export interface JobDTO {
   id: string;
   workspace_id: string;
-  node_id: string;
+  node_id: string | null;
   node_name?: string;
+  node_name_snapshot?: string;
   submitted_by?: string | null;
   submitter_name?: string;
   source: ComputeJobSource | string;
@@ -237,6 +287,13 @@ export interface JobDTO {
   log_tail: string;
   artifacts_purged: boolean;
   artifacts_summary: Record<string, unknown>;
+  artifacts_storage_backend?: "node" | "s3" | string;
+  artifacts_storage_bucket?: string;
+  artifacts_storage_prefix?: string;
+  artifacts_archive_status?: ArtifactArchiveStatus | string;
+  artifacts_archive_error?: string;
+  artifacts_archived_at?: string | null;
+  artifacts_expires_at?: string | null;
   gpu_peak_util?: number | null;
   gpu_peak_mem_mb?: number | null;
   queued_at: string;
@@ -555,4 +612,59 @@ export function jobStatusBadgeVariant(
     default:
       return "neutral";
   }
+}
+
+export function archiveStatusBadgeVariant(
+  status?: string | null
+): "neutral" | "accent" | "success" | "warning" | "danger" | "info" {
+  switch (status) {
+    case "archived":
+      return "success";
+    case "pending":
+    case "uploading":
+      return "info";
+    case "skipped_limit":
+      return "warning";
+    case "failed":
+      return "danger";
+    default:
+      return "neutral";
+  }
+}
+
+export type BundleBadgeLabelKey =
+  | "submit.bundleBadgeCos"
+  | "submit.bundleBadgeNodeCached"
+  | "submit.bundleBadgePending"
+  | "submit.bundleBadgeFailed";
+
+export function bundleStorageBadge(
+  bundle: Pick<BundleDTO, "storage_mode" | "upload_status">
+): {
+  variant: "neutral" | "accent" | "success" | "warning" | "danger" | "info";
+  labelKey: BundleBadgeLabelKey;
+} {
+  if (bundle.upload_status === "pending") {
+    return { variant: "info", labelKey: "submit.bundleBadgePending" };
+  }
+  if (bundle.upload_status === "failed") {
+    return { variant: "danger", labelKey: "submit.bundleBadgeFailed" };
+  }
+  if (bundle.storage_mode === "s3_stored") {
+    return { variant: "accent", labelKey: "submit.bundleBadgeCos" };
+  }
+  return { variant: "neutral", labelKey: "submit.bundleBadgeNodeCached" };
+}
+
+export function getJobNodeLabel(
+  job: { node_name?: string; node_name_snapshot?: string; node_id: string | null },
+  fallbackNode?: { display_name?: string; name?: string } | null
+): string {
+  return (
+    job.node_name ||
+    job.node_name_snapshot ||
+    fallbackNode?.display_name ||
+    fallbackNode?.name ||
+    (job.node_id ? job.node_id.slice(0, 8) : "-")
+  );
 }

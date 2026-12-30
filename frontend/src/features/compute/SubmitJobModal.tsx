@@ -8,6 +8,7 @@ import { formatBytes } from "../nodes/utils";
 import { computeApi } from "./api";
 import { CondaEnvModal } from "./CondaEnvModal";
 import {
+  bundleStorageBadge,
   canAutoInstallRequirements,
   DEFAULT_JOB_TIMEOUT_SEC,
   isIsolatedVenvPreset,
@@ -129,6 +130,7 @@ export function SubmitJobModal({
   const [uploadedBundle, setUploadedBundle] = useState<BundleDTO | null>(null);
   const [cachedBundleId, setCachedBundleId] = useState("");
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadStage, setUploadStage] = useState<"hashing" | "uploading" | "completing" | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
   const [submitError, setSubmitError] = useState("");
@@ -191,6 +193,7 @@ export function SubmitJobModal({
     setUploadedBundle(null);
     setCachedBundleId(prefill?.bundleId || "");
     setUploadProgress(null);
+    setUploadStage(null);
     setUploading(false);
     setUploadError("");
     setSubmitError("");
@@ -283,18 +286,26 @@ export function SubmitJobModal({
   const bundlesQuery = useQuery({
     queryKey: ["compute-bundles", wsId, nodeId],
     queryFn: async () => {
-      const res = await computeApi.listBundles(wsId, nodeId);
-      return (res.data ?? []).filter((b) => b.storage_mode === "node_cached");
+      const res = await computeApi.listWorkspaceBundles(wsId, nodeId || undefined);
+      if (Array.isArray(res)) {
+        return { bundles: res as BundleDTO[], s3_enabled: false };
+      }
+      return {
+        bundles: res?.bundles ?? [],
+        s3_enabled: Boolean(res?.s3_enabled),
+      };
     },
-    enabled: Boolean(open && wsId && nodeId),
+    enabled: Boolean(open && wsId && (nodeId || submittableNodes.length === 0)),
     staleTime: 10_000,
   });
+
+  const s3Enabled = Boolean(bundlesQuery.data?.s3_enabled);
 
   const handleUploadBundle = async (
     file: File
   ): Promise<{ bundle: BundleDTO | null; error: string | null }> => {
-    if (!nodeId) return { bundle: null, error: t("submit.validationError") };
-    if (selectedNode && !selectedNode.connected) {
+    if (!s3Enabled && !nodeId) return { bundle: null, error: t("submit.validationError") };
+    if (!s3Enabled && selectedNode && !selectedNode.connected) {
       const msg = t("submit.nodeOfflineError");
       setUploadError(msg);
       return { bundle: null, error: msg };
@@ -303,18 +314,25 @@ export function SubmitJobModal({
     setUploadError("");
     setUploading(true);
     setUploadProgress(0);
+    setUploadStage(s3Enabled ? "hashing" : "uploading");
     const controller = new AbortController();
     uploadAbortRef.current = controller;
     try {
-      const bundle = await computeApi.uploadBundle(
-        wsId,
-        nodeId,
-        file,
-        (pct) => setUploadProgress(pct),
-        controller.signal
-      );
+      const bundle = s3Enabled
+        ? await computeApi.uploadBundleDirect(wsId, file, {
+            onProgress: (pct) => setUploadProgress(pct),
+            onStage: (st) => setUploadStage(st),
+            signal: controller.signal,
+          })
+        : await computeApi.uploadBundle(
+            wsId,
+            nodeId,
+            file,
+            (pct) => setUploadProgress(pct),
+            controller.signal
+          );
       setUploadedBundle(bundle);
-      void queryClient.invalidateQueries({ queryKey: ["compute-bundles", wsId, nodeId] });
+      void queryClient.invalidateQueries({ queryKey: ["compute-bundles", wsId] });
       return { bundle, error: null };
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
@@ -334,6 +352,7 @@ export function SubmitJobModal({
       if (uploadAbortRef.current === controller) {
         uploadAbortRef.current = null;
         setUploading(false);
+        setUploadStage(null);
       }
     }
   };
@@ -343,6 +362,7 @@ export function SubmitJobModal({
     setSelectedFile(file);
     setUploadedBundle(null);
     setUploadProgress(null);
+    setUploadStage(null);
     setUploadError("");
     setName((prev) => (prev.trim() ? prev : stripArchiveExt(file.name)));
     void handleUploadBundle(file);
@@ -355,6 +375,7 @@ export function SubmitJobModal({
     setSelectedFile(null);
     setUploadedBundle(null);
     setUploadProgress(null);
+    setUploadStage(null);
     setUploadError("");
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
@@ -451,7 +472,19 @@ export function SubmitJobModal({
     },
   });
 
-  const cachedBundles = bundlesQuery.data ?? [];
+  const cachedBundles = (bundlesQuery.data?.bundles ?? []).filter(
+    (b) => b.storage_mode !== "purged"
+  );
+  const selectedCachedBundle =
+    bundleMode === "cached" && cachedBundleId
+      ? cachedBundles.find((b) => b.id === cachedBundleId) ?? null
+      : null;
+  const activeBundle = bundleMode === "cached" ? selectedCachedBundle : uploadedBundle;
+  const nodeMissingS3Support = Boolean(
+    activeBundle?.storage_mode === "s3_stored" &&
+      selectedNode &&
+      selectedNode.compute_capabilities?.s3_transfer !== true
+  );
 
   const getPresetTag = (preset: ComputeEnvPreset): string => {
     if (preset.kind.toLowerCase() === "matlab") return t("submit.envBadgeMatlab");
@@ -507,8 +540,12 @@ export function SubmitJobModal({
               onChange={(e) => {
                 setNodeId(e.target.value);
                 setPendingCreatedPreset(null);
-                clearSelectedFile();
-                setCachedBundleId("");
+                if (!s3Enabled) {
+                  clearSelectedFile();
+                }
+                if (selectedCachedBundle?.storage_mode !== "s3_stored") {
+                  setCachedBundleId("");
+                }
               }}
               className={selectClass}
             >
@@ -617,7 +654,14 @@ export function SubmitJobModal({
                       <span className="text-11 font-code text-tertiary shrink-0">
                         {formatBytes(selectedFile.size)}
                       </span>
-                      {uploadedBundle && <Badge variant="success">{t("submit.uploaded")}</Badge>}
+                      {uploadedBundle && (
+                        <>
+                          <Badge variant={bundleStorageBadge(uploadedBundle).variant}>
+                            {t(bundleStorageBadge(uploadedBundle).labelKey)}
+                          </Badge>
+                          <Badge variant="success">{t("submit.uploaded")}</Badge>
+                        </>
+                      )}
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
                       {uploadError && (
@@ -644,7 +688,11 @@ export function SubmitJobModal({
                   {uploading && uploadProgress !== null && (
                     <div className="space-y-1">
                       <div className="text-11 text-secondary">
-                        {t("submit.uploading", { percent: uploadProgress })}
+                        {uploadStage === "completing"
+                          ? t("submit.bundleDirectCompleting")
+                          : s3Enabled
+                            ? t("submit.bundleDirectUploading", { percent: uploadProgress })
+                            : t("submit.uploading", { percent: uploadProgress })}
                       </div>
                       <div className="h-1.5 rounded-full bg-layer-2 overflow-hidden">
                         <div
@@ -664,19 +712,39 @@ export function SubmitJobModal({
               )}
             </div>
           ) : (
-            <select
-              aria-label={t("submit.bundleModeCached")}
-              value={cachedBundleId}
-              onChange={(e) => setCachedBundleId(e.target.value)}
-              className={selectClass}
-            >
-              <option value="">{t("submit.bundleNone")}</option>
-              {cachedBundles.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.filename} · {formatBytes(b.size_bytes)} · {b.sha256.slice(0, 8)}
-                </option>
-              ))}
-            </select>
+            <div className="space-y-1.5">
+              <select
+                aria-label={t("submit.bundleModeCached")}
+                value={cachedBundleId}
+                onChange={(e) => setCachedBundleId(e.target.value)}
+                className={selectClass}
+              >
+                <option value="">{t("submit.bundleNone")}</option>
+                {cachedBundles.map((b) => {
+                  const badge = bundleStorageBadge(b);
+                  const selectable = !b.upload_status || b.upload_status === "ready";
+                  return (
+                    <option key={b.id} value={b.id} disabled={!selectable}>
+                      [{t(badge.labelKey)}] {b.filename} · {formatBytes(b.size_bytes)} ·{" "}
+                      {b.sha256.slice(0, 8)}
+                    </option>
+                  );
+                })}
+              </select>
+              {selectedCachedBundle && (
+                <div className="flex flex-wrap items-center gap-2 text-11 text-tertiary">
+                  <Badge variant={bundleStorageBadge(selectedCachedBundle).variant}>
+                    {t(bundleStorageBadge(selectedCachedBundle).labelKey)}
+                  </Badge>
+                  <span className="font-code">{formatBytes(selectedCachedBundle.size_bytes)}</span>
+                </div>
+              )}
+            </div>
+          )}
+          {nodeMissingS3Support && (
+            <p role="alert" className="text-11 text-warning-primary">
+              {t("submit.agentNoS3Support")}
+            </p>
           )}
         </div>
 

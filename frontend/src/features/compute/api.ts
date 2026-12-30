@@ -3,6 +3,8 @@ import type { ApiErrorPayload, DataResponse } from "../../types/api";
 import type {
   ArtifactListDTO,
   BundleDTO,
+  CompleteBundlePart,
+  CompleteBundleRequest,
   ComputeEnvPreset,
   ComputeMetricPoint,
   ComputeNodeDTO,
@@ -10,6 +12,8 @@ import type {
   CreateCondaEnvRequest,
   EnvOpProgressEvent,
   EnvOpState,
+  InitBundleRequest,
+  InitBundleResponse,
   JobDTO,
   JobLogsDTO,
   LogChunk,
@@ -17,6 +21,7 @@ import type {
   SubmitJobRequest,
   UpdateWorkspaceBindingRequest,
   WorkspaceBindingDTO,
+  WorkspaceBundlesResponse,
 } from "./types";
 
 const enc = encodeURIComponent;
@@ -79,6 +84,90 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   }
 }
 
+export const DEFAULT_MULTIPART_PART_SIZE = 16 * 1024 * 1024;
+export const MULTIPART_CONCURRENCY = 3;
+
+export async function computeFileSha256Hex(file: Blob): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  const digest = await crypto.subtle.digest("SHA-256", buffer);
+  const bytes = new Uint8Array(digest);
+  let hex = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    hex += bytes[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+function xhrPutPresigned(
+  url: string,
+  body: Blob,
+  contentType?: string,
+  onProgress?: (loaded: number) => void,
+  signal?: AbortSignal
+): Promise<{ etag: string }> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Upload aborted", "AbortError"));
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url, true);
+    xhr.withCredentials = false;
+    if (contentType) {
+      xhr.setRequestHeader("Content-Type", contentType);
+    }
+
+    const onAbort = () => xhr.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+
+    if (xhr.upload && onProgress) {
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) {
+          onProgress(ev.loaded);
+        }
+      };
+    }
+
+    xhr.onload = () => {
+      cleanup();
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress?.(body.size);
+        const etag = xhr.getResponseHeader("ETag") || xhr.getResponseHeader("etag") || "";
+        resolve({ etag });
+        return;
+      }
+      reject(
+        new ApiError(xhr.status, {
+          code: "UPLOAD_FAILED",
+          message: xhr.statusText || `Direct upload failed (HTTP ${xhr.status})`,
+        })
+      );
+    };
+
+    xhr.onerror = () => {
+      cleanup();
+      reject(
+        new ApiError(0, {
+          code: "NETWORK_ERROR",
+          message: "Network error during direct object upload",
+        })
+      );
+    };
+
+    xhr.onabort = () => {
+      cleanup();
+      reject(new DOMException("Upload aborted", "AbortError"));
+    };
+
+    xhr.send(body);
+  });
+}
+
 export interface JobLogStreamOptions {
   wsId: string;
   jobId: string;
@@ -135,6 +224,154 @@ export const computeApi = {
     api.getList<BundleDTO>(
       `/api/v1/workspaces/${enc(wsId)}/compute/nodes/${enc(nodeId)}/bundles`
     ),
+
+  listWorkspaceBundles: (wsId: string, nodeId?: string) =>
+    api.getData<WorkspaceBundlesResponse>(
+      `/api/v1/workspaces/${enc(wsId)}/compute/bundles`,
+      nodeId ? { node_id: nodeId } : undefined
+    ),
+
+  initS3Bundle: (wsId: string, payload: InitBundleRequest) =>
+    api.postData<InitBundleResponse>(
+      `/api/v1/workspaces/${enc(wsId)}/compute/bundles/init`,
+      payload
+    ),
+
+  completeS3Bundle: (wsId: string, bundleId: string, payload?: CompleteBundleRequest) =>
+    api.postData<BundleDTO>(
+      `/api/v1/workspaces/${enc(wsId)}/compute/bundles/${enc(bundleId)}/complete`,
+      payload ?? {}
+    ),
+
+  deleteWorkspaceBundle: (wsId: string, bundleId: string) =>
+    api.delete<{ deleted: boolean; id: string }>(
+      `/api/v1/workspaces/${enc(wsId)}/compute/bundles/${enc(bundleId)}`
+    ),
+
+  retryArtifactArchive: (wsId: string, jobId: string) =>
+    api.postData<{ status: string }>(
+      `/api/v1/workspaces/${enc(wsId)}/compute/jobs/${enc(jobId)}/artifacts/archive/retry`
+    ),
+
+  uploadBundleDirect: async (
+    wsId: string,
+    file: File,
+    options?: {
+      onProgress?: (percent: number) => void;
+      onStage?: (stage: "hashing" | "uploading" | "completing") => void;
+      signal?: AbortSignal;
+      sha256?: string;
+      concurrency?: number;
+    }
+  ): Promise<BundleDTO> => {
+    const { onProgress, onStage, signal, concurrency = MULTIPART_CONCURRENCY } = options ?? {};
+    if (signal?.aborted) {
+      throw new DOMException("Upload aborted", "AbortError");
+    }
+
+    onStage?.("hashing");
+    const sha256 = options?.sha256 ?? (await computeFileSha256Hex(file));
+    if (signal?.aborted) {
+      throw new DOMException("Upload aborted", "AbortError");
+    }
+
+    const initRes = await computeApi.initS3Bundle(wsId, {
+      filename: file.name,
+      size_bytes: file.size,
+      sha256,
+      content_type: "application/octet-stream",
+    });
+
+    const bundleId = initRes.bundle.id;
+    const totalBytes = Math.max(file.size, 1);
+
+    try {
+      onStage?.("uploading");
+      if (initRes.mode === "single") {
+        if (!initRes.upload_url) {
+          throw new ApiError(502, {
+            code: "INVALID_RESPONSE",
+            message: "Missing presigned upload URL",
+          });
+        }
+        await xhrPutPresigned(
+          initRes.upload_url,
+          file,
+          "application/octet-stream",
+          (loaded) => {
+            onProgress?.(Math.min(100, Math.round((loaded / totalBytes) * 100)));
+          },
+          signal
+        );
+        onStage?.("completing");
+        const completed = await computeApi.completeS3Bundle(wsId, bundleId, {});
+        onProgress?.(100);
+        return completed;
+      }
+
+      const parts = initRes.parts ?? [];
+      if (parts.length === 0) {
+        throw new ApiError(502, {
+          code: "INVALID_RESPONSE",
+          message: "Missing multipart upload URLs",
+        });
+      }
+      const partSize = initRes.part_size && initRes.part_size > 0
+        ? initRes.part_size
+        : DEFAULT_MULTIPART_PART_SIZE;
+
+      const partLoaded = new Map<number, number>();
+      const completedParts: CompleteBundlePart[] = [];
+      let nextIdx = 0;
+      const workerCount = Math.max(1, Math.min(concurrency, parts.length));
+
+      const reportAggregate = () => {
+        if (!onProgress) return;
+        let sum = 0;
+        for (const v of partLoaded.values()) sum += v;
+        onProgress(Math.min(100, Math.round((sum / totalBytes) * 100)));
+      };
+
+      const runWorker = async () => {
+        while (nextIdx < parts.length) {
+          if (signal?.aborted) {
+            throw new DOMException("Upload aborted", "AbortError");
+          }
+          const idx = nextIdx;
+          nextIdx += 1;
+          const part = parts[idx];
+          const start = (part.part_number - 1) * partSize;
+          const end = Math.min(file.size, start + partSize);
+          const slice = file.slice(start, end);
+          const { etag } = await xhrPutPresigned(
+            part.upload_url,
+            slice,
+            undefined,
+            (loaded) => {
+              partLoaded.set(part.part_number, loaded);
+              reportAggregate();
+            },
+            signal
+          );
+          completedParts.push({ part_number: part.part_number, etag });
+        }
+      };
+
+      const workers = Array.from({ length: workerCount }, () => runWorker());
+      await Promise.all(workers);
+
+      completedParts.sort((a, b) => a.part_number - b.part_number);
+      onStage?.("completing");
+      const completed = await computeApi.completeS3Bundle(wsId, bundleId, {
+        parts: completedParts,
+      });
+      onProgress?.(100);
+      return completed;
+    } catch (err) {
+      void computeApi.deleteWorkspaceBundle(wsId, bundleId).catch(() => {});
+      throw err;
+    }
+  },
 
   uploadBundle: (
     wsId: string,

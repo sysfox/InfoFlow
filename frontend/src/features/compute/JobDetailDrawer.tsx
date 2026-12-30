@@ -10,7 +10,9 @@ import { formatTimeAgo } from "../nodes/utils";
 import { ArtifactBrowser } from "./ArtifactBrowser";
 import { computeApi } from "./api";
 import {
+  archiveStatusBadgeVariant,
   formatDurationSec,
+  getJobNodeLabel,
   isActiveJobStatus,
   isTerminalJobStatus,
   jobStatusBadgeVariant,
@@ -53,6 +55,7 @@ export function JobDetailDrawer({
   const [logError, setLogError] = useState("");
   const [prepProgress, setPrepProgress] = useState<{ stage: string; pct: number } | null>(null);
   const [cancelError, setCancelError] = useState("");
+  const [archiveRetryError, setArchiveRetryError] = useState("");
   const [copiedLogs, setCopiedLogs] = useState(false);
   const logEndRef = useRef<HTMLDivElement>(null);
 
@@ -64,6 +67,7 @@ export function JobDetailDrawer({
     setLogError("");
     setPrepProgress(null);
     setCancelError("");
+    setArchiveRetryError("");
   }, [open, jobId]);
 
   const jobQuery = useQuery({
@@ -71,15 +75,20 @@ export function JobDetailDrawer({
     queryFn: () => computeApi.getJob(wsId, jobId!),
     enabled: Boolean(open && wsId && jobId),
     refetchInterval: (query) => {
-      const status = query.state.data?.status;
-      return status && !isTerminalJobStatus(status) ? 5_000 : false;
+      const data = query.state.data;
+      if (!data) return false;
+      const archiving =
+        data.artifacts_archive_status === "pending" ||
+        data.artifacts_archive_status === "uploading";
+      return !isTerminalJobStatus(data.status) || archiving ? 5_000 : false;
     },
   });
 
   const job = jobQuery.data ?? null;
   const canInspect = Boolean(job && (isAdmin || job.is_mine));
-  const node = job ? nodes.find((n) => n.id === job.node_id) ?? null : null;
+  const node = job && job.node_id ? nodes.find((n) => n.id === job.node_id) ?? null : null;
   const nodeOnline = Boolean(node?.connected);
+  const nodeDeleted = Boolean(job && !job.node_id);
 
   // Live SSE log stream (or fallback static log tail for terminal jobs)
   useEffect(() => {
@@ -141,9 +150,22 @@ export function JobDetailDrawer({
 
   const metricsQuery = useQuery({
     queryKey: ["compute-node-metrics", wsId, job?.node_id],
-    queryFn: () => computeApi.getNodeMetrics(wsId, job!.node_id, "1h"),
-    enabled: Boolean(open && job && tab === "metrics" && canInspect),
+    queryFn: () => computeApi.getNodeMetrics(wsId, job!.node_id!, "1h"),
+    enabled: Boolean(open && job && job.node_id && tab === "metrics" && canInspect),
     refetchInterval: job && !isTerminalJobStatus(job.status) ? 10_000 : false,
+  });
+
+  const retryArchiveMutation = useMutation({
+    mutationFn: () => computeApi.retryArtifactArchive(wsId, job!.id),
+    onSuccess: () => {
+      setArchiveRetryError("");
+      void queryClient.invalidateQueries({ queryKey: ["compute-job", wsId, job?.id] });
+    },
+    onError: (err) => {
+      setArchiveRetryError(
+        err instanceof ApiError ? err.message : t("artifacts.retryArchiveFailed")
+      );
+    },
   });
 
   const cancelMutation = useMutation({
@@ -191,13 +213,19 @@ export function JobDetailDrawer({
               <Badge variant="neutral">
                 {t(`source.${job.source}`, { defaultValue: job.source })}
               </Badge>
+              {job.artifacts_archive_status && job.artifacts_archive_status !== "none" && (
+                <Badge variant={archiveStatusBadgeVariant(job.artifacts_archive_status)}>
+                  {t(`artifacts.archiveStatus.${job.artifacts_archive_status}`, {
+                    defaultValue: job.artifacts_archive_status,
+                  })}
+                </Badge>
+              )}
             </>
           )}
         </div>
         {job && (
           <p className="text-11 text-tertiary font-code truncate">
-            {job.node_name || node?.display_name || job.node_id.slice(0, 8)} ·{" "}
-            {job.submitter_name || "-"} · {job.id.slice(0, 8)}
+            {getJobNodeLabel(job, node)} · {job.submitter_name || "-"} · {job.id.slice(0, 8)}
           </p>
         )}
       </div>
@@ -480,7 +508,11 @@ export function JobDetailDrawer({
 
                   {tab === "metrics" && (
                     <div className="space-y-4">
-                      {metricsQuery.isLoading ? (
+                      {nodeDeleted ? (
+                        <div className="rounded-xl border border-warning-subtle bg-warning-subtle/40 px-4 py-3 text-12 text-warning-primary">
+                          {t("artifacts.nodeDeletedNotice")}
+                        </div>
+                      ) : metricsQuery.isLoading ? (
                         <div className="space-y-4" role="status" aria-busy="true">
                           <Skeleton rounded="lg" className="h-[190px] w-full" />
                           <Skeleton rounded="lg" className="h-[190px] w-full" />
@@ -529,12 +561,32 @@ export function JobDetailDrawer({
                   )}
 
                   {tab === "artifacts" && (
-                    <ArtifactBrowser
-                      wsId={wsId}
-                      jobId={job.id}
-                      artifactsPurged={job.artifacts_purged}
-                      nodeOnline={nodeOnline}
-                    />
+                    <div className="space-y-3">
+                      {archiveRetryError && (
+                        <div
+                          role="alert"
+                          className="rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-12 text-danger-primary"
+                        >
+                          {archiveRetryError}
+                        </div>
+                      )}
+                      <ArtifactBrowser
+                        wsId={wsId}
+                        jobId={job.id}
+                        artifactsPurged={job.artifacts_purged}
+                        nodeOnline={nodeOnline}
+                        nodeDeleted={nodeDeleted}
+                        artifactsStorageBackend={job.artifacts_storage_backend}
+                        artifactsArchiveStatus={job.artifacts_archive_status}
+                        artifactsArchiveError={job.artifacts_archive_error}
+                        onRetryArchive={
+                          !nodeDeleted && nodeOnline
+                            ? () => retryArchiveMutation.mutate()
+                            : undefined
+                        }
+                        retryingArchive={retryArchiveMutation.isPending}
+                      />
+                    </div>
                   )}
                 </div>
               </>
