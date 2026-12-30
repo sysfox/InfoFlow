@@ -28,6 +28,7 @@
   "delete": "删除",
   "saved": "已保存",
   "errors": {
+    "loadFailed": "加载自定义字段失败",
     "saveFailed": "操作失败"
   }
 }

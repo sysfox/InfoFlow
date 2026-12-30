@@ -3,7 +3,6 @@ import { api } from "../../api/client";
 import type {
   CreateFieldDefPayload,
   CustomFieldDef,
-  CustomFieldsTFn,
   IssueCustomFieldValue,
   UpsertFieldValueEntry,
 } from "./types";
@@ -66,7 +65,6 @@ export function deleteIssueFieldValue(
   return api.delete<void>(`${valuesBase(wsId, projId, issueId)}/${fieldId}`);
 }
 
-export function useCustomFieldsT(): CustomFieldsTFn {
-  const { t } = useTranslation("customFields" as never);
-  return t as unknown as CustomFieldsTFn;
+export function useCustomFieldsT() {
+  return useTranslation("customFields").t;
 }

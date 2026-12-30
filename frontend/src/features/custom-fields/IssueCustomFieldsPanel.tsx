@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SlidersHorizontal } from "lucide-react";
 import { Button, Input, SkeletonRow, cn } from "../../components/ui";
@@ -24,6 +24,7 @@ export function IssueCustomFieldsPanel({
   readOnly = false,
 }: IssueCustomFieldsPanelProps) {
   const t = useCustomFieldsT();
+  const idPrefix = useId();
   const queryClient = useQueryClient();
 
   const [draft, setDraft] = useState<Record<string, unknown>>({});
@@ -74,16 +75,24 @@ export function IssueCustomFieldsPanel({
   if (valuesQuery.isLoading) {
     return <SkeletonRow />;
   }
+  if (valuesQuery.isError) {
+    return (
+      <div className="rounded-lg border border-subtle bg-surface-1 p-3.5 text-12 text-danger-primary">
+        {t("errors.loadFailed")}
+      </div>
+    );
+  }
   if (fields.length === 0) {
     return null;
   }
 
-  const renderControl = (field: IssueCustomFieldValue) => {
+  const renderControl = (field: IssueCustomFieldValue, controlId: string) => {
     const val = draft[field.field_id];
     switch (field.field_type) {
       case "checkbox":
         return (
           <input
+            id={controlId}
             type="checkbox"
             disabled={readOnly}
             checked={Boolean(val)}
@@ -94,6 +103,7 @@ export function IssueCustomFieldsPanel({
       case "number":
         return (
           <Input
+            id={controlId}
             type="number"
             disabled={readOnly}
             value={val === null || val === undefined ? "" : String(val)}
@@ -105,6 +115,7 @@ export function IssueCustomFieldsPanel({
       case "date":
         return (
           <Input
+            id={controlId}
             type="date"
             disabled={readOnly}
             value={typeof val === "string" ? val : ""}
@@ -114,6 +125,8 @@ export function IssueCustomFieldsPanel({
       case "select":
         return (
           <select
+            id={controlId}
+            aria-label={field.name}
             disabled={readOnly}
             value={typeof val === "string" ? val : ""}
             onChange={(e) => setField(field.field_id, e.target.value || null)}
@@ -130,13 +143,14 @@ export function IssueCustomFieldsPanel({
       case "multi_select": {
         const selected = Array.isArray(val) ? (val as string[]) : [];
         return (
-          <div className="flex flex-wrap gap-1">
+          <div role="group" aria-labelledby={controlId} className="flex flex-wrap gap-1">
             {(field.options ?? []).map((opt) => {
               const active = selected.includes(opt.value);
               return (
                 <button
                   key={opt.value}
                   type="button"
+                  aria-pressed={active}
                   disabled={readOnly}
                   onClick={() => {
                     const next = active
@@ -161,6 +175,7 @@ export function IssueCustomFieldsPanel({
       case "url":
         return (
           <Input
+            id={controlId}
             type="url"
             disabled={readOnly}
             value={typeof val === "string" ? val : ""}
@@ -171,6 +186,7 @@ export function IssueCustomFieldsPanel({
       default:
         return (
           <Input
+            id={controlId}
             type="text"
             disabled={readOnly}
             value={typeof val === "string" ? val : val === null || val === undefined ? "" : String(val)}
@@ -203,15 +219,25 @@ export function IssueCustomFieldsPanel({
       )}
 
       <div className="space-y-2.5">
-        {fields.map((f) => (
-          <div key={f.field_id} className="grid grid-cols-3 items-center gap-2">
-            <label className="truncate text-12 text-secondary">
-              {f.name}
-              {f.is_required && <span className="ml-0.5 text-danger-primary">*</span>}
-            </label>
-            <div className="col-span-2">{renderControl(f)}</div>
-          </div>
-        ))}
+        {fields.map((f) => {
+          const controlId = `${idPrefix}-${f.field_id}`;
+          return (
+            <div key={f.field_id} className="grid grid-cols-3 items-center gap-2">
+              {f.field_type === "multi_select" ? (
+                <span id={controlId} className="truncate text-12 text-secondary">
+                  {f.name}
+                  {f.is_required && <span className="ml-0.5 text-danger-primary">*</span>}
+                </span>
+              ) : (
+                <label htmlFor={controlId} className="truncate text-12 text-secondary">
+                  {f.name}
+                  {f.is_required && <span className="ml-0.5 text-danger-primary">*</span>}
+                </label>
+              )}
+              <div className="col-span-2">{renderControl(f, controlId)}</div>
+            </div>
+          );
+        })}
       </div>
     </div>
   );

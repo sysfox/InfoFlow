@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, SlidersHorizontal, Trash2 } from "lucide-react";
 import { Badge, Button, EmptyState, Input, Modal, SkeletonRow } from "../../components/ui";
@@ -34,15 +34,18 @@ export function CustomFieldsManager({
   readOnly = false,
 }: CustomFieldsManagerProps) {
   const t = useCustomFieldsT();
+  const idPrefix = useId();
   const queryClient = useQueryClient();
 
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
   const [fieldKey, setFieldKey] = useState("");
+  const [keyEdited, setKeyEdited] = useState(false);
   const [fieldType, setFieldType] = useState<CustomFieldType>("text");
   const [optionsText, setOptionsText] = useState("");
   const [isRequired, setIsRequired] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const defsKey = customFieldKeys.defs(workspaceId, projectId);
   const defsQuery = useQuery({
@@ -71,20 +74,23 @@ export function CustomFieldsManager({
     },
     onSuccess: () => {
       setErrorMsg(null);
+      setFormError(null);
       setCreateOpen(false);
       setName("");
       setFieldKey("");
+      setKeyEdited(false);
       setFieldType("text");
       setOptionsText("");
       setIsRequired(false);
       void queryClient.invalidateQueries({ queryKey: defsKey });
     },
-    onError: () => setErrorMsg(t("errors.saveFailed")),
+    onError: () => setFormError(t("errors.saveFailed")),
   });
 
   const deleteMut = useMutation({
     mutationFn: (fieldId: string) => deleteFieldDef(workspaceId, projectId, fieldId),
     onSuccess: () => {
+      setErrorMsg(null);
       void queryClient.invalidateQueries({ queryKey: defsKey });
     },
     onError: () => setErrorMsg(t("errors.saveFailed")),
@@ -100,7 +106,13 @@ export function CustomFieldsManager({
           <h2 className="text-15 font-semibold text-primary">{t("title")}</h2>
         </div>
         {!readOnly && (
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
+          <Button
+            size="sm"
+            onClick={() => {
+              setFormError(null);
+              setCreateOpen(true);
+            }}
+          >
             <Plus className="h-3.5 w-3.5" />
             <span>{t("newField")}</span>
           </Button>
@@ -118,6 +130,8 @@ export function CustomFieldsManager({
           <SkeletonRow />
           <SkeletonRow />
         </div>
+      ) : defsQuery.isError ? (
+        <p className="text-13 text-danger-primary">{t("errors.loadFailed")}</p>
       ) : defs.length === 0 ? (
         <EmptyState icon={<SlidersHorizontal className="h-5 w-5" />} title={t("empty")} />
       ) : (
@@ -167,23 +181,40 @@ export function CustomFieldsManager({
         </div>
       )}
 
-      <Modal open={createOpen} onClose={() => setCreateOpen(false)} title={t("createField")}>
+      <Modal
+        open={createOpen}
+        onClose={() => {
+          setFormError(null);
+          setCreateOpen(false);
+        }}
+        title={t("createField")}
+      >
         <form
           onSubmit={(e) => {
             e.preventDefault();
             if (!name.trim() || !fieldKey.trim()) return;
+            setFormError(null);
             createMut.mutate();
           }}
           className="space-y-3"
         >
           <div className="space-y-1">
-            <label className="text-12 font-medium text-secondary">{t("nameLabel")}</label>
+            <label htmlFor={`${idPrefix}-name`} className="text-12 font-medium text-secondary">
+              {t("nameLabel")}
+            </label>
             <Input
+              id={`${idPrefix}-name`}
               value={name}
               onChange={(e) => {
-                setName(e.target.value);
-                if (!fieldKey) {
-                  setFieldKey(e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, ""));
+                const nextName = e.target.value;
+                setName(nextName);
+                if (!keyEdited) {
+                  setFieldKey(
+                    nextName
+                      .toLowerCase()
+                      .replace(/[^a-z0-9]+/g, "_")
+                      .replace(/^_|_$/g, "")
+                  );
                 }
               }}
               placeholder={t("namePlaceholder")}
@@ -191,17 +222,27 @@ export function CustomFieldsManager({
             />
           </div>
           <div className="space-y-1">
-            <label className="text-12 font-medium text-secondary">{t("keyLabel")}</label>
+            <label htmlFor={`${idPrefix}-key`} className="text-12 font-medium text-secondary">
+              {t("keyLabel")}
+            </label>
             <Input
+              id={`${idPrefix}-key`}
               value={fieldKey}
-              onChange={(e) => setFieldKey(e.target.value)}
+              onChange={(e) => {
+                setKeyEdited(true);
+                setFieldKey(e.target.value);
+              }}
               placeholder={t("keyPlaceholder")}
               required
             />
           </div>
           <div className="space-y-1">
-            <label className="text-12 font-medium text-secondary">{t("typeLabel")}</label>
+            <label htmlFor={`${idPrefix}-type`} className="text-12 font-medium text-secondary">
+              {t("typeLabel")}
+            </label>
             <select
+              id={`${idPrefix}-type`}
+              aria-label={t("typeLabel")}
               value={fieldType}
               onChange={(e) => setFieldType(e.target.value as CustomFieldType)}
               className="w-full rounded-md border border-subtle bg-canvas px-2.5 py-2 text-13 text-primary focus:outline-none focus:ring-1 focus:ring-accent-primary"
@@ -215,8 +256,11 @@ export function CustomFieldsManager({
           </div>
           {(fieldType === "select" || fieldType === "multi_select") && (
             <div className="space-y-1">
-              <label className="text-12 font-medium text-secondary">{t("optionsLabel")}</label>
+              <label htmlFor={`${idPrefix}-options`} className="text-12 font-medium text-secondary">
+                {t("optionsLabel")}
+              </label>
               <Input
+                id={`${idPrefix}-options`}
                 value={optionsText}
                 onChange={(e) => setOptionsText(e.target.value)}
                 placeholder={t("optionsPlaceholder")}
@@ -232,8 +276,16 @@ export function CustomFieldsManager({
             />
             {t("requiredLabel")}
           </label>
+          {formError && <p className="text-12 text-danger-primary">{formError}</p>}
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="ghost" onClick={() => setCreateOpen(false)}>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                setFormError(null);
+                setCreateOpen(false);
+              }}
+            >
               {t("cancel")}
             </Button>
             <Button
