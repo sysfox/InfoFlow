@@ -195,3 +195,74 @@ func TestExtractPrinterStateAndPollThrottle(t *testing.T) {
 		t.Fatal("claim after throttle window should succeed")
 	}
 }
+
+func TestComputePrinterOnline(t *testing.T) {
+	now := time.Now().UTC()
+	fresh := now.Add(-10 * time.Second)
+	stale := now.Add(-(printerOnlineStaleAfter + time.Second))
+
+	cases := []struct {
+		name string
+		dto  NodePrinterDTO
+		want bool
+	}{
+		{
+			name: "node disconnected",
+			dto:  NodePrinterDTO{NodeConnected: false, IP: "192.168.1.50", LastState: "idle", LastSeenAt: &fresh},
+			want: false,
+		},
+		{
+			name: "empty ip",
+			dto:  NodePrinterDTO{NodeConnected: true, IP: "  ", LastState: "idle", LastSeenAt: &fresh},
+			want: false,
+		},
+		{
+			name: "offline state",
+			dto:  NodePrinterDTO{NodeConnected: true, IP: "192.168.1.50", LastState: "offline", LastSeenAt: &fresh},
+			want: false,
+		},
+		{
+			name: "offline state case-insensitive",
+			dto:  NodePrinterDTO{NodeConnected: true, IP: "192.168.1.50", LastState: "OFFLINE", LastSeenAt: &fresh},
+			want: false,
+		},
+		{
+			name: "empty state",
+			dto:  NodePrinterDTO{NodeConnected: true, IP: "192.168.1.50", LastState: "", LastSeenAt: &fresh},
+			want: false,
+		},
+		{
+			name: "nil last seen",
+			dto:  NodePrinterDTO{NodeConnected: true, IP: "192.168.1.50", LastState: "idle", LastSeenAt: nil},
+			want: false,
+		},
+		{
+			name: "stale last seen",
+			dto:  NodePrinterDTO{NodeConnected: true, IP: "192.168.1.50", LastState: "printing", LastSeenAt: &stale},
+			want: false,
+		},
+		{
+			name: "fresh idle",
+			dto:  NodePrinterDTO{NodeConnected: true, IP: "192.168.1.50", LastState: "idle", LastSeenAt: &fresh},
+			want: true,
+		},
+		{
+			name: "fresh printing",
+			dto:  NodePrinterDTO{NodeConnected: true, IP: "192.168.1.50", LastState: "printing", LastSeenAt: &fresh},
+			want: true,
+		},
+		{
+			name: "fresh unknown",
+			dto:  NodePrinterDTO{NodeConnected: true, IP: "192.168.1.50", LastState: "unknown", LastSeenAt: &fresh},
+			want: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := computePrinterOnline(tc.dto, now); got != tc.want {
+				t.Fatalf("computePrinterOnline() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

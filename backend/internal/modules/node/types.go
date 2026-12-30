@@ -535,6 +535,7 @@ type NodePrinterDTO struct {
 	NodeID          uuid.UUID       `json:"node_id"`
 	NodeName        string          `json:"node_name,omitempty"`
 	NodeConnected   bool            `json:"node_connected"`
+	Online          bool            `json:"online"`
 	Brand           string          `json:"brand"`
 	Model           string          `json:"model"`
 	Name            string          `json:"name"`
@@ -563,6 +564,7 @@ type PrinterFleetSummaryDTO struct {
 	BambuLabCount   int `json:"bambulab_count"`
 	PrintingCount   int `json:"printing_count"`
 	PausedCount     int `json:"paused_count"`
-	ErrorCount      int `json:"error_count"`
-	OnlineNodeCount int `json:"online_node_count"`
+	ErrorCount         int `json:"error_count"`
+	OnlineNodeCount    int `json:"online_node_count"`
+	OnlinePrinterCount int `json:"online_printer_count"`
 }

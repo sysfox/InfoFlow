@@ -26,7 +26,22 @@ const (
 	printerPollThrottle      = 2 * time.Second
 	printerPollMaxConcurrent = 8
 	printerPollMapCap        = 4096
+	printerOnlineStaleAfter  = 60 * time.Second
 )
+
+func computePrinterOnline(dto NodePrinterDTO, now time.Time) bool {
+	if !dto.NodeConnected || strings.TrimSpace(dto.IP) == "" {
+		return false
+	}
+	st := strings.TrimSpace(dto.LastState)
+	if st == "" || strings.EqualFold(st, "offline") {
+		return false
+	}
+	if dto.LastSeenAt == nil {
+		return false
+	}
+	return now.Sub(*dto.LastSeenAt) <= printerOnlineStaleAfter
+}
 
 func extractPrinterState(statusRaw json.RawMessage) string {
 	var st struct {
@@ -191,6 +206,7 @@ func (h *Handler) scanPrinterRecord(row interface{ Scan(dest ...any) error }) (p
 	}
 	rec.dto.HasAccessCode = rec.accessCodeEnc != ""
 	rec.dto.NodeConnected = h.hub.IsOnline(rec.dto.NodeID)
+	rec.dto.Online = computePrinterOnline(rec.dto, time.Now().UTC())
 	if len(tagsRaw) > 0 {
 		_ = json.Unmarshal(tagsRaw, &rec.dto.Tags)
 	}
@@ -396,21 +412,46 @@ func (h *Handler) ListPrinters(w http.ResponseWriter, r *http.Request) {
 					"include_raw":   false,
 					"force_pushall": false,
 				}, 4*time.Second)
+				prevState := recs[idx].dto.LastState
 				if rpcErr != nil {
+					if r.Context().Err() != nil {
+						return
+					}
+					recs[idx].dto.Online = false
+					recs[idx].dto.LastState = "offline"
+					if !strings.EqualFold(prevState, "offline") {
+						_, _ = h.db.Exec(context.Background(), `
+							UPDATE node_printers SET last_state = 'offline', updated_at = NOW()
+							WHERE id = $1 AND workspace_id = $2
+						`, printerID, wsID)
+						h.publishEvent(context.Background(), wsID, "printer.updated", printerID)
+					}
 					return
 				}
 				var parsed struct {
 					Status json.RawMessage `json:"status"`
 				}
 				if json.Unmarshal(raw, &parsed) != nil || len(parsed.Status) == 0 {
+					if r.Context().Err() != nil {
+						return
+					}
+					recs[idx].dto.Online = false
+					recs[idx].dto.LastState = "offline"
+					if !strings.EqualFold(prevState, "offline") {
+						_, _ = h.db.Exec(context.Background(), `
+							UPDATE node_printers SET last_state = 'offline', updated_at = NOW()
+							WHERE id = $1 AND workspace_id = $2
+						`, printerID, wsID)
+						h.publishEvent(context.Background(), wsID, "printer.updated", printerID)
+					}
 					return
 				}
 				stateStr := extractPrinterState(parsed.Status)
-				prevState := recs[idx].dto.LastState
 				ts := time.Now().UTC()
 				recs[idx].dto.LastState = stateStr
 				recs[idx].dto.LastStatus = parsed.Status
 				recs[idx].dto.LastSeenAt = &ts
+				recs[idx].dto.Online = !strings.EqualFold(stateStr, "offline")
 
 				_, _ = h.db.Exec(context.Background(), `
 					UPDATE node_printers SET last_state = $3, last_status = $4::jsonb, last_seen_at = NOW(), updated_at = NOW()
@@ -438,6 +479,9 @@ func (h *Handler) ListPrinters(w http.ResponseWriter, r *http.Request) {
 		}
 		if rec.dto.NodeConnected {
 			onlineNodes[rec.dto.NodeID] = struct{}{}
+		}
+		if rec.dto.Online {
+			summary.OnlinePrinterCount++
 		}
 		switch strings.ToLower(rec.dto.LastState) {
 		case "printing":
@@ -985,6 +1029,13 @@ func (h *Handler) GetPrinterStatus(w http.ResponseWriter, r *http.Request) {
 		"force_pushall": forcePushall,
 	}, 20*time.Second)
 	if err != nil {
+		if r.Context().Err() == nil && !strings.EqualFold(rec.dto.LastState, "offline") {
+			_, _ = h.db.Exec(context.Background(), `
+				UPDATE node_printers SET last_state = 'offline', updated_at = NOW()
+				WHERE id = $1 AND workspace_id = $2
+			`, printerID, wsID)
+			h.publishEvent(context.Background(), wsID, "printer.updated", printerID)
+		}
 		httpx.WriteError(w, err)
 		return
 	}
