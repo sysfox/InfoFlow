@@ -11,7 +11,43 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/modules/automation"
 	"github.com/infoflow/infoflow/backend/internal/modules/inbox"
+	"github.com/jackc/pgx/v5"
 )
+
+type recipientRowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+const userActiveCheckSQL = `SELECT is_active FROM users WHERE id = $1`
+
+func canNotifyUserForProject(
+	ctx context.Context,
+	q recipientRowQuerier,
+	hasProjectAccess func(ctx context.Context, wsID, projID, userID uuid.UUID) bool,
+	wsID, projID, userID uuid.UUID,
+) bool {
+	if q == nil || userID == uuid.Nil {
+		return false
+	}
+	var isActive bool
+	if err := q.QueryRow(ctx, userActiveCheckSQL, userID).Scan(&isActive); err != nil || !isActive {
+		return false
+	}
+	if hasProjectAccess == nil {
+		return false
+	}
+	return hasProjectAccess(ctx, wsID, projID, userID)
+}
+
+func (h *Handler) canNotifyIssueRecipient(ctx context.Context, wsID, projID, userID uuid.UUID) bool {
+	if h.db == nil {
+		return false
+	}
+	return canNotifyUserForProject(ctx, h.db, func(ctx context.Context, wsID, projID, userID uuid.UUID) bool {
+		_, err := auth.GetProjectAccess(ctx, h.db, wsID, projID, userID)
+		return err == nil
+	}, wsID, projID, userID)
+}
 
 func (h *Handler) notifyIssueWatchers(ctx context.Context, wsID, projID, issueID, actorID uuid.UUID, kind, title, body string, exclude ...uuid.UUID) {
 	rows, err := h.db.Query(ctx, `
@@ -47,7 +83,7 @@ func (h *Handler) notifyIssueWatchers(ctx context.Context, wsID, projID, issueID
 		return
 	}
 	for _, uid := range watchers {
-		if _, accErr := auth.GetProjectAccess(ctx, h.db, wsID, projID, uid); accErr != nil {
+		if !h.canNotifyIssueRecipient(ctx, wsID, projID, uid) {
 			continue
 		}
 		if _, err := inbox.Notify(ctx, h.db, h.broker, inbox.NotifyInput{
@@ -82,7 +118,7 @@ func (h *Handler) dispatchAutomationAsync(events ...automation.Event) {
 }
 
 func (h *Handler) afterIssueCreated(ctx context.Context, wsID, projID, issueID, actorID uuid.UUID, identifier, title, desc string, stateID uuid.UUID, priority string, assigneeID *uuid.UUID) {
-	if assigneeID != nil {
+	if assigneeID != nil && h.canNotifyIssueRecipient(ctx, wsID, projID, *assigneeID) {
 		if _, err := inbox.Notify(ctx, h.db, h.broker, inbox.NotifyInput{
 			WorkspaceID: wsID,
 			ProjectID:   &projID,
@@ -150,17 +186,19 @@ func (h *Handler) afterIssueUpdated(ctx context.Context, wsID, projID, issueID, 
 	assigneeChanged := !equalUUIDPtr(oldAssigneeID, newAssigneeID)
 	if assigneeChanged && newAssigneeID != nil {
 		exclude = append(exclude, *newAssigneeID)
-		if _, err := inbox.Notify(ctx, h.db, h.broker, inbox.NotifyInput{
-			WorkspaceID: wsID,
-			ProjectID:   &projID,
-			UserID:      *newAssigneeID,
-			ActorID:     &actorID,
-			Kind:        inbox.KindAssigned,
-			EntityType:  inbox.EntityIssue,
-			EntityID:    &issueID,
-			Title:       fmt.Sprintf("Assigned to %s: %s", identifier, newTitle),
-		}); err != nil {
-			slog.Warn("issue update assign notify failed", "issue_id", issueID, "err", err)
+		if h.canNotifyIssueRecipient(ctx, wsID, projID, *newAssigneeID) {
+			if _, err := inbox.Notify(ctx, h.db, h.broker, inbox.NotifyInput{
+				WorkspaceID: wsID,
+				ProjectID:   &projID,
+				UserID:      *newAssigneeID,
+				ActorID:     &actorID,
+				Kind:        inbox.KindAssigned,
+				EntityType:  inbox.EntityIssue,
+				EntityID:    &issueID,
+				Title:       fmt.Sprintf("Assigned to %s: %s", identifier, newTitle),
+			}); err != nil {
+				slog.Warn("issue update assign notify failed", "issue_id", issueID, "err", err)
+			}
 		}
 	}
 
