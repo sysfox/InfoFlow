@@ -76,12 +76,52 @@ type attachProjectRequest struct {
 	ProjectID string `json:"project_id"`
 }
 
+func hasProjectReadAccess(wsRole string, isPrivate bool, projRole *string) bool {
+	switch wsRole {
+	case auth.RoleOwner, auth.RoleAdmin:
+		return true
+	case auth.RoleMember:
+		return !isPrivate || projRole != nil
+	case auth.RoleGuest:
+		return projRole != nil
+	default:
+		return false
+	}
+}
+
 func (h *Handler) userInWorkspace(ctx context.Context, wsID, userID uuid.UUID) (bool, error) {
 	var exists bool
 	err := h.db.QueryRow(ctx, `
-		SELECT EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id = $1 AND user_id = $2)
+		SELECT EXISTS(
+			SELECT 1 FROM workspace_members wm
+			JOIN users u ON u.id = wm.user_id
+			WHERE wm.workspace_id = $1 AND wm.user_id = $2 AND u.is_active = TRUE
+		)
 	`, wsID, userID).Scan(&exists)
 	return exists, err
+}
+
+func (h *Handler) userCanAccessProject(ctx context.Context, wsID, projID, userID uuid.UUID) (bool, error) {
+	var (
+		wsRole    string
+		isPrivate bool
+		projRole  *string
+	)
+	err := h.db.QueryRow(ctx, `
+		SELECT wm.role, p.is_private, pm.role
+		FROM workspace_members wm
+		JOIN users u ON u.id = wm.user_id
+		JOIN projects p ON p.id = $3 AND p.workspace_id = $1
+		LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id
+		WHERE wm.workspace_id = $1 AND wm.user_id = $2 AND u.is_active = TRUE
+	`, wsID, userID, projID).Scan(&wsRole, &isPrivate, &projRole)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	return hasProjectReadAccess(wsRole, isPrivate, projRole), nil
 }
 
 func (h *Handler) loadInitiativeProjects(ctx context.Context, initIDs []uuid.UUID, accessible map[uuid.UUID]struct{}, allProjects bool) (map[uuid.UUID][]InitiativeProjectSummary, error) {
@@ -176,6 +216,7 @@ func (h *Handler) ListInitiatives(w http.ResponseWriter, r *http.Request) {
 		FROM initiatives
 		WHERE workspace_id = $1 AND ($2 = '' OR status = $2)
 		ORDER BY position ASC, created_at DESC
+		LIMIT 500
 	`, wsID, statusFilter)
 	if err != nil {
 		httpx.WriteError(w, err)

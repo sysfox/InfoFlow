@@ -201,18 +201,29 @@ func (h *Handler) validateObjectiveRefs(ctx context.Context, wsID, userID uuid.U
 		}
 	}
 	if ownerID != nil {
-		ok, err := h.userInWorkspace(ctx, wsID, *ownerID)
+		var (
+			ok  bool
+			err error
+		)
+		if projID != nil {
+			ok, err = h.userCanAccessProject(ctx, wsID, *projID, *ownerID)
+		} else {
+			ok, err = h.userInWorkspace(ctx, wsID, *ownerID)
+		}
 		if err != nil {
 			return err
 		}
 		if !ok {
-			return httpx.BadRequest("INVALID_OWNER", "owner_id must belong to this workspace")
+			if projID != nil {
+				return httpx.BadRequest("INVALID_OWNER", "owner_id must be an active member with access to this project")
+			}
+			return httpx.BadRequest("INVALID_OWNER", "owner_id must be an active member of this workspace")
 		}
 	}
 	return nil
 }
 
-func (h *Handler) validateKRRefs(ctx context.Context, wsID, userID uuid.UUID, issueID, projID, ownerID *uuid.UUID) error {
+func (h *Handler) validateKRRefs(ctx context.Context, wsID, userID uuid.UUID, objProjID, issueID, projID, ownerID *uuid.UUID) error {
 	if projID != nil {
 		if _, err := auth.GetProjectAccess(ctx, h.db, wsID, *projID, userID); err != nil {
 			return err
@@ -232,12 +243,23 @@ func (h *Handler) validateKRRefs(ctx context.Context, wsID, userID uuid.UUID, is
 		}
 	}
 	if ownerID != nil {
-		ok, err := h.userInWorkspace(ctx, wsID, *ownerID)
+		var (
+			ok  bool
+			err error
+		)
+		if objProjID != nil {
+			ok, err = h.userCanAccessProject(ctx, wsID, *objProjID, *ownerID)
+		} else {
+			ok, err = h.userInWorkspace(ctx, wsID, *ownerID)
+		}
 		if err != nil {
 			return err
 		}
 		if !ok {
-			return httpx.BadRequest("INVALID_OWNER", "owner_id must belong to this workspace")
+			if objProjID != nil {
+				return httpx.BadRequest("INVALID_OWNER", "owner_id must be an active member with access to this project")
+			}
+			return httpx.BadRequest("INVALID_OWNER", "owner_id must be an active member of this workspace")
 		}
 	}
 	return nil
@@ -376,6 +398,7 @@ func (h *Handler) ListObjectives(w http.ResponseWriter, r *http.Request) {
 		  AND ($4 = '' OR period = $4)
 		  AND ($5 = '' OR status = $5)
 		ORDER BY created_at DESC
+		LIMIT 500
 	`, wsID, projFilter, initFilter, periodFilter, statusFilter)
 	if err != nil {
 		httpx.WriteError(w, err)
@@ -676,7 +699,7 @@ func (h *Handler) CreateKeyResult(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("INVALID_UNIT", "unit exceeds maximum length"))
 		return
 	}
-	if err := h.validateKRRefs(r.Context(), wsID, principal.UserID, req.LinkedIssueID, req.LinkedProjectID, req.OwnerID); err != nil {
+	if err := h.validateKRRefs(r.Context(), wsID, principal.UserID, obj.ProjectID, req.LinkedIssueID, req.LinkedProjectID, req.OwnerID); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -815,7 +838,7 @@ func (h *Handler) UpdateKeyResult(w http.ResponseWriter, r *http.Request) {
 	if req.OwnerID.set {
 		curOwner = req.OwnerID.value
 	}
-	if err := h.validateKRRefs(ctx, wsID, principal.UserID, curIssue, curProject, curOwner); err != nil {
+	if err := h.validateKRRefs(ctx, wsID, principal.UserID, obj.ProjectID, curIssue, curProject, curOwner); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}

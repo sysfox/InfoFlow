@@ -91,6 +91,7 @@ func (h *Handler) ListMilestones(w http.ResponseWriter, r *http.Request) {
 		FROM milestones
 		WHERE workspace_id = $1 AND project_id = $2
 		ORDER BY target_date ASC NULLS LAST, created_at ASC
+		LIMIT 500
 	`, wsID, projID)
 	if err != nil {
 		httpx.WriteError(w, err)
@@ -807,6 +808,7 @@ func (h *Handler) ListHillChartDots(w http.ResponseWriter, r *http.Request) {
 		  AND ($3::uuid IS NULL OR cycle_id = $3::uuid)
 		  AND ($4::uuid IS NULL OR module_id = $4::uuid)
 		ORDER BY created_at ASC
+		LIMIT 500
 	`, wsID, projID, cycleID, moduleID)
 	if err != nil {
 		httpx.WriteError(w, err)
