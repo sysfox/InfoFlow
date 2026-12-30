@@ -10,6 +10,7 @@ import {
   FileText,
   FolderKanban,
   Globe,
+  HardDrive,
   Home,
   Key,
   Languages,
@@ -22,12 +23,14 @@ import {
   Search,
   Server,
   Settings,
+  Sparkles,
   Sun,
   UserCog,
   Users,
   X,
 } from "lucide-react";
 import { api } from "../../api/client";
+import { useAuth } from "../../hooks/useAuth";
 import { useTheme, type ThemePreference } from "../../hooks/useTheme";
 import { useLanguage } from "../../i18n/useLanguage";
 import type { LanguagePreference } from "../../i18n/types";
@@ -77,6 +80,8 @@ export function CommandPalette({
   projectId,
 }: CommandPaletteProps) {
   const { t } = useTranslation("common");
+  const { user } = useAuth();
+  const isSystemAdmin = user?.is_system_admin === true;
   const navigate = useNavigate();
   const { theme, setTheme } = useTheme();
   const { language, setLanguage } = useLanguage();
@@ -315,6 +320,17 @@ export function CommandPalette({
         icon: Users,
         to: `/w/${workspaceId}/settings?tab=members`,
       },
+      ...(canAccessWorkspaceTools
+        ? [
+            {
+              id: "ws-projects-settings",
+              label: t("commandPalette.items.projectSettingsHub"),
+              keywords: t("commandPalette.keywords.projectSettingsHub"),
+              icon: FolderKanban,
+              to: `/w/${workspaceId}/settings?tab=projects`,
+            },
+          ]
+        : []),
       {
         id: "acct-profile",
         label: t("commandPalette.items.profileSettings"),
@@ -335,7 +351,25 @@ export function CommandPalette({
         keywords: t("commandPalette.keywords.appearanceSettings"),
         icon: Palette,
         to: `/w/${workspaceId}/settings?tab=appearance`,
-      }
+      },
+      ...(isSystemAdmin
+        ? [
+            {
+              id: "sys-storage",
+              label: t("commandPalette.items.storageSettings"),
+              keywords: t("commandPalette.keywords.storageSettings"),
+              icon: HardDrive,
+              to: `/w/${workspaceId}/settings?tab=storage`,
+            },
+            {
+              id: "sys-ai",
+              label: t("commandPalette.items.aiSettings"),
+              keywords: t("commandPalette.keywords.aiSettings"),
+              icon: Sparkles,
+              to: `/w/${workspaceId}/settings?tab=ai`,
+            },
+          ]
+        : [])
     );
 
     if (!qLower) return items;
@@ -345,7 +379,7 @@ export function CommandPalette({
         (item.sub && item.sub.toLowerCase().includes(qLower)) ||
         item.keywords.toLowerCase().includes(qLower)
     );
-  }, [projectsQuery.data, workspaceId, projectId, canAccessWorkspaceTools, qLower, t]);
+  }, [projectsQuery.data, workspaceId, projectId, canAccessWorkspaceTools, isSystemAdmin, qLower, t]);
 
   const themeOptions = useMemo<{ value: ThemePreference; label: string; keywords: string; icon: typeof Sun }[]>(
     () => [

@@ -57,31 +57,49 @@
   "workspace": {
     "title": "工作区设置",
     "accountTitle": "账户设置",
+    "instanceTitle": "系统设置",
     "loading": "加载工作区设置",
     "loadErrorTitle": "无法加载工作区设置",
     "loadErrorFallback": "未找到该工作区，或你没有访问权限。",
     "groups": {
       "workspace": "工作区",
       "account": "账户",
-      "instance": "实例"
+      "operations": "运维",
+      "instance": "系统"
     },
     "tabs": {
       "general": "常规",
       "members": "成员",
       "invites": "邀请链接",
+      "projects": "项目",
+      "automations": "自动化",
       "profile": "个人资料与安全",
       "tokens": "API 令牌",
       "appearance": "外观",
       "users": "用户管理",
+      "nodes": "子节点",
+      "releases": "版本与 OTA",
+      "printers": "打印机",
+      "compute": "算力",
       "storage": "对象存储"
     }
+  },
+  "wsProjects": {
+    "cardTitle": "项目",
+    "cardTitleWithCount": "项目（{{count}}）",
+    "searchPlaceholder": "筛选项目…",
+    "loading": "加载项目列表",
+    "loadFailed": "加载项目列表失败。",
+    "emptyTitle": "暂无项目",
+    "noMatches": "没有匹配「{{query}}」的项目。"
   },
   "project": {
     "title": "{{name}} 设置",
     "loading": "加载项目设置",
     "loadErrorTitle": "无法加载项目设置",
     "loadErrorFallback": "未找到该项目，或你没有访问权限。",
-    "group": "项目设置",
+    "group": "项目",
+    "switchProject": "切换项目",
     "tabs": {
       "general": "常规",
       "states": "状态流",

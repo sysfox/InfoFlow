@@ -1,29 +1,15 @@
-import { useMemo } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import {
-  Archive,
-  BellRing,
-  CircleDot,
-  GitBranch,
-  Lock,
-  Settings,
-  SlidersHorizontal,
-  Tag,
-  Users,
-} from "lucide-react";
+import { Archive, Lock, Settings } from "lucide-react";
 import { api, ApiError } from "../../api/client";
+import { useAuth } from "../../hooks/useAuth";
+import type { Project, Workspace } from "../../types/api";
 import { Badge, EmptyState, PageSkeleton } from "../../components/ui";
-import {
-  SettingsLayout,
-  SettingsNotice,
-  type SettingsNavItem,
-} from "./SettingsComponents";
-import {
-  PROJECT_ROLE_META,
-  type ProjectDetail,
-} from "./constants";
+import { SettingsNotice } from "./SettingsComponents";
+import { UnifiedSettingsShell } from "./UnifiedSettingsShell";
+import { isValidProjectTab, type ProjectSettingsTab } from "./settingsNavConfig";
+import { PROJECT_ROLE_META, type ProjectDetail } from "./constants";
 import { ProjectGeneralSection } from "./project/ProjectGeneralSection";
 import { StatesSection } from "./project/StatesSection";
 import { LabelsSection } from "./project/LabelsSection";
@@ -32,39 +18,17 @@ import { AlertRoutesPanel } from "../alert-routes";
 import { CustomFieldsManager } from "../custom-fields";
 import { GitIntegrationsPanel } from "../git-links";
 
-export type ProjectSettingsTab =
-  | "general"
-  | "states"
-  | "labels"
-  | "members"
-  | "alert-routes"
-  | "custom-fields"
-  | "git-links";
-
-const VALID_TABS: readonly ProjectSettingsTab[] = [
-  "general",
-  "states",
-  "labels",
-  "members",
-  "alert-routes",
-  "custom-fields",
-  "git-links",
-];
-
-function isValidTab(value: string | null): value is ProjectSettingsTab {
-  return Boolean(value && VALID_TABS.includes(value as ProjectSettingsTab));
-}
+export type { ProjectSettingsTab };
 
 export function ProjectSettingsPage() {
   const { t } = useTranslation(["settings", "common"]);
-  const { t: tAlertRoutes } = useTranslation("alertRoutes");
-  const { t: tCustomFields } = useTranslation("customFields");
-  const { t: tGitLinks } = useTranslation("gitLinks");
   const { wsId, projId } = useParams<{ wsId: string; projId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { user } = useAuth();
+  const isSystemAdmin = user?.is_system_admin === true;
 
   const tabParam = searchParams.get("tab");
-  const activeTab: ProjectSettingsTab = isValidTab(tabParam) ? tabParam : "general";
+  const activeTab: ProjectSettingsTab = isValidProjectTab(tabParam) ? tabParam : "general";
 
   const setActiveTab = (next: ProjectSettingsTab) => {
     const params = new URLSearchParams(searchParams);
@@ -73,60 +37,29 @@ export function ProjectSettingsPage() {
     setSearchParams(params, { replace: true });
   };
 
+  const workspaceQuery = useQuery({
+    queryKey: ["workspace", wsId],
+    queryFn: () => api.getData<Workspace>(`/api/v1/workspaces/${wsId}`),
+    enabled: Boolean(wsId),
+    staleTime: 60_000,
+  });
+
+  const projectsQuery = useQuery({
+    queryKey: ["projects", wsId],
+    queryFn: async () => {
+      const res = await api.getList<Project>(`/api/v1/workspaces/${wsId}/projects`);
+      return res.data ?? [];
+    },
+    enabled: Boolean(wsId),
+    staleTime: 30_000,
+  });
+
   const projectQuery = useQuery({
     queryKey: ["project", wsId, projId],
     queryFn: () =>
       api.getData<ProjectDetail>(`/api/v1/workspaces/${wsId}/projects/${projId}`),
     enabled: Boolean(wsId && projId),
   });
-
-  const navItems: SettingsNavItem<ProjectSettingsTab>[] = useMemo(
-    () => [
-      {
-        id: "general",
-        label: t("settings:project.tabs.general"),
-        icon: <Settings className="h-4 w-4" />,
-        group: t("settings:project.group"),
-      },
-      {
-        id: "states",
-        label: t("settings:project.tabs.states"),
-        icon: <CircleDot className="h-4 w-4" />,
-        group: t("settings:project.group"),
-      },
-      {
-        id: "labels",
-        label: t("settings:project.tabs.labels"),
-        icon: <Tag className="h-4 w-4" />,
-        group: t("settings:project.group"),
-      },
-      {
-        id: "members",
-        label: t("settings:project.tabs.members"),
-        icon: <Users className="h-4 w-4" />,
-        group: t("settings:project.group"),
-      },
-      {
-        id: "alert-routes",
-        label: tAlertRoutes("title"),
-        icon: <BellRing className="h-4 w-4" />,
-        group: t("settings:project.group"),
-      },
-      {
-        id: "custom-fields",
-        label: tCustomFields("title"),
-        icon: <SlidersHorizontal className="h-4 w-4" />,
-        group: t("settings:project.group"),
-      },
-      {
-        id: "git-links",
-        label: tGitLinks("title"),
-        icon: <GitBranch className="h-4 w-4" />,
-        group: t("settings:project.group"),
-      },
-    ],
-    [t, tAlertRoutes, tCustomFields, tGitLinks]
-  );
 
   if (projectQuery.isLoading) {
     return (
@@ -157,7 +90,10 @@ export function ProjectSettingsPage() {
   const roleLabel = t(roleMeta.labelKey);
 
   return (
-    <SettingsLayout
+    <UnifiedSettingsShell
+      wsId={wsId}
+      role={workspaceQuery.data?.role ?? project.access.workspace_role}
+      isSystemAdmin={isSystemAdmin}
       title={t("settings:project.title", { name: project.name })}
       headerBadge={
         <div className="flex flex-wrap items-center gap-1.5">
@@ -178,9 +114,13 @@ export function ProjectSettingsPage() {
           )}
         </div>
       }
-      items={navItems}
-      activeTab={activeTab}
-      onSelectTab={setActiveTab}
+      activeProject={{
+        id: project.id,
+        name: project.name,
+        tab: activeTab,
+        onSelectTab: setActiveTab,
+      }}
+      projects={projectsQuery.data ?? []}
     >
       {!project.access.can_admin && (
         <SettingsNotice variant="warning" title={t("settings:common.readOnlyTitle")}>
@@ -222,6 +162,6 @@ export function ProjectSettingsPage() {
           readOnly={!project.access.can_admin}
         />
       )}
-    </SettingsLayout>
+    </UnifiedSettingsShell>
   );
 }

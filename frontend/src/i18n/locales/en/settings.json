@@ -57,31 +57,49 @@
   "workspace": {
     "title": "Workspace settings",
     "accountTitle": "Account settings",
+    "instanceTitle": "System settings",
     "loading": "Loading workspace settings",
     "loadErrorTitle": "Unable to load workspace settings",
     "loadErrorFallback": "This workspace was not found, or you do not have access.",
     "groups": {
       "workspace": "Workspace",
       "account": "Account",
-      "instance": "Instance"
+      "operations": "Operations",
+      "instance": "System"
     },
     "tabs": {
       "general": "General",
       "members": "Members",
       "invites": "Invites",
+      "projects": "Projects",
+      "automations": "Automations",
       "profile": "Profile & security",
       "tokens": "API tokens",
       "appearance": "Appearance",
       "users": "Users",
+      "nodes": "Nodes",
+      "releases": "Releases & OTA",
+      "printers": "Printers",
+      "compute": "Compute",
       "storage": "Object storage"
     }
+  },
+  "wsProjects": {
+    "cardTitle": "Projects",
+    "cardTitleWithCount": "Projects ({{count}})",
+    "searchPlaceholder": "Filter projects...",
+    "loading": "Loading projects",
+    "loadFailed": "Failed to load projects.",
+    "emptyTitle": "No projects yet",
+    "noMatches": "No projects matching \"{{query}}\"."
   },
   "project": {
     "title": "{{name}} settings",
     "loading": "Loading project settings",
     "loadErrorTitle": "Unable to load project settings",
     "loadErrorFallback": "This project was not found, or you do not have access.",
-    "group": "Project settings",
+    "group": "Project",
+    "switchProject": "Switch project",
     "tabs": {
       "general": "General",
       "states": "Workflow states",

@@ -259,9 +259,12 @@
       "workspacePages": "Workspace docs",
       "workspaceSettings": "Workspace settings",
       "workspaceMembers": "Workspace members",
+      "projectSettingsHub": "Project settings",
       "profileSettings": "Profile & security",
       "apiTokens": "API tokens",
-      "appearanceSettings": "Appearance & language"
+      "appearanceSettings": "Appearance & language",
+      "storageSettings": "System · Object storage",
+      "aiSettings": "System · AI Assist"
     },
     "keywords": {
       "workspaceOverview": "overview home dashboard",
@@ -276,9 +279,12 @@
       "workspacePages": "workspace pages docs wiki",
       "workspaceSettings": "workspace settings",
       "workspaceMembers": "members users roles team",
+      "projectSettingsHub": "projects settings directory states labels",
       "profileSettings": "profile password security account",
       "apiTokens": "api tokens pat personal access",
       "appearanceSettings": "appearance theme language dark light",
+      "storageSettings": "storage s3 cos object system admin",
+      "aiSettings": "ai llm assistant model system admin",
       "light": "light theme bright",
       "dark": "dark theme night",
       "system": "system theme auto"

@@ -15,7 +15,11 @@ import { CyclesPage } from "./features/cycles";
 import { ModulesPage } from "./features/modules";
 import { PagesPage } from "./features/pages";
 import { CommandPalette } from "./features/search";
-import { ProjectSettingsPage, WorkspaceSettingsPage } from "./features/settings";
+import {
+  isValidWorkspaceTab,
+  ProjectSettingsPage,
+  WorkspaceSettingsPage,
+} from "./features/settings";
 import { NodeDetailPage, NodesPage } from "./features/nodes";
 import { PrinterDetailPage, PrintersPage } from "./features/printers";
 import { WorkspaceOverviewPage } from "./features/workspace";
@@ -196,6 +200,16 @@ function WorkspaceShell() {
   );
 }
 
+function WorkspaceSettingsTabRedirect() {
+  const { wsId, tab } = useParams<{ wsId: string; tab: string }>();
+  if (!wsId) return <Navigate to="/" replace />;
+  const target =
+    isValidWorkspaceTab(tab) && tab !== "general"
+      ? `/w/${encodeURIComponent(wsId)}/settings?tab=${encodeURIComponent(tab)}`
+      : `/w/${encodeURIComponent(wsId)}/settings`;
+  return <Navigate to={target} replace />;
+}
+
 export function App() {
   return (
     <Routes>
@@ -317,6 +331,7 @@ export function App() {
           }
         />
         <Route path="settings" element={<WorkspaceSettingsPage />} />
+        <Route path="settings/:tab" element={<WorkspaceSettingsTabRedirect />} />
         <Route
           path="admin/logs"
           element={
