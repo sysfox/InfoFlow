@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, GitBranch, Plus, Trash2 } from "lucide-react";
-import { Badge, Button, EmptyState, Input, Modal, SkeletonRow } from "../../components/ui";
+import { Badge, Button, EmptyState, Input, Modal, Select, SkeletonRow } from "../../components/ui";
 import {
   createGitIntegration,
   deleteGitIntegration,
@@ -189,19 +189,19 @@ export function GitIntegrationsPanel({
             <label htmlFor={`${idPrefix}-provider`} className="text-12 font-medium text-secondary">
               {t("providerLabel")}
             </label>
-            <select
+            <Select
               id={`${idPrefix}-provider`}
               aria-label={t("providerLabel")}
               value={provider}
               onChange={(e) => setProvider(e.target.value as GitProvider)}
-              className="h-8 w-full rounded-md border border-subtle bg-canvas px-2.5 py-0 text-13 text-primary"
+              className="w-full bg-canvas text-13"
             >
               {PROVIDERS.map((p) => (
                 <option key={p} value={p}>
                   {p}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
           <div className="space-y-1">
             <label htmlFor={`${idPrefix}-repo`} className="text-12 font-medium text-secondary">

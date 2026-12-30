@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, GitCommit, GitPullRequest, GitBranch, Plus, Trash2 } from "lucide-react";
-import { Badge, Button, Input, SkeletonRow } from "../../components/ui";
+import { Badge, Button, Input, Select, SkeletonRow } from "../../components/ui";
 import {
   createIssueGitLink,
   deleteIssueGitLink,
@@ -120,19 +120,19 @@ export function IssueGitLinksPanel({
           className="space-y-2 rounded-md border border-subtle bg-canvas p-2.5"
         >
           <div className="flex gap-1.5">
-            <select
+            <Select
               id={`${idPrefix}-kind`}
               aria-label={t("kindLabel")}
               value={kind}
               onChange={(e) => setKind(e.target.value as GitLinkKind)}
-              className="h-8 rounded-md border border-subtle bg-surface-1 px-2 py-0 text-12 text-primary"
+              className="shrink-0 bg-surface-1 text-12"
             >
               {KINDS.map((k) => (
                 <option key={k} value={k}>
                   {t(`kinds.${k}`)}
                 </option>
               ))}
-            </select>
+            </Select>
             <Input
               id={`${idPrefix}-ref`}
               aria-label={t("refLabel")}
