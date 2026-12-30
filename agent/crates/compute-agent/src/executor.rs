@@ -382,6 +382,15 @@ impl JobExecutor {
             Ok(_) => PathBuf::from("outputs"),
             Err(e) => return self.emit_failed_ack(out_tx, &job.job_id, &e).await,
         };
+        if is_reserved_output_subdir(&output_subdir_rel) {
+            return self
+                .emit_failed_ack(
+                    out_tx,
+                    &job.job_id,
+                    "output_subdir must not use reserved directory 'logs' or 'work'",
+                )
+                .await;
+        }
         let outputs_dir = job_root.join(&output_subdir_rel);
         let logs_dir = job_root.join("logs");
         let log_path = logs_dir.join("output.log");
@@ -1018,6 +1027,7 @@ impl JobExecutor {
             Some(100),
         )
         .await;
+        let _ = log_file.flush();
 
         // 3. Build shell command and inject INFOFLOW_* + local-only shared data dirs.
         let mut cmd = build_shell_command(&effective_cmd, job.shell.as_deref());
@@ -1145,6 +1155,7 @@ impl JobExecutor {
 
         let mut wait_done = false;
         let mut chunks_done = false;
+        let mut log_write_warned = false;
 
         while !wait_done || !chunks_done {
             tokio::select! {
@@ -1152,7 +1163,12 @@ impl JobExecutor {
                     match maybe_chunk {
                         Some((stream, data)) => {
                             let s = decode_process_output(&data);
-                            let _ = log_file.write_all(s.as_bytes());
+                            if let Err(e) = log_file.write_all(s.as_bytes()) {
+                                if !log_write_warned {
+                                    log_write_warned = true;
+                                    warn!(job_id = %job.job_id, error = %e, "failed to write job output.log");
+                                }
+                            }
                             log_offset = log_offset.saturating_add(s.len() as u64);
                             if stream == "stderr" {
                                 pending_stderr.push_str(&s);
@@ -1209,8 +1225,6 @@ impl JobExecutor {
             log_offset,
         )
         .await;
-        let _ = log_file.flush();
-        drop(log_file);
 
         let cancelled = self.is_cancelled(&job.job_id).await;
         let final_status = if cancelled {
@@ -1224,9 +1238,21 @@ impl JobExecutor {
         };
         let err_msg = if timed_out {
             format!("job timed out after {} seconds", timeout_dur.as_secs())
+        } else if final_status == "failed" {
+            let summary = format_exit_code_summary(exit_code);
+            append_system_log(
+                out_tx,
+                &job.job_id,
+                &mut log_file,
+                &format!("[task] process failed: {}\n", summary),
+            )
+            .await;
+            summary
         } else {
             String::new()
         };
+        let _ = log_file.flush();
+        drop(log_file);
 
         let _ = gpu_stop_tx.send(true);
         let gpu_peaks = tokio::time::timeout(Duration::from_secs(2), gpu_sampler)
@@ -1624,6 +1650,60 @@ pub fn wrap_matlab_command(command: &str, matlab_bin: &str) -> String {
     }
 }
 
+pub fn is_reserved_output_subdir(rel: &Path) -> bool {
+    let Some(first) = rel.components().next() else {
+        return false;
+    };
+    let seg = first.as_os_str().to_string_lossy().to_ascii_lowercase();
+    seg == "logs" || seg == "work"
+}
+
+pub fn format_exit_code_summary(exit_code: Option<i32>) -> String {
+    let Some(code) = exit_code else {
+        return "process terminated without exit code".to_string();
+    };
+    let ucode = code as u32;
+    let hint = match ucode {
+        #[cfg(windows)]
+        3 => Some("CRT abort / SIGABRT"),
+        #[cfg(windows)]
+        0x4000_0015 => Some("STATUS_FATAL_APP_EXIT / CRT abort"),
+        #[cfg(windows)]
+        0xC000_0005 => Some("STATUS_ACCESS_VIOLATION"),
+        #[cfg(windows)]
+        0xC000_001D => Some("STATUS_ILLEGAL_INSTRUCTION"),
+        #[cfg(windows)]
+        0xC000_0094 => Some("STATUS_INTEGER_DIVIDE_BY_ZERO"),
+        #[cfg(windows)]
+        0xC000_00FD => Some("STATUS_STACK_OVERFLOW"),
+        #[cfg(windows)]
+        0xC000_0135 => Some("STATUS_DLL_NOT_FOUND"),
+        #[cfg(windows)]
+        0xC000_0142 => Some("STATUS_DLL_INIT_FAILED"),
+        #[cfg(windows)]
+        0xC000_0409 => Some("STATUS_STACK_BUFFER_OVERRUN / __fastfail"),
+        #[cfg(not(windows))]
+        132 => Some("SIGILL"),
+        #[cfg(not(windows))]
+        134 => Some("SIGABRT"),
+        #[cfg(not(windows))]
+        136 => Some("SIGFPE"),
+        #[cfg(not(windows))]
+        137 => Some("SIGKILL"),
+        #[cfg(not(windows))]
+        139 => Some("SIGSEGV"),
+        _ => None,
+    };
+    match hint {
+        Some(label) if ucode >= 0x4000_0000 => {
+            format!("exit code {} (0x{:08X}: {})", code, ucode, label)
+        }
+        Some(label) => format!("exit code {} ({})", code, label),
+        None if ucode >= 0x4000_0000 => format!("exit code {} (0x{:08X})", code, ucode),
+        None => format!("exit code {}", code),
+    }
+}
+
 pub fn build_job_env_vars(
     job_id: &str,
     workspace_id: &str,
@@ -1635,6 +1715,8 @@ pub fn build_job_env_vars(
     let mut vars = Vec::new();
     let mut has_python_utf8 = false;
     let mut has_python_io_encoding = false;
+    let mut has_python_unbuffered = false;
+    let mut has_python_faulthandler = false;
     for (k, v) in extra_env {
         let upper = k.to_ascii_uppercase();
         if upper.starts_with("INFOFLOW_")
@@ -1647,6 +1729,10 @@ pub fn build_job_env_vars(
             has_python_utf8 = true;
         } else if upper == "PYTHONIOENCODING" {
             has_python_io_encoding = true;
+        } else if upper == "PYTHONUNBUFFERED" {
+            has_python_unbuffered = true;
+        } else if upper == "PYTHONFAULTHANDLER" {
+            has_python_faulthandler = true;
         }
         vars.push((k.clone(), v.clone()));
     }
@@ -1655,6 +1741,12 @@ pub fn build_job_env_vars(
     }
     if !has_python_io_encoding {
         vars.push(("PYTHONIOENCODING".into(), "utf-8".into()));
+    }
+    if !has_python_unbuffered {
+        vars.push(("PYTHONUNBUFFERED".into(), "1".into()));
+    }
+    if !has_python_faulthandler {
+        vars.push(("PYTHONFAULTHANDLER".into(), "1".into()));
     }
     vars.push(("INFOFLOW_JOB_ID".into(), job_id.to_string()));
     vars.push(("INFOFLOW_WORKSPACE_ID".into(), workspace_id.to_string()));
@@ -1730,7 +1822,7 @@ pub fn build_shell_command_args(command: &str, shell_hint: Option<&str>) -> (Str
             ("cmd.exe".into(), vec!["/C".into(), cmd_str])
         } else {
             let ps_cmd = format!(
-                "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false); {}",
+                "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false); $global:LASTEXITCODE = 0\n{}\n$__infoflow_ok = $?\nif ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}\nif (-not $__infoflow_ok) {{ exit 1 }}",
                 command
             );
             (
@@ -1832,14 +1924,42 @@ mod tests {
         assert_eq!(map.get("INFOFLOW_WORKSPACE_ID").map(String::as_str), Some("ws-1"));
         assert_eq!(map.get("PYTHONUTF8").map(String::as_str), Some("1"));
         assert_eq!(map.get("PYTHONIOENCODING").map(String::as_str), Some("utf-8"));
+        assert_eq!(map.get("PYTHONUNBUFFERED").map(String::as_str), Some("1"));
+        assert_eq!(map.get("PYTHONFAULTHANDLER").map(String::as_str), Some("1"));
         assert!(!map.contains_key("PATH"));
         assert_eq!(
             map.get("INFOFLOW_SHARED_RL_DATASETS").map(String::as_str),
             Some(existing_dir.to_string_lossy().as_ref())
         );
 
+        let mut override_extra = HashMap::new();
+        override_extra.insert("PYTHONUNBUFFERED".into(), "0".into());
+        override_extra.insert("PYTHONFAULTHANDLER".into(), "0".into());
+        let override_map: HashMap<_, _> = build_job_env_vars(
+            "job-2",
+            "ws-1",
+            Path::new("/w/work"),
+            Path::new("/w/outputs"),
+            &[],
+            &override_extra,
+        )
+        .into_iter()
+        .collect();
+        assert_eq!(override_map.get("PYTHONUNBUFFERED").map(String::as_str), Some("0"));
+        assert_eq!(override_map.get("PYTHONFAULTHANDLER").map(String::as_str), Some("0"));
+
+        assert!(is_reserved_output_subdir(Path::new("logs")));
+        assert!(is_reserved_output_subdir(Path::new("LOGS/sub")));
+        assert!(is_reserved_output_subdir(Path::new("work")));
+        assert!(is_reserved_output_subdir(Path::new("Work/tmp")));
+        assert!(!is_reserved_output_subdir(Path::new("outputs")));
+        assert!(!is_reserved_output_subdir(Path::new("run_logs")));
+
         #[cfg(windows)]
         {
+            assert!(format_exit_code_summary(Some(3)).contains("SIGABRT"));
+            assert!(format_exit_code_summary(Some(-1073740791i32)).contains("0xC0000409"));
+            assert!(format_exit_code_summary(Some(0x4000_0015)).contains("STATUS_FATAL_APP_EXIT"));
             let (p, args) = build_shell_command_args("echo hi", Some("cmd"));
             assert_eq!(p, "cmd.exe");
             assert_eq!(args, vec!["/C", "chcp 65001 >nul & echo hi"]);
@@ -1849,7 +1969,8 @@ mod tests {
             assert_eq!(p2, "powershell.exe");
             assert_eq!(args2[0], "-NoProfile");
             assert!(args2[3].contains("UTF8Encoding"));
-            assert!(args2[3].ends_with("Write-Host hi"));
+            assert!(args2[3].contains("\nWrite-Host hi\n"));
+            assert!(args2[3].contains("exit $LASTEXITCODE"));
         }
         #[cfg(not(windows))]
         {
@@ -1857,6 +1978,22 @@ mod tests {
             assert!(p == "bash" || p == "sh");
             assert_eq!(args.last().map(String::as_str), Some("echo hi"));
         }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn powershell_wrapper_preserves_native_exit_code() {
+        let mut cmd_ec = build_shell_command("cmd /c exit 3 # trailing comment", None);
+        let st_ec = cmd_ec.status().await.unwrap();
+        assert_eq!(st_ec.code(), Some(3));
+
+        let mut cmd_ok = build_shell_command("cmd /c exit 0 # ok", None);
+        let st_ok = cmd_ok.status().await.unwrap();
+        assert_eq!(st_ok.code(), Some(0));
+
+        let mut cmd_ps_err = build_shell_command("Get-Item 'C:\\__infoflow_definitely_missing__'", None);
+        let st_ps_err = cmd_ps_err.status().await.unwrap();
+        assert_eq!(st_ps_err.code(), Some(1));
     }
 
     #[test]
