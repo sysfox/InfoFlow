@@ -1,0 +1,48 @@
+{
+  "title": "告警路由规则",
+  "create": "新建规则",
+  "edit": "编辑规则",
+  "delete": "删除",
+  "save": "保存",
+  "cancel": "取消",
+  "empty": "暂无告警路由规则",
+  "loadError": "加载路由规则失败",
+  "saveError": "保存规则失败",
+  "name": "名称",
+  "namePlaceholder": "例如：严重节点告警",
+  "nameRequired": "请填写规则名称",
+  "sourceType": "来源",
+  "priority": "默认优先级",
+  "cooldown": "冷却时间（秒）",
+  "autoCreateIssue": "自动创建事项",
+  "modeIssue": "自动建单",
+  "modeIntake": "进入分诊",
+  "severityFilter": "严重级别",
+  "severityAll": "全部级别",
+  "defaultState": "默认状态",
+  "defaultAssignee": "默认负责人",
+  "nodes": "节点范围",
+  "nodesAll": "全部节点",
+  "noneOption": "项目默认",
+  "enabled": "已启用",
+  "disabled": "已停用",
+  "cooldownSuffix": "{{sec}}秒",
+  "sources": {
+    "node_alert": "节点告警",
+    "printer_fail": "打印失败",
+    "compute_fail": "计算失败",
+    "any": "全部来源"
+  },
+  "priorities": {
+    "urgent": "紧急",
+    "high": "高",
+    "medium": "中",
+    "low": "低",
+    "none": "无"
+  },
+  "severities": {
+    "info": "信息",
+    "warning": "警告",
+    "critical": "严重"
+  }
+}
