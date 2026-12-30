@@ -350,3 +350,32 @@ func TestAgentManifestParsesComputeAssets(t *testing.T) {
 		t.Fatalf("expected legacy linux-amd64 agent_kind to default to gateway, got %q", got)
 	}
 }
+
+func TestMarkSyncedVersionOnlyAdvances(t *testing.T) {
+	svc := NewService(nil, nil, Options{})
+	svc.MarkSyncedVersion("")
+	if got := svc.Status(context.Background()).LastSyncVersion; got != "" {
+		t.Fatalf("expected empty LastSyncVersion, got %q", got)
+	}
+
+	svc.MarkSyncedVersion("0.6.1")
+	snap := svc.Status(context.Background())
+	if snap.LastSyncVersion != "0.6.1" {
+		t.Fatalf("expected 0.6.1, got %q", snap.LastSyncVersion)
+	}
+	if snap.LastSyncedAt == nil {
+		t.Fatal("expected LastSyncedAt to be set")
+	}
+
+	// Older version must not downgrade LastSyncVersion
+	svc.MarkSyncedVersion("0.5.0")
+	if got := svc.Status(context.Background()).LastSyncVersion; got != "0.6.1" {
+		t.Fatalf("expected 0.6.1 to remain after older mark, got %q", got)
+	}
+
+	// Newer version advances LastSyncVersion
+	svc.MarkSyncedVersion("0.7.0")
+	if got := svc.Status(context.Background()).LastSyncVersion; got != "0.7.0" {
+		t.Fatalf("expected 0.7.0, got %q", got)
+	}
+}

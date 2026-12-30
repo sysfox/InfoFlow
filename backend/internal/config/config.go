@@ -58,6 +58,7 @@ type Config struct {
 	ReportWebhookSecret  string
 	RateLimitPerMin      int64
 	AgentReleasesDir           string
+	BundledAgentReleasesDir    string
 	AgentMaxBinaryMB           int64
 	PublicURL                  string
 	UpdateBaseURL           string
@@ -135,6 +136,7 @@ func Load() (*Config, error) {
 		ReportWebhookSecret:  strings.TrimSpace(os.Getenv("INFOFLOW_REPORT_WEBHOOK_SECRET")),
 		RateLimitPerMin:      envInt64("INFOFLOW_RATE_LIMIT_PER_MIN", 300),
 		AgentReleasesDir:           envOr("INFOFLOW_AGENT_RELEASES_DIR", filepath.Join(defaultDataDir, "agent-releases")),
+		BundledAgentReleasesDir:    strings.TrimSpace(os.Getenv("INFOFLOW_BUNDLED_AGENT_RELEASES_DIR")),
 		AgentMaxBinaryMB:           envInt64("INFOFLOW_AGENT_MAX_BINARY_MB", 64),
 		PublicURL:                  strings.TrimRight(envOr("INFOFLOW_PUBLIC_URL", defaultPublicURL), "/"),
 		UpdateBaseURL:           strings.TrimRight(envOr("INFOFLOW_UPDATE_BASE_URL", "https://github.com/sysfox/InfoFlow/releases/latest/download"), "/"),

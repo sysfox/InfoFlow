@@ -325,7 +325,19 @@ func runServe() {
 	)
 	startWorker(nodeH.StartSweeper)
 	startWorker(nodeH.StartTaskScheduler)
-	startWorker(otaSvc.StartScheduler)
+	if cfg.BundledAgentReleasesDir != "" {
+		startWorker(func(wctx context.Context) {
+			if ver, seedErr := nodeH.SeedBundledAgentReleases(wctx, cfg.BundledAgentReleasesDir); seedErr != nil {
+				slog.Warn("failed to seed bundled agent releases", "dir", cfg.BundledAgentReleasesDir, "err", seedErr)
+			} else if ver != "" {
+				slog.Info("seeded bundled agent releases", "version", ver, "dir", cfg.BundledAgentReleasesDir)
+				otaSvc.MarkSyncedVersion(ver)
+			}
+			otaSvc.StartScheduler(wctx)
+		})
+	} else {
+		startWorker(otaSvc.StartScheduler)
+	}
 	startWorker(computeH.StartScheduler)
 
 	mcpH := mcp.NewHandler(dbMgr, computeH, cfg.SigningSecret, cfg.PublicURL).WithBroker(broker)

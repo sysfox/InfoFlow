@@ -704,6 +704,24 @@ func (s *Service) HandleNodeConnected(ctx context.Context, wsID, nodeID uuid.UUI
 	}
 }
 
+// MarkSyncedVersion records an already-seeded bundled agent release version so the
+// scheduler does not redundantly re-download the same version from the remote origin.
+func (s *Service) MarkSyncedVersion(version string) {
+	v := strings.TrimSpace(version)
+	if v == "" {
+		return
+	}
+	now := time.Now().UTC()
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.lastSyncVersion == "" || IsNewer(v, s.lastSyncVersion) {
+		s.lastSyncVersion = v
+		if s.lastSyncedAt == nil {
+			s.lastSyncedAt = &now
+		}
+	}
+}
+
 // StartScheduler periodically checks for new agent releases, syncs binaries, and dispatches updates.
 func (s *Service) StartScheduler(ctx context.Context) {
 	timer := time.NewTimer(initialSchedulerDelay)
