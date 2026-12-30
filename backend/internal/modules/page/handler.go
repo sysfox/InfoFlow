@@ -15,6 +15,8 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/modules/inbox"
+	"github.com/infoflow/infoflow/backend/internal/modules/pageext"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/jackc/pgx/v5"
@@ -415,6 +417,22 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		ProjectID:   created.ProjectID,
 		EntityID:    &pageID,
 	})
+	if err := pageext.SyncLinksFromMarkdown(r.Context(), h.db, wsID, pageID, req.Content); err != nil {
+		slog.Warn("page backlink sync failed on create", "page_id", pageID, "err", err)
+	}
+	if strings.TrimSpace(req.Content) != "" {
+		if _, err := inbox.ResolveAndNotifyMentions(r.Context(), h.db, h.broker, inbox.MentionInput{
+			WorkspaceID: wsID,
+			ProjectID:   created.ProjectID,
+			ActorID:     &principal.UserID,
+			Text:        req.Content,
+			EntityType:  inbox.EntityPage,
+			EntityID:    &pageID,
+			Title:       "Mentioned in page: " + created.Title,
+		}); err != nil {
+			slog.Warn("page mention notify failed on create", "page_id", pageID, "err", err)
+		}
+	}
 	httpx.WriteJSON(w, http.StatusCreated, created)
 }
 
@@ -614,6 +632,24 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		ProjectID:   updated.ProjectID,
 		EntityID:    &pageID,
 	})
+	if req.Content != nil {
+		if err := pageext.SyncLinksFromMarkdown(ctx, h.db, wsID, pageID, curContent); err != nil {
+			slog.Warn("page backlink sync failed on update", "page_id", pageID, "err", err)
+		}
+		if curContent != preCur.Content && strings.TrimSpace(curContent) != "" {
+			if _, err := inbox.ResolveAndNotifyMentions(ctx, h.db, h.broker, inbox.MentionInput{
+				WorkspaceID: wsID,
+				ProjectID:   updated.ProjectID,
+				ActorID:     &principal.UserID,
+				Text:        curContent,
+				EntityType:  inbox.EntityPage,
+				EntityID:    &pageID,
+				Title:       "Mentioned in page: " + updated.Title,
+			}); err != nil {
+				slog.Warn("page mention notify failed on update", "page_id", pageID, "err", err)
+			}
+		}
+	}
 	httpx.WriteJSON(w, http.StatusOK, updated)
 }
 
