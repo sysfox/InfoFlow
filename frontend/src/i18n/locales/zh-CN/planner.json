@@ -1,0 +1,41 @@
+{
+  "title": "日程规划",
+  "tabs": {
+    "planner": "我的日程",
+    "workload": "团队负载"
+  },
+  "blocks": {
+    "new": "添加时段",
+    "empty": "暂无日程安排",
+    "title": "标题",
+    "date": "日期",
+    "start": "开始时间",
+    "end": "结束时间",
+    "color": "颜色",
+    "note": "备注",
+    "prevWeek": "上一周",
+    "nextWeek": "下一周",
+    "today": "本周"
+  },
+  "workload": {
+    "title": "团队负载",
+    "empty": "暂无负载数据",
+    "assigned": "已分配",
+    "started": "进行中",
+    "completed": "已完成",
+    "logged": "已记录",
+    "estimate": "预估"
+  },
+  "timeLogs": {
+    "title": "工时记录",
+    "empty": "暂无工时记录",
+    "add": "记录工时",
+    "minutes": "分钟数",
+    "date": "日期",
+    "note": "备注",
+    "billable": "计费",
+    "total": "合计：{{value}}",
+    "hoursShort": "{{h}}小时{{m}}分",
+    "minutesShort": "{{m}}分"
+  }
+}
