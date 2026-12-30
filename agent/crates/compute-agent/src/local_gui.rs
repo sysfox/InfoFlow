@@ -419,11 +419,73 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
         }
         ("GET", "/api/envs") => {
             let envs = rt.envs.read().await.clone();
-            LocalHttpResponse::json(200, json!({ "envs": envs }))
+            let env_name_overrides = rt.cfg.read().await.env_name_overrides.clone();
+            LocalHttpResponse::json(
+                200,
+                json!({ "envs": envs, "env_name_overrides": env_name_overrides }),
+            )
         }
         ("POST", "/api/envs/rescan") => {
             let envs = rt.rescan_envs().await;
-            LocalHttpResponse::json(200, json!({ "envs": envs }))
+            let env_name_overrides = rt.cfg.read().await.env_name_overrides.clone();
+            LocalHttpResponse::json(
+                200,
+                json!({ "envs": envs, "env_name_overrides": env_name_overrides }),
+            )
+        }
+        ("POST", "/api/envs/name") => {
+            #[derive(Deserialize)]
+            struct Body {
+                env_id: String,
+                name: String,
+            }
+            let Ok(b) = serde_json::from_slice::<Body>(&req.body) else {
+                return LocalHttpResponse::json(400, json!({ "error": "invalid JSON" }));
+            };
+            let env_id = b.env_id.trim();
+            if env_id.is_empty() || env_id.len() > 160 || env_id.chars().any(char::is_control) {
+                return LocalHttpResponse::json(400, json!({ "error": "invalid env_id" }));
+            }
+            let clean_name = match env_probe::sanitize_env_name(&b.name) {
+                Ok(n) => n,
+                Err(e) => return LocalHttpResponse::json(400, json!({ "error": e })),
+            };
+            let matched_id = {
+                let envs = rt.envs.read().await;
+                envs.iter()
+                    .find(|e| e.id.eq_ignore_ascii_case(env_id))
+                    .map(|e| e.id.clone())
+            };
+            if !clean_name.is_empty() && matched_id.is_none() {
+                return LocalHttpResponse::json(404, json!({ "error": "environment not found" }));
+            }
+            let save_res = {
+                let mut g = rt.cfg.write().await;
+                g.env_name_overrides
+                    .retain(|k, _| !k.eq_ignore_ascii_case(env_id));
+                if !clean_name.is_empty() {
+                    if g.env_name_overrides.len() >= 256 {
+                        return LocalHttpResponse::json(
+                            400,
+                            json!({ "error": "environment name override map exceeded limit (256)" }),
+                        );
+                    }
+                    let key = matched_id.unwrap_or_else(|| env_id.to_string());
+                    g.env_name_overrides.insert(key, clean_name);
+                }
+                g.save_atomic(&rt.config_path)
+            };
+            match save_res {
+                Ok(()) => {
+                    let envs = rt.rescan_envs().await;
+                    let env_name_overrides = rt.cfg.read().await.env_name_overrides.clone();
+                    LocalHttpResponse::json(
+                        200,
+                        json!({ "envs": envs, "env_name_overrides": env_name_overrides }),
+                    )
+                }
+                Err(e) => LocalHttpResponse::json(500, json!({ "error": e })),
+            }
         }
         ("POST", "/api/envs/venv") => {
             #[derive(Deserialize)]
@@ -518,6 +580,7 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                     "orca_slicer_bin": cfg.orca_slicer_bin,
                     "allow_remote_env_manage": cfg.allow_remote_env_manage,
                     "env_read_only_overrides": cfg.env_read_only_overrides,
+                    "env_name_overrides": cfg.env_name_overrides,
                     "paused": cfg.paused,
                     "shared_data_dirs": cfg.shared_data_dirs,
                 }),
@@ -1324,6 +1387,121 @@ mod tests {
             assert_eq!(r_busy.status, 409);
             assert_eq!(rt.update_state.read().await.stage, busy_stage);
         }
+    }
+
+    #[tokio::test]
+    async fn env_name_endpoint_validates_persists_and_resets() {
+        let dir = std::env::temp_dir().join(format!("infoflow-gui-envname-{}", uuid::Uuid::new_v4()));
+        let cfg_path = dir.join("config.toml");
+        let mut cfg = ComputeAgentConfig::default();
+        cfg.gui_token = "a".repeat(64);
+        cfg.data_root = dir.to_string_lossy().into_owned();
+        let rt = Arc::new(ComputeRuntime::new(cfg, cfg_path.clone()));
+
+        let mut h = HashMap::new();
+        h.insert("host".into(), "127.0.0.1:19820".into());
+
+        // Missing token -> 401
+        let r_unauth = route_request(
+            rt.clone(),
+            LocalHttpRequest {
+                method: "POST".into(),
+                path: "/api/envs/name".into(),
+                query: HashMap::new(),
+                headers: h.clone(),
+                body: br#"{"env_id":"venv","name":"My venv"}"#.to_vec(),
+            },
+        )
+        .await;
+        assert_eq!(r_unauth.status, 401);
+
+        let mut h_auth = h;
+        h_auth.insert(TOKEN_HEADER.into(), "a".repeat(64));
+
+        // Control characters rejected -> 400
+        let r_ctrl = route_request(
+            rt.clone(),
+            LocalHttpRequest {
+                method: "POST".into(),
+                path: "/api/envs/name".into(),
+                query: HashMap::new(),
+                headers: h_auth.clone(),
+                body: br#"{"env_id":"venv","name":"bad\nname"}"#.to_vec(),
+            },
+        )
+        .await;
+        assert_eq!(r_ctrl.status, 400);
+
+        // Unknown env -> 404
+        let r_missing = route_request(
+            rt.clone(),
+            LocalHttpRequest {
+                method: "POST".into(),
+                path: "/api/envs/name".into(),
+                query: HashMap::new(),
+                headers: h_auth.clone(),
+                body: br#"{"env_id":"conda:does-not-exist","name":"Test"}"#.to_vec(),
+            },
+        )
+        .await;
+        assert_eq!(r_missing.status, 404);
+
+        // Set custom name on venv -> 200 and persisted
+        let r_set = route_request(
+            rt.clone(),
+            LocalHttpRequest {
+                method: "POST".into(),
+                path: "/api/envs/name".into(),
+                query: HashMap::new(),
+                headers: h_auth.clone(),
+                body: br#"{"env_id":"venv","name":"  Default Venv 5090  "}"#.to_vec(),
+            },
+        )
+        .await;
+        assert_eq!(r_set.status, 200);
+        let v: serde_json::Value = serde_json::from_slice(&r_set.body).unwrap();
+        let envs = v.get("envs").and_then(|x| x.as_array()).unwrap();
+        let venv = envs
+            .iter()
+            .find(|e| e.get("id").and_then(|x| x.as_str()) == Some("venv"))
+            .unwrap();
+        assert_eq!(
+            venv.get("name").and_then(|x| x.as_str()),
+            Some("Default Venv 5090")
+        );
+        let loaded = ComputeAgentConfig::load(&cfg_path).unwrap();
+        assert_eq!(
+            loaded.env_name_overrides.get("venv").map(String::as_str),
+            Some("Default Venv 5090")
+        );
+
+        // Empty name resets override -> 200 and removed from config
+        let r_reset = route_request(
+            rt,
+            LocalHttpRequest {
+                method: "POST".into(),
+                path: "/api/envs/name".into(),
+                query: HashMap::new(),
+                headers: h_auth,
+                body: br#"{"env_id":"venv","name":"   "}"#.to_vec(),
+            },
+        )
+        .await;
+        assert_eq!(r_reset.status, 200);
+        let vr: serde_json::Value = serde_json::from_slice(&r_reset.body).unwrap();
+        let envsr = vr.get("envs").and_then(|x| x.as_array()).unwrap();
+        let venvr = envsr
+            .iter()
+            .find(|e| e.get("id").and_then(|x| x.as_str()) == Some("venv"))
+            .unwrap();
+        assert_eq!(
+            venvr.get("name").and_then(|x| x.as_str()),
+            Some("Workspace Isolated Python venv")
+        );
+        let loaded_after = ComputeAgentConfig::load(&cfg_path).unwrap();
+        assert!(!loaded_after.env_name_overrides.contains_key("venv"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

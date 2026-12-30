@@ -166,13 +166,33 @@ pub fn is_workspace_venv_preset_id(env_preset: &str) -> bool {
     p.is_empty() || p == "venv" || p == "default-venv" || p.starts_with("venv:")
 }
 
+pub const MAX_ENV_NAME_CHARS: usize = 64;
+
+pub fn sanitize_env_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("environment name must not contain control characters".to_string());
+    }
+    if trimmed.chars().count() > MAX_ENV_NAME_CHARS {
+        return Err(format!(
+            "environment name exceeds maximum length ({} characters)",
+            MAX_ENV_NAME_CHARS
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
 pub fn detect_environments() -> Vec<ComputeEnvPreset> {
-    detect_environments_with_config(None, &HashMap::new())
+    detect_environments_with_config(None, &HashMap::new(), &HashMap::new())
 }
 
 pub fn detect_environments_with_config(
     data_root: Option<&Path>,
     overrides: &HashMap<String, bool>,
+    name_overrides: &HashMap<String, String>,
 ) -> Vec<ComputeEnvPreset> {
     let mut envs = Vec::new();
     let mut seen_paths = HashSet::new();
@@ -199,7 +219,37 @@ pub fn detect_environments_with_config(
     });
 
     apply_read_only_overrides(&mut envs, overrides);
+    apply_name_overrides(&mut envs, name_overrides);
     envs
+}
+
+pub fn apply_name_overrides(
+    envs: &mut [ComputeEnvPreset],
+    name_overrides: &HashMap<String, String>,
+) {
+    if name_overrides.is_empty() {
+        return;
+    }
+    let lowered: HashMap<String, String> = name_overrides
+        .iter()
+        .filter_map(|(k, v)| {
+            let key = k.trim().to_ascii_lowercase();
+            let val = sanitize_env_name(v).ok()?;
+            if key.is_empty() || val.is_empty() {
+                None
+            } else {
+                Some((key, val))
+            }
+        })
+        .collect();
+    if lowered.is_empty() {
+        return;
+    }
+    for env in envs.iter_mut() {
+        if let Some(name) = lowered.get(&env.id.to_ascii_lowercase()) {
+            env.name = name.clone();
+        }
+    }
 }
 
 pub fn apply_read_only_overrides(
@@ -1950,5 +2000,43 @@ HKEY_CURRENT_USER\Software\Python\Astral\CPython3.11.15\InstallPath
             );
             assert_eq!(envs.len(), 1);
         }
+    }
+
+    #[test]
+    fn sanitizes_and_applies_env_name_overrides() {
+        assert_eq!(sanitize_env_name("  MuJoCo 5090  ").unwrap(), "MuJoCo 5090");
+        assert_eq!(sanitize_env_name("   ").unwrap(), "");
+        assert!(sanitize_env_name("bad\nname").is_err());
+        assert!(sanitize_env_name(&"a".repeat(MAX_ENV_NAME_CHARS + 1)).is_err());
+
+        let mut envs = vec![
+            ComputeEnvPreset {
+                id: "conda:shared:mujoco-gpu".to_string(),
+                kind: "conda".to_string(),
+                name: "Conda (mujoco-gpu)".to_string(),
+                version: "Python 3.11".to_string(),
+                path: "/data/envs/conda/mujoco-gpu/bin/python".to_string(),
+                read_only: false,
+                is_default: false,
+                managed: true,
+            },
+            ComputeEnvPreset {
+                id: "matlab:r2024b".to_string(),
+                kind: "matlab".to_string(),
+                name: "MATLAB R2024b".to_string(),
+                version: "R2024b".to_string(),
+                path: "/usr/local/MATLAB/R2024b/bin/matlab".to_string(),
+                read_only: true,
+                is_default: false,
+                managed: false,
+            },
+        ];
+        let mut overrides = HashMap::new();
+        overrides.insert("CONDA:SHARED:MUJOCO-GPU".to_string(), "MuJoCo GPU 5090".to_string());
+        overrides.insert("matlab:r2024b".to_string(), "   ".to_string());
+
+        apply_name_overrides(&mut envs, &overrides);
+        assert_eq!(envs[0].name, "MuJoCo GPU 5090");
+        assert_eq!(envs[1].name, "MATLAB R2024b");
     }
 }

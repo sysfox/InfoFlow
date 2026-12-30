@@ -123,6 +123,7 @@ impl ComputeRuntime {
         let envs = Arc::new(RwLock::new(crate::env_probe::detect_environments_with_config(
             Some(&cfg.data_root_path()),
             &cfg.env_read_only_overrides,
+            &cfg.env_name_overrides,
         )));
         let cfg_lock = Arc::new(RwLock::new(cfg));
         let executor = JobExecutor::new(cfg_lock.clone(), envs.clone());
@@ -146,16 +147,17 @@ impl ComputeRuntime {
     }
 
     pub async fn rescan_capabilities(&self) -> agent_common::protocol::ComputeCapabilities {
-        let (data_root, orca_bin, overrides) = {
+        let (data_root, orca_bin, overrides, name_overrides) = {
             let g = self.cfg.read().await;
             (
                 g.data_root_path(),
                 g.orca_slicer_bin.clone(),
                 g.env_read_only_overrides.clone(),
+                g.env_name_overrides.clone(),
             )
         };
         let caps = tokio::task::spawn_blocking(move || {
-            telemetry::collect_capabilities(&data_root, &orca_bin, &overrides)
+            telemetry::collect_capabilities(&data_root, &orca_bin, &overrides, &name_overrides)
         })
         .await
         .unwrap_or_default();
@@ -351,16 +353,22 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
             ticker.tick().await;
             loop {
                 ticker.tick().await;
-                let (data_root, orca_bin, overrides) = {
+                let (data_root, orca_bin, overrides, name_overrides) = {
                     let g = rt_c.cfg.read().await;
                     (
                         g.data_root_path(),
                         g.orca_slicer_bin.clone(),
                         g.env_read_only_overrides.clone(),
+                        g.env_name_overrides.clone(),
                     )
                 };
                 let caps = tokio::task::spawn_blocking(move || {
-                    telemetry::collect_capabilities(&data_root, &orca_bin, &overrides)
+                    telemetry::collect_capabilities(
+                        &data_root,
+                        &orca_bin,
+                        &overrides,
+                        &name_overrides,
+                    )
                 })
                 .await
                 .unwrap_or_default();
@@ -1585,7 +1593,12 @@ mod tests {
             capabilities_fingerprint(&s3_changed)
         );
 
-        let caps = telemetry::collect_capabilities(Path::new("."), "", &std::collections::HashMap::new());
+        let caps = telemetry::collect_capabilities(
+            Path::new("."),
+            "",
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+        );
         assert!(caps.s3_transfer);
     }
 

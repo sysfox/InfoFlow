@@ -866,6 +866,28 @@ progress.meter-accent::-moz-progress-bar { background: var(--accent); }
 .table tr:last-child td { border-bottom: none; }
 .path-cell-wrap { display: flex; align-items: center; gap: 8px; max-width: 440px; }
 .path-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); flex: 1; }
+.env-name-cell { display: flex; align-items: center; gap: 6px; max-width: 240px; }
+.env-name-text { font-weight: 500; color: var(--text); flex: 1; min-width: 0; }
+.env-meta-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.env-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  min-width: 0;
+}
+.env-meta-row > span:first-child { flex-shrink: 0; }
+.env-meta-row > span:last-child { min-width: 0; color: var(--text-2); }
+.modal-footer-right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 
 /* Shared Dirs Visual Editor */
 .shared-dirs-section { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }

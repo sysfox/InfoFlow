@@ -12,6 +12,8 @@
   let activeTab = 'overview';
   let rawLogLines = [];
   let cachedEnvs = [];
+  let cachedEnvNameOverrides = {};
+  let renamingEnvId = '';
   let envKindFilter = 'all';
   let logLevelFilter = 'all';
   let currentMasterUrl = '';
@@ -52,10 +54,13 @@
       'labels.master': '主控', 'labels.nodeId': '节点', 'labels.scheduler': '任务调度',
       'labels.activeJobs': '运行中任务',
       'actions.rescan': '重新扫描', 'actions.kill': '终止活动任务', 'actions.refresh': '刷新',
-      'actions.copy': '复制', 'actions.remove': '移除', 'actions.cancel': '取消', 'actions.confirm': '确认',
+      'actions.copy': '复制', 'actions.remove': '移除', 'actions.cancel': '取消', 'actions.confirm': '确认', 'actions.save': '保存',
       'envs.title': '已检测环境', 'envs.filterAll': '全部', 'envs.searchPlaceholder': '搜索环境...',
-      'envs.colId': 'ID', 'envs.colKind': '类型', 'envs.colVersion': '版本',
+      'envs.colName': '名称', 'envs.colId': 'ID', 'envs.colKind': '类型', 'envs.colVersion': '版本',
       'envs.colAccess': '权限', 'envs.colPath': '路径',
+      'envs.rename': '命名', 'envs.renameTitle': '命名环境',
+      'envs.renamePlaceholder': '输入自定义名称（留空恢复默认）',
+      'envs.resetName': '恢复默认', 'envs.nameSaved': '环境名称已更新', 'envs.nameReset': '已恢复默认名称',
       'envs.venvTitle': '工作空间隔离 venv', 'envs.wsPlaceholder': '输入工作空间 ID',
       'envs.ensure': '创建 / 检查', 'envs.reset': '重建',
       'envs.accessIsolated': '隔离 venv', 'envs.accessReadOnly': '只读宿主机', 'envs.accessMatlab': 'MATLAB',
@@ -132,10 +137,13 @@
       'labels.master': 'Master', 'labels.nodeId': 'Node', 'labels.scheduler': 'Scheduler',
       'labels.activeJobs': 'Active Jobs',
       'actions.rescan': 'Rescan', 'actions.kill': 'Kill Active', 'actions.refresh': 'Refresh',
-      'actions.copy': 'Copy', 'actions.remove': 'Remove', 'actions.cancel': 'Cancel', 'actions.confirm': 'Confirm',
+      'actions.copy': 'Copy', 'actions.remove': 'Remove', 'actions.cancel': 'Cancel', 'actions.confirm': 'Confirm', 'actions.save': 'Save',
       'envs.title': 'Detected Environments', 'envs.filterAll': 'All', 'envs.searchPlaceholder': 'Search environments...',
-      'envs.colId': 'ID', 'envs.colKind': 'Kind', 'envs.colVersion': 'Version',
+      'envs.colName': 'Name', 'envs.colId': 'ID', 'envs.colKind': 'Kind', 'envs.colVersion': 'Version',
       'envs.colAccess': 'Access', 'envs.colPath': 'Path',
+      'envs.rename': 'Rename', 'envs.renameTitle': 'Rename Environment',
+      'envs.renamePlaceholder': 'Custom display name (blank to reset)',
+      'envs.resetName': 'Reset default', 'envs.nameSaved': 'Environment renamed', 'envs.nameReset': 'Default name restored',
       'envs.venvTitle': 'Workspace Isolated venv', 'envs.wsPlaceholder': 'Workspace ID',
       'envs.ensure': 'Create / Check', 'envs.reset': 'Reset',
       'envs.accessIsolated': 'Isolated venv', 'envs.accessReadOnly': 'Read-only host', 'envs.accessMatlab': 'MATLAB',
@@ -513,6 +521,7 @@
     try {
       const data = await api('/api/envs');
       cachedEnvs = data.envs || [];
+      cachedEnvNameOverrides = data.env_name_overrides || {};
       renderEnvChipList(qs('#overview-envs'), cachedEnvs, 10);
       const envsCountBadge = qs('#nav-envs-count');
       envsCountBadge.textContent = String(cachedEnvs.length);
@@ -946,6 +955,104 @@
     return true;
   }
 
+  function getCustomEnvName(envId) {
+    if (!envId) return '';
+    const target = String(envId).toLowerCase();
+    const key = Object.keys(cachedEnvNameOverrides).find((k) => k.toLowerCase() === target);
+    return key ? (cachedEnvNameOverrides[key] || '') : '';
+  }
+
+  function openRenameEnvModal(env) {
+    renamingEnvId = env.id || '';
+    const customName = getCustomEnvName(renamingEnvId);
+    qs('#env-name-id').textContent = env.id || '—';
+    qs('#env-name-id').title = env.id || '';
+    const pathRow = qs('#env-name-path-row');
+    const pathEl = qs('#env-name-path');
+    if (env.path) {
+      pathRow.hidden = false;
+      pathEl.textContent = env.path;
+      pathEl.title = env.path;
+    } else {
+      pathRow.hidden = true;
+    }
+    const inp = qs('#env-name-input');
+    inp.value = customName || env.name || '';
+    qs('#env-name-error').hidden = true;
+    qs('#env-name-reset').hidden = !customName;
+    qs('#env-name-modal').hidden = false;
+    inp.focus();
+    inp.select();
+  }
+
+  function closeRenameEnvModal() {
+    qs('#env-name-modal').hidden = true;
+    renamingEnvId = '';
+  }
+
+  async function saveEnvName(envId, name) {
+    const data = await api('/api/envs/name', {
+      method: 'POST',
+      body: JSON.stringify({ env_id: envId, name }),
+    });
+    cachedEnvs = data.envs || [];
+    cachedEnvNameOverrides = data.env_name_overrides || {};
+    renderEnvChipList(qs('#overview-envs'), cachedEnvs, 10);
+    renderEnvsTable();
+  }
+
+  qs('#env-name-cancel').addEventListener('click', closeRenameEnvModal);
+  qs('#env-name-modal').addEventListener('click', (ev) => {
+    if (ev.target === qs('#env-name-modal')) closeRenameEnvModal();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && !qs('#env-name-modal').hidden) {
+      closeRenameEnvModal();
+    }
+  });
+  qs('#env-name-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (!renamingEnvId) return;
+    const errEl = qs('#env-name-error');
+    const saveBtn = qs('#env-name-save');
+    const resetBtn = qs('#env-name-reset');
+    errEl.hidden = true;
+    saveBtn.disabled = true;
+    resetBtn.disabled = true;
+    const nextName = qs('#env-name-input').value.trim();
+    try {
+      await saveEnvName(renamingEnvId, nextName);
+      closeRenameEnvModal();
+      toast(nextName ? tr('envs.nameSaved') : tr('envs.nameReset'));
+    } catch (e) {
+      errEl.textContent = e.message;
+      errEl.hidden = false;
+    } finally {
+      saveBtn.disabled = false;
+      resetBtn.disabled = false;
+    }
+  });
+  qs('#env-name-reset').addEventListener('click', async () => {
+    if (!renamingEnvId) return;
+    const errEl = qs('#env-name-error');
+    const saveBtn = qs('#env-name-save');
+    const resetBtn = qs('#env-name-reset');
+    errEl.hidden = true;
+    saveBtn.disabled = true;
+    resetBtn.disabled = true;
+    try {
+      await saveEnvName(renamingEnvId, '');
+      closeRenameEnvModal();
+      toast(tr('envs.nameReset'));
+    } catch (e) {
+      errEl.textContent = e.message;
+      errEl.hidden = false;
+    } finally {
+      saveBtn.disabled = false;
+      resetBtn.disabled = false;
+    }
+  });
+
   function renderEnvsTable() {
     const query = (qs('#env-search').value || '').trim().toLowerCase();
     const tbody = qs('#env-tbody');
@@ -961,7 +1068,7 @@
     if (!filtered.length) {
       const trEl = document.createElement('tr');
       const td = document.createElement('td');
-      td.colSpan = 5;
+      td.colSpan = 6;
       td.className = 'muted';
       td.textContent = tr('noEnvs');
       trEl.appendChild(td);
@@ -971,6 +1078,22 @@
 
     filtered.forEach((env) => {
       const row = document.createElement('tr');
+
+      const tdName = document.createElement('td');
+      const nameWrap = document.createElement('div');
+      nameWrap.className = 'env-name-cell';
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'env-name-text truncate';
+      nameSpan.textContent = env.name || env.id;
+      nameSpan.title = env.name || env.id;
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'btn btn-xs btn-ghost';
+      editBtn.textContent = tr('envs.rename');
+      editBtn.setAttribute('aria-label', tr('envs.rename') + ' ' + (env.name || env.id));
+      editBtn.addEventListener('click', () => openRenameEnvModal(env));
+      nameWrap.append(nameSpan, editBtn);
+      tdName.appendChild(nameWrap);
 
       const tdId = document.createElement('td');
       tdId.className = 'mono';
@@ -1008,7 +1131,7 @@
       }
       tdPath.appendChild(wrap);
 
-      row.append(tdId, tdKind, tdVer, tdAcc, tdPath);
+      row.append(tdName, tdId, tdKind, tdVer, tdAcc, tdPath);
       tbody.appendChild(row);
     });
   }
@@ -1017,6 +1140,7 @@
     try {
       const data = await api('/api/envs');
       cachedEnvs = data.envs || [];
+      cachedEnvNameOverrides = data.env_name_overrides || {};
       const envsCountBadge = qs('#nav-envs-count');
       envsCountBadge.textContent = String(cachedEnvs.length);
       envsCountBadge.hidden = cachedEnvs.length === 0;
@@ -1041,6 +1165,7 @@
     try {
       const data = await api('/api/envs/rescan', { method: 'POST', body: '{}' });
       cachedEnvs = data.envs || [];
+      cachedEnvNameOverrides = data.env_name_overrides || {};
       renderEnvChipList(qs('#overview-envs'), cachedEnvs, 10);
       renderEnvsTable();
       toast(tr('rescanned'));

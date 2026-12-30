@@ -114,6 +114,8 @@ pub struct ComputeAgentConfig {
     #[serde(default)]
     pub env_read_only_overrides: HashMap<String, bool>,
     #[serde(default)]
+    pub env_name_overrides: HashMap<String, String>,
+    #[serde(default)]
     pub shared_data_dirs: HashMap<String, Vec<SharedDataDir>>,
 }
 
@@ -170,6 +172,7 @@ impl Default for ComputeAgentConfig {
             orca_slicer_bin: String::new(),
             allow_remote_env_manage: true,
             env_read_only_overrides: HashMap::new(),
+            env_name_overrides: HashMap::new(),
             shared_data_dirs: HashMap::new(),
         }
     }
@@ -391,6 +394,8 @@ mod tests {
         cfg.master_url = "https://panel.example.com/".into();
         cfg.node_id = "n-1".into();
         cfg.node_token = "ifnd_tok".into();
+        cfg.env_name_overrides
+            .insert("conda:shared:mujoco-gpu".into(), "MuJoCo 5090".into());
         cfg.normalize();
         cfg.save_atomic(&path).unwrap();
 
@@ -398,6 +403,13 @@ mod tests {
         assert_eq!(loaded.master_url, "https://panel.example.com");
         assert_eq!(loaded.ws_url().unwrap(), "wss://panel.example.com/api/v1/agent/ws");
         assert_eq!(loaded.gui_token, cfg.gui_token);
+        assert_eq!(
+            loaded
+                .env_name_overrides
+                .get("conda:shared:mujoco-gpu")
+                .map(String::as_str),
+            Some("MuJoCo 5090")
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

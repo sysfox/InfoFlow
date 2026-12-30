@@ -214,12 +214,17 @@ pub fn collect_capabilities(
     data_root: &Path,
     orca_slicer_bin: &str,
     env_overrides: &HashMap<String, bool>,
+    env_name_overrides: &HashMap<String, String>,
 ) -> ComputeCapabilities {
     let (disk_free, _) = disk_space(data_root);
     let conda_exe = env_probe::find_conda_executable();
     ComputeCapabilities {
         gpus: gpu::probe_nvidia_gpus(),
-        envs: env_probe::detect_environments_with_config(Some(data_root), env_overrides),
+        envs: env_probe::detect_environments_with_config(
+            Some(data_root),
+            env_overrides,
+            env_name_overrides,
+        ),
         os_family: normalized_os().to_string(),
         has_desktop: has_desktop_session(),
         disk_free_bytes: disk_free as i64,

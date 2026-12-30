@@ -1413,6 +1413,7 @@ impl CondaOpManager {
             g.env_read_only_overrides.remove(env_id);
             g.env_read_only_overrides
                 .remove(&env_id.to_ascii_lowercase());
+            g.env_name_overrides.retain(|k, _| !k.eq_ignore_ascii_case(env_id));
             let _ = g.save_atomic(&rt.config_path);
         }
         rt.rescan_envs().await;

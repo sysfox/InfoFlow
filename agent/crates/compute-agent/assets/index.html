@@ -352,6 +352,7 @@
             <table class="table">
               <thead>
                 <tr>
+                  <th data-i18n="envs.colName">名称</th>
                   <th data-i18n="envs.colId">ID</th>
                   <th data-i18n="envs.colKind">类型</th>
                   <th data-i18n="envs.colVersion">版本</th>
@@ -619,6 +620,29 @@
         </section>
       </main>
     </div>
+  </div>
+
+  <!-- Environment Rename Modal -->
+  <div id="env-name-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="env-name-title">
+    <form id="env-name-form" class="modal-card">
+      <h2 id="env-name-title" class="modal-title" data-i18n="envs.renameTitle">命名环境</h2>
+      <div class="env-meta-box">
+        <div class="env-meta-row"><span class="muted" data-i18n="envs.colId">ID</span><span id="env-name-id" class="mono truncate">—</span></div>
+        <div class="env-meta-row" id="env-name-path-row"><span class="muted" data-i18n="envs.colPath">路径</span><span id="env-name-path" class="mono truncate">—</span></div>
+      </div>
+      <label class="field mt-10">
+        <span data-i18n="envs.colName">名称</span>
+        <input id="env-name-input" type="text" maxlength="64" data-i18n-placeholder="envs.renamePlaceholder" placeholder="例如：MuJoCo 5090 训练环境">
+      </label>
+      <div id="env-name-error" class="error-box" hidden></div>
+      <div class="form-footer between">
+        <button id="env-name-reset" class="btn btn-sm btn-ghost" type="button" data-i18n="envs.resetName" hidden>恢复默认</button>
+        <div class="modal-footer-right">
+          <button id="env-name-cancel" class="btn" type="button" data-i18n="actions.cancel">取消</button>
+          <button id="env-name-save" class="btn primary" type="submit" data-i18n="actions.save">保存</button>
+        </div>
+      </div>
+    </form>
   </div>
 
   <!-- In-app Confirm Modal -->
