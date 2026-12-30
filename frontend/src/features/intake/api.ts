@@ -6,7 +6,6 @@ import type {
   IntakeForm,
   IntakeItem,
   IntakeStatus,
-  IntakeTFn,
   PublicIntakeForm,
   SubmitPublicIntakePayload,
   UpdateIntakeFormPayload,
@@ -119,7 +118,6 @@ export function buildPublicFormUrl(form: IntakeForm): string | null {
   return `${window.location.origin}/intake/${form.token}`;
 }
 
-export function useIntakeT(): IntakeTFn {
-  const { t } = useTranslation("intake" as never);
-  return t as unknown as IntakeTFn;
+export function useIntakeT() {
+  return useTranslation("intake").t;
 }

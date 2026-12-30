@@ -174,15 +174,19 @@ export function IntakePage() {
     mutationFn: (form: IntakeForm) =>
       updateIntakeForm(wsId!, projId!, form.id, { is_enabled: !form.is_enabled }),
     onSuccess: () => {
+      setErrorMsg(null);
       void queryClient.invalidateQueries({ queryKey: intakeKeys.forms(wsId!, projId!) });
     },
+    onError: () => setErrorMsg(t("errors.actionFailed")),
   });
 
   const deleteFormMutation = useMutation({
     mutationFn: (formId: string) => deleteIntakeForm(wsId!, projId!, formId),
     onSuccess: () => {
+      setErrorMsg(null);
       void queryClient.invalidateQueries({ queryKey: intakeKeys.forms(wsId!, projId!) });
     },
+    onError: () => setErrorMsg(t("errors.actionFailed")),
   });
 
   const handleCopy = async (key: string, text: string) => {
@@ -387,6 +391,7 @@ export function IntakePage() {
       >
         <form onSubmit={handleCreateSubmit} className="flex flex-col gap-3">
           <Input
+            id="intake-title"
             label={t("fields.title")}
             placeholder={t("fields.titlePlaceholder")}
             value={title}
@@ -394,8 +399,11 @@ export function IntakePage() {
             required
           />
           <div className="flex flex-col gap-1.5">
-            <label className="text-12 font-medium text-secondary">{t("fields.description")}</label>
+            <label htmlFor="intake-description" className="text-12 font-medium text-secondary">
+              {t("fields.description")}
+            </label>
             <textarea
+              id="intake-description"
               rows={4}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
@@ -404,8 +412,11 @@ export function IntakePage() {
             />
           </div>
           <div className="flex flex-col gap-1.5">
-            <label className="text-12 font-medium text-secondary">{t("fields.priority")}</label>
+            <label htmlFor="intake-priority" className="text-12 font-medium text-secondary">
+              {t("fields.priority")}
+            </label>
             <select
+              id="intake-priority"
               value={priority}
               onChange={(e) => setPriority(e.target.value as IntakePriority)}
               className="h-8 rounded-md border border-subtle bg-surface-1 px-2.5 text-13 text-primary outline-none focus:border-accent-strong"
@@ -436,10 +447,11 @@ export function IntakePage() {
       >
         <div className="flex flex-col gap-3">
           <Input
+            id="intake-duplicate-id"
             label={t("fields.duplicateIssueId")}
             value={dupIssueId}
             onChange={(e) => setDupIssueId(e.target.value)}
-            placeholder="UUID"
+            placeholder={t("fields.duplicateIssueIdPlaceholder")}
           />
           <div className="flex justify-end gap-2">
             <Button variant="ghost" size="sm" onClick={() => setDupTarget(null)}>
@@ -473,6 +485,7 @@ export function IntakePage() {
       >
         <div className="flex flex-col gap-3">
           <Input
+            id="intake-snooze-until"
             type="datetime-local"
             label={t("fields.snoozeUntil")}
             value={snoozeDate}
@@ -522,18 +535,21 @@ export function IntakePage() {
           >
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <Input
+                aria-label={t("forms.name")}
                 placeholder={t("forms.namePlaceholder")}
                 value={formName}
                 onChange={(e) => setFormName(e.target.value)}
                 required
               />
               <Input
+                aria-label={t("forms.description")}
                 placeholder={t("forms.description")}
                 value={formDesc}
                 onChange={(e) => setFormDesc(e.target.value)}
               />
               <div className="flex items-center gap-2">
                 <select
+                  aria-label={t("fields.priority")}
                   value={formPriority}
                   onChange={(e) => setFormPriority(e.target.value as IntakePriority)}
                   className="h-8 flex-1 rounded-md border border-subtle bg-surface-1 px-2 text-12 text-primary outline-none"
@@ -570,7 +586,11 @@ export function IntakePage() {
             </div>
           )}
 
-          {(formsQuery.data ?? []).length === 0 ? (
+          {formsQuery.isError ? (
+            <div role="alert" className="py-4 text-center text-12 text-danger-primary">
+              {t("errors.loadFailed")}
+            </div>
+          ) : (formsQuery.data ?? []).length === 0 ? (
             <div className="py-6 text-center text-12 text-tertiary">{t("forms.empty")}</div>
           ) : (
             <div className="divide-y divide-subtle rounded-lg border border-subtle">

@@ -90,5 +90,3 @@ export interface SubmitPublicIntakePayload {
   reporter_name?: string;
   reporter_email?: string;
 }
-
-export type IntakeTFn = (key: string, opts?: Record<string, unknown>) => string;

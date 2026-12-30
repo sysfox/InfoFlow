@@ -104,6 +104,7 @@ export function IntakePublicFormPage() {
             )}
 
             <Input
+              id="public-intake-title"
               label={t("fields.title")}
               placeholder={t("fields.titlePlaceholder")}
               value={title}
@@ -112,10 +113,14 @@ export function IntakePublicFormPage() {
             />
 
             <div className="flex flex-col gap-1.5">
-              <label className="text-12 font-medium text-secondary">
+              <label
+                htmlFor="public-intake-description"
+                className="text-12 font-medium text-secondary"
+              >
                 {t("fields.description")}
               </label>
               <textarea
+                id="public-intake-description"
                 rows={4}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
@@ -125,8 +130,11 @@ export function IntakePublicFormPage() {
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <label className="text-12 font-medium text-secondary">{t("fields.priority")}</label>
+              <label htmlFor="public-intake-priority" className="text-12 font-medium text-secondary">
+                {t("fields.priority")}
+              </label>
               <select
+                id="public-intake-priority"
                 value={priority}
                 onChange={(e) => setPriority(e.target.value as IntakePriority)}
                 className="h-8 rounded-md border border-subtle bg-surface-1 px-2.5 text-13 text-primary outline-none focus:border-accent-strong"
@@ -141,11 +149,13 @@ export function IntakePublicFormPage() {
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <Input
+                id="public-intake-name"
                 label={t("fields.reporterName")}
                 value={reporterName}
                 onChange={(e) => setReporterName(e.target.value)}
               />
               <Input
+                id="public-intake-email"
                 type="email"
                 label={t("fields.reporterEmail")}
                 value={reporterEmail}

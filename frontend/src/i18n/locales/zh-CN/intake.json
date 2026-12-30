@@ -34,6 +34,7 @@
     "reporterName": "姓名",
     "reporterEmail": "邮箱",
     "duplicateIssueId": "目标任务 ID",
+    "duplicateIssueIdPlaceholder": "任务 UUID",
     "snoozeUntil": "推迟至"
   },
   "forms": {
