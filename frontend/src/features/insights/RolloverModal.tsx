@@ -27,33 +27,46 @@ export function RolloverModal({
   const qc = useQueryClient();
   const candidates = cycles.filter((c) => c.id !== sourceCycleId);
   const [targetId, setTargetId] = useState(candidates[0]?.id ?? "");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const effectiveTargetId = targetId || candidates[0]?.id || "";
 
   const mut = useMutation({
-    mutationFn: () => rolloverCycle(workspaceId, projectId, sourceCycleId, targetId),
+    mutationFn: () => rolloverCycle(workspaceId, projectId, sourceCycleId, effectiveTargetId),
     onSuccess: (res) => {
+      setErrorMsg(null);
       void qc.invalidateQueries({ queryKey: insightsKeys.project(workspaceId, projectId) });
       void qc.invalidateQueries({ queryKey: insightsKeys.velocity(workspaceId, projectId) });
       void qc.invalidateQueries({ queryKey: ["cycles", workspaceId, projectId] });
       onSuccess?.(res.moved_count ?? res.moved ?? 0);
       onClose();
     },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!targetId) return;
+    if (!effectiveTargetId) return;
     mut.mutate();
   };
 
   return (
     <Modal open={open} onClose={onClose} title={t("rollover.title")}>
       <form onSubmit={handleSubmit} className="space-y-4">
+        {errorMsg && (
+          <div
+            role="alert"
+            className="rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-xs text-danger-primary"
+          >
+            {errorMsg}
+          </div>
+        )}
         <div>
-          <label className="mb-1 block text-xs font-medium text-secondary">
+          <label htmlFor="rollover-target-cycle" className="mb-1 block text-xs font-medium text-secondary">
             {t("rollover.targetCycle")}
           </label>
           <select
-            value={targetId}
+            id="rollover-target-cycle"
+            value={effectiveTargetId}
             onChange={(e) => setTargetId(e.target.value)}
             required
             className="h-9 w-full rounded-md border border-subtle bg-surface-1 px-2 text-sm text-primary"
@@ -70,7 +83,7 @@ export function RolloverModal({
           <Button type="button" variant="ghost" onClick={onClose}>
             {t("common:actions.cancel")}
           </Button>
-          <Button type="submit" disabled={!targetId || mut.isPending}>
+          <Button type="submit" disabled={!effectiveTargetId || mut.isPending}>
             {t("rollover.submit")}
           </Button>
         </div>

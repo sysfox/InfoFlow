@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, TrendingDown } from "lucide-react";
 import { Button, EmptyState, Spinner } from "../../components/ui";
@@ -27,9 +28,10 @@ export function CycleBurndownCard({
 }: CycleBurndownCardProps) {
   const t = useInsightsT();
   const qc = useQueryClient();
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const queryKey = insightsKeys.burndown(workspaceId, projectId, cycleId);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey,
     queryFn: () => fetchCycleBurndown(workspaceId, projectId, cycleId),
     enabled: Boolean(workspaceId && projectId && cycleId),
@@ -37,7 +39,11 @@ export function CycleBurndownCard({
 
   const snapMut = useMutation({
     mutationFn: () => captureCycleSnapshot(workspaceId, projectId, cycleId),
-    onSuccess: () => void qc.invalidateQueries({ queryKey }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      void qc.invalidateQueries({ queryKey });
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
   });
 
   const points =
@@ -97,10 +103,29 @@ export function CycleBurndownCard({
         )}
       </div>
 
+      {errorMsg && (
+        <div
+          role="alert"
+          className="rounded-lg border border-danger-subtle bg-danger-subtle px-3 py-2 text-xs text-danger-primary"
+        >
+          {errorMsg}
+        </div>
+      )}
+
       {isLoading ? (
         <div className="flex justify-center py-8">
           <Spinner />
         </div>
+      ) : isError ? (
+        <EmptyState
+          icon={<TrendingDown className="h-5 w-5" />}
+          title={t("errors.loadFailed")}
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void refetch()}>
+              {t("common:actions.retry")}
+            </Button>
+          }
+        />
       ) : points.length === 0 ? (
         <EmptyState icon={<TrendingDown className="h-5 w-5" />} title={t("burndown.empty")} />
       ) : (

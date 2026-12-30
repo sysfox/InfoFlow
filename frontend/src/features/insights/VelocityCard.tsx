@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { BarChart3 } from "lucide-react";
-import { EmptyState, Spinner } from "../../components/ui";
+import { Button, EmptyState, Spinner } from "../../components/ui";
 import { fetchCycleVelocity, insightsKeys, useInsightsT } from "./api";
 
 export interface VelocityCardProps {
@@ -14,7 +14,7 @@ const PAD = { left: 36, right: 12, top: 16, bottom: 32 };
 
 export function VelocityCard({ workspaceId, projectId }: VelocityCardProps) {
   const t = useInsightsT();
-  const { data: items = [], isLoading } = useQuery({
+  const { data: items = [], isLoading, isError, refetch } = useQuery({
     queryKey: insightsKeys.velocity(workspaceId, projectId),
     queryFn: () => fetchCycleVelocity(workspaceId, projectId),
     enabled: Boolean(workspaceId && projectId),
@@ -37,6 +37,16 @@ export function VelocityCard({ workspaceId, projectId }: VelocityCardProps) {
         <div className="flex justify-center py-8">
           <Spinner />
         </div>
+      ) : isError ? (
+        <EmptyState
+          icon={<BarChart3 className="h-5 w-5" />}
+          title={t("errors.loadFailed")}
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void refetch()}>
+              {t("common:actions.retry")}
+            </Button>
+          }
+        />
       ) : items.length === 0 ? (
         <EmptyState icon={<BarChart3 className="h-5 w-5" />} title={t("velocity.empty")} />
       ) : (

@@ -33,5 +33,9 @@
     "targetCycle": "Target cycle",
     "submit": "Move issues",
     "done": "Moved {{count}} issues"
+  },
+  "errors": {
+    "loadFailed": "Failed to load insights",
+    "saveFailed": "Failed to complete action"
   }
 }

@@ -58,6 +58,6 @@ export function rolloverCycle(
 }
 
 export function useInsightsT(): InsightsTFn {
-  const { t } = useTranslation("insights" as never);
+  const { t } = useTranslation("insights");
   return t as unknown as InsightsTFn;
 }

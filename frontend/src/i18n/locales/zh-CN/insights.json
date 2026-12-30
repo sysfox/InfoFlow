@@ -33,5 +33,9 @@
     "targetCycle": "目标迭代",
     "submit": "迁移任务",
     "done": "已迁移 {{count}} 个任务"
+  },
+  "errors": {
+    "loadFailed": "加载洞察数据失败",
+    "saveFailed": "操作失败"
   }
 }

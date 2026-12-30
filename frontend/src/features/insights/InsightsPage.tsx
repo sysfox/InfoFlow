@@ -58,7 +58,7 @@ export function InsightsPage() {
   const [selectedCycleId, setSelectedCycleId] = useState("");
   const [rolloverOpen, setRolloverOpen] = useState(false);
 
-  const { data: insights, isLoading } = useQuery({
+  const { data: insights, isLoading, isError, refetch } = useQuery({
     queryKey: insightsKeys.project(wsId, projId),
     queryFn: () => fetchProjectInsights(wsId, projId),
     enabled: Boolean(wsId && projId),
@@ -90,6 +90,7 @@ export function InsightsPage() {
         {cycles.length > 0 && (
           <div className="flex items-center gap-2">
             <select
+              aria-label={t("burndown.selectCycle")}
               value={activeCycleId}
               onChange={(e) => setSelectedCycleId(e.target.value)}
               className="h-8 rounded-md border border-subtle bg-surface-1 px-2 text-xs text-primary"
@@ -114,6 +115,16 @@ export function InsightsPage() {
         <div className="flex justify-center py-12">
           <Spinner />
         </div>
+      ) : isError ? (
+        <EmptyState
+          icon={<BarChart2 className="h-6 w-6" />}
+          title={t("errors.loadFailed")}
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void refetch()}>
+              {t("common:actions.retry")}
+            </Button>
+          }
+        />
       ) : !insights ? (
         <EmptyState icon={<BarChart2 className="h-6 w-6" />} title={t("charts.noData")} />
       ) : (
