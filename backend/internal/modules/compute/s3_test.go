@@ -250,11 +250,24 @@ func TestBundleHelpersValidation(t *testing.T) {
 			t.Fatalf("expected error for invalid sha256 %q", bad)
 		}
 	}
+	if ct := safeBundleContentType(".zip", "application/octet-stream"); ct != "application/zip" {
+		t.Fatalf("expected application/zip, got %q", ct)
+	}
 	if ct := safeBundleContentType(".tar.gz", "text/html"); ct != "application/gzip" {
 		t.Fatalf("expected application/gzip, got %q", ct)
 	}
+	if ct := safeBundleContentType(".tgz", "application/octet-stream"); ct != "application/gzip" {
+		t.Fatalf("expected application/gzip for .tgz, got %q", ct)
+	}
+	if ct := safeBundleContentType(".tar", "application/octet-stream"); ct != "application/x-tar" {
+		t.Fatalf("expected application/x-tar, got %q", ct)
+	}
 	if ct := safeBundleContentType(".bin", "text/html"); ct != "application/octet-stream" {
 		t.Fatalf("expected safe fallback content-type, got %q", ct)
+	}
+	respBytes, err := json.Marshal(InitS3BundleResponse{Mode: "single", ContentType: "application/zip"})
+	if err != nil || !strings.Contains(string(respBytes), `"content_type":"application/zip"`) {
+		t.Fatalf("expected InitS3BundleResponse to serialize content_type, got %s err=%v", string(respBytes), err)
 	}
 	if !strings.Contains(workspaceArtifactBytesSQL, "artifacts_storage_backend = 'node'") {
 		t.Fatal("expected workspaceArtifactBytesSQL to exclude S3 archived artifacts from per-node quota")

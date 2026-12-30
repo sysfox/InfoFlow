@@ -179,13 +179,14 @@ type InitS3BundleRequest struct {
 
 // InitS3BundleResponse is returned by InitS3Bundle.
 type InitS3BundleResponse struct {
-	Bundle    BundleDTO               `json:"bundle"`
-	Mode      string                  `json:"mode"` // "single" | "multipart"
-	UploadURL string                  `json:"upload_url,omitempty"`
-	UploadID  string                  `json:"upload_id,omitempty"`
-	PartSize  int64                   `json:"part_size,omitempty"`
-	Parts     []storage.PresignedPart `json:"parts,omitempty"`
-	ExpiresAt time.Time               `json:"expires_at"`
+	Bundle      BundleDTO               `json:"bundle"`
+	Mode        string                  `json:"mode"` // "single" | "multipart"
+	ContentType string                  `json:"content_type,omitempty"`
+	UploadURL   string                  `json:"upload_url,omitempty"`
+	UploadID    string                  `json:"upload_id,omitempty"`
+	PartSize    int64                   `json:"part_size,omitempty"`
+	Parts       []storage.PresignedPart `json:"parts,omitempty"`
+	ExpiresAt   time.Time               `json:"expires_at"`
 }
 
 // CompleteS3BundleRequest describes the payload for POST /workspaces/{wsId}/compute/bundles/{bundleId}/complete.
@@ -353,8 +354,9 @@ func (h *Handler) InitS3Bundle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := InitS3BundleResponse{
-		Bundle:    dto,
-		ExpiresAt: urlExpiresAt,
+		Bundle:      dto,
+		ContentType: contentType,
+		ExpiresAt:   urlExpiresAt,
 	}
 
 	if req.SizeBytes <= s3MultipartThreshold {
