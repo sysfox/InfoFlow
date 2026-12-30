@@ -661,7 +661,7 @@ export function ProjectIssuesPage() {
             <div
               role="group"
               aria-label={t("issues:page.viewModeAria")}
-              className="inline-flex h-9 sm:h-8 items-center rounded-md border border-subtle bg-layer-1 p-0.5 shrink-0"
+              className="inline-flex h-9 sm:h-8 items-stretch rounded-md border border-subtle bg-layer-1 p-0 overflow-hidden shrink-0"
             >
               {(
                 [
@@ -683,7 +683,7 @@ export function ProjectIssuesPage() {
                     title={label}
                     onClick={() => handleViewChange(id)}
                     className={cn(
-                      "inline-flex h-full items-center gap-1.5 rounded-[5px] px-2 text-12 font-medium transition-colors whitespace-nowrap shrink-0",
+                      "inline-flex h-full items-center gap-1.5 px-2 text-12 font-medium transition-colors whitespace-nowrap shrink-0",
                       active
                         ? "bg-surface-1 text-primary shadow-raised-100"
                         : "text-tertiary hover:text-primary"
