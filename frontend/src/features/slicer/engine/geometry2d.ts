@@ -342,6 +342,182 @@ export function sliceTrianglesAtZ(
   return normalizeWinding(loops);
 }
 
+export function isOuterPolygon(poly: Polygon2D): boolean {
+  return poly.length >= 3 && polygonSignedArea(poly) > 0;
+}
+
+/**
+ * Removes duplicate/near-zero edges, collinear/backtracking spikes, and verifies non-degenerate area.
+ */
+export function cleanupPolygon(poly: Polygon2D, minEdgeLen = 0.02): Polygon2D | null {
+  if (poly.length < 3) return null;
+  const minSq = minEdgeLen * minEdgeLen;
+  const pts: Polygon2D = [];
+
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i];
+    if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
+    if (pts.length > 0) {
+      const prev = pts[pts.length - 1];
+      const dx = p[0] - prev[0];
+      const dy = p[1] - prev[1];
+      if (dx * dx + dy * dy < minSq) continue;
+    }
+    pts.push([p[0], p[1]]);
+  }
+
+  while (pts.length >= 2) {
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    const dx = first[0] - last[0];
+    const dy = first[1] - last[1];
+    if (dx * dx + dy * dy < minSq) pts.pop();
+    else break;
+  }
+
+  // Drop immediate backtracking spikes (where a->b->c folds straight back onto itself)
+  let changed = true;
+  let guard = 0;
+  while (changed && pts.length >= 3 && guard < 4) {
+    changed = false;
+    guard++;
+    const next: Polygon2D = [];
+    const n = pts.length;
+    for (let i = 0; i < n; i++) {
+      const a = pts[(i - 1 + n) % n];
+      const b = pts[i];
+      const c = pts[(i + 1) % n];
+      const v1x = b[0] - a[0];
+      const v1y = b[1] - a[1];
+      const v2x = c[0] - b[0];
+      const v2y = c[1] - b[1];
+      const l1 = Math.hypot(v1x, v1y);
+      const l2 = Math.hypot(v2x, v2y);
+      if (l1 < minEdgeLen || l2 < minEdgeLen) {
+        changed = true;
+        continue;
+      }
+      const dot = (v1x * v2x + v1y * v2y) / (l1 * l2);
+      // Nearly exact reversal (180-deg spike)
+      if (dot < -0.995) {
+        changed = true;
+        continue;
+      }
+      next.push(b);
+    }
+    if (next.length < 3) return null;
+    pts.length = 0;
+    for (let i = 0; i < next.length; i++) pts.push(next[i]);
+  }
+
+  if (pts.length < 3 || polygonArea(pts) <= 0.04) return null;
+  return pts;
+}
+
+function properSegmentsIntersect(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number
+): boolean {
+  if (Math.max(ax, bx) < Math.min(cx, dx) || Math.max(cx, dx) < Math.min(ax, bx)) return false;
+  if (Math.max(ay, by) < Math.min(cy, dy) || Math.max(cy, dy) < Math.min(ay, by)) return false;
+  const rX = bx - ax;
+  const rY = by - ay;
+  const sX = dx - cx;
+  const sY = dy - cy;
+  const denom = rX * sY - rY * sX;
+  if (Math.abs(denom) < 1e-10) return false;
+  const qpx = cx - ax;
+  const qpy = cy - ay;
+  const t = (qpx * sY - qpy * sX) / denom;
+  const u = (qpx * rY - qpy * rX) / denom;
+  return t > 1e-5 && t < 1 - 1e-5 && u > 1e-5 && u < 1 - 1e-5;
+}
+
+export function polygonSelfIntersects(poly: Polygon2D): boolean {
+  const n = poly.length;
+  if (n < 4) return false;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const c = poly[j];
+      const d = poly[(j + 1) % n];
+      if (properSegmentsIntersect(a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1])) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Splits a simple single-crossing self-intersecting polygon into candidate sub-loops
+ * and returns the largest sub-loop matching targetSign (+1 CCW outer, -1 CW hole).
+ */
+function untangleLargestLoop(poly: Polygon2D, targetSign: number): Polygon2D | null {
+  let current = [...poly];
+  for (let iter = 0; iter < 12; iter++) {
+    const n = current.length;
+    if (n < 4) break;
+    let found = false;
+    for (let i = 0; i < n && !found; i++) {
+      const a = current[i];
+      const b = current[(i + 1) % n];
+      for (let j = i + 2; j < n; j++) {
+        if (i === 0 && j === n - 1) continue;
+        const c = current[j];
+        const d = current[(j + 1) % n];
+        if (Math.max(a[0], b[0]) < Math.min(c[0], d[0]) || Math.max(c[0], d[0]) < Math.min(a[0], b[0])) continue;
+        if (Math.max(a[1], b[1]) < Math.min(c[1], d[1]) || Math.max(c[1], d[1]) < Math.min(a[1], b[1])) continue;
+        const rX = b[0] - a[0];
+        const rY = b[1] - a[1];
+        const sX = d[0] - c[0];
+        const sY = d[1] - c[1];
+        const denom = rX * sY - rY * sX;
+        if (Math.abs(denom) < 1e-10) continue;
+        const qpx = c[0] - a[0];
+        const qpy = c[1] - a[1];
+        const t = (qpx * sY - qpy * sX) / denom;
+        const u = (qpx * rY - qpy * rX) / denom;
+        if (t > 1e-5 && t < 1 - 1e-5 && u > 1e-5 && u < 1 - 1e-5) {
+          const ix = a[0] + t * rX;
+          const iy = a[1] + t * rY;
+          const ipt: Point2D = [ix, iy];
+          // Loop 1: ipt -> b..c
+          const loop1: Polygon2D = [ipt];
+          for (let k = i + 1; k <= j; k++) loop1.push(current[k]);
+          // Loop 2: ipt -> d..a
+          const loop2: Polygon2D = [ipt];
+          for (let k = j + 1; k < n; k++) loop2.push(current[k]);
+          for (let k = 0; k <= i; k++) loop2.push(current[k]);
+
+          const a1 = polygonSignedArea(loop1);
+          const a2 = polygonSignedArea(loop2);
+          const ok1 = a1 * targetSign > 0.04;
+          const ok2 = a2 * targetSign > 0.04;
+          if (!ok1 && !ok2) return null;
+          if (ok1 && (!ok2 || Math.abs(a1) >= Math.abs(a2))) current = loop1;
+          else current = loop2;
+          found = true;
+          break;
+        }
+      }
+    }
+    if (!found) break;
+  }
+  const cleaned = cleanupPolygon(current);
+  if (!cleaned) return null;
+  if (polygonSignedArea(cleaned) * targetSign <= 0.04) return null;
+  return cleaned;
+}
+
 /**
  * Miter-clamped inward (delta < 0) or outward (delta > 0) polygon offset.
  * Assumes CCW = outer shell, CW = hole (positive delta expands outer and shrinks hole).
@@ -349,10 +525,11 @@ export function sliceTrianglesAtZ(
 export function offsetPolygon(poly: Polygon2D, delta: number): Polygon2D | null {
   const n = poly.length;
   if (n < 3) return null;
-  if (Math.abs(delta) < 1e-5) return [...poly];
+  if (Math.abs(delta) < 1e-5) return cleanupPolygon(poly);
 
   const origArea = polygonSignedArea(poly);
   if (Math.abs(origArea) < 0.04) return null;
+  const targetSign = origArea > 0 ? 1 : -1;
 
   // Flat edge normal scratch buffers
   const nxArr = new Float64Array(n);
@@ -407,11 +584,21 @@ export function offsetPolygon(poly: Polygon2D, delta: number): Polygon2D | null 
 
   if (maxX - minX < 0.1 || maxY - minY < 0.1) return null;
 
-  const newArea = polygonSignedArea(out);
+  const cleaned = cleanupPolygon(out);
+  if (!cleaned) return null;
+
+  const newArea = polygonSignedArea(cleaned);
   if (origArea > 0 && newArea <= 0.04) return null;
   if (origArea < 0 && newArea >= -0.04) return null;
 
-  return out;
+  // Reject or untangle self-intersecting loops on reasonably sized polygons
+  if (cleaned.length <= 256 && polygonSelfIntersects(cleaned)) {
+    const untangled = untangleLargestLoop(cleaned, targetSign);
+    if (!untangled || polygonSelfIntersects(untangled)) return null;
+    return untangled;
+  }
+
+  return cleaned;
 }
 
 export function offsetPolygons(polygons: Polygon2D[], delta: number): Polygon2D[] {
@@ -761,8 +948,9 @@ export function emitInfillSegments(
   }
 
   if (pattern === "grid") {
-    emitRotatedScanlines(regions, spacing * 1.4, Math.PI / 4, emit);
-    emitRotatedScanlines(regions, spacing * 1.4, -Math.PI / 4, emit);
+    // Two orthogonal directions at 2x spacing give exact requested density (1/(2s) + 1/(2s) = 1/s).
+    emitRotatedScanlines(regions, spacing * 2, Math.PI / 4, emit);
+    emitRotatedScanlines(regions, spacing * 2, -Math.PI / 4, emit);
     return;
   }
 
@@ -820,48 +1008,89 @@ export function emitInfillSegments(
     return;
   }
 
-  if (pattern === "honeycomb") {
-    const side = Math.max(1.2, spacing * 0.75);
-    const dy = side * 0.866;
-    const alt = layerIndex % 2 === 0 ? 1 : -1;
-    const xs: number[] = [];
-    let row = 0;
+  const clipSegmentToRegions = (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    bboxes: [number, number, number, number][]
+  ): void => {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const segLen = Math.hypot(dx, dy);
+    if (segLen < 0.08) return;
+    const sMinX = x1 < x2 ? x1 : x2;
+    const sMaxX = x1 > x2 ? x1 : x2;
+    const sMinY = y1 < y2 ? y1 : y2;
+    const sMaxY = y1 > y2 ? y1 : y2;
+    const ts: number[] = [0, 1];
 
-    for (let yBase = table.minY - dy * 0.25; yBase <= table.maxY + dy * 0.25; yBase += dy) {
-      const n = scanlineXIntervals(table, Math.min(table.maxY - 1e-4, Math.max(table.minY + 1e-4, yBase)), xs);
-      if (n < 2) {
-        row++;
-        continue;
-      }
-      const rowMinX = xs[0] - side * 0.5;
-      const rowMaxX = xs[n - 1] + side * 0.5;
-      let col = Math.floor(rowMinX / side);
-      let prevX = col * side;
-      let prevY = yBase + (((row + col) & 1) === 0 ? 0.25 : -0.25) * side * alt;
-      let prevInside = pointInEdgeTable(table, prevX, prevY);
-
-      for (let x = prevX + side; x <= rowMaxX + side; x += side) {
-        col++;
-        const cy = yBase + (((row + col) & 1) === 0 ? 0.25 : -0.25) * side * alt;
-        const inside = pointInEdgeTable(table, x, cy);
-        if (prevInside && inside) {
-          emit(prevX, prevY, x, cy);
-        } else if (prevInside !== inside) {
-          const mx = (prevX + x) * 0.5;
-          const my = (prevY + cy) * 0.5;
-          if (prevInside) emit(prevX, prevY, mx, my);
-          else emit(mx, my, x, cy);
+    for (let pi = 0; pi < regions.length; pi++) {
+      const bb = bboxes[pi];
+      if (sMaxX < bb[0] || sMinX > bb[2] || sMaxY < bb[1] || sMinY > bb[3]) continue;
+      const poly = regions[pi];
+      const n = poly.length;
+      for (let i = 0; i < n; i++) {
+        const p1 = poly[i];
+        const p2 = poly[(i + 1) % n];
+        const ex = p2[0] - p1[0];
+        const ey = p2[1] - p1[1];
+        const denom = dx * ey - dy * ex;
+        if (Math.abs(denom) < 1e-10) continue;
+        const qpx = p1[0] - x1;
+        const qpy = p1[1] - y1;
+        const t = (qpx * ey - qpy * ex) / denom;
+        const u = (qpx * dy - qpy * dx) / denom;
+        if (t > 1e-6 && t < 1 - 1e-6 && u >= 0 && u < 1) {
+          ts.push(t);
         }
-        prevX = x;
-        prevY = cy;
-        prevInside = inside;
       }
-      row++;
+    }
+
+    if (ts.length > 2) ts.sort((a, b) => a - b);
+    for (let i = 0; i < ts.length - 1; i++) {
+      const t0 = ts[i];
+      const t1 = ts[i + 1];
+      if ((t1 - t0) * segLen < 0.08) continue;
+      const tm = (t0 + t1) * 0.5;
+      if (pointInEdgeTable(table, x1 + dx * tm, y1 + dy * tm)) {
+        emit(x1 + dx * t0, y1 + dy * t0, x1 + dx * t1, y1 + dy * t1);
+      }
+    }
+  };
+
+  if (pattern === "honeycomb") {
+    // True regular hexagonal tiling (0°, +60°, -60°) with zero duplicate shared edges.
+    // Unique edge length per hex = 3a, area = (3*sqrt(3)/2)*a^2 => a = 1.1547 * spacing.
+    const side = Math.max(1.2, spacing * 1.1547);
+    const h2 = side * 0.8660254;
+    const periodX = side * 3;
+    const bboxes = regions.map(polygonBBox);
+    const rowStart = Math.floor(table.minY / h2) - 1;
+    const rowEnd = Math.ceil(table.maxY / h2) + 1;
+    const bxStart = Math.floor(table.minX / periodX) * periodX - periodX;
+    const bxEnd = table.maxX + periodX;
+
+    for (let row = rowStart; row <= rowEnd; row++) {
+      const y0 = row * h2;
+      const y1 = y0 + h2;
+      const even = (row & 1) === 0;
+      for (let bx = bxStart; bx <= bxEnd; bx += periodX) {
+        if (even) {
+          clipSegmentToRegions(bx, y0, bx + side, y0, bboxes);
+          clipSegmentToRegions(bx + side, y0, bx + side * 1.5, y1, bboxes);
+          clipSegmentToRegions(bx + side * 2.5, y1, bx + periodX, y0, bboxes);
+        } else {
+          clipSegmentToRegions(bx + side * 1.5, y0, bx + side * 2.5, y0, bboxes);
+          clipSegmentToRegions(bx + side * 1.5, y0, bx + side, y1, bboxes);
+          clipSegmentToRegions(bx + side * 2.5, y0, bx + periodX, y1, bboxes);
+        }
+      }
     }
     return;
   }
 
-  // lightning: sparse support ribs concentrated beneath top regions when known
+  // lightning: sparse support ribs anchored to perimeter walls and clipped strictly inside current layer
   const targetRegions = topRegionsAbove && topRegionsAbove.length > 0 ? topRegionsAbove : regions;
   const sparseSpacing = Math.max(lineWidth * 4, spacing * 1.8);
   const angle = layerIndex % 2 === 0 ? 0 : Math.PI / 2;
@@ -869,12 +1098,46 @@ export function emitInfillSegments(
     emitRotatedScanlines(regions, sparseSpacing, angle, emit);
     return;
   }
-  emitRotatedScanlines(targetRegions, sparseSpacing, angle, (x1, y1, x2, y2) => {
-    const mx = (x1 + x2) * 0.5;
-    const my = (y1 + y2) * 0.5;
-    if (pointInEdgeTable(table, mx, my)) {
-      emit(x1, y1, x2, y2);
+
+  const bboxes = regions.map(polygonBBox);
+  // 1. Anchor each supported region centroid above to the nearest shell vertex on this layer
+  const outerPolys = regions.filter(isOuterPolygon);
+  const shellPolys = outerPolys.length > 0 ? outerPolys : regions;
+  for (let ti = 0; ti < targetRegions.length; ti++) {
+    const tp = targetRegions[ti];
+    if (tp.length < 3 || !isOuterPolygon(tp)) continue;
+    let cx = 0;
+    let cy = 0;
+    for (let i = 0; i < tp.length; i++) {
+      cx += tp[i][0];
+      cy += tp[i][1];
     }
+    cx /= tp.length;
+    cy /= tp.length;
+    if (!pointInEdgeTable(table, cx, cy)) continue;
+
+    let bestDistSq = Infinity;
+    let bestPt: Point2D | null = null;
+    for (let pi = 0; pi < shellPolys.length; pi++) {
+      const sp = shellPolys[pi];
+      for (let i = 0; i < sp.length; i++) {
+        const dx = sp[i][0] - cx;
+        const dy = sp[i][1] - cy;
+        const dSq = dx * dx + dy * dy;
+        if (dSq > 0.25 && dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestPt = sp[i];
+        }
+      }
+    }
+    if (bestPt) {
+      clipSegmentToRegions(cx, cy, bestPt[0], bestPt[1], bboxes);
+    }
+  }
+
+  // 2. Sparse support lines beneath top regions, strictly clipped to current layer interior
+  emitRotatedScanlines(targetRegions, sparseSpacing, angle, (x1, y1, x2, y2) => {
+    clipSegmentToRegions(x1, y1, x2, y2, bboxes);
   });
 }
 

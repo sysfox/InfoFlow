@@ -92,6 +92,8 @@ function previewTransfers(result: PlateSliceOutput): Transferable[] {
   ];
   if (result.preview.layerHeights) list.push(result.preview.layerHeights.buffer);
   if (result.preview.objectIndices) list.push(result.preview.objectIndices.buffer);
+  const ext = result.preview as typeof result.preview & { segmentFlags?: Uint8Array };
+  if (ext.segmentFlags) list.push(ext.segmentFlags.buffer);
   return list;
 }
 
@@ -121,6 +123,7 @@ ctx.onmessage = (ev: MessageEvent<SlicerWorkerRequest>) => {
         chunk.filamentSlots.buffer,
         chunk.speeds.buffer,
         chunk.objectIndices.buffer,
+        chunk.segmentFlags.buffer,
         chunk.localOffsets.buffer,
       ];
       ctx.postMessage({ type: "done_range", requestId: msg.requestId, chunk }, transfer);

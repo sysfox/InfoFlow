@@ -141,11 +141,15 @@ export async function sliceWithBrowserEngine(
       const worker = spawnWorker();
       workers.push(worker);
       const requestId = ++reqCounter;
+      const lookBehind = Math.max(2, input.process.strength.bottomShellLayers + 1);
+      const lookAhead = Math.max(6, input.process.strength.topShellLayers + 2);
+      const bucketStart = Math.max(0, startLayer - lookBehind);
+      const bucketEnd = Math.min(totalLayers, endLayer + lookAhead);
       const scopedCtx = {
         ...ctx,
         preparedObjects: ctx.preparedObjects.map((po) => ({
           ...po,
-          buckets: po.buckets.map((b, li) => (li >= startLayer && li < endLayer ? b : [])),
+          buckets: po.buckets.map((b, li) => (li >= bucketStart && li < bucketEnd ? b : [])),
         })),
         supportLayers: ctx.supportLayers.map((sl) =>
           sl.map((layer, li) =>
@@ -264,6 +268,7 @@ export async function packagePlateInWorker(opts: {
       reject(new Error(err.message || "Packaging worker failed"));
     };
     // Clone typed arrays so we don't detach buffers still rendered in the 3D preview!
+    const extPrev = plate.preview as typeof plate.preview & { segmentFlags?: Uint8Array };
     const safePlate: PlateSliceOutput = {
       ...plate,
       preview: {
@@ -275,7 +280,8 @@ export async function packagePlateInWorker(opts: {
         layerZ: plate.preview.layerZ.slice(),
         layerHeights: plate.preview.layerHeights?.slice(),
         objectIndices: plate.preview.objectIndices?.slice(),
-      },
+        ...(extPrev.segmentFlags ? { segmentFlags: extPrev.segmentFlags.slice() } : {}),
+      } as typeof plate.preview,
     };
     const req: SlicerWorkerRequest = {
       type: "package",
@@ -292,6 +298,8 @@ export async function packagePlateInWorker(opts: {
     ];
     if (safePlate.preview.layerHeights) transfer.push(safePlate.preview.layerHeights.buffer);
     if (safePlate.preview.objectIndices) transfer.push(safePlate.preview.objectIndices.buffer);
+    const safeExt = safePlate.preview as typeof safePlate.preview & { segmentFlags?: Uint8Array };
+    if (safeExt.segmentFlags) transfer.push(safeExt.segmentFlags.buffer);
     worker.postMessage(req, transfer);
   });
 }
