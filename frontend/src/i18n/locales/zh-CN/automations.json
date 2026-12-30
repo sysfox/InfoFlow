@@ -1,0 +1,57 @@
+{
+  "title": "自动化规则",
+  "newRule": "新建规则",
+  "createRule": "创建规则",
+  "empty": "暂无自动化规则",
+  "nameLabel": "名称",
+  "namePlaceholder": "紧急问题自动指派",
+  "descriptionLabel": "描述",
+  "triggerLabel": "触发器",
+  "conditionsLabel": "条件",
+  "addCondition": "添加条件",
+  "actionsLabel": "动作",
+  "addAction": "添加动作",
+  "fieldPlaceholder": "priority",
+  "valuePlaceholder": "urgent",
+  "paramKeyPlaceholder": "参数名",
+  "paramValuePlaceholder": "参数值",
+  "enabled": "已启用",
+  "disabled": "已停用",
+  "toggle": "切换",
+  "testRun": "试运行",
+  "testResult": "试运行结果",
+  "matched": "已匹配",
+  "notMatched": "未匹配",
+  "logs": "执行日志",
+  "noLogs": "暂无执行日志",
+  "runsCount": "执行 {{count}} 次",
+  "cancel": "取消",
+  "delete": "删除",
+  "close": "关闭",
+  "triggers": {
+    "issue.created": "创建工作项",
+    "issue.updated": "更新工作项",
+    "issue.state_changed": "状态变更",
+    "issue.assigned": "指派变更",
+    "issue.commented": "新增评论",
+    "intake.created": "收到分诊项",
+    "cycle.completed": "迭代完成",
+    "schedule": "定时触发"
+  },
+  "actionTypes": {
+    "assign": "指派成员",
+    "set_state": "设置状态",
+    "set_priority": "设置优先级",
+    "add_label": "添加标签",
+    "notify": "发送通知",
+    "webhook": "调用 Webhook"
+  },
+  "logStatuses": {
+    "succeeded": "成功",
+    "skipped": "跳过",
+    "failed": "失败"
+  },
+  "errors": {
+    "saveFailed": "操作失败"
+  }
+}
