@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
@@ -20,7 +22,78 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const maxWebhookBodyBytes = 5 << 20 // 5 MiB
+const (
+	maxWebhookBodyBytes       = 5 << 20 // 5 MiB
+	maxIssueLinkMetadataBytes = 16 << 10 // 16 KiB
+	maxWebhookRateEntries     = 4096
+	webhookIPLimitPerMin      = 60
+	webhookTokenLimitPerMin   = 30
+)
+
+type webhookRateWindow struct {
+	count   int
+	resetAt time.Time
+}
+
+type webhookRateLimiter struct {
+	mu      sync.Mutex
+	maxKeys int
+	entries map[string]webhookRateWindow
+}
+
+func newWebhookRateLimiter(maxKeys int) *webhookRateLimiter {
+	if maxKeys <= 0 {
+		maxKeys = maxWebhookRateEntries
+	}
+	return &webhookRateLimiter{
+		maxKeys: maxKeys,
+		entries: make(map[string]webhookRateWindow),
+	}
+}
+
+func (l *webhookRateLimiter) allow(key string, limit int, window time.Duration, now time.Time) bool {
+	if limit <= 0 || window <= 0 {
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	cur, ok := l.entries[key]
+	if !ok || !now.Before(cur.resetAt) {
+		if !ok && len(l.entries) >= l.maxKeys {
+			for k, v := range l.entries {
+				if !now.Before(v.resetAt) {
+					delete(l.entries, k)
+				}
+			}
+			if len(l.entries) >= l.maxKeys {
+				for k := range l.entries {
+					delete(l.entries, k)
+					break
+				}
+			}
+		}
+		l.entries[key] = webhookRateWindow{count: 1, resetAt: now.Add(window)}
+		return true
+	}
+	if cur.count >= limit {
+		return false
+	}
+	cur.count++
+	l.entries[key] = cur
+	return true
+}
+
+type webhookIntegrationRecord struct {
+	id                    uuid.UUID
+	wsID                  uuid.UUID
+	projID                uuid.UUID
+	provider              string
+	secretEnc             string
+	isEnabled             bool
+	autoLink              bool
+	autoTransitionStateID *uuid.UUID
+}
 
 var (
 	validProviders = map[string]bool{
@@ -38,19 +111,45 @@ var (
 )
 
 type Handler struct {
-	db            *db.Manager
-	broker        *realtime.Broker
-	signingSecret string
-	publicURL     string
+	db             *db.Manager
+	broker         *realtime.Broker
+	signingSecret  string
+	publicURL      string
+	webhookLimiter *webhookRateLimiter
+	limiterOnce    sync.Once
+	lookupWebhook  func(ctx context.Context, tokenHash string) (webhookIntegrationRecord, error)
 }
 
 func NewHandler(db *db.Manager, broker *realtime.Broker, signingSecret, publicURL string) *Handler {
 	return &Handler{
-		db:            db,
-		broker:        broker,
-		signingSecret: signingSecret,
-		publicURL:     strings.TrimRight(strings.TrimSpace(publicURL), "/"),
+		db:             db,
+		broker:         broker,
+		signingSecret:  signingSecret,
+		publicURL:      strings.TrimRight(strings.TrimSpace(publicURL), "/"),
+		webhookLimiter: newWebhookRateLimiter(maxWebhookRateEntries),
 	}
+}
+
+func (h *Handler) rateLimiter() *webhookRateLimiter {
+	h.limiterOnce.Do(func() {
+		if h.webhookLimiter == nil {
+			h.webhookLimiter = newWebhookRateLimiter(maxWebhookRateEntries)
+		}
+	})
+	return h.webhookLimiter
+}
+
+func (h *Handler) lookupIntegrationByTokenHash(ctx context.Context, tokenHash string) (webhookIntegrationRecord, error) {
+	if h.lookupWebhook != nil {
+		return h.lookupWebhook(ctx, tokenHash)
+	}
+	var rec webhookIntegrationRecord
+	err := h.db.QueryRow(ctx, `
+		SELECT id, workspace_id, project_id, provider, webhook_secret_enc, is_enabled, auto_link_issues, auto_transition_state_id
+		FROM git_integrations
+		WHERE webhook_token_hash = $1
+	`, tokenHash).Scan(&rec.id, &rec.wsID, &rec.projID, &rec.provider, &rec.secretEnc, &rec.isEnabled, &rec.autoLink, &rec.autoTransitionStateID)
+	return rec, err
 }
 
 func (h *Handler) RegisterRoutes(r chi.Router) {
@@ -565,13 +664,12 @@ func (h *Handler) CreateIssueLink(w http.ResponseWriter, r *http.Request) {
 	}
 	meta := json.RawMessage(`{}`)
 	if len(req.Metadata) > 0 && strings.TrimSpace(string(req.Metadata)) != "null" {
-		var obj map[string]any
-		if err := json.Unmarshal(req.Metadata, &obj); err != nil {
-			httpx.WriteError(w, httpx.BadRequest("INVALID_METADATA", "metadata must be a JSON object"))
+		cleaned, mErr := validateIssueLinkMetadata(req.Metadata)
+		if mErr != nil {
+			httpx.WriteError(w, mErr)
 			return
 		}
-		b, _ := json.Marshal(obj)
-		meta = json.RawMessage(b)
+		meta = cleaned
 	}
 
 	linkID := id.New()
@@ -658,39 +756,74 @@ func (h *Handler) DeleteIssueLink(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": linkID})
 }
 
+func validateIssueLinkMetadata(raw json.RawMessage) (json.RawMessage, error) {
+	if len(raw) == 0 || strings.TrimSpace(string(raw)) == "null" {
+		return json.RawMessage(`{}`), nil
+	}
+	if len(raw) > maxIssueLinkMetadataBytes {
+		return nil, httpx.BadRequest("INVALID_METADATA", "metadata exceeds 16 KiB limit")
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, httpx.BadRequest("INVALID_METADATA", "metadata must be a JSON object")
+	}
+	if obj == nil {
+		return json.RawMessage(`{}`), nil
+	}
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return nil, httpx.BadRequest("INVALID_METADATA", "metadata must be a JSON object")
+	}
+	if len(b) > maxIssueLinkMetadataBytes {
+		return nil, httpx.BadRequest("INVALID_METADATA", "metadata exceeds 16 KiB limit")
+	}
+	return json.RawMessage(b), nil
+}
+
 func (h *Handler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
 	token := strings.TrimSpace(chi.URLParam(r, "token"))
 	if token == "" || len(token) > 256 {
 		httpx.WriteError(w, httpx.NotFound("webhook not found"))
 		return
 	}
+	tokenHash := hashToken(token)
+	lim := h.rateLimiter()
+	now := time.Now().UTC()
+	ipKey := "ip:" + httpx.ClientIP(r)
+	if !lim.allow(ipKey, webhookIPLimitPerMin, time.Minute, now) {
+		w.Header().Set("Retry-After", "60")
+		httpx.WriteError(w, httpx.TooManyRequests("webhook rate limit exceeded"))
+		return
+	}
+	tokKey := "tok:" + tokenHash
+	if !lim.allow(tokKey, webhookTokenLimitPerMin, time.Minute, now) {
+		w.Header().Set("Retry-After", "60")
+		httpx.WriteError(w, httpx.TooManyRequests("webhook rate limit exceeded"))
+		return
+	}
+
+	// Verify token existence and enabled status BEFORE reading up to 5 MiB request body.
+	rec, err := h.lookupIntegrationByTokenHash(r.Context(), tokenHash)
+	if err != nil || !rec.isEnabled {
+		httpx.WriteError(w, httpx.NotFound("webhook not found"))
+		return
+	}
+	intID := rec.id
+	wsID := rec.wsID
+	projID := rec.projID
+	provider := rec.provider
+	secretEnc := rec.secretEnc
+	autoLink := rec.autoLink
+	autoTransitionStateID := rec.autoTransitionStateID
+
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxWebhookBodyBytes+1))
-	defer r.Body.Close()
 	if err != nil {
 		httpx.WriteError(w, httpx.BadRequest("INVALID_BODY", "failed to read request body"))
 		return
 	}
 	if len(body) > maxWebhookBodyBytes {
 		httpx.WriteError(w, httpx.NewError(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "webhook payload exceeds 5 MiB limit"))
-		return
-	}
-
-	var (
-		intID                 uuid.UUID
-		wsID, projID          uuid.UUID
-		provider              string
-		secretEnc             string
-		isEnabled             bool
-		autoLink              bool
-		autoTransitionStateID *uuid.UUID
-	)
-	err = h.db.QueryRow(r.Context(), `
-		SELECT id, workspace_id, project_id, provider, webhook_secret_enc, is_enabled, auto_link_issues, auto_transition_state_id
-		FROM git_integrations
-		WHERE webhook_token_hash = $1
-	`, hashToken(token)).Scan(&intID, &wsID, &projID, &provider, &secretEnc, &isEnabled, &autoLink, &autoTransitionStateID)
-	if err != nil || !isEnabled {
-		httpx.WriteError(w, httpx.NotFound("webhook not found"))
 		return
 	}
 
