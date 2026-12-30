@@ -182,9 +182,31 @@ func ExtractMentionTokens(text string) []string {
 	return tokens
 }
 
+const mentionCandidatesSQL = `
+	SELECT u.id, wm.role
+	FROM workspace_members wm
+	JOIN users u ON u.id = wm.user_id
+	WHERE wm.workspace_id = $1
+	  AND u.is_active = TRUE
+	  AND ($3::boolean = FALSE OR wm.role <> 'guest')
+	  AND (
+		LOWER(u.email) = ANY($2)
+		OR LOWER(SPLIT_PART(u.email, '@', 1)) = ANY($2)
+		OR LOWER(u.name) = ANY($2)
+		OR LOWER(REPLACE(u.name, ' ', '.')) = ANY($2)
+		OR LOWER(REPLACE(u.name, ' ', '-')) = ANY($2)
+		OR LOWER(REPLACE(u.name, ' ', '_')) = ANY($2)
+	  )
+`
+
+func shouldSkipMentionForRole(projectID *uuid.UUID, wsRole string) bool {
+	return projectID == nil && wsRole == auth.RoleGuest
+}
+
 // ResolveAndNotifyMentions extracts @mention tokens from input.Text, resolves matching
-// active workspace members who have read access to input.ProjectID (when set), and sends
-// each eligible recipient a mention notification (skipping input.ActorID).
+// active workspace members who have read access to input.ProjectID (when set) or are
+// non-guest members for workspace-scoped pages, and sends each eligible recipient a
+// mention notification (skipping input.ActorID).
 func ResolveAndNotifyMentions(ctx context.Context, mgr *db.Manager, broker *realtime.Broker, input MentionInput) ([]uuid.UUID, error) {
 	if mgr == nil {
 		return nil, errors.New("database manager is required")
@@ -202,21 +224,8 @@ func ResolveAndNotifyMentions(ctx context.Context, mgr *db.Manager, broker *real
 		return nil, fmt.Errorf("invalid entity_type: %q", entityType)
 	}
 
-	rows, err := mgr.Query(ctx, `
-		SELECT u.id
-		FROM workspace_members wm
-		JOIN users u ON u.id = wm.user_id
-		WHERE wm.workspace_id = $1
-		  AND u.is_active = TRUE
-		  AND (
-			LOWER(u.email) = ANY($2)
-			OR LOWER(SPLIT_PART(u.email, '@', 1)) = ANY($2)
-			OR LOWER(u.name) = ANY($2)
-			OR LOWER(REPLACE(u.name, ' ', '.')) = ANY($2)
-			OR LOWER(REPLACE(u.name, ' ', '-')) = ANY($2)
-			OR LOWER(REPLACE(u.name, ' ', '_')) = ANY($2)
-		  )
-	`, input.WorkspaceID, tokens)
+	excludeGuests := input.ProjectID == nil
+	rows, err := mgr.Query(ctx, mentionCandidatesSQL, input.WorkspaceID, tokens, excludeGuests)
 	if err != nil {
 		return nil, err
 	}
@@ -225,10 +234,14 @@ func ResolveAndNotifyMentions(ctx context.Context, mgr *db.Manager, broker *real
 	var candidates []uuid.UUID
 	for rows.Next() {
 		var uid uuid.UUID
-		if scanErr := rows.Scan(&uid); scanErr != nil {
+		var wsRole string
+		if scanErr := rows.Scan(&uid, &wsRole); scanErr != nil {
 			return nil, scanErr
 		}
 		if input.ActorID != nil && *input.ActorID == uid {
+			continue
+		}
+		if shouldSkipMentionForRole(input.ProjectID, wsRole) {
 			continue
 		}
 		candidates = append(candidates, uid)
