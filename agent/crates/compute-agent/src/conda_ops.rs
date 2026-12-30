@@ -396,9 +396,9 @@ print(json.dumps({"version": str(torch.__version__), "cuda": cuda_ver, "cuda_ava
 "#;
 
 #[derive(Debug, Deserialize)]
-struct TorchProbeResult {
-    packages: HashMap<String, String>,
-    cuda: Option<String>,
+pub(crate) struct TorchProbeResult {
+    pub(crate) packages: HashMap<String, String>,
+    pub(crate) cuda: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -419,7 +419,7 @@ fn new_silent_python_cmd(py: &Path) -> tokio::process::Command {
     cmd
 }
 
-async fn probe_installed_torch(py: &Path) -> TorchProbeResult {
+pub(crate) async fn probe_installed_torch(py: &Path) -> TorchProbeResult {
     let out = new_silent_python_cmd(py)
         .args(["-c", TORCH_PROBE_SCRIPT])
         .output()
@@ -437,6 +437,74 @@ async fn probe_installed_torch(py: &Path) -> TorchProbeResult {
     TorchProbeResult {
         packages: HashMap::new(),
         cuda: None,
+    }
+}
+
+/// Builds a pip/uv constraints file body pinning existing CUDA-enabled PyTorch packages
+/// so `pip install -r requirements.txt` will not silently replace them with CPU wheels.
+pub(crate) fn build_torch_cuda_constraints(probed: &TorchProbeResult) -> Option<String> {
+    if probed.cuda.is_none() {
+        return None;
+    }
+    let mut lines = Vec::new();
+    for pkg in ["torch", "torchvision", "torchaudio"] {
+        if let Some(ver) = probed.packages.get(pkg) {
+            let base = strip_torch_local_suffix(ver.trim());
+            if !base.is_empty() {
+                lines.push(format!("{}=={}", pkg, base));
+            }
+        }
+    }
+    if lines.is_empty() {
+        None
+    } else {
+        Some(format!("{}\n", lines.join("\n")))
+    }
+}
+
+/// Returns installed PyTorch-family packages when `torch` is present without CUDA support.
+pub(crate) fn cpu_torch_packages_to_upgrade(probed: &TorchProbeResult) -> Vec<String> {
+    if !probed.packages.contains_key("torch") || probed.cuda.is_some() {
+        return Vec::new();
+    }
+    ["torch", "torchvision", "torchaudio"]
+        .into_iter()
+        .filter(|pkg| probed.packages.contains_key(*pkg))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Replaces CPU-only PyTorch packages in `py` with GPU wheels from the official CUDA index.
+pub(crate) async fn reinstall_cuda_torch_packages(
+    py: &Path,
+    pkgs: &[String],
+    cuda_tag: &str,
+) -> Result<(), String> {
+    let Some(index_url) = torch_wheel_index_url(cuda_tag) else {
+        return Err(format!("unsupported CUDA wheel tag: {}", cuda_tag));
+    };
+    if pkgs.is_empty() {
+        return Ok(());
+    }
+    let uninst_ok = new_silent_python_cmd(py)
+        .args(["-m", "pip", "uninstall", "-y"])
+        .args(pkgs)
+        .status()
+        .await
+        .map(|s| s.success())
+        .unwrap_or(false);
+
+    let mut install_cmd = new_silent_python_cmd(py);
+    install_cmd.args(["-m", "pip", "install", "--no-input"]);
+    if !uninst_ok {
+        install_cmd.arg("--force-reinstall");
+    }
+    install_cmd.args(["--index-url", &index_url]).args(pkgs);
+    let st = install_cmd.status().await.map_err(|e| e.to_string())?;
+    if st.success() {
+        Ok(())
+    } else {
+        Err(format!("GPU torch install ({}) exited with {}", cuda_tag, st))
     }
 }
 
@@ -1341,5 +1409,41 @@ mod tests {
             torch_specs2,
             vec![("torch".to_string(), "torch==2.4.1".to_string())]
         );
+    }
+
+    #[test]
+    fn builds_cuda_constraints_and_detects_cpu_torch() {
+        let mut cuda_pkgs = HashMap::new();
+        cuda_pkgs.insert("torch".to_string(), "2.11.0+cu128".to_string());
+        cuda_pkgs.insert("torchvision".to_string(), "0.26.0+cu128".to_string());
+        let cuda_probed = TorchProbeResult {
+            packages: cuda_pkgs,
+            cuda: Some("12.8".to_string()),
+        };
+        assert_eq!(
+            build_torch_cuda_constraints(&cuda_probed).as_deref(),
+            Some("torch==2.11.0\ntorchvision==0.26.0\n")
+        );
+        assert!(cpu_torch_packages_to_upgrade(&cuda_probed).is_empty());
+
+        let mut cpu_pkgs = HashMap::new();
+        cpu_pkgs.insert("torch".to_string(), "2.11.0+cpu".to_string());
+        cpu_pkgs.insert("torchaudio".to_string(), "2.11.0".to_string());
+        let cpu_probed = TorchProbeResult {
+            packages: cpu_pkgs,
+            cuda: None,
+        };
+        assert_eq!(build_torch_cuda_constraints(&cpu_probed), None);
+        assert_eq!(
+            cpu_torch_packages_to_upgrade(&cpu_probed),
+            vec!["torch".to_string(), "torchaudio".to_string()]
+        );
+
+        let empty_probed = TorchProbeResult {
+            packages: HashMap::new(),
+            cuda: None,
+        };
+        assert_eq!(build_torch_cuda_constraints(&empty_probed), None);
+        assert!(cpu_torch_packages_to_upgrade(&empty_probed).is_empty());
     }
 }

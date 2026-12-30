@@ -859,6 +859,30 @@ impl JobExecutor {
                     None
                 };
                 if let Some(py) = install_py {
+                    let before_torch = conda_ops::probe_installed_torch(&py).await;
+                    let constraint_path = if let Some(constraints) =
+                        conda_ops::build_torch_cuda_constraints(&before_torch)
+                    {
+                        let cp = job_root_canon.join(".infoflow-torch-constraints.txt");
+                        if fs::write(&cp, constraints).is_ok() {
+                            append_system_log(
+                                out_tx,
+                                &job.job_id,
+                                &mut log_file,
+                                &format!(
+                                    "[env] preserving existing CUDA PyTorch ({}) during requirements install...\n",
+                                    before_torch.cuda.as_deref().unwrap_or("cuda")
+                                ),
+                            )
+                            .await;
+                            Some(cp)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
                     append_system_log_stage(
                         out_tx,
                         &job.job_id,
@@ -872,19 +896,18 @@ impl JobExecutor {
                     )
                     .await;
                     let req_path = run_cwd.join("requirements.txt");
+                    let py_install = py.clone();
+                    let constraint_for_install = constraint_path.clone();
                     let install_res = tokio::task::spawn_blocking(move || {
                         let uv_bin = if cfg!(windows) { "uv.exe" } else { "uv" };
                         if let Some(uv) = env_probe::which_in_path(uv_bin) {
                             let mut cmd = std::process::Command::new(uv);
-                            cmd.args([
-                                "pip",
-                                "install",
-                                "--python",
-                                &py.to_string_lossy(),
-                                "-r",
-                                &req_path.to_string_lossy(),
-                            ])
-                            .stdin(std::process::Stdio::null());
+                            cmd.args(["pip", "install", "--python", &py_install.to_string_lossy()]);
+                            if let Some(ref cp) = constraint_for_install {
+                                cmd.args(["-c", &cp.to_string_lossy()]);
+                            }
+                            cmd.args(["-r", &req_path.to_string_lossy()])
+                                .stdin(std::process::Stdio::null());
                             #[cfg(windows)]
                             {
                                 use std::os::windows::process::CommandExt;
@@ -896,8 +919,12 @@ impl JobExecutor {
                                 }
                             }
                         }
-                        let mut cmd = std::process::Command::new(&py);
-                        cmd.args(["-m", "pip", "install", "-r", &req_path.to_string_lossy()])
+                        let mut cmd = std::process::Command::new(&py_install);
+                        cmd.args(["-m", "pip", "install"]);
+                        if let Some(ref cp) = constraint_for_install {
+                            cmd.args(["-c", &cp.to_string_lossy()]);
+                        }
+                        cmd.args(["-r", &req_path.to_string_lossy()])
                             .stdin(std::process::Stdio::null());
                         #[cfg(windows)]
                         {
@@ -913,6 +940,9 @@ impl JobExecutor {
                     })
                     .await
                     .map_err(|e| e.to_string())?;
+                    if let Some(ref cp) = constraint_path {
+                        let _ = fs::remove_file(cp);
+                    }
                     if let Err(e) = install_res {
                         return self
                             .emit_failed_ack(
@@ -921,6 +951,42 @@ impl JobExecutor {
                                 &format!("requirements install failed: {}", e),
                             )
                             .await;
+                    }
+
+                    let after_torch = conda_ops::probe_installed_torch(&py).await;
+                    let cpu_pkgs = conda_ops::cpu_torch_packages_to_upgrade(&after_torch);
+                    if !cpu_pkgs.is_empty() {
+                        let cuda_tag = tokio::task::spawn_blocking(gpu::probe_nvidia_cuda_version)
+                            .await
+                            .ok()
+                            .flatten()
+                            .and_then(|v| gpu::resolve_auto_torch_cuda_tag(&v));
+                        if let Some(tag) = cuda_tag {
+                            append_system_log_stage(
+                                out_tx,
+                                &job.job_id,
+                                &mut log_file,
+                                &format!(
+                                    "[env] detected CPU-only {} on CUDA host; reinstalling GPU wheels ({})...\n",
+                                    cpu_pkgs.join(" "),
+                                    tag
+                                ),
+                                Some("torch_gpu"),
+                                Some(90),
+                            )
+                            .await;
+                            if let Err(e) =
+                                conda_ops::reinstall_cuda_torch_packages(&py, &cpu_pkgs, tag).await
+                            {
+                                return self
+                                    .emit_failed_ack(
+                                        out_tx,
+                                        &job.job_id,
+                                        &format!("GPU torch reinstall failed: {}", e),
+                                    )
+                                    .await;
+                            }
+                        }
                     }
                 }
             }
