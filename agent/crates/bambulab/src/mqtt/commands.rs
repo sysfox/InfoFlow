@@ -246,6 +246,20 @@ pub fn get_version(seq: u64) -> Value {
     })
 }
 
+/// Build `system.get_access_code` command payload (`QoS 0`, `BambuStudio.dll` `0x285eab0`).
+///
+/// Verified live on A1 `01.09.00.00`: replies with `result="success"` and keys
+/// `access_code`, `command`, `reason`, `result`, `sequence_id`. Callers must not log
+/// the returned `access_code` value.
+pub fn get_access_code(seq: u64) -> Value {
+    json!({
+        "system": {
+            "sequence_id": seq.to_string(),
+            "command": "get_access_code"
+        }
+    })
+}
+
 /// Build `print.project_file` command payload to start printing an uploaded `.3mf`/`.gcode`.
 ///
 /// Bare filenames default to `ftp:///<filename>` (matching P1P/P1S). For models expecting
@@ -253,6 +267,9 @@ pub fn get_version(seq: u64) -> Value {
 /// [`project_file_for_model`].
 ///
 /// `md5` should be the target plate G-code MD5 from `Metadata/plate_<N>.gcode.md5` when available.
+/// Live A1 `01.09.00.00` echoed all 17 keys; keep `bed_leveling` (single `l`), `ams_mapping`,
+/// and the model-specific `url` prefix. Fields assembled inside packed `bambu_networking.dll`
+/// are intentionally not guessed here.
 pub fn project_file(seq: u64, filename: &str, options: &PrintOptions, md5: &str) -> Value {
     project_file_with_params(seq, filename, options, md5, 1, "auto")
 }
@@ -933,6 +950,10 @@ pub fn extrusion_cali_get(seq: u64, nozzle_diameter: f32) -> Value {
 }
 
 /// Build `print.extrusion_cali_get` matching `BambuStudio.dll` (`0x285f330`).
+///
+/// Note: on live A1 `01.09.00.00`, this 6-key `extrusion_cali_get` payload returned
+/// `result="fail"` / `"error string"`; use [`extrusion_cali_get_result`] to fetch stored
+/// `k_value`/`n_coef` values (`result="success"`).
 pub fn extrusion_cali_get_with_params(seq: u64, params: &ExtrusionCaliGetParams) -> Value {
     json!({
         "print": {
@@ -949,6 +970,9 @@ pub fn extrusion_cali_get_with_params(seq: u64, params: &ExtrusionCaliGetParams)
 }
 
 /// Build `print.extrusion_cali_get_result` matching `BambuStudio.dll` (`0x285efc0`).
+///
+/// Verified live on A1 `01.09.00.00`: `nozzle_diameter = "0.4"` returns `result="success"`
+/// with stored `k_value`/`n_coef` entries (unlike the 6-key `extrusion_cali_get`).
 pub fn extrusion_cali_get_result(seq: u64, nozzle_diameter: f32) -> Value {
     json!({
         "print": {

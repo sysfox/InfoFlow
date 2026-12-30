@@ -243,8 +243,8 @@ mod tests {
     #[test]
     fn computes_subnet_broadcast_correctly() {
         assert_eq!(
-            compute_subnet_broadcast(Ipv4Addr::new(192, 168, 31, 50), Ipv4Addr::new(255, 255, 255, 0)),
-            Some(Ipv4Addr::new(192, 168, 31, 255))
+            compute_subnet_broadcast(Ipv4Addr::new(192, 168, 1, 50), Ipv4Addr::new(255, 255, 255, 0)),
+            Some(Ipv4Addr::new(192, 168, 1, 255))
         );
         assert_eq!(
             compute_subnet_broadcast(Ipv4Addr::new(172, 28, 128, 1), Ipv4Addr::new(255, 255, 240, 0)),
@@ -279,14 +279,14 @@ mod tests {
                 broadcast: Some(Ipv4Addr::new(198, 18, 0, 3)),
             },
             Ipv4Interface {
-                ip: Ipv4Addr::new(192, 168, 31, 50),
+                ip: Ipv4Addr::new(192, 168, 1, 50),
                 netmask: Some(Ipv4Addr::new(255, 255, 255, 0)),
-                broadcast: Some(Ipv4Addr::new(192, 168, 31, 255)),
+                broadcast: Some(Ipv4Addr::new(192, 168, 1, 255)),
             },
             Ipv4Interface {
-                ip: Ipv4Addr::new(192, 168, 31, 50),
+                ip: Ipv4Addr::new(192, 168, 1, 50),
                 netmask: Some(Ipv4Addr::new(255, 255, 255, 0)),
-                broadcast: Some(Ipv4Addr::new(192, 168, 31, 255)),
+                broadcast: Some(Ipv4Addr::new(192, 168, 1, 255)),
             },
         ];
         let sorted = prioritize_and_dedup(input);
@@ -294,7 +294,7 @@ mod tests {
         assert_eq!(
             ips,
             vec![
-                Ipv4Addr::new(192, 168, 31, 50),
+                Ipv4Addr::new(192, 168, 1, 50),
                 Ipv4Addr::new(198, 18, 0, 1),
                 Ipv4Addr::new(169, 254, 90, 38),
             ]

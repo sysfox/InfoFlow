@@ -944,3 +944,17 @@ async fn mqtt_wire_captures_exact_qos_retain_and_dual_ledctrl() {
     assert!(!captured[4].1);
     assert_eq!(captured[4].3["system"]["led_node"], "chamber_light2");
 }
+
+#[test]
+fn get_access_code_schema_and_qos0() {
+    let payload = commands::get_access_code(20070);
+    assert_eq!(
+        payload,
+        json!({"system":{"command":"get_access_code","sequence_id":"20070"}})
+    );
+    assert_eq!(
+        keys_of(&payload["system"]),
+        expected_keys(&["command", "sequence_id"])
+    );
+    assert_eq!(command_qos(&payload), QoS::AtMostOnce);
+}

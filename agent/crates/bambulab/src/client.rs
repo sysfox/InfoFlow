@@ -227,11 +227,19 @@ impl PrinterClient for BambuClient {
         self.mqtt.stop().await
     }
 
+    /// Set nozzle temperature via `gcode_line` (`M104 S{t}\n`).
+    ///
+    /// Kept on `gcode_line` per live A1 `01.09.00.00` verification: structured
+    /// `print.set_nozzle_temp` echoed `result="success"` without updating target temp within 4s.
     async fn set_nozzle_temp(&self, extruder_index: usize, temp_c: f32) -> Result<()> {
         let cmd = format_nozzle_gcode(self.model.supports_dual_extruder(), extruder_index, temp_c);
         self.mqtt.gcode_line(&cmd).await
     }
 
+    /// Set bed temperature via `gcode_line` (`M140 S{t}\n`).
+    ///
+    /// Kept on `gcode_line` per live A1 `01.09.00.00` verification: structured
+    /// `print.set_bed_temp` echoed `result="success"` without updating target temp within 4s.
     async fn set_bed_temp(&self, temp_c: f32) -> Result<()> {
         self.mqtt.gcode_line(&format_bed_gcode(temp_c)).await
     }
@@ -246,6 +254,10 @@ impl PrinterClient for BambuClient {
         self.mqtt.gcode_line(&format_chamber_gcode(temp_c)).await
     }
 
+    /// Set fan speed via `gcode_line` (`M106 P{p} S{pwm} \n`).
+    ///
+    /// Kept on `gcode_line` per live A1 `01.09.00.00` verification: structured
+    /// `print.set_fan` echoed `result="success"` without updating `fan_gear` within 4s.
     async fn set_fan_speed(&self, target: FanTarget, percent: u8) -> Result<()> {
         let p_idx = match target {
             FanTarget::PartCooling => 1,

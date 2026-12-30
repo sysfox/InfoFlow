@@ -295,16 +295,16 @@ DevCap.bambu.com: 1\r\n\
     fn parses_http_200_response_with_url_location() {
         let raw = "\
 HTTP/1.1 200 OK\r\n\
-Location: http://192.168.31.178:80/desc.xml\r\n\
+Location: http://192.0.2.178:80/desc.xml\r\n\
 ST: urn:bambulab-com:device:3dprinter:1\r\n\
-USN: 03900D6A1521136\r\n\
+USN: 039000000000001\r\n\
 DevModel.bambu.com: N2S\r\n\
-DevName.bambu.com: 3DP-039-1367\r\n\
+DevName.bambu.com: 3DP-039-MOCK\r\n\
 \r\n";
 
-        let p = parse_ssdp_packet(raw, IpAddr::V4(Ipv4Addr::new(192, 168, 31, 1))).unwrap();
-        assert_eq!(p.ip, IpAddr::V4(Ipv4Addr::new(192, 168, 31, 178)));
-        assert_eq!(p.serial.as_deref(), Some("03900D6A1521136"));
+        let p = parse_ssdp_packet(raw, IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))).unwrap();
+        assert_eq!(p.ip, IpAddr::V4(Ipv4Addr::new(192, 0, 2, 178)));
+        assert_eq!(p.serial.as_deref(), Some("039000000000001"));
         assert_eq!(p.model.as_deref(), Some("N2S"));
     }
 
