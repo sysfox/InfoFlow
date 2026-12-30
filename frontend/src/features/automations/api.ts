@@ -3,7 +3,6 @@ import { api } from "../../api/client";
 import type {
   AutomationLog,
   AutomationRule,
-  AutomationsTFn,
   AutomationTestResult,
   CreateRulePayload,
 } from "./types";
@@ -56,7 +55,6 @@ export function fetchAutomationLogs(wsId: string, ruleId: string) {
   return api.getList<AutomationLog>(`${base(wsId)}/${ruleId}/logs`, { limit: 100 });
 }
 
-export function useAutomationsT(): AutomationsTFn {
-  const { t } = useTranslation("automations" as never);
-  return t as unknown as AutomationsTFn;
+export function useAutomationsT() {
+  return useTranslation("automations").t;
 }

@@ -8,8 +8,15 @@
   "descriptionLabel": "Description",
   "triggerLabel": "Trigger",
   "conditionsLabel": "Conditions",
+  "conditionOpLabel": "Operator",
+  "conditionOps": {
+    "eq": "Equals",
+    "neq": "Not equals",
+    "in": "In list"
+  },
   "addCondition": "Add condition",
   "actionsLabel": "Actions",
+  "actionTypeLabel": "Action type",
   "addAction": "Add action",
   "fieldPlaceholder": "priority",
   "valuePlaceholder": "urgent",
@@ -52,6 +59,7 @@
     "failed": "Failed"
   },
   "errors": {
+    "loadFailed": "Failed to load automations",
     "saveFailed": "Operation failed"
   }
 }

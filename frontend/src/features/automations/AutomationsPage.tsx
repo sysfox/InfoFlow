@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { Play, Plus, ScrollText, Trash2, Zap } from "lucide-react";
 import {
   Badge,
@@ -65,6 +66,7 @@ interface DraftAction {
 export function AutomationsPage() {
   const { wsId } = useParams<{ wsId: string }>();
   const t = useAutomationsT();
+  const { t: tCommon } = useTranslation("common");
   const queryClient = useQueryClient();
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -179,6 +181,16 @@ export function AutomationsPage() {
           <SkeletonRow />
           <SkeletonRow />
         </div>
+      ) : rulesQuery.isError ? (
+        <EmptyState
+          icon={<Zap className="h-6 w-6" />}
+          title={t("errors.loadFailed")}
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void rulesQuery.refetch()}>
+              {tCommon("actions.retry")}
+            </Button>
+          }
+        />
       ) : rules.length === 0 ? (
         <EmptyState icon={<Zap className="h-6 w-6" />} title={t("empty")} />
       ) : (
@@ -239,8 +251,11 @@ export function AutomationsPage() {
           className="space-y-3"
         >
           <div className="space-y-1">
-            <label className="text-12 font-medium text-secondary">{t("nameLabel")}</label>
+            <label htmlFor="automation-name" className="text-12 font-medium text-secondary">
+              {t("nameLabel")}
+            </label>
             <Input
+              id="automation-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t("namePlaceholder")}
@@ -248,12 +263,21 @@ export function AutomationsPage() {
             />
           </div>
           <div className="space-y-1">
-            <label className="text-12 font-medium text-secondary">{t("descriptionLabel")}</label>
-            <Input value={description} onChange={(e) => setDescription(e.target.value)} />
+            <label htmlFor="automation-description" className="text-12 font-medium text-secondary">
+              {t("descriptionLabel")}
+            </label>
+            <Input
+              id="automation-description"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+            />
           </div>
           <div className="space-y-1">
-            <label className="text-12 font-medium text-secondary">{t("triggerLabel")}</label>
+            <label htmlFor="automation-trigger" className="text-12 font-medium text-secondary">
+              {t("triggerLabel")}
+            </label>
             <select
+              id="automation-trigger"
               value={trigger}
               onChange={(e) => setTrigger(e.target.value as AutomationTrigger)}
               className="w-full rounded-md border border-subtle bg-canvas px-2.5 py-2 text-13 text-primary focus:outline-none focus:ring-1 focus:ring-accent-primary"
@@ -285,6 +309,7 @@ export function AutomationsPage() {
               <div key={idx} className="flex items-center gap-1.5">
                 <Input
                   value={c.field}
+                  aria-label={t("fieldPlaceholder")}
                   onChange={(e) =>
                     setConditions((prev) =>
                       prev.map((row, i) => (i === idx ? { ...row, field: e.target.value } : row))
@@ -295,6 +320,7 @@ export function AutomationsPage() {
                 />
                 <select
                   value={c.op}
+                  aria-label={t("conditionOpLabel")}
                   onChange={(e) =>
                     setConditions((prev) =>
                       prev.map((row, i) =>
@@ -304,12 +330,13 @@ export function AutomationsPage() {
                   }
                   className="rounded-md border border-subtle bg-canvas px-2 py-1.5 text-12 text-primary"
                 >
-                  <option value="eq">eq</option>
-                  <option value="neq">neq</option>
-                  <option value="in">in</option>
+                  <option value="eq">{t("conditionOps.eq")}</option>
+                  <option value="neq">{t("conditionOps.neq")}</option>
+                  <option value="in">{t("conditionOps.in")}</option>
                 </select>
                 <Input
                   value={c.value}
+                  aria-label={t("valuePlaceholder")}
                   onChange={(e) =>
                     setConditions((prev) =>
                       prev.map((row, i) => (i === idx ? { ...row, value: e.target.value } : row))
@@ -320,6 +347,7 @@ export function AutomationsPage() {
                 />
                 <button
                   type="button"
+                  aria-label={t("delete")}
                   onClick={() => setConditions((prev) => prev.filter((_, i) => i !== idx))}
                   className="rounded p-1 text-tertiary hover:text-danger-primary"
                 >
@@ -351,6 +379,7 @@ export function AutomationsPage() {
               <div key={idx} className="flex items-center gap-1.5">
                 <select
                   value={a.type}
+                  aria-label={t("actionTypeLabel")}
                   onChange={(e) =>
                     setActions((prev) =>
                       prev.map((row, i) =>
@@ -368,6 +397,7 @@ export function AutomationsPage() {
                 </select>
                 <Input
                   value={a.paramKey}
+                  aria-label={t("paramKeyPlaceholder")}
                   onChange={(e) =>
                     setActions((prev) =>
                       prev.map((row, i) => (i === idx ? { ...row, paramKey: e.target.value } : row))
@@ -378,6 +408,7 @@ export function AutomationsPage() {
                 />
                 <Input
                   value={a.paramValue}
+                  aria-label={t("paramValuePlaceholder")}
                   onChange={(e) =>
                     setActions((prev) =>
                       prev.map((row, i) =>
@@ -390,6 +421,7 @@ export function AutomationsPage() {
                 />
                 <button
                   type="button"
+                  aria-label={t("delete")}
                   onClick={() => setActions((prev) => prev.filter((_, i) => i !== idx))}
                   className="rounded p-1 text-tertiary hover:text-danger-primary"
                 >
@@ -437,6 +469,16 @@ export function AutomationsPage() {
         <div className="space-y-2 p-4">
           {logsQuery.isLoading ? (
             <SkeletonRow />
+          ) : logsQuery.isError ? (
+            <EmptyState
+              icon={<ScrollText className="h-5 w-5" />}
+              title={t("errors.loadFailed")}
+              action={
+                <Button variant="secondary" size="sm" onClick={() => void logsQuery.refetch()}>
+                  {tCommon("actions.retry")}
+                </Button>
+              }
+            />
           ) : logs.length === 0 ? (
             <EmptyState icon={<ScrollText className="h-5 w-5" />} title={t("noLogs")} />
           ) : (

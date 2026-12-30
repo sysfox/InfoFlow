@@ -81,5 +81,3 @@ export interface CreateRulePayload {
   actions: AutomationAction[];
   is_enabled?: boolean;
 }
-
-export type AutomationsTFn = (key: string, options?: Record<string, unknown>) => string;

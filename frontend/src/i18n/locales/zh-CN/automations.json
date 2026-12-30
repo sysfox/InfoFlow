@@ -8,8 +8,15 @@
   "descriptionLabel": "描述",
   "triggerLabel": "触发器",
   "conditionsLabel": "条件",
+  "conditionOpLabel": "运算符",
+  "conditionOps": {
+    "eq": "等于",
+    "neq": "不等于",
+    "in": "包含于"
+  },
   "addCondition": "添加条件",
   "actionsLabel": "动作",
+  "actionTypeLabel": "动作类型",
   "addAction": "添加动作",
   "fieldPlaceholder": "priority",
   "valuePlaceholder": "urgent",
@@ -52,6 +59,7 @@
     "failed": "失败"
   },
   "errors": {
+    "loadFailed": "加载自动化规则失败",
     "saveFailed": "操作失败"
   }
 }
