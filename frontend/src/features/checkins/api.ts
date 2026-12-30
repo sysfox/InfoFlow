@@ -5,7 +5,6 @@ import type {
   CheckinItem,
   CheckinMood,
   CheckinResponse,
-  CheckinsTFn,
   CreateCheckinPayload,
 } from "./types";
 
@@ -54,7 +53,6 @@ export function deleteCheckinResponse(wsId: string, checkinId: string, responseI
   return api.delete<void>(`${base(wsId)}/${checkinId}/responses/${responseId}`);
 }
 
-export function useCheckinsT(): CheckinsTFn {
-  const { t } = useTranslation("checkins" as never);
-  return t as unknown as CheckinsTFn;
+export function useCheckinsT() {
+  return useTranslation("checkins").t;
 }

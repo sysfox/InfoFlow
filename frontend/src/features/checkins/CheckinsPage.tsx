@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { CalendarCheck, Plus, Trash2 } from "lucide-react";
 import {
   Avatar,
@@ -51,6 +52,7 @@ function todayISO(): string {
 export function CheckinsPage() {
   const { wsId } = useParams<{ wsId: string }>();
   const t = useCheckinsT();
+  const { t: tCommon } = useTranslation("common");
   const queryClient = useQueryClient();
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -157,6 +159,18 @@ export function CheckinsPage() {
         <div className="flex-1 overflow-y-auto p-2">
           {checkinsQuery.isLoading ? (
             <SkeletonRow />
+          ) : checkinsQuery.isError ? (
+            <div role="alert" className="px-2 py-4 text-center text-12 text-danger-primary">
+              <p>{t("errors.loadFailed")}</p>
+              <Button
+                variant="ghost"
+                size="xs"
+                className="mt-1"
+                onClick={() => void checkinsQuery.refetch()}
+              >
+                {tCommon("actions.retry")}
+              </Button>
+            </div>
           ) : checkins.length === 0 ? (
             <p className="px-2 py-4 text-center text-12 text-tertiary">{t("empty")}</p>
           ) : (
@@ -236,8 +250,11 @@ export function CheckinsPage() {
             >
               <div className="flex flex-wrap items-center gap-3">
                 <div className="flex items-center gap-2">
-                  <label className="text-12 text-secondary">{t("responseDate")}</label>
+                  <label htmlFor="checkin-response-date" className="text-12 text-secondary">
+                    {t("responseDate")}
+                  </label>
                   <Input
+                    id="checkin-response-date"
                     type="date"
                     value={responseDate}
                     onChange={(e) => setResponseDate(e.target.value)}
@@ -257,13 +274,14 @@ export function CheckinsPage() {
                           : "border-subtle bg-layer-1 text-secondary hover:bg-layer-2"
                       )}
                     >
-                      {t(`moods.${m || "none"}`)}
+                      {t(`moods.${m === "" ? "none" : m}`)}
                     </button>
                   ))}
                 </div>
               </div>
               <textarea
                 value={body}
+                aria-label={t("responsePlaceholder")}
                 onChange={(e) => setBody(e.target.value)}
                 rows={3}
                 placeholder={t("responsePlaceholder")}
@@ -279,6 +297,20 @@ export function CheckinsPage() {
             <div className="space-y-4">
               {responsesQuery.isLoading ? (
                 <SkeletonRow />
+              ) : responsesQuery.isError ? (
+                <EmptyState
+                  icon={<CalendarCheck className="h-5 w-5" />}
+                  title={t("errors.loadFailed")}
+                  action={
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void responsesQuery.refetch()}
+                    >
+                      {tCommon("actions.retry")}
+                    </Button>
+                  }
+                />
               ) : groups.length === 0 ? (
                 <EmptyState icon={<CalendarCheck className="h-5 w-5" />} title={t("noResponses")} />
               ) : (
@@ -342,8 +374,11 @@ export function CheckinsPage() {
           className="space-y-3"
         >
           <div className="space-y-1">
-            <label className="text-12 font-medium text-secondary">{t("titleLabel")}</label>
+            <label htmlFor="checkin-title" className="text-12 font-medium text-secondary">
+              {t("titleLabel")}
+            </label>
             <Input
+              id="checkin-title"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder={t("titlePlaceholder")}
@@ -351,8 +386,11 @@ export function CheckinsPage() {
             />
           </div>
           <div className="space-y-1">
-            <label className="text-12 font-medium text-secondary">{t("promptLabel")}</label>
+            <label htmlFor="checkin-prompt" className="text-12 font-medium text-secondary">
+              {t("promptLabel")}
+            </label>
             <textarea
+              id="checkin-prompt"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               rows={2}
@@ -361,8 +399,11 @@ export function CheckinsPage() {
             />
           </div>
           <div className="space-y-1">
-            <label className="text-12 font-medium text-secondary">{t("scheduleLabel")}</label>
+            <label htmlFor="checkin-schedule" className="text-12 font-medium text-secondary">
+              {t("scheduleLabel")}
+            </label>
             <Input
+              id="checkin-schedule"
               value={scheduleCron}
               onChange={(e) => setScheduleCron(e.target.value)}
               placeholder={t("schedulePlaceholder")}

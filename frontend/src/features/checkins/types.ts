@@ -47,5 +47,3 @@ export interface CreateCheckinPayload {
   participant_ids?: string[];
   is_enabled?: boolean;
 }
-
-export type CheckinsTFn = (key: string, options?: Record<string, unknown>) => string;

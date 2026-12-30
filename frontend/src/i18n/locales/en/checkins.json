@@ -31,6 +31,7 @@
   "cancel": "Cancel",
   "delete": "Delete",
   "errors": {
+    "loadFailed": "Failed to load check-ins",
     "saveFailed": "Operation failed"
   }
 }

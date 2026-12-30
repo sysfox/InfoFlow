@@ -31,6 +31,7 @@
   "cancel": "取消",
   "delete": "删除",
   "errors": {
+    "loadFailed": "加载异步站会失败",
     "saveFailed": "操作失败"
   }
 }
