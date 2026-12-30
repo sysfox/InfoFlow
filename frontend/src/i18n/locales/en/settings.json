@@ -72,6 +72,7 @@
       "profile": "Profile & security",
       "tokens": "API tokens",
       "appearance": "Appearance",
+      "users": "Users",
       "storage": "Object storage"
     }
   },
@@ -146,7 +147,11 @@
     "removeModalDescBefore": "Are you sure you want to remove ",
     "removeModalDescMid": " ({{email}}) from this workspace? Their memberships in all workspace projects will also be cleared.",
     "confirmLeave": "Confirm leave",
-    "confirmRemove": "Confirm remove"
+    "confirmRemove": "Confirm remove",
+    "searchPlaceholder": "Search name or email...",
+    "allRoles": "All roles",
+    "noMatches": "No matching members",
+    "resetPassword": "Reset password"
   },
   "wsInvites": {
     "adminsOnlyDescription": "Only workspace Owners or Admins can view and manage invite links.",
@@ -568,5 +573,70 @@
       "testLabelLabel": "Label",
       "testScoreLabel": "Score"
     }
+  },
+  "adminUsers": {
+    "cardTitle": "Users",
+    "cardTitleWithCount": "Users ({{count}})",
+    "addUser": "Add user",
+    "searchPlaceholder": "Search name or email...",
+    "loading": "Loading users",
+    "loadFailed": "Failed to load users.",
+    "emptyTitle": "No users found",
+    "filters": {
+      "allStatuses": "All statuses",
+      "allRoles": "All roles"
+    },
+    "columns": {
+      "role": "Role",
+      "status": "Status",
+      "workspaces": "Workspaces"
+    },
+    "roles": {
+      "admin": "System admin",
+      "user": "User"
+    },
+    "status": {
+      "active": "Active",
+      "disabled": "Disabled"
+    },
+    "resetPassword": "Reset password",
+    "resetModalTitle": "Reset user password",
+    "resetTarget": "Set a new password for {{name}} ({{email}}). All active sessions will be revoked.",
+    "resetSubmit": "Reset password",
+    "resetSuccess": "Password reset for {{name}}.",
+    "resetFailed": "Failed to reset password.",
+    "newPasswordLabel": "New password",
+    "confirmPasswordLabel": "Confirm password",
+    "generatePassword": "Generate",
+    "showPassword": "Show password",
+    "hidePassword": "Hide password",
+    "passwordWeakError": "Password does not meet strong password requirements.",
+    "passwordMismatch": "Passwords do not match.",
+    "passwordRules": {
+      "length": "At least 12 characters",
+      "upper": "Uppercase letter",
+      "lower": "Lowercase letter",
+      "digit": "Number",
+      "special": "Special character"
+    },
+    "createModalTitle": "Create user",
+    "createSubmit": "Create user",
+    "emailLabel": "Email",
+    "nameLabel": "Name",
+    "isSystemAdminLabel": "System administrator",
+    "addToCurrentWorkspace": "Add to current workspace",
+    "createdSuccess": "Created user {{name}}.",
+    "createFailed": "Failed to create user.",
+    "makeAdmin": "Grant system admin",
+    "removeAdmin": "Remove system admin",
+    "disableUser": "Disable user",
+    "enableUser": "Enable user",
+    "disableModalTitle": "Disable user",
+    "disableModalDesc": "Disable {{name}}? Their active sessions and API tokens will stop working immediately.",
+    "confirmDisable": "Disable",
+    "disabledSuccess": "Disabled {{name}}.",
+    "enabledSuccess": "Enabled {{name}}.",
+    "updatedSuccess": "Updated {{name}}.",
+    "updateFailed": "Failed to update user."
   }
 }

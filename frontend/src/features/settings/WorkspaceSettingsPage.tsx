@@ -8,6 +8,7 @@ import {
   Link2,
   Palette,
   Settings,
+  ShieldCheck,
   Sparkles,
   UserCog,
   Users,
@@ -25,6 +26,7 @@ import { ProfileSection } from "./workspace/ProfileSection";
 import { TokensSection } from "./workspace/TokensSection";
 import { AppearanceSection } from "./workspace/AppearanceSection";
 import { StorageSection } from "./workspace/StorageSection";
+import { UsersSection } from "./workspace/UsersSection";
 import { AiSettingsPanel } from "../ai-assist";
 
 export type WorkspaceSettingsTab =
@@ -34,6 +36,7 @@ export type WorkspaceSettingsTab =
   | "profile"
   | "tokens"
   | "appearance"
+  | "users"
   | "storage"
   | "ai";
 
@@ -44,6 +47,7 @@ const VALID_TABS: readonly WorkspaceSettingsTab[] = [
   "profile",
   "tokens",
   "appearance",
+  "users",
   "storage",
   "ai",
 ];
@@ -76,7 +80,7 @@ export function WorkspaceSettingsPage() {
   const defaultTab: WorkspaceSettingsTab = isGuest ? "profile" : "general";
   const activeTab: WorkspaceSettingsTab =
     isValidTab(tabParam) &&
-    ((tabParam !== "storage" && tabParam !== "ai") || isSystemAdmin)
+    ((tabParam !== "users" && tabParam !== "storage" && tabParam !== "ai") || isSystemAdmin)
       ? tabParam
       : defaultTab;
 
@@ -132,6 +136,12 @@ export function WorkspaceSettingsPage() {
     );
     if (isSystemAdmin) {
       items.push(
+        {
+          id: "users",
+          label: t("settings:workspace.tabs.users"),
+          icon: <ShieldCheck className="h-4 w-4" />,
+          group: t("settings:workspace.groups.instance"),
+        },
         {
           id: "storage",
           label: t("settings:workspace.tabs.storage"),
@@ -197,6 +207,7 @@ export function WorkspaceSettingsPage() {
       {activeTab === "profile" && <ProfileSection />}
       {activeTab === "tokens" && <TokensSection />}
       {activeTab === "appearance" && <AppearanceSection />}
+      {activeTab === "users" && isSystemAdmin && <UsersSection workspaceId={workspace.id} />}
       {activeTab === "storage" && isSystemAdmin && <StorageSection />}
       {activeTab === "ai" && isSystemAdmin && <AiSettingsPanel />}
     </SettingsLayout>

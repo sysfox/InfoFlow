@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { LogOut, Trash2, Users } from "lucide-react";
+import { KeyRound, LogOut, Trash2, Users } from "lucide-react";
 import { api, ApiError } from "../../../api/client";
 import { useAuth } from "../../../hooks/useAuth";
 import type { Workspace, WorkspaceRole } from "../../../types/api";
@@ -17,6 +17,7 @@ import {
   WORKSPACE_ROLE_META,
   type WorkspaceMemberRow,
 } from "../constants";
+import { ResetPasswordModal } from "./ResetPasswordModal";
 
 const ALL_ROLES: WorkspaceRole[] = ["owner", "admin", "member", "guest"];
 
@@ -30,11 +31,15 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
   const isOwner = callerRole === "owner";
   const isAdmin = callerRole === "admin";
   const isManager = isOwner || isAdmin;
+  const isSystemAdmin = user?.is_system_admin === true;
 
+  const [search, setSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState<"" | WorkspaceRole>("");
   const [feedbackError, setFeedbackError] = useState("");
   const [feedbackSuccess, setFeedbackSuccess] = useState("");
   const [targetMember, setTargetMember] = useState<WorkspaceMemberRow | null>(null);
   const [removeError, setRemoveError] = useState("");
+  const [resetTarget, setResetTarget] = useState<WorkspaceMemberRow | null>(null);
 
   const membersQuery = useQuery({
     queryKey: ["workspace-members", workspace.id],
@@ -43,6 +48,12 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
 
   const members = membersQuery.data ?? [];
   const ownerCount = members.filter((m) => m.role === "owner").length;
+  const q = search.trim().toLowerCase();
+  const visibleMembers = members.filter((m) => {
+    if (roleFilter && m.role !== roleFilter) return false;
+    if (q && !m.name.toLowerCase().includes(q) && !m.email.toLowerCase().includes(q)) return false;
+    return true;
+  });
 
   const updateRoleMutation = useMutation({
     mutationFn: ({ userId, role }: { userId: string; role: WorkspaceRole }) =>
@@ -143,6 +154,31 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
             : t("settings:wsMembers.cardTitle")
         }
       >
+        {members.length > 0 && (
+          <div className="mb-4 flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={t("settings:wsMembers.searchPlaceholder")}
+              aria-label={t("settings:wsMembers.searchPlaceholder")}
+              className="h-8 w-full sm:w-60 rounded-md border border-subtle bg-surface-1 px-2.5 text-12 text-primary outline-none focus:border-accent-strong"
+            />
+            <select
+              value={roleFilter}
+              onChange={(e) => setRoleFilter(e.target.value as "" | WorkspaceRole)}
+              aria-label={t("settings:common.role")}
+              className="h-8 rounded-md border border-subtle bg-surface-1 px-2.5 text-12 text-primary outline-none focus:border-accent-strong"
+            >
+              <option value="">{t("settings:wsMembers.allRoles")}</option>
+              {ALL_ROLES.map((r) => (
+                <option key={r} value={r}>
+                  {t(WORKSPACE_ROLE_META[r].labelKey)}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         {membersQuery.isLoading ? (
           <div className="flex justify-center py-10">
             <Spinner size="md" label={t("settings:wsMembers.loading")} />
@@ -155,6 +191,8 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
           </SettingsNotice>
         ) : members.length === 0 ? (
           <EmptyState icon={<Users className="h-5 w-5" />} title={t("settings:wsMembers.emptyTitle")} />
+        ) : visibleMembers.length === 0 ? (
+          <EmptyState icon={<Users className="h-5 w-5" />} title={t("settings:wsMembers.noMatches")} />
         ) : (
           <div className="-mx-5 overflow-x-auto">
             <table className="w-full min-w-[600px] text-left text-13">
@@ -167,7 +205,7 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-subtle">
-                {members.map((member) => {
+                {visibleMembers.map((member) => {
                   const isSelf = member.user_id === user?.id;
                   const meta = WORKSPACE_ROLE_META[member.role];
                   const editable = canChangeRole(member);
@@ -236,33 +274,45 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
                       </td>
 
                       <td className="px-5 py-3 text-right">
-                        {removable ? (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              setRemoveError("");
-                              setTargetMember(member);
-                            }}
-                            className="text-danger-primary hover:bg-danger-subtle hover:text-danger-primary"
-                          >
-                            {isSelf ? (
-                              <>
-                                <LogOut className="h-3.5 w-3.5" />
-                                <span>{t("settings:wsMembers.leave")}</span>
-                              </>
-                            ) : (
-                              <>
-                                <Trash2 className="h-3.5 w-3.5" />
-                                <span>{t("settings:common.remove")}</span>
-                              </>
-                            )}
-                          </Button>
-                        ) : isLastOwner ? (
-                          <span className="text-11 text-tertiary">{t("settings:wsMembers.soleOwner")}</span>
-                        ) : (
-                          <span className="text-11 text-tertiary">—</span>
-                        )}
+                        <div className="inline-flex items-center justify-end gap-1">
+                          {isSystemAdmin && !isSelf && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setResetTarget(member)}
+                            >
+                              <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>{t("settings:wsMembers.resetPassword")}</span>
+                            </Button>
+                          )}
+                          {removable ? (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => {
+                                setRemoveError("");
+                                setTargetMember(member);
+                              }}
+                              className="text-danger-primary hover:bg-danger-subtle hover:text-danger-primary"
+                            >
+                              {isSelf ? (
+                                <>
+                                  <LogOut className="h-3.5 w-3.5" />
+                                  <span>{t("settings:wsMembers.leave")}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  <span>{t("settings:common.remove")}</span>
+                                </>
+                              )}
+                            </Button>
+                          ) : isLastOwner ? (
+                            <span className="text-11 text-tertiary">{t("settings:wsMembers.soleOwner")}</span>
+                          ) : !isSystemAdmin || isSelf ? (
+                            <span className="text-11 text-tertiary">—</span>
+                          ) : null}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -272,6 +322,24 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
           </div>
         )}
       </SettingsCard>
+
+      <ResetPasswordModal
+        open={Boolean(resetTarget)}
+        target={
+          resetTarget
+            ? {
+                userId: resetTarget.user_id,
+                name: resetTarget.name,
+                email: resetTarget.email,
+              }
+            : null
+        }
+        onClose={() => setResetTarget(null)}
+        onSuccess={(msg) => {
+          setFeedbackError("");
+          setFeedbackSuccess(msg);
+        }}
+      />
 
       <ConfirmDeleteModal
         open={Boolean(targetMember)}
