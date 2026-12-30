@@ -13,6 +13,10 @@ InfoFlow 的所有重要变更均记录于此文件。
   - 支持在新建公用/任务 Conda 环境及按任务 Conda 环境时开启 GPU 版 `torch`（CUDA）替换与安装；Compute Agent 探测宿主机驱动 `cuda_version` 并支持 `auto` 自动匹配或手动指定 `cu128`/`cu126`/`cu124`/`cu121`/`cu118` 官方 PyTorch wheel 源，自动规范化 `torch`/`pytorch`/`torchvision`/`torchaudio`、同步重装 ABI 匹配组件并验证 `torch.version.cuda`。
   - 后端新增数据库迁移 `0013_compute_torch_gpu`、白名单校验与 MCP Schema 支持；前端补充双语配置控件与重跑回填。
 - **基础设施与应用 Compose 栈拆分及 Redis 持久化加固**：新增 `deploy/docker-compose.infra.yml` 与 `deploy/docker-compose.app.yml`，支持容器面板将数据库/Redis 基础设施栈与应用升级栈分离部署，并加固 Redis 持久化配置与静态部署守卫测试（`deploy_config_suite.py`）。
+- **3D 打印机实时在线检测与断线感知（全栈）**：
+  - **Rust Agent**：拓竹（Bambu Lab）MQTT 客户端与闪铸（FlashForge）TCP/HTTP 客户端支持实时检测打印机断线并在主机不可达时快速失败，新增集成测试 `printers_integration.rs`。
+  - **Go 后端**：实时计算打印机在线状态并持久化离线状态转换，补充对应单元测试（`printers_test.go`）。
+  - **前端**：在打印机列表、详情页与节点详情页将原有节点在线徽章替换为打印机实时在线状态指示，并同步更新中英文 `printers` 语言包与回归测试。
 
 ### Fixed
 - **算力节点本地环境深度扫描与自动同步**：
