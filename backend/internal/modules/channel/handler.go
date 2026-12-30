@@ -21,12 +21,18 @@ import (
 )
 
 const (
-	maxChannelNameLen    = 120
-	maxChannelDescLen    = 1000
-	maxMessageBodyLen    = 20000
-	maxAttachmentsBytes  = 32 << 10
-	maxEmojiRunes        = 32
-	maxEmojiBytes        = 128
+	maxChannelNameLen      = 120
+	maxChannelDescLen      = 1000
+	maxMessageBodyLen      = 20000
+	maxAttachmentsBytes    = 32 << 10
+	maxAttachmentsCount    = 20
+	maxAttachmentItemBytes = 4 << 10
+	maxAttachmentURLLen    = 2048
+	maxAttachmentFieldLen  = 512
+	maxAttachmentKeys      = 16
+	maxChannelsListLimit   = 500
+	maxEmojiRunes          = 32
+	maxEmojiBytes          = 128
 )
 
 var slugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
@@ -85,6 +91,40 @@ func validateEmoji(raw string) (string, error) {
 	return emoji, nil
 }
 
+func hasControlChars(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func validateAttachmentURL(raw string) error {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return httpx.BadRequest("INVALID_ATTACHMENTS", "attachment url must not be empty")
+	}
+	if len(s) > maxAttachmentURLLen || hasControlChars(s) {
+		return httpx.BadRequest("INVALID_ATTACHMENTS", "attachment url is invalid or too long")
+	}
+	if strings.HasPrefix(s, "/") {
+		if strings.HasPrefix(s, "//") || strings.HasPrefix(s, "/\\") {
+			return httpx.BadRequest("INVALID_ATTACHMENTS", "attachment url scheme is not allowed")
+		}
+		return nil
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return httpx.BadRequest("INVALID_ATTACHMENTS", "attachment url must be an http/https URL or relative path")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return httpx.BadRequest("INVALID_ATTACHMENTS", "attachment url scheme must be http, https, or relative /")
+	}
+	return nil
+}
+
 func normalizeAttachments(raw json.RawMessage) (json.RawMessage, error) {
 	if len(raw) == 0 || strings.TrimSpace(string(raw)) == "null" {
 		return json.RawMessage(`[]`), nil
@@ -92,11 +132,51 @@ func normalizeAttachments(raw json.RawMessage) (json.RawMessage, error) {
 	if len(raw) > maxAttachmentsBytes {
 		return nil, httpx.BadRequest("INVALID_ATTACHMENTS", "attachments payload is too large")
 	}
-	var arr []any
+	var arr []json.RawMessage
 	if err := json.Unmarshal(raw, &arr); err != nil {
 		return nil, httpx.BadRequest("INVALID_ATTACHMENTS", "attachments must be a JSON array")
 	}
-	out, err := json.Marshal(arr)
+	if len(arr) > maxAttachmentsCount {
+		return nil, httpx.BadRequest("INVALID_ATTACHMENTS", "too many attachments")
+	}
+	normalized := make([]map[string]any, 0, len(arr))
+	for _, elem := range arr {
+		if len(elem) > maxAttachmentItemBytes {
+			return nil, httpx.BadRequest("INVALID_ATTACHMENTS", "attachment item is too large")
+		}
+		var item map[string]any
+		if err := json.Unmarshal(elem, &item); err != nil || item == nil {
+			return nil, httpx.BadRequest("INVALID_ATTACHMENTS", "each attachment must be a JSON object")
+		}
+		if len(item) > maxAttachmentKeys {
+			return nil, httpx.BadRequest("INVALID_ATTACHMENTS", "attachment item has too many fields")
+		}
+		for k, v := range item {
+			if len(k) > 64 {
+				return nil, httpx.BadRequest("INVALID_ATTACHMENTS", "attachment field name is too long")
+			}
+			switch val := v.(type) {
+			case nil, bool, float64:
+			case string:
+				if hasControlChars(val) {
+					return nil, httpx.BadRequest("INVALID_ATTACHMENTS", "attachment field contains invalid characters")
+				}
+				lowerKey := strings.ToLower(k)
+				if lowerKey == "url" || strings.HasSuffix(lowerKey, "_url") {
+					if err := validateAttachmentURL(val); err != nil {
+						return nil, err
+					}
+					item[k] = strings.TrimSpace(val)
+				} else if len(val) > maxAttachmentFieldLen {
+					return nil, httpx.BadRequest("INVALID_ATTACHMENTS", "attachment field value is too long")
+				}
+			default:
+				return nil, httpx.BadRequest("INVALID_ATTACHMENTS", "attachment field values must be primitive")
+			}
+		}
+		normalized = append(normalized, item)
+	}
+	out, err := json.Marshal(normalized)
 	if err != nil {
 		return nil, err
 	}
@@ -108,6 +188,56 @@ type channelAccess struct {
 	canRead  bool
 	canWrite bool
 	canAdmin bool
+}
+
+func effectiveProjectPerms(wsRole, explicitRole string, hasExplicit bool) (canWrite, canAdmin bool) {
+	if auth.IsWorkspaceManager(wsRole) {
+		return true, true
+	}
+	if wsRole == auth.RoleGuest {
+		return false, false
+	}
+	if !hasExplicit {
+		return true, false
+	}
+	return explicitRole == auth.ProjectRoleMember || explicitRole == auth.ProjectRoleAdmin,
+		explicitRole == auth.ProjectRoleAdmin
+}
+
+func canReadProjectChannel(isManager, canAdmin, canWrite, isPrivate, isCreator bool) bool {
+	if !isPrivate {
+		return true
+	}
+	return isManager || canAdmin || (canWrite && isCreator)
+}
+
+func computeProjectChannelAccess(wsRole string, pa auth.ProjectAccess, isPrivate, isCreator bool) (channelAccess, bool) {
+	isManager := auth.IsWorkspaceManager(wsRole)
+	if !canReadProjectChannel(isManager, pa.CanAdmin, pa.CanWrite, isPrivate, isCreator) {
+		return channelAccess{}, false
+	}
+	return channelAccess{
+		wsRole:   wsRole,
+		canRead:  pa.CanRead,
+		canWrite: pa.CanWrite,
+		canAdmin: isManager || pa.CanAdmin || (pa.CanWrite && isCreator),
+	}, true
+}
+
+func computeWorkspaceChannelAccess(wsRole string, isPrivate, isCreator bool) (channelAccess, bool) {
+	if wsRole == auth.RoleGuest {
+		return channelAccess{}, false
+	}
+	isManager := auth.IsWorkspaceManager(wsRole)
+	if isPrivate && !isManager && !isCreator {
+		return channelAccess{}, false
+	}
+	return channelAccess{
+		wsRole:   wsRole,
+		canRead:  true,
+		canWrite: true,
+		canAdmin: isManager || isCreator,
+	}, true
 }
 
 func (h *Handler) fetchChannelAndAccess(ctx context.Context, wsID, channelID, userID uuid.UUID) (Channel, channelAccess, error) {
@@ -136,41 +266,30 @@ func (h *Handler) fetchChannelAndAccess(ctx context.Context, wsID, channelID, us
 		return Channel{}, channelAccess{}, err
 	}
 
-	isManager := auth.IsWorkspaceManager(wsRole)
 	isCreator := ch.CreatedBy != nil && *ch.CreatedBy == userID
 
 	if ch.ProjectID != nil {
 		pa, err := auth.GetProjectAccess(ctx, h.db, wsID, *ch.ProjectID, userID)
 		if err != nil {
-			if errors.Is(err, httpx.NotFound("project not found")) {
+			var apiErr *httpx.APIError
+			if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
 				return Channel{}, channelAccess{}, httpx.NotFound("channel not found")
 			}
+			return Channel{}, channelAccess{}, err
+		}
+		acc, ok := computeProjectChannelAccess(wsRole, pa, ch.IsPrivate, isCreator)
+		if !ok {
 			return Channel{}, channelAccess{}, httpx.NotFound("channel not found")
 		}
-		if ch.IsPrivate && !isManager && !pa.CanAdmin && !isCreator {
-			return Channel{}, channelAccess{}, httpx.NotFound("channel not found")
-		}
-		return ch, channelAccess{
-			wsRole:   wsRole,
-			canRead:  pa.CanRead,
-			canWrite: pa.CanWrite,
-			canAdmin: isManager || pa.CanAdmin || isCreator,
-		}, nil
+		return ch, acc, nil
 	}
 
 	// Workspace-scoped channel
-	if wsRole == auth.RoleGuest {
+	acc, ok := computeWorkspaceChannelAccess(wsRole, ch.IsPrivate, isCreator)
+	if !ok {
 		return Channel{}, channelAccess{}, httpx.NotFound("channel not found")
 	}
-	if ch.IsPrivate && !isManager && !isCreator {
-		return Channel{}, channelAccess{}, httpx.NotFound("channel not found")
-	}
-	return ch, channelAccess{
-		wsRole:   wsRole,
-		canRead:  true,
-		canWrite: true,
-		canAdmin: isManager || isCreator,
-	}, nil
+	return ch, acc, nil
 }
 
 func (h *Handler) ListChannels(w http.ResponseWriter, r *http.Request) {
@@ -205,6 +324,39 @@ func (h *Handler) ListChannels(w http.ResponseWriter, r *http.Request) {
 		projFilter = &pid
 	}
 	includeArchived := r.URL.Query().Get("include_archived") == "true"
+	limit, offset := httpx.ParsePagination(r, maxChannelsListLimit, maxChannelsListLimit)
+	isManager := auth.IsWorkspaceManager(wsRole)
+	guestOnlyProjects := wsRole == auth.RoleGuest
+
+	projRoles := make(map[uuid.UUID]string)
+	if !isManager && wsRole != auth.RoleGuest {
+		roleRows, roleErr := h.db.Query(r.Context(), `
+			SELECT pm.project_id, pm.role
+			FROM project_members pm
+			JOIN projects p ON p.id = pm.project_id
+			WHERE p.workspace_id = $1 AND pm.user_id = $2
+		`, wsID, principal.UserID)
+		if roleErr != nil {
+			httpx.WriteError(w, roleErr)
+			return
+		}
+		for roleRows.Next() {
+			var pid uuid.UUID
+			var role string
+			if scanErr := roleRows.Scan(&pid, &role); scanErr != nil {
+				roleRows.Close()
+				httpx.WriteError(w, scanErr)
+				return
+			}
+			projRoles[pid] = role
+		}
+		if err := roleRows.Err(); err != nil {
+			roleRows.Close()
+			httpx.WriteError(w, err)
+			return
+		}
+		roleRows.Close()
+	}
 
 	rows, err := h.db.Query(r.Context(), `
 		SELECT c.id, c.workspace_id, c.project_id, c.name, c.slug, c.description,
@@ -215,15 +367,16 @@ func (h *Handler) ListChannels(w http.ResponseWriter, r *http.Request) {
 		WHERE c.workspace_id = $1
 		  AND ($2::uuid IS NULL OR c.project_id = $2)
 		  AND ($3::bool OR c.is_archived = FALSE)
+		  AND ($4::bool = FALSE OR c.project_id IS NOT NULL)
 		ORDER BY c.is_archived ASC, LOWER(c.name) ASC
-	`, wsID, projFilter, includeArchived)
+		LIMIT $5 OFFSET $6
+	`, wsID, projFilter, includeArchived, guestOnlyProjects, limit, offset)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 	defer rows.Close()
 
-	isManager := auth.IsWorkspaceManager(wsRole)
 	items := make([]Channel, 0)
 	for rows.Next() {
 		var ch Channel
@@ -237,10 +390,7 @@ func (h *Handler) ListChannels(w http.ResponseWriter, r *http.Request) {
 		}
 		isCreator := ch.CreatedBy != nil && *ch.CreatedBy == principal.UserID
 		if ch.ProjectID == nil {
-			if wsRole == auth.RoleGuest {
-				continue
-			}
-			if ch.IsPrivate && !isManager && !isCreator {
+			if _, ok := computeWorkspaceChannelAccess(wsRole, ch.IsPrivate, isCreator); !ok {
 				continue
 			}
 		} else {
@@ -249,7 +399,9 @@ func (h *Handler) ListChannels(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 			}
-			if ch.IsPrivate && !isManager && !isCreator {
+			role, hasExplicit := projRoles[*ch.ProjectID]
+			canWrite, canAdmin := effectiveProjectPerms(wsRole, role, hasExplicit)
+			if !canReadProjectChannel(isManager, canAdmin, canWrite, ch.IsPrivate, isCreator) {
 				continue
 			}
 		}
