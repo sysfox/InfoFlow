@@ -314,38 +314,40 @@ export function WorkspaceOverviewPage() {
                   )}
                 </Link>
 
-                <div className="flex items-center gap-1 border-t border-subtle bg-layer-1/50 px-2 py-1.5 overflow-x-auto scrollbar-none">
-                  <Link
-                    to={`/w/${wsId}/projects/${p.id}/issues`}
-                    className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1.5 sm:py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
-                  >
-                    <CircleDot className="h-3 w-3" />
-                    <span>{t("nav.issues")}</span>
-                  </Link>
-                  <Link
-                    to={`/w/${wsId}/projects/${p.id}/cycles`}
-                    className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1.5 sm:py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
-                  >
-                    <Contrast className="h-3 w-3" />
-                    <span>{t("nav.cycles")}</span>
-                  </Link>
-                  <Link
-                    to={`/w/${wsId}/projects/${p.id}/modules`}
-                    className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1.5 sm:py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
-                  >
-                    <Layers className="h-3 w-3" />
-                    <span>{t("nav.modules")}</span>
-                  </Link>
-                  <Link
-                    to={`/w/${wsId}/projects/${p.id}/pages`}
-                    className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1.5 sm:py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
-                  >
-                    <FileText className="h-3 w-3" />
-                    <span>{t("nav.pages")}</span>
-                  </Link>
+                <div className="flex items-center justify-between gap-1 border-t border-subtle bg-layer-1/50 px-2 py-1.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-0.5 min-w-0">
+                    <Link
+                      to={`/w/${wsId}/projects/${p.id}/issues`}
+                      className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded px-1.5 py-1.5 sm:py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
+                    >
+                      <CircleDot className="h-3 w-3 shrink-0" />
+                      <span>{t("nav.issues")}</span>
+                    </Link>
+                    <Link
+                      to={`/w/${wsId}/projects/${p.id}/cycles`}
+                      className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded px-1.5 py-1.5 sm:py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
+                    >
+                      <Contrast className="h-3 w-3 shrink-0" />
+                      <span>{t("nav.cycles")}</span>
+                    </Link>
+                    <Link
+                      to={`/w/${wsId}/projects/${p.id}/modules`}
+                      className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded px-1.5 py-1.5 sm:py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
+                    >
+                      <Layers className="h-3 w-3 shrink-0" />
+                      <span>{t("nav.modules")}</span>
+                    </Link>
+                    <Link
+                      to={`/w/${wsId}/projects/${p.id}/pages`}
+                      className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded px-1.5 py-1.5 sm:py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
+                    >
+                      <FileText className="h-3 w-3 shrink-0" />
+                      <span>{t("nav.pages")}</span>
+                    </Link>
+                  </div>
                   <Link
                     to={`/w/${wsId}/projects/${p.id}/settings`}
-                    className="ml-auto inline-flex shrink-0 items-center gap-1 rounded px-2 py-1.5 sm:py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
+                    className="inline-flex shrink-0 items-center justify-center rounded px-2 py-1.5 sm:py-1 text-11 font-medium text-secondary hover:text-accent-primary hover:bg-layer-transparent-hover transition-colors"
                     aria-label={t("nav.settings")}
                     title={t("nav.settings")}
                   >
