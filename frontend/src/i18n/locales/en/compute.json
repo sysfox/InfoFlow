@@ -208,6 +208,7 @@
     "enabled": "Enabled for workspace",
     "allowMcp": "Allow MCP access",
     "allowMcpSubmit": "Allow MCP job submission",
+    "mcpGuideLink": "MCP setup guide",
     "allowTaskConda": "Allow per-task Conda envs",
     "allowSharedConda": "Allow shared Conda envs",
     "allowSlicer": "Allow as OrcaSlicer engine",

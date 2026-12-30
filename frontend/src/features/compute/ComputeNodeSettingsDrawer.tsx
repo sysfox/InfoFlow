@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { ArrowUpCircle, Box, FolderLock, Lock, Package, Plus, RefreshCw, Terminal, Trash2, Unlock, X } from "lucide-react";
+import { ArrowUpCircle, ArrowUpRight, Box, FolderLock, Lock, Package, Plus, RefreshCw, Terminal, Trash2, Unlock, X } from "lucide-react";
 import { api, ApiError } from "../../api/client";
 import type { WorkspaceMember } from "../../types/api";
 import { Avatar, Badge, Button, Drawer, Input, Skeleton } from "../../components/ui";
@@ -358,6 +358,14 @@ export function ComputeNodeSettingsDrawer({
                   {t("settings.allowMcpSubmit")}
                 </span>
               </label>
+              <Link
+                to={`/w/${encodeURIComponent(wsId)}/settings?tab=tokens#mcp-guide`}
+                onClick={onClose}
+                className="inline-flex w-fit items-center gap-1 pl-5 text-12 text-accent-primary hover:underline"
+              >
+                <span>{t("settings.mcpGuideLink")}</span>
+                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
               <label className="flex items-center gap-2 text-13 text-primary cursor-pointer">
                 <input
                   type="checkbox"

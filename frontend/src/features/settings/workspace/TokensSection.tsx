@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Key, Plus, Trash2 } from "lucide-react";
@@ -16,6 +16,7 @@ import {
   type CreateTokenResponse,
   type TokenRow,
 } from "../constants";
+import { McpGuideCard } from "./McpGuideCard";
 
 const EXPIRY_DAY_PRESETS = [
   { labelKey: "settings:tokens.presets.d30", value: "30" },
@@ -24,9 +25,15 @@ const EXPIRY_DAY_PRESETS = [
   { labelKey: "settings:tokens.presets.never", value: "" },
 ] as const;
 
-export function TokensSection() {
+export function TokensSection({ workspaceId }: { workspaceId?: string } = {}) {
   const { t } = useTranslation("settings");
   const queryClient = useQueryClient();
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.location.hash === "#mcp-guide") {
+      window.document.getElementById("mcp-guide")?.scrollIntoView?.({ block: "start" });
+    }
+  }, []);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
@@ -226,6 +233,8 @@ export function TokensSection() {
           </div>
         )}
       </SettingsCard>
+
+      <McpGuideCard workspaceId={workspaceId} />
 
       <Modal
         open={createOpen}

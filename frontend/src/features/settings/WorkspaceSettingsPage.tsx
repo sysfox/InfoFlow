@@ -116,7 +116,7 @@ export function WorkspaceSettingsPage() {
       {activeTab === "invites" && isManager && <InvitesSection workspace={workspace} />}
       {activeTab === "projects" && !isGuest && <ProjectsDirectorySection workspaceId={wsId} />}
       {activeTab === "profile" && <ProfileSection />}
-      {activeTab === "tokens" && <TokensSection />}
+      {activeTab === "tokens" && <TokensSection workspaceId={wsId} />}
       {activeTab === "appearance" && <AppearanceSection />}
       {activeTab === "users" && isSystemAdmin && <UsersSection workspaceId={workspace.id} />}
       {activeTab === "storage" && isSystemAdmin && <StorageSection />}

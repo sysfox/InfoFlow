@@ -299,6 +299,19 @@
     "revokeModalDescAfter": " 吗？吊销后使用该令牌的脚本或服务将立即收到 401 未授权错误。",
     "confirmRevoke": "确认吊销"
   },
+  "mcp": {
+    "title": "MCP 接入指引",
+    "endpointLabel": "服务端点",
+    "workspaceIdLabel": "工作区 ID",
+    "authHeaderLabel": "认证请求头",
+    "clientsAriaLabel": "MCP 客户端配置",
+    "cliShortcutLabel": "CLI 快捷命令",
+    "toolsSummary": "可用工具（{{count}}）",
+    "toolGroups": {
+      "compute": "算力（{{count}}）",
+      "collab": "协作（{{count}}）"
+    }
+  },
   "appearance": {
     "themeTitle": "界面主题",
     "themeGroupAria": "选择界面主题",

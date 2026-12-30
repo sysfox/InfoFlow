@@ -208,6 +208,7 @@
     "enabled": "对当前工作区启用",
     "allowMcp": "允许 MCP 访问",
     "allowMcpSubmit": "允许 MCP 提交任务",
+    "mcpGuideLink": "MCP 接入指引",
     "allowTaskConda": "允许任务创建独立 Conda 环境",
     "allowSharedConda": "允许创建公用 Conda 环境",
     "allowSlicer": "允许作为 OrcaSlicer 切片引擎",

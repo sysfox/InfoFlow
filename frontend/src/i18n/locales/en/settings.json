@@ -299,6 +299,19 @@
     "revokeModalDescAfter": "? Any scripts or services using this token will immediately receive 401 Unauthorized errors.",
     "confirmRevoke": "Confirm revoke"
   },
+  "mcp": {
+    "title": "MCP integration",
+    "endpointLabel": "Endpoint",
+    "workspaceIdLabel": "Workspace ID",
+    "authHeaderLabel": "Auth header",
+    "clientsAriaLabel": "MCP client configuration",
+    "cliShortcutLabel": "CLI shortcut",
+    "toolsSummary": "Available tools ({{count}})",
+    "toolGroups": {
+      "compute": "Compute ({{count}})",
+      "collab": "Collaboration ({{count}})"
+    }
+  },
   "appearance": {
     "themeTitle": "Interface theme",
     "themeGroupAria": "Select interface theme",

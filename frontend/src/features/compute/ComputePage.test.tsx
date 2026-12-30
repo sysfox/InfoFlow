@@ -650,12 +650,14 @@ describe("Compute Center", () => {
 
     const { rerender } = render(
       <QueryClientProvider client={qc}>
-        <ComputeNodeSettingsDrawer
-          open={true}
-          onClose={vi.fn()}
-          wsId="ws-1"
-          node={SAMPLE_NODE}
-        />
+        <MemoryRouter>
+          <ComputeNodeSettingsDrawer
+            open={true}
+            onClose={vi.fn()}
+            wsId="ws-1"
+            node={SAMPLE_NODE}
+          />
+        </MemoryRouter>
       </QueryClientProvider>
     );
 
@@ -686,12 +688,14 @@ describe("Compute Center", () => {
     };
     rerender(
       <QueryClientProvider client={qc}>
-        <ComputeNodeSettingsDrawer
-          open={true}
-          onClose={vi.fn()}
-          wsId="ws-1"
-          node={refreshedNode}
-        />
+        <MemoryRouter>
+          <ComputeNodeSettingsDrawer
+            open={true}
+            onClose={vi.fn()}
+            wsId="ws-1"
+            node={refreshedNode}
+          />
+        </MemoryRouter>
       </QueryClientProvider>
     );
 
