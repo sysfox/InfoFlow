@@ -1,0 +1,48 @@
+{
+  "relations": {
+    "title": "关联任务",
+    "add": "添加关联",
+    "targetPlaceholder": "目标任务 ID",
+    "empty": "暂无关联",
+    "remove": "移除关联",
+    "types": {
+      "blocks": "阻塞",
+      "blocked_by": "被阻塞于",
+      "relates_to": "关联于",
+      "duplicate_of": "重复于"
+    },
+    "incoming": "反向关联",
+    "outgoing": "正向关联"
+  },
+  "checklist": {
+    "title": "检查清单",
+    "addPlaceholder": "添加清单项...",
+    "add": "添加",
+    "empty": "暂无清单项",
+    "progress": "{{done}}/{{total}}",
+    "moveUp": "上移",
+    "moveDown": "下移",
+    "delete": "删除条目"
+  },
+  "watch": {
+    "watch": "关注",
+    "watching": "已关注"
+  },
+  "bulk": {
+    "selected": "已选 {{count}} 项",
+    "clear": "清除",
+    "state": "状态",
+    "priority": "优先级",
+    "assignee": "负责人",
+    "unassigned": "未指派",
+    "cycle": "周期",
+    "module": "模块",
+    "dueDate": "截止日期",
+    "delete": "删除",
+    "confirmDelete": "确认删除所选的 {{count}} 个任务？"
+  },
+  "errors": {
+    "loadFailed": "加载失败",
+    "actionFailed": "操作失败"
+  }
+}

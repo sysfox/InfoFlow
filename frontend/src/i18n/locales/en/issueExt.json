@@ -1,0 +1,48 @@
+{
+  "relations": {
+    "title": "Relations",
+    "add": "Add relation",
+    "targetPlaceholder": "Target issue ID",
+    "empty": "No relations",
+    "remove": "Remove relation",
+    "types": {
+      "blocks": "Blocks",
+      "blocked_by": "Blocked by",
+      "relates_to": "Relates to",
+      "duplicate_of": "Duplicate of"
+    },
+    "incoming": "Incoming",
+    "outgoing": "Outgoing"
+  },
+  "checklist": {
+    "title": "Checklist",
+    "addPlaceholder": "Add checklist item...",
+    "add": "Add",
+    "empty": "No items",
+    "progress": "{{done}}/{{total}}",
+    "moveUp": "Move up",
+    "moveDown": "Move down",
+    "delete": "Delete item"
+  },
+  "watch": {
+    "watch": "Watch",
+    "watching": "Watching"
+  },
+  "bulk": {
+    "selected": "{{count}} selected",
+    "clear": "Clear",
+    "state": "State",
+    "priority": "Priority",
+    "assignee": "Assignee",
+    "unassigned": "Unassigned",
+    "cycle": "Cycle",
+    "module": "Module",
+    "dueDate": "Due date",
+    "delete": "Delete",
+    "confirmDelete": "Delete {{count}} selected issues?"
+  },
+  "errors": {
+    "loadFailed": "Failed to load",
+    "actionFailed": "Action failed"
+  }
+}
