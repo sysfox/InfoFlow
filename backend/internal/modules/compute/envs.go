@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +55,7 @@ type EnvOpState struct {
 
 // EnvOpProgressEvent is a single progress/log event streamed over SSE for an EnvOp.
 type EnvOpProgressEvent struct {
+	Seq         uint64                 `json:"seq,omitempty"`
 	OperationID uuid.UUID              `json:"operation_id"`
 	Stage       string                 `json:"stage"`
 	ProgressPct int                    `json:"progress_pct"`
@@ -71,9 +73,10 @@ type envOpSub struct {
 }
 
 type envOpRecord struct {
-	state EnvOpState
-	ring  []EnvOpProgressEvent
-	subs  map[*envOpSub]struct{}
+	state   EnvOpState
+	nextSeq uint64
+	ring    []EnvOpProgressEvent
+	subs    map[*envOpSub]struct{}
 }
 
 // EnvOpHub tracks bounded in-memory Conda environment operations and streams progress over SSE.
@@ -197,6 +200,8 @@ func (h *EnvOpHub) Publish(nodeID uuid.UUID, ev EnvOpProgressEvent) (EnvOpState,
 	}
 	rec.state.UpdatedAt = now
 
+	rec.nextSeq++
+	ev.Seq = rec.nextSeq
 	if len(rec.ring) >= h.ringCap {
 		copy(rec.ring, rec.ring[1:])
 		rec.ring[len(rec.ring)-1] = ev
@@ -811,6 +816,7 @@ func (h *Handler) StreamEnvOpSSE(w http.ResponseWriter, r *http.Request) {
 	}
 	defer unsub()
 
+	sinceSeq := parseEnvOpSinceSeq(r)
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Time{})
 
@@ -823,17 +829,22 @@ func (h *Handler) StreamEnvOpSSE(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprint(w, ": connected\n\n")
 	flusher.Flush()
 
+	sentDone := false
 	for _, ev := range replay {
-		if err := writeSSELogEvent(w, flusher, "progress", ev); err != nil {
+		if sinceSeq > 0 && ev.Seq > 0 && ev.Seq <= sinceSeq {
+			continue
+		}
+		if err := writeSSEEnvOpEvent(w, flusher, "progress", ev.Seq, ev); err != nil {
 			return
 		}
 		if ev.Done {
-			_ = writeSSELogEvent(w, flusher, "done", ev)
+			_ = writeSSEEnvOpEvent(w, flusher, "done", ev.Seq, ev)
+			sentDone = true
 			return
 		}
 	}
-	if state.Done {
-		_ = writeSSELogEvent(w, flusher, "done", state)
+	if state.Done && !sentDone {
+		_ = writeSSEEnvOpEvent(w, flusher, "done", 0, state)
 		return
 	}
 
@@ -852,15 +863,46 @@ func (h *Handler) StreamEnvOpSSE(w http.ResponseWriter, r *http.Request) {
 			if !open {
 				return
 			}
-			if err := writeSSELogEvent(w, flusher, "progress", ev); err != nil {
+			if err := writeSSEEnvOpEvent(w, flusher, "progress", ev.Seq, ev); err != nil {
 				return
 			}
 			if ev.Done {
-				_ = writeSSELogEvent(w, flusher, "done", ev)
+				_ = writeSSEEnvOpEvent(w, flusher, "done", ev.Seq, ev)
 				return
 			}
 		}
 	}
+}
+
+func parseEnvOpSinceSeq(r *http.Request) uint64 {
+	raw := strings.TrimSpace(r.URL.Query().Get("since_seq"))
+	if raw == "" {
+		raw = strings.TrimSpace(r.Header.Get("Last-Event-ID"))
+	}
+	if raw == "" {
+		return 0
+	}
+	n, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+func writeSSEEnvOpEvent(w http.ResponseWriter, flusher http.Flusher, event string, seq uint64, payload any) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	if seq > 0 {
+		if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", seq, event, raw); err != nil {
+			return err
+		}
+	} else if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, raw); err != nil {
+		return err
+	}
+	flusher.Flush()
+	return nil
 }
 
 // CancelEnvOp sends compute.env_op_cancel to abort an in-progress Conda environment operation.

@@ -166,6 +166,109 @@ func TestEnvOpHubRejectsSpoofedNodeAndReplaysEvents(t *testing.T) {
 	if !st.Done || st.Stage != "succeeded" || len(replay) != 2 {
 		t.Fatalf("unexpected state/replay: done=%v stage=%s replay=%d", st.Done, st.Stage, len(replay))
 	}
+	if replay[0].Seq != 1 || replay[1].Seq != 2 {
+		t.Fatalf("expected monotonic seq 1,2, got %d,%d", replay[0].Seq, replay[1].Seq)
+	}
+}
+
+func TestStreamEnvOpSSEResumesFromSinceSeqAndLastEventID(t *testing.T) {
+	wsID := uuid.New()
+	nodeID := uuid.New()
+	userID := uuid.New()
+	opID := uuid.New()
+
+	origRole := getWorkspaceRoleFn
+	origOwner := isInstanceOwnerFn
+	origBinding := loadBindingFn
+	origMember := isMemberAuthorizedFn
+	defer func() {
+		getWorkspaceRoleFn = origRole
+		isInstanceOwnerFn = origOwner
+		loadBindingFn = origBinding
+		isMemberAuthorizedFn = origMember
+	}()
+	getWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID, _ uuid.UUID) (string, error) {
+		return auth.RoleAdmin, nil
+	}
+	isInstanceOwnerFn = func(_ context.Context, _ *db.Manager, _ uuid.UUID) (bool, error) {
+		return false, nil
+	}
+	loadBindingFn = func(_ context.Context, _ *db.Manager, w, n uuid.UUID) (WorkspaceBindingDTO, error) {
+		return WorkspaceBindingDTO{NodeID: n, WorkspaceID: w, Enabled: true}, nil
+	}
+	isMemberAuthorizedFn = func(_ context.Context, _ *db.Manager, _, _, _ uuid.UUID) (bool, error) {
+		return true, nil
+	}
+
+	h := NewHandler(nil, nil, nil, Options{})
+	if err := h.envOps.Register(EnvOpState{
+		OperationID: opID,
+		WorkspaceID: wsID,
+		NodeID:      nodeID,
+		CreatedBy:   userID,
+		Mode:        "shared",
+		Name:        "mujoco-gpu",
+		Stage:       "validating",
+	}); err != nil {
+		t.Fatalf("register failed: %v", err)
+	}
+	h.envOps.Publish(nodeID, EnvOpProgressEvent{
+		OperationID: opID,
+		Stage:       "solving",
+		ProgressPct: 30,
+		LogChunk:    "first-chunk\n",
+	})
+	h.envOps.Publish(nodeID, EnvOpProgressEvent{
+		OperationID: opID,
+		Stage:       "succeeded",
+		ProgressPct: 100,
+		LogChunk:    "second-chunk\n",
+		Done:        true,
+	})
+
+	makeReq := func(target, lastEventID string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		if lastEventID != "" {
+			req.Header.Set("Last-Event-ID", lastEventID)
+		}
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("wsId", wsID.String())
+		rctx.URLParams.Add("nodeId", nodeID.String())
+		rctx.URLParams.Add("opId", opID.String())
+		ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
+		ctx = auth.ContextWithPrincipal(ctx, auth.Principal{UserID: userID, AuthKind: auth.AuthCookie})
+		return req.WithContext(ctx)
+	}
+
+	// since_seq=1 skips event 1 and emits event 2 + done
+	rec1 := httptest.NewRecorder()
+	h.StreamEnvOpSSE(rec1, makeReq("/stream?since_seq=1", ""))
+	body1 := rec1.Body.String()
+	if strings.Contains(body1, "first-chunk") {
+		t.Fatalf("expected first-chunk to be skipped, got:\n%s", body1)
+	}
+	if !strings.Contains(body1, "id: 2\nevent: progress") || !strings.Contains(body1, "second-chunk") || !strings.Contains(body1, "event: done") {
+		t.Fatalf("expected event 2 and done, got:\n%s", body1)
+	}
+
+	// Last-Event-ID: 1 behaves identically
+	rec2 := httptest.NewRecorder()
+	h.StreamEnvOpSSE(rec2, makeReq("/stream", "1"))
+	body2 := rec2.Body.String()
+	if strings.Contains(body2, "first-chunk") || !strings.Contains(body2, "second-chunk") || !strings.Contains(body2, "event: done") {
+		t.Fatalf("unexpected Last-Event-ID replay:\n%s", body2)
+	}
+
+	// since_seq=2 on completed op still sends terminal done event
+	rec3 := httptest.NewRecorder()
+	h.StreamEnvOpSSE(rec3, makeReq("/stream?since_seq=2", ""))
+	body3 := rec3.Body.String()
+	if strings.Contains(body3, "first-chunk") || strings.Contains(body3, "second-chunk") {
+		t.Fatalf("expected no duplicate progress chunks, got:\n%s", body3)
+	}
+	if !strings.Contains(body3, "event: done") {
+		t.Fatalf("expected terminal done event, got:\n%s", body3)
+	}
 }
 
 func TestSetNodeEnvsReadOnlyAndCreateCondaRBAC(t *testing.T) {
