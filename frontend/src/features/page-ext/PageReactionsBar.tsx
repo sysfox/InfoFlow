@@ -28,6 +28,7 @@ export function PageReactionsBar({
   const t = usePageExtT();
   const queryClient = useQueryClient();
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const reactionsQuery = useQuery({
     queryKey: pageExtKeys.reactions(workspaceId, pageId),
@@ -41,8 +42,12 @@ export function PageReactionsBar({
         ? removePageReaction(workspaceId, pageId, emoji)
         : addPageReaction(workspaceId, pageId, emoji),
     onSuccess: () => {
+      setActionError(null);
       setPickerOpen(false);
       void queryClient.invalidateQueries({ queryKey: pageExtKeys.reactions(workspaceId, pageId) });
+    },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : t("errors.actionFailed"));
     },
   });
 
@@ -103,6 +108,11 @@ export function PageReactionsBar({
             </div>
           )}
         </div>
+      )}
+      {(reactionsQuery.isError || actionError) && (
+        <span role="alert" className="text-11 text-danger-primary">
+          {actionError ?? t("errors.loadFailed")}
+        </span>
       )}
     </div>
   );

@@ -178,6 +178,6 @@ export function buildShareUrl(share: PageShare): string | null {
 }
 
 export function usePageExtT(): PageExtTFn {
-  const { t } = useTranslation("pageExt" as never);
+  const { t } = useTranslation("pageExt");
   return t as unknown as PageExtTFn;
 }

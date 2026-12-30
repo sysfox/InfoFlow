@@ -53,7 +53,11 @@ export function PageBacklinksPanel({
               <span>{t("links.outgoing")}</span>
               <span className="ml-auto tabular-nums">{outgoing.length}</span>
             </div>
-            {outgoing.length === 0 ? (
+            {linksQuery.isError ? (
+              <p role="alert" className="text-12 text-danger-primary">
+                {t("errors.loadFailed")}
+              </p>
+            ) : outgoing.length === 0 ? (
               <p className="text-12 text-tertiary">{t("links.emptyOutgoing")}</p>
             ) : (
               outgoing.map((link) => (
@@ -82,7 +86,11 @@ export function PageBacklinksPanel({
               <span>{t("links.backlinks")}</span>
               <span className="ml-auto tabular-nums">{backlinks.length}</span>
             </div>
-            {backlinks.length === 0 ? (
+            {backlinksQuery.isError ? (
+              <p role="alert" className="text-12 text-danger-primary">
+                {t("errors.loadFailed")}
+              </p>
+            ) : backlinks.length === 0 ? (
               <p className="text-12 text-tertiary">{t("links.emptyBacklinks")}</p>
             ) : (
               backlinks.map((bl) => (

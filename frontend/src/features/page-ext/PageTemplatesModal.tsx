@@ -39,6 +39,7 @@ export function PageTemplatesModal({
   const [category, setCategory] = useState("");
   const [titleTpl, setTitleTpl] = useState("");
   const [contentTpl, setContentTpl] = useState("");
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const templatesQuery = useQuery({
     queryKey: pageExtKeys.templates(workspaceId),
@@ -60,17 +61,27 @@ export function PageTemplatesModal({
         project_id: projectId ?? null,
       }),
     onSuccess: () => {
+      setActionError(null);
       setName("");
       setCategory("");
       setTitleTpl("");
       setContentTpl("");
       invalidate();
     },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : t("errors.actionFailed"));
+    },
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => deletePageTemplate(workspaceId, id),
-    onSuccess: invalidate,
+    onSuccess: () => {
+      setActionError(null);
+      invalidate();
+    },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : t("errors.actionFailed"));
+    },
   });
 
   const instantiateMutation = useMutation({
@@ -80,8 +91,12 @@ export function PageTemplatesModal({
         parent_id: parentId ?? null,
       }),
     onSuccess: (created) => {
+      setActionError(null);
       onInstantiated?.(created);
       onClose();
+    },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : t("errors.actionFailed"));
     },
   });
 
@@ -96,10 +111,20 @@ export function PageTemplatesModal({
   return (
     <Modal open={open} onClose={onClose} title={t("templates.title")} size="lg">
       <div className="flex flex-col gap-4">
+        {actionError && (
+          <p role="alert" className="text-12 text-danger-primary">
+            {actionError}
+          </p>
+        )}
+
         {templatesQuery.isLoading ? (
           <div className="flex justify-center py-6">
             <Spinner size="sm" tone="muted" />
           </div>
+        ) : templatesQuery.isError ? (
+          <p role="alert" className="py-4 text-center text-12 text-danger-primary">
+            {t("errors.loadFailed")}
+          </p>
         ) : templates.length === 0 ? (
           <p className="py-4 text-center text-12 text-tertiary">{t("templates.empty")}</p>
         ) : (

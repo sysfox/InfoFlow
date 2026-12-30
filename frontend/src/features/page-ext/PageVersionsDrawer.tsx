@@ -88,6 +88,7 @@ export function PageVersionsDrawer({
   const t = usePageExtT();
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const versionsQuery = useQuery({
     queryKey: pageExtKeys.versions(workspaceId, pageId),
@@ -104,17 +105,25 @@ export function PageVersionsDrawer({
   const snapshotMutation = useMutation({
     mutationFn: () => createPageVersion(workspaceId, pageId),
     onSuccess: (created) => {
+      setActionError(null);
       setSelectedId(created.id);
       void queryClient.invalidateQueries({ queryKey: pageExtKeys.versions(workspaceId, pageId) });
+    },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : t("errors.actionFailed"));
     },
   });
 
   const restoreMutation = useMutation({
     mutationFn: (versionId: string) => restorePageVersion(workspaceId, pageId, versionId),
     onSuccess: () => {
+      setActionError(null);
       void queryClient.invalidateQueries({ queryKey: pageExtKeys.versions(workspaceId, pageId) });
       onRestored?.();
       onClose();
+    },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : t("errors.actionFailed"));
     },
   });
 
@@ -142,10 +151,20 @@ export function PageVersionsDrawer({
           </div>
         )}
 
+        {actionError && (
+          <p role="alert" className="text-12 text-danger-primary">
+            {actionError}
+          </p>
+        )}
+
         {versionsQuery.isLoading ? (
           <div className="flex justify-center py-8">
             <Spinner size="sm" tone="muted" />
           </div>
+        ) : versionsQuery.isError ? (
+          <p role="alert" className="py-6 text-center text-12 text-danger-primary">
+            {t("errors.loadFailed")}
+          </p>
         ) : versions.length === 0 ? (
           <div className="flex flex-col items-center gap-2 py-8 text-12 text-tertiary">
             <History className="h-5 w-5" />
@@ -178,7 +197,11 @@ export function PageVersionsDrawer({
             </div>
 
             <div className="flex flex-col gap-2 md:col-span-2">
-              {selectedId && detailQuery.data ? (
+              {selectedId && detailQuery.isError ? (
+                <p role="alert" className="py-6 text-center text-12 text-danger-primary">
+                  {t("errors.loadFailed")}
+                </p>
+              ) : selectedId && detailQuery.data ? (
                 <>
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-12 font-semibold text-primary">

@@ -10,7 +10,6 @@ export { PageReactionsBar, type PageReactionsBarProps } from "./PageReactionsBar
 export { PageVersionsDrawer, type PageVersionsDrawerProps } from "./PageVersionsDrawer";
 export { PageTemplatesModal, type PageTemplatesModalProps } from "./PageTemplatesModal";
 export { PageShareModal, type PageShareModalProps } from "./PageShareModal";
-export { PublicPageView } from "./PublicPageView";
 export { pageExtKeys } from "./api";
 export type {
   PageLinkItem,

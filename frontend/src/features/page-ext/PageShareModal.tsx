@@ -28,6 +28,7 @@ export function PageShareModal({ open, onClose, workspaceId, pageId }: PageShare
   const [expiresAt, setExpiresAt] = useState("");
   const [newShareUrl, setNewShareUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const sharesQuery = useQuery({
     queryKey: pageExtKeys.shares(workspaceId, pageId),
@@ -45,15 +46,25 @@ export function PageShareModal({ open, onClose, workspaceId, pageId }: PageShare
         expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
       }),
     onSuccess: (created) => {
+      setActionError(null);
       setExpiresAt("");
       setNewShareUrl(buildShareUrl(created));
       invalidate();
+    },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : t("errors.actionFailed"));
     },
   });
 
   const revokeMutation = useMutation({
     mutationFn: (shareId: string) => deletePageShare(workspaceId, pageId, shareId),
-    onSuccess: invalidate,
+    onSuccess: () => {
+      setActionError(null);
+      invalidate();
+    },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : t("errors.actionFailed"));
+    },
   });
 
   const handleCopy = async (url: string) => {
@@ -73,6 +84,7 @@ export function PageShareModal({ open, onClose, workspaceId, pageId }: PageShare
       open={open}
       onClose={() => {
         setNewShareUrl(null);
+        setActionError(null);
         onClose();
       }}
       title={t("shares.title")}
@@ -114,10 +126,20 @@ export function PageShareModal({ open, onClose, workspaceId, pageId }: PageShare
           </div>
         )}
 
+        {actionError && (
+          <p role="alert" className="text-12 text-danger-primary">
+            {actionError}
+          </p>
+        )}
+
         {sharesQuery.isLoading ? (
           <div className="flex justify-center py-4">
             <Spinner size="sm" tone="muted" />
           </div>
+        ) : sharesQuery.isError ? (
+          <p role="alert" className="py-4 text-center text-12 text-danger-primary">
+            {t("errors.loadFailed")}
+          </p>
         ) : shares.length === 0 ? (
           <p className="py-4 text-center text-12 text-tertiary">{t("shares.empty")}</p>
         ) : (

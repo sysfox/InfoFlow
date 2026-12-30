@@ -37,6 +37,7 @@ export function PageCommentsPanel({
   const [replyTo, setReplyTo] = useState<string | null>(null);
   const [replyBody, setReplyBody] = useState("");
   const [showResolved, setShowResolved] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const commentsQuery = useQuery({
     queryKey: pageExtKeys.comments(workspaceId, pageId),
@@ -52,6 +53,7 @@ export function PageCommentsPanel({
     mutationFn: (payload: { parent_id?: string | null; anchor_text?: string; body: string }) =>
       createPageComment(workspaceId, pageId, payload),
     onSuccess: (_, vars) => {
+      setActionError(null);
       if (vars.parent_id) {
         setReplyBody("");
         setReplyTo(null);
@@ -60,17 +62,32 @@ export function PageCommentsPanel({
       }
       invalidate();
     },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : t("errors.actionFailed"));
+    },
   });
 
   const resolveMutation = useMutation({
     mutationFn: ({ id, next }: { id: string; next: boolean }) =>
       resolvePageComment(workspaceId, pageId, id, next),
-    onSuccess: invalidate,
+    onSuccess: () => {
+      setActionError(null);
+      invalidate();
+    },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : t("errors.actionFailed"));
+    },
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => deletePageComment(workspaceId, pageId, id),
-    onSuccess: invalidate,
+    onSuccess: () => {
+      setActionError(null);
+      invalidate();
+    },
+    onError: (err) => {
+      setActionError(err instanceof Error ? err.message : t("errors.actionFailed"));
+    },
   });
 
   const { roots, repliesByParent } = useMemo(() => {
@@ -123,10 +140,20 @@ export function PageCommentsPanel({
         </label>
       </div>
 
+      {actionError && (
+        <p role="alert" className="text-12 text-danger-primary">
+          {actionError}
+        </p>
+      )}
+
       {commentsQuery.isLoading ? (
         <div className="py-3">
           <Spinner size="xs" tone="muted" />
         </div>
+      ) : commentsQuery.isError ? (
+        <p role="alert" className="text-12 text-danger-primary">
+          {t("errors.loadFailed")}
+        </p>
       ) : roots.length === 0 ? (
         <p className="text-12 text-tertiary">{t("comments.empty")}</p>
       ) : (
