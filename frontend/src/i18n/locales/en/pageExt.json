@@ -1,0 +1,77 @@
+{
+  "editor": {
+    "placeholder": "Write Markdown, or type / for commands...",
+    "slashTitle": "Commands",
+    "toc": "Contents",
+    "tocEmpty": "No headings",
+    "createIssueFromSelection": "Create issue",
+    "commands": {
+      "h1": "Heading 1",
+      "h2": "Heading 2",
+      "h3": "Heading 3",
+      "callout": "Callout",
+      "checklist": "Checklist",
+      "table": "Table",
+      "code": "Code block",
+      "mermaid": "Mermaid diagram",
+      "issueRef": "Issue ref",
+      "pageLink": "Page link",
+      "toggle": "Toggle section"
+    }
+  },
+  "links": {
+    "title": "Links",
+    "outgoing": "Outgoing",
+    "backlinks": "Backlinks",
+    "emptyOutgoing": "No outgoing links",
+    "emptyBacklinks": "No backlinks"
+  },
+  "comments": {
+    "title": "Comments",
+    "placeholder": "Add a comment...",
+    "replyPlaceholder": "Reply...",
+    "reply": "Reply",
+    "resolve": "Resolve",
+    "reopen": "Reopen",
+    "resolved": "Resolved",
+    "showResolved": "Show resolved",
+    "empty": "No comments",
+    "delete": "Delete"
+  },
+  "reactions": {
+    "add": "Add reaction"
+  },
+  "versions": {
+    "title": "History",
+    "saveSnapshot": "Save snapshot",
+    "restore": "Restore",
+    "diff": "Changes",
+    "empty": "No snapshots",
+    "versionLabel": "v{{num}}"
+  },
+  "templates": {
+    "title": "Templates",
+    "create": "New template",
+    "use": "Use",
+    "delete": "Delete",
+    "namePlaceholder": "Template name",
+    "categoryPlaceholder": "Category",
+    "titleTemplatePlaceholder": "Title ({{date}}, {{author}})",
+    "contentTemplatePlaceholder": "Markdown template...",
+    "empty": "No templates"
+  },
+  "shares": {
+    "title": "Share page",
+    "create": "Create link",
+    "tokenOnce": "Copy this link now. It will not be shown again.",
+    "expiresAt": "Expires",
+    "revoke": "Revoke",
+    "empty": "No active share links",
+    "publicUnavailable": "This shared page is unavailable",
+    "publicReadOnly": "Read-only"
+  },
+  "errors": {
+    "loadFailed": "Failed to load",
+    "actionFailed": "Action failed"
+  }
+}
