@@ -271,6 +271,7 @@ function formatUpdatedAt(iso: string): string {
 
 export function PagesPage() {
   const { t, i18n } = useTranslation("pages");
+  const { t: tExt } = useTranslation("pageExt");
   const { wsId, projId } = useParams<{ wsId: string; projId?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
@@ -1081,8 +1082,8 @@ export function PagesPage() {
                   variant="ghost"
                   size="icon"
                   onClick={() => setTemplatesOpen(true)}
-                  title={t("pageExt:templates.title")}
-                  aria-label={t("pageExt:templates.title")}
+                  title={tExt("templates.title")}
+                  aria-label={tExt("templates.title")}
                 >
                   <LayoutTemplate className="h-3.5 w-3.5" />
                 </Button>
@@ -1092,8 +1093,8 @@ export function PagesPage() {
                 variant="ghost"
                 size="icon"
                 onClick={() => setVersionsOpen(true)}
-                title={t("pageExt:versions.title")}
-                aria-label={t("pageExt:versions.title")}
+                title={tExt("versions.title")}
+                aria-label={tExt("versions.title")}
               >
                 <History className="h-3.5 w-3.5" />
               </Button>
@@ -1102,8 +1103,8 @@ export function PagesPage() {
                 variant="ghost"
                 size="icon"
                 onClick={() => setSidePanelOpen(true)}
-                title={t("pageExt:comments.title")}
-                aria-label={t("pageExt:comments.title")}
+                title={tExt("comments.title")}
+                aria-label={tExt("comments.title")}
               >
                 <MessageSquare className="h-3.5 w-3.5" />
               </Button>
@@ -1113,8 +1114,8 @@ export function PagesPage() {
                   variant="ghost"
                   size="icon"
                   onClick={() => setShareOpen(true)}
-                  title={t("pageExt:shares.title")}
-                  aria-label={t("pageExt:shares.title")}
+                  title={tExt("shares.title")}
+                  aria-label={tExt("shares.title")}
                 >
                   <Share2 className="h-3.5 w-3.5" />
                 </Button>
@@ -1428,7 +1429,7 @@ export function PagesPage() {
           <Drawer
             open={sidePanelOpen}
             onClose={() => setSidePanelOpen(false)}
-            title={t("pageExt:comments.title")}
+            title={tExt("comments.title")}
             size="md"
           >
             <div className="flex flex-col gap-6 p-4">
