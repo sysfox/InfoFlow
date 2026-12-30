@@ -118,6 +118,20 @@ type SyncResult struct {
 	Dispatched []AgentAutoDispatchResult `json:"dispatched,omitempty"`
 }
 
+// SyncProgress exposes live download/import progress while SyncAgents is running.
+type SyncProgress struct {
+	InProgress      bool       `json:"in_progress"`
+	Version         string     `json:"version,omitempty"`
+	Phase           string     `json:"phase,omitempty"` // fetching_manifest | downloading | importing | dispatching
+	CurrentFile     string     `json:"current_file,omitempty"`
+	CurrentKey      string     `json:"current_key,omitempty"`
+	CompletedAssets int        `json:"completed_assets"`
+	TotalAssets     int        `json:"total_assets"`
+	DownloadedBytes int64      `json:"downloaded_bytes"`
+	TotalBytes      int64      `json:"total_bytes"`
+	StartedAt       *time.Time `json:"started_at,omitempty"`
+}
+
 // StatusSnapshot is returned by GET /.../releases/ota and /api/v1/admin/agent-ota/status.
 type StatusSnapshot struct {
 	ServerVersion   string         `json:"server_version"`
@@ -128,6 +142,7 @@ type StatusSnapshot struct {
 	LastSyncedAt    *time.Time     `json:"last_synced_at,omitempty"`
 	LastSyncVersion string         `json:"last_sync_version,omitempty"`
 	LastSyncResult  *SyncResult    `json:"last_sync_result,omitempty"`
+	SyncProgress    *SyncProgress  `json:"sync_progress,omitempty"`
 }
 
 // Service manages sub-node agent release discovery, verified sync, and auto-OTA policy.
@@ -145,6 +160,7 @@ type Service struct {
 	lastSyncedAt    *time.Time
 	lastSyncVersion string
 	lastSyncResult  *SyncResult
+	syncProgress    *SyncProgress
 }
 
 // NewService constructs a new sub-node agent OTA Service.
@@ -328,6 +344,10 @@ func (s *Service) Status(ctx context.Context) StatusSnapshot {
 		cp := *s.lastSyncResult
 		snap.LastSyncResult = &cp
 	}
+	if s.syncProgress != nil {
+		cp := *s.syncProgress
+		snap.SyncProgress = &cp
+	}
 	return snap
 }
 
@@ -448,6 +468,21 @@ func resolveManifestAssetForTarget(assets map[string]AgentAsset, t syncTarget) (
 	return "", AgentAsset{}, false
 }
 
+func (s *Service) setSyncProgress(p *SyncProgress) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.syncProgress = p
+}
+
+func (s *Service) updateSyncProgress(fn func(p *SyncProgress)) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.syncProgress == nil {
+		return
+	}
+	fn(s.syncProgress)
+}
+
 // SyncAgents downloads verified gateway and compute agent binaries from agent-manifest.json
 // and imports them into node_releases, optionally dispatching updates to online auto-update nodes.
 func (s *Service) SyncAgents(ctx context.Context, dispatchOnline bool, actorUserID *uuid.UUID) (SyncResult, error) {
@@ -458,6 +493,14 @@ func (s *Service) SyncAgents(ctx context.Context, dispatchOnline bool, actorUser
 		return SyncResult{}, errors.New("an agent release sync is already in progress")
 	}
 	defer s.syncMu.Unlock()
+
+	startedAt := time.Now().UTC()
+	s.setSyncProgress(&SyncProgress{
+		InProgress: true,
+		Phase:      "fetching_manifest",
+		StartedAt:  &startedAt,
+	})
+	defer s.setSyncProgress(nil)
 
 	settings, err := s.LoadSettings(ctx)
 	if err != nil {
@@ -491,6 +534,18 @@ func (s *Service) SyncAgents(ctx context.Context, dispatchOnline bool, actorUser
 	allSucceeded := true
 	importedOrSkipped := 0
 
+	totalAssets := 0
+	for _, target := range defaultSyncTargets {
+		if _, _, ok := resolveManifestAssetForTarget(manifest.Assets, target); ok {
+			totalAssets++
+		}
+	}
+	s.updateSyncProgress(func(p *SyncProgress) {
+		p.Version = manifest.Version
+		p.TotalAssets = totalAssets
+	})
+
+	completedAssets := 0
 	for _, target := range defaultSyncTargets {
 		key, asset, ok := resolveManifestAssetForTarget(manifest.Assets, target)
 		if !ok {
@@ -524,7 +579,16 @@ func (s *Service) SyncAgents(ctx context.Context, dispatchOnline bool, actorUser
 			maxBytes = defaultComputeMaxBinaryBytes
 		}
 
-		data, actualSHA, dlErr := downloadVerifiedAsset(
+		s.updateSyncProgress(func(p *SyncProgress) {
+			p.Phase = "downloading"
+			p.CurrentKey = key
+			p.CurrentFile = item.File
+			p.CompletedAssets = completedAssets
+			p.DownloadedBytes = 0
+			p.TotalBytes = asset.SizeBytes
+		})
+
+		data, actualSHA, dlErr := downloadVerifiedAssetWithProgress(
 			downloadURL,
 			baseURL,
 			asset.SizeBytes,
@@ -532,6 +596,14 @@ func (s *Service) SyncAgents(ctx context.Context, dispatchOnline bool, actorUser
 			maxBytes,
 			s.opts.AllowInsecureHTTP,
 			defaultAssetFetchTimeout,
+			func(downloaded, total int64) {
+				s.updateSyncProgress(func(p *SyncProgress) {
+					p.DownloadedBytes = downloaded
+					if total > 0 {
+						p.TotalBytes = total
+					}
+				})
+			},
 		)
 		if dlErr != nil {
 			item.Status = "failed"
@@ -541,8 +613,13 @@ func (s *Service) SyncAgents(ctx context.Context, dispatchOnline bool, actorUser
 			if firstErr == nil {
 				firstErr = dlErr
 			}
+			completedAssets++
 			continue
 		}
+
+		s.updateSyncProgress(func(p *SyncProgress) {
+			p.Phase = "importing"
+		})
 
 		impRes, impErr := s.importer.ImportAgentRelease(ctx, ImportAgentReleaseInput{
 			AgentKind:    target.agentKind,
@@ -565,6 +642,7 @@ func (s *Service) SyncAgents(ctx context.Context, dispatchOnline bool, actorUser
 			if firstErr == nil {
 				firstErr = impErr
 			}
+			completedAssets++
 			continue
 		}
 
@@ -576,6 +654,7 @@ func (s *Service) SyncAgents(ctx context.Context, dispatchOnline bool, actorUser
 		}
 		importedOrSkipped++
 		result.Items = append(result.Items, item)
+		completedAssets++
 	}
 
 	if importedOrSkipped == 0 && firstErr == nil {
@@ -584,6 +663,10 @@ func (s *Service) SyncAgents(ctx context.Context, dispatchOnline bool, actorUser
 	}
 
 	if dispatchOnline && importedOrSkipped > 0 {
+		s.updateSyncProgress(func(p *SyncProgress) {
+			p.Phase = "dispatching"
+			p.CompletedAssets = completedAssets
+		})
 		dispatched, dispErr := s.importer.DispatchLatestUpdateAll(ctx)
 		if dispErr != nil {
 			slog.Warn("agent OTA auto-dispatch failed", "err", dispErr)

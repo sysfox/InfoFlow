@@ -258,6 +258,30 @@ func normalizeManifestAssets(m *AgentManifest) {
 }
 
 func downloadVerifiedAsset(assetURL, baseURL string, expectedSize int64, expectedSHA256 string, maxBytes int64, allowInsecureHTTP bool, timeout time.Duration) ([]byte, string, error) {
+	return downloadVerifiedAssetWithProgress(assetURL, baseURL, expectedSize, expectedSHA256, maxBytes, allowInsecureHTTP, timeout, nil)
+}
+
+type progressReader struct {
+	r          io.Reader
+	total      int64
+	read       int64
+	lastReport int64
+	onProgress func(downloaded, total int64)
+}
+
+func (p *progressReader) Read(buf []byte) (int, error) {
+	n, err := p.r.Read(buf)
+	if n > 0 {
+		p.read += int64(n)
+		if p.onProgress != nil && (p.read-p.lastReport >= 128<<10 || err == io.EOF || (p.total > 0 && p.read >= p.total)) {
+			p.lastReport = p.read
+			p.onProgress(p.read, p.total)
+		}
+	}
+	return n, err
+}
+
+func downloadVerifiedAssetWithProgress(assetURL, baseURL string, expectedSize int64, expectedSHA256 string, maxBytes int64, allowInsecureHTTP bool, timeout time.Duration, onProgress func(downloaded, total int64)) ([]byte, string, error) {
 	if maxBytes <= 0 {
 		maxBytes = 64 << 20
 	}
@@ -302,7 +326,19 @@ func downloadVerifiedAsset(assetURL, baseURL string, expectedSize int64, expecte
 	if expectedSize > 0 {
 		limit = expectedSize
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	totalBytes := expectedSize
+	if totalBytes <= 0 && resp.ContentLength > 0 {
+		totalBytes = resp.ContentLength
+	}
+	var bodyReader io.Reader = resp.Body
+	if onProgress != nil {
+		bodyReader = &progressReader{
+			r:          resp.Body,
+			total:      totalBytes,
+			onProgress: onProgress,
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(bodyReader, limit+1))
 	if err != nil {
 		return nil, "", fmt.Errorf("read asset body: %w", err)
 	}
