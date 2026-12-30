@@ -997,12 +997,13 @@ export function PagesPage() {
 
       {/* Main Editor Pane */}
       <div className="flex flex-1 flex-col min-w-0 h-full">
-        {/* Top Toolbar (single compact row on mobile) */}
-        <div className="flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2 border-b border-subtle bg-surface-1 shrink-0 min-w-0">
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+        {/* Top Toolbar (wraps cleanly if narrow, never overlaps) */}
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-2.5 sm:px-4 py-1.5 sm:py-2 border-b border-subtle bg-surface-1 shrink-0 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0">
             <Button
               variant="ghost"
               size="icon"
+              className="shrink-0"
               onClick={() => setSidebarOpen((o) => !o)}
               title={sidebarOpen ? t("toolbar.hideSidebar") : t("toolbar.showSidebar")}
               aria-label={sidebarOpen ? t("toolbar.hideSidebar") : t("toolbar.showSidebar")}
@@ -1011,30 +1012,25 @@ export function PagesPage() {
             </Button>
 
             {selectedPage && (
-              <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0">
                 {selectedPage.is_locked && (
-                  <Badge variant="warning" size="sm">
-                    <Lock className="h-3 w-3" />
+                  <Badge variant="warning" size="sm" className="shrink-0 whitespace-nowrap">
+                    <Lock className="h-3 w-3 shrink-0" />
                     <span className="hidden sm:inline">{t("toolbar.locked")}</span>
                   </Badge>
                 )}
                 {!isCompactViewport && <SaveStatusIndicator status={saveStatus} />}
-                {selectedPage.updated_at && (
-                  <span className="hidden lg:inline text-11 text-tertiary">
-                    {t("toolbar.updatedAt", { time: formatUpdatedAt(selectedPage.updated_at) })}
-                  </span>
-                )}
               </div>
             )}
           </div>
 
           {selectedPage && (
-            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-1.5 min-w-0 max-w-full ml-auto">
               {/* Mode switcher (Split hidden below md) */}
               <div
                 role="tablist"
                 aria-label={t("toolbar.editModeAria")}
-                className="inline-flex items-center rounded-md bg-layer-1 border border-subtle p-0.5"
+                className="inline-flex shrink-0 items-center rounded-md bg-layer-1 border border-subtle p-0.5"
               >
                 {(
                   [
@@ -1141,10 +1137,10 @@ export function PagesPage() {
                   onClick={() => fileInputRef.current?.click()}
                   title={t("toolbar.uploadImageTitle")}
                   aria-label={t("toolbar.uploadImage")}
-                  className="px-2 sm:px-2.5"
+                  className="shrink-0 px-2 xl:px-2.5"
                 >
                   <ImagePlus className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">{t("toolbar.uploadImage")}</span>
+                  <span className="hidden xl:inline">{t("toolbar.uploadImage")}</span>
                 </Button>
               )}
 
@@ -1161,17 +1157,17 @@ export function PagesPage() {
                   }
                   title={selectedPage.is_locked ? t("toolbar.unlockTitle") : t("toolbar.lockTitle")}
                   aria-label={selectedPage.is_locked ? t("toolbar.unlock") : t("toolbar.lock")}
-                  className="px-2 sm:px-2.5"
+                  className="shrink-0 px-2 xl:px-2.5"
                 >
                   {selectedPage.is_locked ? (
                     <>
                       <Unlock className="h-3.5 w-3.5" />
-                      <span className="hidden sm:inline">{t("toolbar.unlock")}</span>
+                      <span className="hidden xl:inline">{t("toolbar.unlock")}</span>
                     </>
                   ) : (
                     <>
                       <Lock className="h-3.5 w-3.5" />
-                      <span className="hidden sm:inline">{t("toolbar.lock")}</span>
+                      <span className="hidden xl:inline">{t("toolbar.lock")}</span>
                     </>
                   )}
                 </Button>
@@ -1185,7 +1181,7 @@ export function PagesPage() {
                   loading={savePageMutation.isPending}
                   onClick={handleSave}
                   title={t("toolbar.saveTitle")}
-                  className="px-2.5"
+                  className="shrink-0 px-2.5 whitespace-nowrap"
                 >
                   <Save className="h-3.5 w-3.5" />
                   <span>{t("toolbar.save")}</span>
@@ -1254,10 +1250,10 @@ export function PagesPage() {
                   !canEditCurrent && "cursor-default"
                 )}
               />
-              <div className="mt-1 flex items-center justify-between gap-2 text-11 text-tertiary">
-                <span className="inline-flex items-center gap-1.5 min-w-0">
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-11 text-tertiary">
+                <div className="flex items-center gap-2 min-w-0">
                   {selectedPage.author ? (
-                    <>
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
                       <Avatar
                         name={selectedPage.author.name}
                         color={selectedPage.author.avatar_color}
@@ -1267,9 +1263,14 @@ export function PagesPage() {
                       <span className="truncate">
                         {t("editor.authorLine", { name: selectedPage.author.name })}
                       </span>
-                    </>
+                    </span>
                   ) : null}
-                </span>
+                  {selectedPage.updated_at && (
+                    <span className="whitespace-nowrap truncate text-tertiary tabular-nums">
+                      {t("toolbar.updatedAt", { time: formatUpdatedAt(selectedPage.updated_at) })}
+                    </span>
+                  )}
+                </div>
                 {isCompactViewport && (
                   <span className="shrink-0">
                     <SaveStatusIndicator status={saveStatus} />
@@ -1494,7 +1495,7 @@ function SaveStatusIndicator({ status }: { status: SaveStatus }) {
   const { t } = useTranslation("pages");
   if (status === "saving") {
     return (
-      <span className="inline-flex items-center gap-1.5 text-11 text-secondary">
+      <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-11 text-secondary">
         <Spinner size="xs" />
         <span>{t("status.saving")}</span>
       </span>
@@ -1502,23 +1503,23 @@ function SaveStatusIndicator({ status }: { status: SaveStatus }) {
   }
   if (status === "dirty") {
     return (
-      <span className="inline-flex items-center gap-1.5 text-11 text-warning-primary">
-        <span className="h-1.5 w-1.5 rounded-full bg-warning-primary" />
+      <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-11 text-warning-primary">
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning-primary" />
         <span>{t("status.dirty")}</span>
       </span>
     );
   }
   if (status === "error") {
     return (
-      <span className="inline-flex items-center gap-1.5 text-11 text-danger-primary">
-        <AlertCircle className="h-3 w-3" />
+      <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-11 text-danger-primary">
+        <AlertCircle className="h-3 w-3 shrink-0" />
         <span>{t("status.error")}</span>
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1 text-11 text-success-primary">
-      <Check className="h-3 w-3" />
+    <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-11 text-success-primary">
+      <Check className="h-3 w-3 shrink-0" />
       <span>{t("status.saved")}</span>
     </span>
   );
