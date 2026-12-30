@@ -1,0 +1,95 @@
+{
+  "title": "规划",
+  "tabs": {
+    "initiatives": "战略计划",
+    "objectives": "OKR 目标"
+  },
+  "initiatives": {
+    "empty": "暂无战略计划",
+    "new": "新建计划",
+    "edit": "编辑计划",
+    "name": "名称",
+    "description": "描述",
+    "status": "状态",
+    "color": "颜色",
+    "startDate": "开始日期",
+    "targetDate": "目标日期",
+    "projects": "关联项目",
+    "attachProject": "关联项目",
+    "detachProject": "取消关联",
+    "deleteConfirm": "确定删除此战略计划？"
+  },
+  "status": {
+    "planned": "已规划",
+    "in_progress": "进行中",
+    "at_risk": "有风险",
+    "completed": "已完成",
+    "cancelled": "已取消"
+  },
+  "milestones": {
+    "title": "里程碑",
+    "empty": "暂无里程碑",
+    "new": "新建里程碑",
+    "name": "名称",
+    "description": "描述",
+    "targetDate": "目标日期",
+    "status": {
+      "open": "进行中",
+      "achieved": "已达成",
+      "missed": "未达成"
+    }
+  },
+  "okr": {
+    "title": "目标与关键结果",
+    "empty": "暂无目标",
+    "newObjective": "新建目标",
+    "objectiveTitle": "标题",
+    "period": "周期",
+    "periodPlaceholder": "2026-Q1",
+    "description": "描述",
+    "status": {
+      "on_track": "正常",
+      "at_risk": "有风险",
+      "behind": "落后",
+      "completed": "已完成",
+      "cancelled": "已取消"
+    },
+    "keyResults": "关键结果",
+    "addKr": "添加关键结果",
+    "krTitle": "关键结果标题",
+    "metricType": "指标类型",
+    "metric": {
+      "number": "数值",
+      "percentage": "百分比",
+      "currency": "金额",
+      "boolean": "布尔"
+    },
+    "startValue": "起始值",
+    "currentValue": "当前值",
+    "targetValue": "目标值",
+    "unit": "单位"
+  },
+  "updates": {
+    "title": "项目动态",
+    "empty": "暂无状态更新",
+    "new": "发布更新",
+    "updateTitle": "标题",
+    "body": "内容",
+    "health": {
+      "on_track": "正常",
+      "at_risk": "有风险",
+      "off_track": "偏离"
+    }
+  },
+  "hillChart": {
+    "title": "山丘图",
+    "empty": "暂无跟踪项",
+    "figuringOut": "探索方案",
+    "makingItHappen": "推进执行",
+    "addDot": "添加跟踪项",
+    "label": "名称",
+    "color": "颜色",
+    "note": "备注",
+    "position": "位置"
+  }
+}

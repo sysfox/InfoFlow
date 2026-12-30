@@ -1,0 +1,95 @@
+{
+  "title": "Planning",
+  "tabs": {
+    "initiatives": "Initiatives",
+    "objectives": "OKRs"
+  },
+  "initiatives": {
+    "empty": "No initiatives yet",
+    "new": "New initiative",
+    "edit": "Edit initiative",
+    "name": "Name",
+    "description": "Description",
+    "status": "Status",
+    "color": "Color",
+    "startDate": "Start date",
+    "targetDate": "Target date",
+    "projects": "Linked projects",
+    "attachProject": "Link project",
+    "detachProject": "Unlink",
+    "deleteConfirm": "Delete this initiative?"
+  },
+  "status": {
+    "planned": "Planned",
+    "in_progress": "In progress",
+    "at_risk": "At risk",
+    "completed": "Completed",
+    "cancelled": "Cancelled"
+  },
+  "milestones": {
+    "title": "Milestones",
+    "empty": "No milestones yet",
+    "new": "New milestone",
+    "name": "Name",
+    "description": "Description",
+    "targetDate": "Target date",
+    "status": {
+      "open": "Open",
+      "achieved": "Achieved",
+      "missed": "Missed"
+    }
+  },
+  "okr": {
+    "title": "Objectives & Key Results",
+    "empty": "No objectives yet",
+    "newObjective": "New objective",
+    "objectiveTitle": "Title",
+    "period": "Period",
+    "periodPlaceholder": "2026-Q1",
+    "description": "Description",
+    "status": {
+      "on_track": "On track",
+      "at_risk": "At risk",
+      "behind": "Behind",
+      "completed": "Completed",
+      "cancelled": "Cancelled"
+    },
+    "keyResults": "Key results",
+    "addKr": "Add key result",
+    "krTitle": "Key result title",
+    "metricType": "Metric",
+    "metric": {
+      "number": "Number",
+      "percentage": "Percentage",
+      "currency": "Currency",
+      "boolean": "Boolean"
+    },
+    "startValue": "Start",
+    "currentValue": "Current",
+    "targetValue": "Target",
+    "unit": "Unit"
+  },
+  "updates": {
+    "title": "Project Updates",
+    "empty": "No status updates yet",
+    "new": "Post update",
+    "updateTitle": "Headline",
+    "body": "Summary",
+    "health": {
+      "on_track": "On track",
+      "at_risk": "At risk",
+      "off_track": "Off track"
+    }
+  },
+  "hillChart": {
+    "title": "Hill Chart",
+    "empty": "No scopes tracked",
+    "figuringOut": "Figuring it out",
+    "makingItHappen": "Making it happen",
+    "addDot": "Add scope",
+    "label": "Scope label",
+    "color": "Color",
+    "note": "Note",
+    "position": "Position"
+  }
+}
