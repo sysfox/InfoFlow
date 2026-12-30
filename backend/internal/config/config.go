@@ -63,6 +63,7 @@ type Config struct {
 	UpdateBaseURL           string
 	UpdateAllowInsecureHTTP bool
 	UpdateCheckInterval     time.Duration
+	S3AllowPrivateEndpoint  bool
 }
 
 func Load() (*Config, error) {
@@ -139,6 +140,7 @@ func Load() (*Config, error) {
 		UpdateBaseURL:           strings.TrimRight(envOr("INFOFLOW_UPDATE_BASE_URL", "https://github.com/sysfox/InfoFlow/releases/latest/download"), "/"),
 		UpdateAllowInsecureHTTP: envBool("INFOFLOW_UPDATE_ALLOW_INSECURE_HTTP", false),
 		UpdateCheckInterval:     envDuration("INFOFLOW_UPDATE_CHECK_INTERVAL", 6*time.Hour),
+		S3AllowPrivateEndpoint:  envBool("INFOFLOW_S3_ALLOW_PRIVATE_ENDPOINT", false),
 	}
 
 	if rawOrigins := strings.TrimSpace(os.Getenv("INFOFLOW_CORS_ORIGINS")); rawOrigins != "" {

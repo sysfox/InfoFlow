@@ -403,3 +403,77 @@ func TestMigration0011ComputeSlicerSchema(t *testing.T) {
 		t.Errorf("0011_compute_slicer.down.sql missing DROP COLUMN IF EXISTS allow_slicer")
 	}
 }
+
+func TestMigration0015S3StorageSchema(t *testing.T) {
+	migrations, err := LoadMigrations()
+	if err != nil {
+		t.Fatalf("LoadMigrations failed: %v", err)
+	}
+	var m0015 *Migration
+	for i := range migrations {
+		if migrations[i].Version == "0015_s3_storage" {
+			m0015 = &migrations[i]
+			break
+		}
+	}
+	if m0015 == nil {
+		t.Fatal("expected embedded migration 0015_s3_storage")
+	}
+
+	up := m0015.UpSQL
+	requiredUp := []string{
+		"CREATE TABLE IF NOT EXISTS storage_settings",
+		"CHECK (cdn_auth_mode IN ('edgeone_type_a', 'edgeone_type_d', 'presigned_s3'))",
+		"storage_backend",
+		"storage_category",
+		"storage_bucket",
+		"s3_stored",
+		"ON DELETE SET NULL",
+		"node_name_snapshot",
+		"artifacts_storage_backend",
+		"artifacts_storage_prefix",
+		"artifacts_archive_status",
+		"artifacts_manifest",
+		"WHERE status = 'queued' AND node_id IS NOT NULL",
+	}
+	for _, needle := range requiredUp {
+		if !strings.Contains(up, needle) {
+			t.Errorf("0015_s3_storage.up.sql missing %q", needle)
+		}
+	}
+	if strings.Contains(up, "'none'") && strings.Contains(up, "cdn_auth_mode IN") {
+		// Ensure 'none' is NOT allowed in cdn_auth_mode CHECK constraint.
+		if strings.Contains(up, "('edgeone_type_a', 'edgeone_type_d', 'presigned_s3', 'none')") {
+			t.Errorf("0015_s3_storage.up.sql must not allow cdn_auth_mode='none'")
+		}
+	}
+
+	down := m0015.DownSQL
+	requiredDown := []string{
+		"DROP TABLE IF EXISTS storage_settings",
+		"DROP COLUMN IF EXISTS storage_backend",
+		"DROP COLUMN IF EXISTS artifacts_manifest",
+		"DROP COLUMN IF EXISTS node_name_snapshot",
+	}
+	for _, needle := range requiredDown {
+		if !strings.Contains(down, needle) {
+			t.Errorf("0015_s3_storage.down.sql missing %q", needle)
+		}
+	}
+
+	for _, spec := range BusinessTables {
+		if spec.Name == "storage_settings" {
+			t.Fatal("storage_settings must NOT be in BusinessTables")
+		}
+	}
+	foundApp := false
+	for _, spec := range ApplicationTables {
+		if spec.Name == "storage_settings" {
+			foundApp = true
+			break
+		}
+	}
+	if !foundApp {
+		t.Fatal("storage_settings must be registered in ApplicationTables")
+	}
+}

@@ -26,6 +26,7 @@ func clearRailwayAndInfoFlowEnv(t *testing.T) {
 		"INFOFLOW_AGENT_RELEASES_DIR",
 		"INFOFLOW_DB_STARTUP_WAIT",
 		"INFOFLOW_TRUSTED_PROXIES",
+		"INFOFLOW_S3_ALLOW_PRIVATE_ENDPOINT",
 	}
 	for _, k := range keys {
 		t.Setenv(k, "")
@@ -159,6 +160,23 @@ func TestLoadLocalDefaultsUnchanged(t *testing.T) {
 	}
 	if len(cfg.TrustedProxies) != 0 {
 		t.Fatalf("TrustedProxies = %v, want empty by default", cfg.TrustedProxies)
+	}
+	if cfg.S3AllowPrivateEndpoint {
+		t.Fatalf("S3AllowPrivateEndpoint = true, want false by default")
+	}
+}
+
+func TestLoadS3AllowPrivateEndpoint(t *testing.T) {
+	clearRailwayAndInfoFlowEnv(t)
+	t.Setenv("INFOFLOW_DATABASE_URL", "postgres://local/infoflow")
+	t.Setenv("INFOFLOW_S3_ALLOW_PRIVATE_ENDPOINT", "true")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if !cfg.S3AllowPrivateEndpoint {
+		t.Fatalf("S3AllowPrivateEndpoint = false, want true")
 	}
 }
 
