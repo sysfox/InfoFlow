@@ -79,7 +79,9 @@ export function attachProjectToInitiative(
   initiativeId: string,
   projectId: string
 ) {
-  return api.post<void>(`${initiativesBase(wsId)}/${initiativeId}/projects/${projectId}`);
+  return api.post<void>(`${initiativesBase(wsId)}/${initiativeId}/projects`, {
+    project_id: projectId,
+  });
 }
 
 export function detachProjectFromInitiative(
