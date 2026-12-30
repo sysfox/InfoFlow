@@ -1246,6 +1246,107 @@ async fn handle_rpc(rt: Arc<ComputeRuntime>, req: RpcRequest) -> RpcResponse {
                 Err(e) => RpcResponse::err(e),
             }
         }
+        "compute.env_packages" => {
+            let env_id = payload
+                .get("env_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            if env_id.is_empty() || env_id.len() > 160 || env_id.chars().any(char::is_control) {
+                return RpcResponse::err("invalid env_id");
+            }
+            let preset = rt.envs.read().await.iter().find(|e| e.id == env_id).cloned();
+            let Some(preset) = preset else {
+                return RpcResponse::err(format!("environment not found: {}", env_id));
+            };
+            let kind = preset.kind.trim().to_ascii_lowercase();
+            if !matches!(kind.as_str(), "conda" | "mamba" | "micromamba" | "python" | "venv") {
+                return RpcResponse::err(format!("package inspection is not supported for {} environments", preset.kind));
+            }
+            let py_path = std::path::PathBuf::from(preset.path.trim());
+            if preset.path.trim().is_empty() || !py_path.is_file() {
+                if kind == "venv" {
+                    return match serde_json::to_value(conda_ops::EnvPackagesResult {
+                        env_id: preset.id,
+                        env_name: preset.name,
+                        python_version: None,
+                        torch_cuda: None,
+                        cuda_available: None,
+                        host_cuda_version: tokio::task::spawn_blocking(crate::gpu::probe_nvidia_cuda_version)
+                            .await
+                            .ok()
+                            .flatten(),
+                        packages: Vec::new(),
+                        truncated: false,
+                        requirements_text: None,
+                        requirements_source: None,
+                    }) {
+                        Ok(val) => RpcResponse::success(val),
+                        Err(e) => RpcResponse::err(e.to_string()),
+                    };
+                }
+                return RpcResponse::err("environment python executable not found");
+            }
+            let mut result = match conda_ops::inspect_env_packages(&preset.id, &preset.name, &py_path).await {
+                Ok(res) => res,
+                Err(e) => return RpcResponse::err(e),
+            };
+
+            let ws_id = payload.get("workspace_id").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+            let bundle_id = payload.get("bundle_id").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+            let bundle_sha = payload.get("bundle_sha256").and_then(|v| v.as_str()).map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+            let bundle_filename = payload.get("bundle_filename").and_then(|v| v.as_str()).unwrap_or("");
+            let working_subdir = payload.get("working_subdir").and_then(|v| v.as_str()).unwrap_or("");
+
+            if !ws_id.is_empty() && executor::is_safe_id(ws_id) && (!bundle_id.is_empty() || !bundle_sha.is_empty()) {
+                let data_root = rt.cfg.read().await.data_root_path();
+                if let Ok(dr_canon) = std::fs::canonicalize(&data_root) {
+                    let rel_cache = std::path::PathBuf::from("workspaces")
+                        .join(ws_id)
+                        .join("cache")
+                        .join("bundles");
+                    if crate::files::check_no_symlink_components(&dr_canon, &rel_cache).is_ok() {
+                        let cache_dir = dr_canon.join(&rel_cache);
+                        let lower_name = bundle_filename.to_ascii_lowercase();
+                        let ext = if lower_name.ends_with(".tar.gz") {
+                            ".tar.gz"
+                        } else if lower_name.ends_with(".tgz") {
+                            ".tgz"
+                        } else if lower_name.ends_with(".tar") {
+                            ".tar"
+                        } else {
+                            ".zip"
+                        };
+                        let mut candidates = Vec::new();
+                        if !bundle_id.is_empty() && executor::is_safe_id(bundle_id) {
+                            candidates.push(cache_dir.join(format!("{}{}", bundle_id, ext)));
+                        }
+                        if bundle_sha.len() == 64 && bundle_sha.chars().all(|c| c.is_ascii_hexdigit()) {
+                            candidates.push(cache_dir.join(format!("{}{}", bundle_sha, ext)));
+                        }
+                        let ws_sub = working_subdir.to_string();
+                        if let Ok(Ok(Some((src, text)))) = tokio::task::spawn_blocking(move || {
+                            for p in candidates {
+                                if p.is_file() {
+                                    return crate::files::read_archive_requirements_txt(&p, &ws_sub);
+                                }
+                            }
+                            Ok(None)
+                        })
+                        .await
+                        {
+                            result.requirements_source = Some(src);
+                            result.requirements_text = Some(text);
+                        }
+                    }
+                }
+            }
+
+            match serde_json::to_value(result) {
+                Ok(val) => RpcResponse::success(val),
+                Err(e) => RpcResponse::err(e.to_string()),
+            }
+        }
         other => RpcResponse::err(format!("unsupported compute RPC: {}", other)),
     }
 }

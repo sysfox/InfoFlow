@@ -235,6 +235,196 @@ pub fn safe_extract_archive(
     }
 }
 
+const MAX_REQUIREMENTS_BYTES: u64 = 64 * 1024;
+
+/// Safely reads `requirements.txt` (at most 64 KiB) from a cached `.zip`, `.tar.gz`,
+/// `.tgz`, or `.tar` bundle without extracting anything to disk.
+pub fn read_archive_requirements_txt(
+    archive_path: &Path,
+    working_subdir: &str,
+) -> Result<Option<(String, String)>, String> {
+    let subdir = validate_safe_rel_path(working_subdir, true)?;
+    let target_rel = if subdir.as_os_str().is_empty() {
+        "requirements.txt".to_string()
+    } else {
+        let mut parts: Vec<String> = subdir
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        parts.push("requirements.txt".to_string());
+        parts.join("/")
+    };
+
+    let lower = archive_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if lower.ends_with(".zip") {
+        let file = File::open(archive_path)
+            .map_err(|e| format!("failed to open zip {}: {}", archive_path.display(), e))?;
+        let mut archive =
+            ZipArchive::new(file).map_err(|e| format!("invalid zip archive: {}", e))?;
+        let mut single_root_match: Option<(String, String)> = None;
+        for i in 0..archive.len() {
+            let mut entry = archive
+                .by_index(i)
+                .map_err(|e| format!("failed to read zip entry {}: {}", i, e))?;
+            if entry.is_dir() {
+                continue;
+            }
+            if let Some(mode) = entry.unix_mode() {
+                let ftype = mode & 0o170000;
+                if ftype == 0o120000 {
+                    continue;
+                }
+            }
+            let norm = normalize_archive_entry_name(entry.name());
+            if norm.eq_ignore_ascii_case(&target_rel) {
+                let text = read_bounded_utf8(&mut entry, MAX_REQUIREMENTS_BYTES)?;
+                return Ok(Some((norm, text)));
+            }
+            if subdir.as_os_str().is_empty()
+                && single_root_match.is_none()
+                && is_single_top_dir_requirements(&norm)
+            {
+                let text = read_bounded_utf8(&mut entry, MAX_REQUIREMENTS_BYTES)?;
+                single_root_match = Some((norm, text));
+            }
+        }
+        return Ok(single_root_match);
+    }
+
+    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        let f = File::open(archive_path)
+            .map_err(|e| format!("failed to open archive {}: {}", archive_path.display(), e))?;
+        return read_tar_requirements_txt(GzDecoder::new(f), &target_rel, subdir.as_os_str().is_empty());
+    }
+    if lower.ends_with(".tar") {
+        let f = File::open(archive_path)
+            .map_err(|e| format!("failed to open archive {}: {}", archive_path.display(), e))?;
+        return read_tar_requirements_txt(f, &target_rel, subdir.as_os_str().is_empty());
+    }
+    Ok(None)
+}
+
+fn normalize_archive_entry_name(raw: &str) -> String {
+    let s = raw.replace('\\', "/");
+    let mut parts = Vec::new();
+    for seg in s.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return String::new();
+        }
+        parts.push(seg);
+    }
+    parts.join("/")
+}
+
+fn is_single_top_dir_requirements(norm: &str) -> bool {
+    let mut it = norm.split('/');
+    let Some(_top) = it.next() else { return false };
+    let Some(file) = it.next() else { return false };
+    it.next().is_none() && file.eq_ignore_ascii_case("requirements.txt")
+}
+
+fn read_bounded_utf8<R: Read>(reader: &mut R, max_bytes: u64) -> Result<String, String> {
+    let mut buf = Vec::new();
+    reader
+        .take(max_bytes + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed to read requirements.txt: {}", e))?;
+    if buf.len() as u64 > max_bytes {
+        buf.truncate(max_bytes as usize);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn read_tar_requirements_txt<R: Read>(
+    mut reader: R,
+    target_rel: &str,
+    allow_single_top: bool,
+) -> Result<Option<(String, String)>, String> {
+    let mut header = [0u8; 512];
+    let mut pending_long_name: Option<String> = None;
+    let mut single_root_match: Option<(String, String)> = None;
+
+    loop {
+        if !read_exact_or_eof(&mut reader, &mut header)? {
+            break;
+        }
+        if header.iter().all(|&b| b == 0) {
+            break;
+        }
+        let raw_name = match pending_long_name.take() {
+            Some(n) => n,
+            None => parse_tar_path(&header),
+        };
+        let size = parse_tar_octal(&header[124..136])?;
+        let typeflag = header[156];
+        let padded = ((size + 511) / 512) * 512;
+
+        match typeflag {
+            b'L' => {
+                if size > 64 * 1024 {
+                    return Err("tar long filename exceeds limit".into());
+                }
+                let mut data = vec![0u8; size as usize];
+                reader
+                    .read_exact(&mut data)
+                    .map_err(|e| format!("truncated tar longname: {}", e))?;
+                skip_bytes(&mut reader, padded - size)?;
+                let trimmed = data.split(|&b| b == 0).next().unwrap_or(&data);
+                pending_long_name = Some(String::from_utf8_lossy(trimmed).into_owned());
+                continue;
+            }
+            b'x' => {
+                if size > 256 * 1024 {
+                    return Err("tar PAX header exceeds limit".into());
+                }
+                let mut data = vec![0u8; size as usize];
+                reader
+                    .read_exact(&mut data)
+                    .map_err(|e| format!("truncated tar PAX header: {}", e))?;
+                skip_bytes(&mut reader, padded - size)?;
+                if let Some(pax_path) = parse_pax_path(&data) {
+                    pending_long_name = Some(pax_path);
+                }
+                continue;
+            }
+            0 | b'0' | b'7' => {
+                let norm = normalize_archive_entry_name(&raw_name);
+                let exact = norm.eq_ignore_ascii_case(target_rel);
+                let nested = allow_single_top
+                    && single_root_match.is_none()
+                    && is_single_top_dir_requirements(&norm);
+                if exact || nested {
+                    let read_len = size.min(MAX_REQUIREMENTS_BYTES);
+                    let mut buf = vec![0u8; read_len as usize];
+                    reader
+                        .read_exact(&mut buf)
+                        .map_err(|e| format!("truncated tar requirements.txt: {}", e))?;
+                    skip_bytes(&mut reader, padded - read_len)?;
+                    let text = String::from_utf8_lossy(&buf).into_owned();
+                    if exact {
+                        return Ok(Some((norm, text)));
+                    }
+                    single_root_match = Some((norm, text));
+                } else {
+                    skip_bytes(&mut reader, padded)?;
+                }
+            }
+            _ => {
+                skip_bytes(&mut reader, padded)?;
+            }
+        }
+    }
+    Ok(single_root_match)
+}
+
 fn extract_zip(archive_path: &Path, dest_canon: &Path, max_bytes: u64) -> Result<(), String> {
     let file = File::open(archive_path)
         .map_err(|e| format!("failed to open zip {}: {}", archive_path.display(), e))?;
@@ -2209,6 +2399,36 @@ mod tests {
                 .error
                 .contains("symlink"));
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_requirements_txt_from_zip_safely() {
+        let dir = std::env::temp_dir().join(format!("infoflow-req-zip-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join("proj.zip");
+        {
+            let f = File::create(&zip_path).unwrap();
+            let mut zw = ZipWriter::new(f);
+            let opts = SimpleFileOptions::default();
+            zw.start_file("requirements.txt", opts).unwrap();
+            zw.write_all(b"genesis-world\nrsl-rl-lib>=2.2.4\n").unwrap();
+            zw.start_file("sub/requirements.txt", opts).unwrap();
+            zw.write_all(b"numpy>=1.26\n").unwrap();
+            zw.finish().unwrap();
+        }
+
+        let root_req = read_archive_requirements_txt(&zip_path, "").unwrap().unwrap();
+        assert_eq!(root_req.0, "requirements.txt");
+        assert!(root_req.1.contains("genesis-world"));
+
+        let sub_req = read_archive_requirements_txt(&zip_path, "sub").unwrap().unwrap();
+        assert_eq!(sub_req.0, "sub/requirements.txt");
+        assert!(sub_req.1.contains("numpy>=1.26"));
+
+        assert!(read_archive_requirements_txt(&zip_path, "missing").unwrap().is_none());
+        assert!(read_archive_requirements_txt(&zip_path, "../escape").is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }

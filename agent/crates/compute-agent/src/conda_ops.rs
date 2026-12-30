@@ -508,6 +508,130 @@ pub(crate) async fn reinstall_cuda_torch_packages(
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstalledPackage {
+    pub name: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvPackagesResult {
+    pub env_id: String,
+    pub env_name: String,
+    pub python_version: Option<String>,
+    pub torch_cuda: Option<String>,
+    pub cuda_available: Option<bool>,
+    pub host_cuda_version: Option<String>,
+    pub packages: Vec<InstalledPackage>,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requirements_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requirements_source: Option<String>,
+}
+
+const MAX_REPORTED_PACKAGES: usize = 2000;
+
+const ENV_PACKAGES_PROBE_SCRIPT: &str = r#"import json, sys, importlib.metadata as m
+seen = {}
+for dist in m.distributions():
+    try:
+        name = (dist.metadata["Name"] or "").strip()
+        ver = (dist.version or "").strip()
+    except Exception:
+        continue
+    if not name:
+        continue
+    key = name.lower().replace("_", "-").replace(".", "-")
+    if key not in seen:
+        seen[key] = {"name": name, "version": ver}
+pkgs = sorted(seen.values(), key=lambda x: x["name"].lower())
+truncated = len(pkgs) > 2000
+pkgs = pkgs[:2000]
+torch_cuda = None
+cuda_avail = None
+if "torch" in seen:
+    try:
+        import torch
+        torch_cuda = getattr(torch.version, "cuda", None)
+        cuda_avail = bool(torch.cuda.is_available())
+    except Exception:
+        pass
+print(json.dumps({
+    "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+    "torch_cuda": torch_cuda,
+    "cuda_available": cuda_avail,
+    "packages": pkgs,
+    "truncated": truncated,
+}))
+"#;
+
+#[derive(Debug, Deserialize)]
+struct EnvPackagesProbeOutput {
+    python_version: Option<String>,
+    torch_cuda: Option<String>,
+    cuda_available: Option<bool>,
+    packages: Vec<InstalledPackage>,
+    #[serde(default)]
+    truncated: bool,
+}
+
+fn parse_env_packages_probe_output(stdout: &str) -> Result<EnvPackagesProbeOutput, String> {
+    let last = stdout
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .ok_or_else(|| "empty package probe output".to_string())?;
+    let mut parsed: EnvPackagesProbeOutput =
+        serde_json::from_str(last.trim()).map_err(|e| format!("invalid package probe JSON: {}", e))?;
+    if parsed.packages.len() > MAX_REPORTED_PACKAGES {
+        parsed.packages.truncate(MAX_REPORTED_PACKAGES);
+        parsed.truncated = true;
+    }
+    Ok(parsed)
+}
+
+/// Read-only inspection of installed Python packages and Torch CUDA state in `py`.
+pub async fn inspect_env_packages(
+    env_id: &str,
+    env_name: &str,
+    py: &Path,
+) -> Result<EnvPackagesResult, String> {
+    let out = new_silent_python_cmd(py)
+        .args(["-c", ENV_PACKAGES_PROBE_SCRIPT])
+        .output()
+        .await
+        .map_err(|e| format!("failed to run python package probe: {}", e))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let msg = stderr.trim();
+        return Err(if msg.is_empty() {
+            format!("package probe exited with {}", out.status)
+        } else {
+            truncate_msg(msg)
+        });
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let parsed = parse_env_packages_probe_output(&stdout)?;
+    let host_cuda_version = tokio::task::spawn_blocking(crate::gpu::probe_nvidia_cuda_version)
+        .await
+        .ok()
+        .flatten();
+    Ok(EnvPackagesResult {
+        env_id: env_id.to_string(),
+        env_name: env_name.to_string(),
+        python_version: parsed.python_version,
+        torch_cuda: parsed.torch_cuda,
+        cuda_available: parsed.cuda_available,
+        host_cuda_version,
+        packages: parsed.packages,
+        truncated: parsed.truncated,
+        requirements_text: None,
+        requirements_source: None,
+    })
+}
+
 /// Runs `conda/mamba create -y -p <prefix> python=<ver> <pkgs...>`, optionally installs
 /// pip packages or `requirements.txt`, optionally replaces/installs GPU PyTorch wheels
 /// from the official PyTorch CUDA index, and verifies the resulting Python interpreter.
@@ -1445,5 +1569,17 @@ mod tests {
         };
         assert_eq!(build_torch_cuda_constraints(&empty_probed), None);
         assert!(cpu_torch_packages_to_upgrade(&empty_probed).is_empty());
+    }
+
+    #[test]
+    fn parses_env_packages_probe_output_json() {
+        let raw = "warning line\n{\"python_version\":\"3.11.18\",\"torch_cuda\":\"12.8\",\"cuda_available\":true,\"packages\":[{\"name\":\"torch\",\"version\":\"2.11.0+cu128\"},{\"name\":\"mujoco\",\"version\":\"4.2.0\"}],\"truncated\":false}\n";
+        let parsed = parse_env_packages_probe_output(raw).unwrap();
+        assert_eq!(parsed.python_version.as_deref(), Some("3.11.18"));
+        assert_eq!(parsed.torch_cuda.as_deref(), Some("12.8"));
+        assert_eq!(parsed.cuda_available, Some(true));
+        assert_eq!(parsed.packages.len(), 2);
+        assert_eq!(parsed.packages[1].name, "mujoco");
+        assert!(!parsed.truncated);
     }
 }
