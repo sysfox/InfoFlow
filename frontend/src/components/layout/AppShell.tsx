@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   Check,
+  CheckSquare,
   ChevronRight,
   ChevronsUpDown,
   CircleDot,
@@ -12,8 +13,10 @@ import {
   FileText,
   FolderKanban,
   Home,
+  Inbox,
   Key,
   Layers,
+  LayoutGrid,
   LogOut,
   Menu,
   Monitor,
@@ -41,6 +44,7 @@ import type { ManagedNode, Project, RealtimeEvent, Workspace } from "../../types
 import type { ManagedPrinter } from "../../features/printers/types";
 import { computeApi } from "../../features/compute/api";
 import type { JobDTO } from "../../features/compute/types";
+import { NotificationBellPopover } from "../../features/inbox";
 import { Avatar, Button, cn, Input, Modal, ProjectIcon, RouteProgressBar } from "../ui";
 
 const SIDEBAR_KEY = "infoflow-sidebar-collapsed";
@@ -387,9 +391,11 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
     wsId && projId
       ? [
           { to: `/w/${wsId}/projects/${projId}/issues`, label: t("nav.issues"), icon: CircleDot },
+          { to: `/w/${wsId}/projects/${projId}/intake`, label: t("nav.intake"), icon: Inbox },
           { to: `/w/${wsId}/projects/${projId}/cycles`, label: t("nav.cycles"), icon: Contrast },
           { to: `/w/${wsId}/projects/${projId}/modules`, label: t("nav.modules"), icon: Layers },
           { to: `/w/${wsId}/projects/${projId}/pages`, label: t("nav.pages"), icon: FileText },
+          { to: `/w/${wsId}/projects/${projId}/whiteboards`, label: t("nav.whiteboards"), icon: LayoutGrid },
           { to: `/w/${wsId}/projects/${projId}/settings`, label: t("nav.settings"), icon: Settings },
         ]
       : [];
@@ -572,11 +578,32 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
               {canAccessWorkspaceTools && (
                 <>
                   <SidebarLink
+                    to={`/w/${wsId}/inbox`}
+                    collapsed={isCollapsed}
+                    touch={isMobileDrawer}
+                    icon={<Inbox className="h-4 w-4" />}
+                    label={t("nav.inbox")}
+                  />
+                  <SidebarLink
+                    to={`/w/${wsId}/my-issues`}
+                    collapsed={isCollapsed}
+                    touch={isMobileDrawer}
+                    icon={<CheckSquare className="h-4 w-4" />}
+                    label={t("nav.myIssues")}
+                  />
+                  <SidebarLink
                     to={`/w/${wsId}/pages`}
                     collapsed={isCollapsed}
                     touch={isMobileDrawer}
                     icon={<FileText className="h-4 w-4" />}
                     label={t("nav.pages")}
+                  />
+                  <SidebarLink
+                    to={`/w/${wsId}/whiteboards`}
+                    collapsed={isCollapsed}
+                    touch={isMobileDrawer}
+                    icon={<LayoutGrid className="h-4 w-4" />}
+                    label={t("nav.whiteboards")}
                   />
                   <SidebarLink
                     to={`/w/${wsId}/slicer`}
@@ -692,6 +719,14 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                                 touch={isMobileDrawer}
                                 icon={<CircleDot className="h-3.5 w-3.5" />}
                                 label={t("nav.issues")}
+                                compact
+                              />
+                              <SidebarLink
+                                to={`/w/${wsId}/projects/${project.id}/intake`}
+                                collapsed={false}
+                                touch={isMobileDrawer}
+                                icon={<Inbox className="h-3.5 w-3.5" />}
+                                label={t("nav.intake")}
                                 compact
                               />
                               <SidebarLink
@@ -1227,14 +1262,17 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
             </nav>
           )}
 
-          {/* Right utility cluster (shown whenever desktop sidebar is hidden: < lg) */}
-          <div className="order-2 md:order-3 flex lg:hidden items-center gap-1 shrink-0">
+          {/* Right utility cluster */}
+          <div className="order-2 md:order-3 flex items-center gap-1 shrink-0">
+            {wsId && canAccessWorkspaceTools && (
+              <NotificationBellPopover workspaceId={wsId} />
+            )}
             <button
               type="button"
               onClick={() => onOpenCommandPalette?.()}
               aria-label={t("nav.openCommandPalette")}
               title={t("nav.searchTooltip")}
-              className="if-touch-target inline-flex h-10 w-10 items-center justify-center rounded-md text-icon-secondary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors"
+              className="if-touch-target lg:hidden inline-flex h-10 w-10 items-center justify-center rounded-md text-icon-secondary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors"
             >
               <Search className="h-4 w-4" />
             </button>
