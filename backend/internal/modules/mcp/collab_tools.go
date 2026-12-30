@@ -13,8 +13,140 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/modules/issue"
+	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/jackc/pgx/v5"
 )
+
+const maxIntakeLabelIDs = 50
+
+var (
+	validIntakeStatuses = map[string]bool{
+		"pending":   true,
+		"accepted":  true,
+		"declined":  true,
+		"duplicate": true,
+		"snoozed":   true,
+	}
+	validIntakeSources = map[string]bool{
+		"manual":       true,
+		"form":         true,
+		"webhook":      true,
+		"node_alert":   true,
+		"printer_fail": true,
+		"compute_fail": true,
+	}
+	validMyIssueScopes = map[string]bool{
+		"assigned":   true,
+		"created":    true,
+		"subscribed": true,
+		"all":        true,
+	}
+	validStateGroups = map[string]bool{
+		"backlog":   true,
+		"unstarted": true,
+		"started":   true,
+		"completed": true,
+		"cancelled": true,
+	}
+	validIssuePriorities = map[string]bool{
+		"urgent": true,
+		"high":   true,
+		"medium": true,
+		"low":    true,
+		"none":   true,
+	}
+)
+
+const (
+	inboxItemsSQL = `
+		SELECT id, project_id, kind, entity_type, entity_id, title, body, url, is_read, created_at
+		FROM notifications
+		WHERE user_id = $1 AND workspace_id = $2
+		  AND is_archived = FALSE
+		  AND (snoozed_until IS NULL OR snoozed_until <= NOW())
+		  AND ($3::boolean = FALSE OR is_read = FALSE)
+		  AND (
+			$4::boolean = TRUE
+			OR (project_id IS NULL AND $5 <> 'guest')
+			OR project_id = ANY($6::uuid[])
+		  )
+		ORDER BY created_at DESC
+		LIMIT $7 OFFSET $8
+	`
+	inboxUnreadCountSQL = `
+		SELECT COUNT(*)::bigint
+		FROM notifications
+		WHERE user_id = $1 AND workspace_id = $2
+		  AND is_archived = FALSE AND is_read = FALSE
+		  AND (snoozed_until IS NULL OR snoozed_until <= NOW())
+		  AND (
+			$3::boolean = TRUE
+			OR (project_id IS NULL AND $4 <> 'guest')
+			OR project_id = ANY($5::uuid[])
+		  )
+	`
+	activeWorkspaceMemberSQL = `
+		SELECT EXISTS(
+			SELECT 1
+			FROM workspace_members wm
+			JOIN users u ON u.id = wm.user_id
+			WHERE wm.workspace_id = $1 AND wm.user_id = $2 AND u.is_active = TRUE
+		)
+	`
+	maxIssuePositionSQL = `
+		SELECT COALESCE(MAX(position COLLATE "C"), '')
+		FROM issues
+		WHERE project_id = $1 AND state_id = $2
+	`
+)
+
+func dedupeUUIDs(in []uuid.UUID) []uuid.UUID {
+	seen := make(map[uuid.UUID]struct{}, len(in))
+	out := make([]uuid.UUID, 0, len(in))
+	for _, u := range in {
+		if u == uuid.Nil {
+			continue
+		}
+		if _, ok := seen[u]; ok {
+			continue
+		}
+		seen[u] = struct{}{}
+		out = append(out, u)
+	}
+	return out
+}
+
+func validateIntakeFilters(status, source string) (string, string, error) {
+	status = strings.TrimSpace(status)
+	source = strings.TrimSpace(source)
+	if status != "" && !validIntakeStatuses[status] {
+		return "", "", newInvalidParams("invalid status: " + status)
+	}
+	if source != "" && !validIntakeSources[source] {
+		return "", "", newInvalidParams("invalid source: " + source)
+	}
+	return status, source, nil
+}
+
+func validateMyIssuesFilters(scope, stateGroup, priority string) (string, string, string, error) {
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		scope = "assigned"
+	}
+	if !validMyIssueScopes[scope] {
+		return "", "", "", newInvalidParams("invalid scope: " + scope)
+	}
+	stateGroup = strings.TrimSpace(stateGroup)
+	if stateGroup != "" && !validStateGroups[stateGroup] {
+		return "", "", "", newInvalidParams("invalid state_group: " + stateGroup)
+	}
+	priority = strings.TrimSpace(priority)
+	if priority != "" && !validIssuePriorities[priority] {
+		return "", "", "", newInvalidParams("invalid priority: " + priority)
+	}
+	return scope, stateGroup, priority, nil
+}
 
 func collabToolDefinitions() []toolDefinition {
 	return []toolDefinition{
@@ -232,20 +364,7 @@ func (h *Handler) toolListInbox(ctx context.Context, p auth.Principal, rawArgs j
 		CreatedAt  time.Time  `json:"created_at"`
 	}
 
-	rows, err := h.db.Query(ctx, `
-		SELECT id, project_id, kind, entity_type, entity_id, title, body, url, is_read, created_at
-		FROM notifications
-		WHERE user_id = $1 AND workspace_id = $2
-		  AND is_archived = FALSE
-		  AND ($3::boolean = FALSE OR is_read = FALSE)
-		  AND (
-			$4::boolean = TRUE
-			OR (project_id IS NULL AND $5 <> 'guest')
-			OR project_id = ANY($6::uuid[])
-		  )
-		ORDER BY created_at DESC
-		LIMIT $7 OFFSET $8
-	`, p.UserID, wsID, args.UnreadOnly, allProjects, wsRole, allowedPIDs, limit, offset)
+	rows, err := h.db.Query(ctx, inboxItemsSQL, p.UserID, wsID, args.UnreadOnly, allProjects, wsRole, allowedPIDs, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -264,17 +383,7 @@ func (h *Handler) toolListInbox(ctx context.Context, p auth.Principal, rawArgs j
 	}
 
 	var unreadCount int64
-	if err := h.db.QueryRow(ctx, `
-		SELECT COUNT(*)::bigint
-		FROM notifications
-		WHERE user_id = $1 AND workspace_id = $2
-		  AND is_archived = FALSE AND is_read = FALSE
-		  AND (
-			$3::boolean = TRUE
-			OR (project_id IS NULL AND $4 <> 'guest')
-			OR project_id = ANY($5::uuid[])
-		  )
-	`, p.UserID, wsID, allProjects, wsRole, allowedPIDs).Scan(&unreadCount); err != nil {
+	if err := h.db.QueryRow(ctx, inboxUnreadCountSQL, p.UserID, wsID, allProjects, wsRole, allowedPIDs).Scan(&unreadCount); err != nil {
 		return nil, err
 	}
 
@@ -354,6 +463,10 @@ func (h *Handler) toolListIntake(ctx context.Context, p auth.Principal, rawArgs 
 	if err != nil {
 		return nil, err
 	}
+	status, source, err := validateIntakeFilters(args.Status, args.Source)
+	if err != nil {
+		return nil, err
+	}
 	if _, err := auth.GetProjectAccess(ctx, h.db, wsID, projID, p.UserID); err != nil {
 		return nil, err
 	}
@@ -379,7 +492,7 @@ func (h *Handler) toolListIntake(ctx context.Context, p auth.Principal, rawArgs 
 		  AND ($4 = '' OR source = $4)
 		ORDER BY created_at DESC
 		LIMIT $5 OFFSET $6
-	`, wsID, projID, strings.TrimSpace(args.Status), strings.TrimSpace(args.Source), limit, offset)
+	`, wsID, projID, status, source, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -442,6 +555,19 @@ func (h *Handler) toolAcceptIntake(ctx context.Context, p auth.Principal, rawArg
 		return nil, httpx.Forbidden("FORBIDDEN", "insufficient permissions to accept intake items")
 	}
 
+	if assigneeOverride != nil {
+		var isActiveMember bool
+		if err := h.db.QueryRow(ctx, activeWorkspaceMemberSQL, wsID, *assigneeOverride).Scan(&isActiveMember); err != nil {
+			return nil, err
+		}
+		if !isActiveMember {
+			return nil, newInvalidParams("assignee_id must be an active member of this workspace")
+		}
+		if _, err := auth.GetProjectAccess(ctx, h.db, wsID, projID, *assigneeOverride); err != nil {
+			return nil, newInvalidParams("assignee_id must have access to this project")
+		}
+	}
+
 	tx, err := h.db.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -469,6 +595,18 @@ func (h *Handler) toolAcceptIntake(ctx context.Context, p auth.Principal, rawArg
 		return nil, httpx.Conflict("INVALID_TRANSITION", "only pending or snoozed intake items can be accepted")
 	}
 
+	var (
+		formStateID       *uuid.UUID
+		formDefaultLabels []uuid.UUID
+	)
+	if formID != nil {
+		_ = tx.QueryRow(ctx, `
+			SELECT default_state_id, default_label_ids
+			FROM project_intake_forms
+			WHERE id = $1 AND project_id = $2
+		`, *formID, projID).Scan(&formStateID, &formDefaultLabels)
+	}
+
 	var stateID uuid.UUID
 	if stateIDOverride != nil {
 		var ok bool
@@ -480,15 +618,12 @@ func (h *Handler) toolAcceptIntake(ctx context.Context, p auth.Principal, rawArg
 		}
 		stateID = *stateIDOverride
 	} else {
-		var formStateID *uuid.UUID
-		if formID != nil {
-			_ = tx.QueryRow(ctx, `SELECT default_state_id FROM project_intake_forms WHERE id = $1 AND project_id = $2`, *formID, projID).Scan(&formStateID)
-		}
 		if formStateID != nil {
-			stateID = *formStateID
-		} else {
+			_ = tx.QueryRow(ctx, `SELECT id FROM states WHERE id = $1 AND project_id = $2`, *formStateID, projID).Scan(&stateID)
+		}
+		if stateID == uuid.Nil {
 			err = tx.QueryRow(ctx, `
-				SELECT id FROM states WHERE project_id = $1 ORDER BY is_default DESC, position ASC LIMIT 1
+				SELECT id FROM states WHERE project_id = $1 ORDER BY is_default DESC, position COLLATE "C" ASC LIMIT 1
 			`, projID).Scan(&stateID)
 			if err != nil {
 				return nil, fmt.Errorf("resolve default state: %w", err)
@@ -496,15 +631,11 @@ func (h *Handler) toolAcceptIntake(ctx context.Context, p auth.Principal, rawArg
 		}
 	}
 
-	if assigneeOverride != nil {
-		var ok bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id = $1 AND user_id = $2)`, wsID, *assigneeOverride).Scan(&ok); err != nil {
-			return nil, err
-		}
-		if !ok {
-			return nil, newInvalidParams("assignee_id must belong to this workspace")
-		}
+	var maxPos string
+	if err := tx.QueryRow(ctx, maxIssuePositionSQL, projID, stateID).Scan(&maxPos); err != nil {
+		return nil, err
 	}
+	position := issue.PositionBetween(maxPos, "")
 
 	var seqID int
 	var projIdent string
@@ -525,9 +656,24 @@ func (h *Handler) toolAcceptIntake(ctx context.Context, p auth.Principal, rawArg
 
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO issues (id, workspace_id, project_id, sequence_id, identifier, title, description, state_id, priority, assignee_id, reporter_id, position)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'V')
-	`, issueID, wsID, projID, seqID, issueIdent, title, desc, stateID, priority, assigneeOverride, effReporter); err != nil {
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+	`, issueID, wsID, projID, seqID, issueIdent, title, desc, stateID, priority, assigneeOverride, effReporter, position); err != nil {
 		return nil, err
+	}
+
+	labelsToAttach := dedupeUUIDs(formDefaultLabels)
+	if len(labelsToAttach) > maxIntakeLabelIDs {
+		labelsToAttach = labelsToAttach[:maxIntakeLabelIDs]
+	}
+	if len(labelsToAttach) > 0 {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO issue_labels (issue_id, label_id)
+			SELECT $1, l.id FROM labels l
+			WHERE l.project_id = $2 AND l.id = ANY($3)
+			ON CONFLICT DO NOTHING
+		`, issueID, projID, labelsToAttach); err != nil {
+			return nil, err
+		}
 	}
 
 	if _, err := tx.Exec(ctx, `
@@ -547,6 +693,21 @@ func (h *Handler) toolAcceptIntake(ctx context.Context, p auth.Principal, rawArg
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
+	}
+
+	if h.broker != nil {
+		h.broker.Publish(ctx, realtime.Event{
+			Type:        "issue.created",
+			WorkspaceID: wsID,
+			ProjectID:   &projID,
+			EntityID:    &issueID,
+		})
+		h.broker.Publish(ctx, realtime.Event{
+			Type:        "intake.updated",
+			WorkspaceID: wsID,
+			ProjectID:   &projID,
+			EntityID:    &intakeID,
+		})
 	}
 	return map[string]any{"intake_id": intakeID, "issue_id": issueID, "identifier": issueIdent, "status": "accepted"}, nil
 }
@@ -575,6 +736,10 @@ func (h *Handler) toolListMyIssues(ctx context.Context, p auth.Principal, rawArg
 	if err != nil {
 		return nil, err
 	}
+	scope, stateGroup, priority, err := validateMyIssuesFilters(args.Scope, args.StateGroup, args.Priority)
+	if err != nil {
+		return nil, err
+	}
 	accessible, allProjects, _, err := auth.AccessibleProjectIDs(ctx, h.db, wsID, p.UserID)
 	if err != nil {
 		return nil, err
@@ -583,10 +748,6 @@ func (h *Handler) toolListMyIssues(ctx context.Context, p auth.Principal, rawArg
 		if _, err := auth.GetProjectAccess(ctx, h.db, wsID, *projFilter, p.UserID); err != nil {
 			return nil, err
 		}
-	}
-	scope := strings.TrimSpace(args.Scope)
-	if scope == "" {
-		scope = "assigned"
 	}
 	limit, offset := clampLimitOffset(args.Limit, args.Offset, 30, 100)
 	allowedPIDs := make([]uuid.UUID, 0, len(accessible))
@@ -627,7 +788,7 @@ func (h *Handler) toolListMyIssues(ctx context.Context, p auth.Principal, rawArg
 		  )
 		ORDER BY i.updated_at DESC
 		LIMIT $9 OFFSET $10
-	`, wsID, allProjects, allowedPIDs, projFilter, strings.TrimSpace(args.StateGroup), strings.TrimSpace(args.Priority), scope, p.UserID, limit, offset)
+	`, wsID, allProjects, allowedPIDs, projFilter, stateGroup, priority, scope, p.UserID, limit, offset)
 	if err != nil {
 		return nil, err
 	}

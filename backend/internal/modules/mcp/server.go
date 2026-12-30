@@ -17,6 +17,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/modules/compute"
+	"github.com/infoflow/infoflow/backend/internal/realtime"
 )
 
 const (
@@ -60,6 +61,7 @@ type Handler struct {
 	db            *db.Manager
 	computeH      *compute.Handler
 	svc           computeService
+	broker        *realtime.Broker
 	signingSecret string
 	publicURL     string
 }
@@ -75,6 +77,12 @@ func NewHandler(dbMgr *db.Manager, computeH *compute.Handler, signingSecret, pub
 	if computeH != nil {
 		h.svc = computeH
 	}
+	return h
+}
+
+// WithBroker attaches an optional realtime SSE broker for collab tool mutations.
+func (h *Handler) WithBroker(broker *realtime.Broker) *Handler {
+	h.broker = broker
 	return h
 }
 
