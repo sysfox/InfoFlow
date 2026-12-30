@@ -106,9 +106,12 @@ describe("CheckinsPage", () => {
     );
 
     expect(await screen.findByText("Shipped PR")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Disable" })).toBeInTheDocument();
     expect(screen.getByLabelText("Date")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Great" }));
+    const greatBtn = screen.getByRole("button", { name: "Great" });
+    expect(greatBtn).toHaveClass("h-8");
+    await user.click(greatBtn);
     await user.type(screen.getByLabelText("Share your update..."), "All tests green");
     await user.click(screen.getByRole("button", { name: "Submit response" }));
 

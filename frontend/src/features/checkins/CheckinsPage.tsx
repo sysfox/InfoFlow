@@ -221,7 +221,7 @@ export function CheckinsPage() {
                   variant="secondary"
                   onClick={() => toggleMut.mutate({ id: active.id, enabled: !active.is_enabled })}
                 >
-                  {active.is_enabled ? t("disabled") : t("enabled")}
+                  {active.is_enabled ? t("disable") : t("enable")}
                 </Button>
                 <Button
                   size="sm"
@@ -268,7 +268,7 @@ export function CheckinsPage() {
                       type="button"
                       onClick={() => setMood(m)}
                       className={cn(
-                        "rounded-full border px-2.5 py-0.5 text-11 transition-colors",
+                        "inline-flex h-8 items-center rounded-full border px-3 text-12 whitespace-nowrap transition-colors",
                         mood === m
                           ? "border-accent-primary bg-accent-subtle text-accent-primary"
                           : "border-subtle bg-layer-1 text-secondary hover:bg-layer-2"
