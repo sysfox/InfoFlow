@@ -131,3 +131,117 @@ func TestComputeSlicerStreamingTicketRelay(t *testing.T) {
 		t.Fatalf("rpc failed: %s", res.Error)
 	}
 }
+
+func TestBuildComputeSliceRPCPayloadAndArrange(t *testing.T) {
+	a, err := parseOptionalArrange("")
+	if err != nil || a != nil {
+		t.Fatalf("expected nil arrange for empty string, got %v, %v", a, err)
+	}
+	aTrue, err := parseOptionalArrange("true")
+	if err != nil || aTrue == nil || !*aTrue {
+		t.Fatalf("expected true arrange, got %v, %v", aTrue, err)
+	}
+	if _, err := parseOptionalArrange("maybe"); err == nil {
+		t.Fatal("expected error for invalid arrange value")
+	}
+
+	sid := uuid.New()
+	p := buildComputeSliceRPCPayload(sid, "part.stl", "FlashForge", "Ad5x", aTrue, map[string]any{"k": "v"}, "pull", "push")
+	if p["brand"] != "flashforge" {
+		t.Fatalf("brand = %v, want flashforge", p["brand"])
+	}
+	if p["model"] != "Ad5x" {
+		t.Fatalf("model = %v, want Ad5x", p["model"])
+	}
+	if p["arrange"] != true {
+		t.Fatalf("arrange = %v, want true", p["arrange"])
+	}
+
+	pNoArrange := buildComputeSliceRPCPayload(sid, "part.stl", "", "", nil, map[string]any{}, "pull", "push")
+	if _, exists := pNoArrange["arrange"]; exists {
+		t.Fatal("expected arrange omitted when nil")
+	}
+	if _, exists := pNoArrange["brand"]; exists {
+		t.Fatal("expected brand omitted when empty")
+	}
+	if _, exists := pNoArrange["model"]; exists {
+		t.Fatal("expected model omitted when empty")
+	}
+}
+
+func TestBuildComputeSliceStatsPropagationAndFallback(t *testing.T) {
+	row := computeSlicerRow{dto: ComputeSlicerNodeDTO{SlicerEngine: "orca-flashforge", SlicerVersion: "1.7.24"}}
+
+	// Propagates full RPC metadata
+	rawRPC := json.RawMessage(`{"engine":"orca-flashforge","version":"1.7.24","layerCount":145,"estimatedSeconds":3610,"filamentWeightG":12.4,"filamentLengthMm":4150.2}`)
+	got := buildComputeSliceStats(row, rawRPC, nil, true)
+	var m map[string]any
+	if err := json.Unmarshal([]byte(got), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["engine"] != "orca-flashforge" || m["source"] != "compute" || m["version"] != "1.7.24" {
+		t.Fatalf("unexpected meta: %v", m)
+	}
+	if m["layerCount"] != float64(145) || m["estimatedSeconds"] != float64(3610) || m["filamentWeightG"] != 12.4 {
+		t.Fatalf("unexpected stats: %v", m)
+	}
+
+	// Extracts plain G-code header stats when RPC payload not yet arrived
+	gcode := []byte("; total layer number: 88\n; estimated printing time (normal mode) = 1h 5m 10s\nG28\n")
+	gotGcode := buildComputeSliceStats(row, nil, gcode, false)
+	var mg map[string]any
+	if err := json.Unmarshal([]byte(gotGcode), &mg); err != nil {
+		t.Fatal(err)
+	}
+	if mg["layerCount"] != float64(88) || mg["estimatedSeconds"] != float64(3910) {
+		t.Fatalf("unexpected gcode stats: %v", mg)
+	}
+
+	// Safe fallback when agent omits stats
+	fallbackRow := computeSlicerRow{}
+	fallback := buildComputeSliceStats(fallbackRow, nil, nil, true)
+	var mf map[string]any
+	if err := json.Unmarshal([]byte(fallback), &mf); err != nil {
+		t.Fatal(err)
+	}
+	if mf["engine"] != "orcaslicer" || mf["source"] != "compute" {
+		t.Fatalf("unexpected fallback: %v", mf)
+	}
+}
+
+func TestTryConsumeSliceRPCNoDeadlockOnEarlyErrorOrEmpty(t *testing.T) {
+	// Channel not ready yet
+	chPending := make(chan computeSliceRPCResult, 1)
+	if payload, done := tryConsumeSliceRPC(chPending); done || payload != nil {
+		t.Fatalf("expected (nil, false), got (%q, %v)", payload, done)
+	}
+
+	// Early RPC error must mark done=true so caller does not block on a second receive
+	chErr := make(chan computeSliceRPCResult, 1)
+	chErr <- computeSliceRPCResult{err: io.ErrUnexpectedEOF}
+	if payload, done := tryConsumeSliceRPC(chErr); !done || payload != nil {
+		t.Fatalf("expected (nil, true) on error, got (%q, %v)", payload, done)
+	}
+
+	// Early !OK response must mark done=true
+	chNotOK := make(chan computeSliceRPCResult, 1)
+	chNotOK <- computeSliceRPCResult{resp: node.RPCResponse{OK: false, Error: "boom"}}
+	if payload, done := tryConsumeSliceRPC(chNotOK); !done || payload != nil {
+		t.Fatalf("expected (nil, true) on !OK, got (%q, %v)", payload, done)
+	}
+
+	// Early OK response with empty payload must mark done=true
+	chEmpty := make(chan computeSliceRPCResult, 1)
+	chEmpty <- computeSliceRPCResult{resp: node.RPCResponse{OK: true}}
+	if payload, done := tryConsumeSliceRPC(chEmpty); !done || payload != nil {
+		t.Fatalf("expected (nil, true) on empty OK payload, got (%q, %v)", payload, done)
+	}
+
+	// Early OK response with payload returns payload and done=true
+	chOK := make(chan computeSliceRPCResult, 1)
+	chOK <- computeSliceRPCResult{resp: node.RPCResponse{OK: true, Payload: json.RawMessage(`{"layerCount":42}`)}}
+	payload, done := tryConsumeSliceRPC(chOK)
+	if !done || string(payload) != `{"layerCount":42}` {
+		t.Fatalf("expected payload + done=true, got (%q, %v)", payload, done)
+	}
+}

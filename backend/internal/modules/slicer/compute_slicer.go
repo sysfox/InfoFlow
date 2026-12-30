@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -299,6 +300,199 @@ func sliceOutputStem(raw string) string {
 	return base
 }
 
+func parseOptionalArrange(raw string) (*bool, error) {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return nil, nil
+	}
+	v, err := strconv.ParseBool(t)
+	if err != nil {
+		return nil, httpx.BadRequest("INVALID_ARRANGE", "arrange must be a boolean")
+	}
+	return &v, nil
+}
+
+func buildComputeSliceRPCPayload(
+	sliceID uuid.UUID,
+	filename string,
+	brand string,
+	model string,
+	arrange *bool,
+	settings map[string]any,
+	pullTicket string,
+	pushTicket string,
+) map[string]any {
+	payload := map[string]any{
+		"slice_id":            sliceID.String(),
+		"filename":            filename,
+		"settings":            settings,
+		"input_transfer_url":  "/api/v1/agent/compute/transfers/" + pullTicket,
+		"output_transfer_url": "/api/v1/agent/compute/transfers/" + pushTicket,
+		"max_input_bytes":     maxWorkerSliceUploadBytes,
+		"max_output_bytes":    maxWorkerSliceUploadBytes,
+		"timeout_sec":         180,
+	}
+	if b := strings.ToLower(strings.TrimSpace(brand)); b != "" {
+		if len(b) > 64 {
+			b = b[:64]
+		}
+		payload["brand"] = b
+	}
+	if m := strings.TrimSpace(model); m != "" {
+		if len(m) > 128 {
+			m = m[:128]
+		}
+		payload["model"] = m
+	}
+	if arrange != nil {
+		payload["arrange"] = *arrange
+	}
+	return payload
+}
+
+func parseGcodeDurationSeconds(raw string) (int64, bool) {
+	var total int64
+	matched := false
+	for _, tok := range strings.Fields(raw) {
+		switch {
+		case strings.HasSuffix(tok, "d"):
+			n, err := strconv.ParseInt(strings.TrimSuffix(tok, "d"), 10, 64)
+			if err != nil || n < 0 {
+				return 0, false
+			}
+			total += n * 86400
+			matched = true
+		case strings.HasSuffix(tok, "h"):
+			n, err := strconv.ParseInt(strings.TrimSuffix(tok, "h"), 10, 64)
+			if err != nil || n < 0 {
+				return 0, false
+			}
+			total += n * 3600
+			matched = true
+		case strings.HasSuffix(tok, "m"):
+			n, err := strconv.ParseInt(strings.TrimSuffix(tok, "m"), 10, 64)
+			if err != nil || n < 0 {
+				return 0, false
+			}
+			total += n * 60
+			matched = true
+		case strings.HasSuffix(tok, "s"):
+			n, err := strconv.ParseInt(strings.TrimSuffix(tok, "s"), 10, 64)
+			if err != nil || n < 0 {
+				return 0, false
+			}
+			total += n
+			matched = true
+		}
+	}
+	return total, matched
+}
+
+func buildComputeSliceStats(row computeSlicerRow, rpcPayload json.RawMessage, firstChunk []byte, isZip bool) string {
+	engine := strings.TrimSpace(row.dto.SlicerEngine)
+	if engine == "" {
+		engine = "orcaslicer"
+	}
+	stats := map[string]any{
+		"engine": engine,
+		"source": "compute",
+	}
+	if ver := strings.TrimSpace(row.dto.SlicerVersion); ver != "" {
+		stats["version"] = ver
+	}
+
+	if len(bytes.TrimSpace(rpcPayload)) > 0 {
+		var parsed map[string]any
+		if json.Unmarshal(rpcPayload, &parsed) == nil {
+			if e, ok := parsed["engine"].(string); ok && strings.TrimSpace(e) != "" {
+				stats["engine"] = strings.TrimSpace(e)
+			}
+			if v, ok := parsed["version"].(string); ok && strings.TrimSpace(v) != "" {
+				stats["version"] = strings.TrimSpace(v)
+			}
+			if f, ok := parsed["filename"].(string); ok && strings.TrimSpace(f) != "" {
+				stats["filename"] = strings.TrimSpace(f)
+			}
+			for _, key := range []string{"bytes", "layerCount", "estimatedSeconds", "filamentWeightG", "filamentLengthMm"} {
+				if val, exists := parsed[key]; exists && val != nil {
+					stats[key] = val
+				}
+			}
+			if _, ok := stats["layerCount"]; !ok {
+				if val, exists := parsed["layer_count"]; exists && val != nil {
+					stats["layerCount"] = val
+				}
+			}
+			if _, ok := stats["estimatedSeconds"]; !ok {
+				if val, exists := parsed["estimated_seconds"]; exists && val != nil {
+					stats["estimatedSeconds"] = val
+				}
+			}
+			if _, ok := stats["filamentWeightG"]; !ok {
+				if val, exists := parsed["filament_weight_g"]; exists && val != nil {
+					stats["filamentWeightG"] = val
+				}
+			}
+			if _, ok := stats["filamentLengthMm"]; !ok {
+				if val, exists := parsed["filament_length_mm"]; exists && val != nil {
+					stats["filamentLengthMm"] = val
+				}
+			}
+		}
+	}
+
+	if !isZip && len(firstChunk) > 0 {
+		for _, line := range strings.Split(string(firstChunk), "\n") {
+			t := strings.TrimSpace(line)
+			if !strings.HasPrefix(t, ";") {
+				continue
+			}
+			body := strings.TrimSpace(strings.TrimLeft(t, ";"))
+			if _, ok := stats["layerCount"]; !ok {
+				if rest, found := strings.CutPrefix(body, "total layer number:"); found {
+					if n, err := strconv.ParseInt(strings.TrimSpace(rest), 10, 64); err == nil && n >= 0 {
+						stats["layerCount"] = n
+					}
+				}
+			}
+			if _, ok := stats["estimatedSeconds"]; !ok {
+				if idx := strings.Index(body, "estimated printing time"); idx >= 0 {
+					if eq := strings.Index(body[idx:], "="); eq >= 0 {
+						if sec, ok := parseGcodeDurationSeconds(body[idx+eq+1:]); ok {
+							stats["estimatedSeconds"] = sec
+						}
+					}
+				}
+			}
+		}
+	}
+
+	encoded, err := json.Marshal(stats)
+	if err != nil {
+		return `{"engine":"orcaslicer","source":"compute"}`
+	}
+	return string(encoded)
+}
+
+type computeSliceRPCResult struct {
+	resp node.RPCResponse
+	err  error
+}
+
+// tryConsumeSliceRPC drains rpcCh without blocking and returns (payload, done).
+// When done is true, the caller MUST NOT read from rpcCh again even if payload is nil.
+func tryConsumeSliceRPC(rpcCh <-chan computeSliceRPCResult) (json.RawMessage, bool) {
+	select {
+	case res := <-rpcCh:
+		if res.err == nil && res.resp.OK {
+			return res.resp.Payload, true
+		}
+		return nil, true
+	default:
+		return nil, false
+	}
+}
+
 // SliceWithComputeNode relays a 3D mesh to an enabled compute node running OrcaSlicer
 // via single-use HMAC streaming transfer tickets (zero disk buffering on master).
 func (h *Handler) SliceWithComputeNode(w http.ResponseWriter, r *http.Request) {
@@ -371,6 +565,14 @@ func (h *Handler) SliceWithComputeNode(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	brand := r.FormValue("brand")
+	model := r.FormValue("model")
+	arrange, err := parseOptionalArrange(r.FormValue("arrange"))
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
 	filename := safeSliceFilename(header.Filename)
 	sliceID := id.New()
 
@@ -409,22 +611,10 @@ func (h *Handler) SliceWithComputeNode(w http.ResponseWriter, r *http.Request) {
 	rpcCtx, cancelRPC := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancelRPC()
 
-	type rpcResult struct {
-		resp node.RPCResponse
-		err  error
-	}
-	rpcCh := make(chan rpcResult, 1)
+	rpcCh := make(chan computeSliceRPCResult, 1)
 	go func() {
-		resp, rpcErr := h.computeHub.SendRequest(rpcCtx, nodeID, "compute.slicer_slice", map[string]any{
-			"slice_id":            sliceID.String(),
-			"filename":            filename,
-			"settings":            settings,
-			"input_transfer_url":  "/api/v1/agent/compute/transfers/" + pullTicket,
-			"output_transfer_url": "/api/v1/agent/compute/transfers/" + pushTicket,
-			"max_input_bytes":     maxWorkerSliceUploadBytes,
-			"max_output_bytes":    maxWorkerSliceUploadBytes,
-			"timeout_sec":         180,
-		}, 3*time.Minute)
+		rpcPayload := buildComputeSliceRPCPayload(sliceID, filename, brand, model, arrange, settings, pullTicket, pushTicket)
+		resp, rpcErr := h.computeHub.SendRequest(rpcCtx, nodeID, "compute.slicer_slice", rpcPayload, 3*time.Minute)
 		if rpcErr != nil {
 			h.computeTransfers.Abort(pullTicket, rpcErr)
 			h.computeTransfers.Abort(pushTicket, rpcErr)
@@ -439,11 +629,12 @@ func (h *Handler) SliceWithComputeNode(w http.ResponseWriter, r *http.Request) {
 			h.computeTransfers.Abort(pushTicket, errObj)
 			_ = outPW.CloseWithError(errObj)
 		}
-		rpcCh <- rpcResult{resp: resp, err: rpcErr}
+		rpcCh <- computeSliceRPCResult{resp: resp, err: rpcErr}
 	}()
 
-	// Peek initial chunk before sending HTTP 200 so errors surface as clean JSON.
-	firstBuf := make([]byte, 4096)
+	// Peek initial chunk before sending HTTP 200 so errors surface as clean JSON
+	// and plain G-code header metadata can be propagated in X-Slice-Stats without buffering the file.
+	firstBuf := make([]byte, 8192)
 	n, readErr := outPR.Read(firstBuf)
 	if n == 0 {
 		res := <-rpcCh
@@ -472,13 +663,17 @@ func (h *Handler) SliceWithComputeNode(w http.ResponseWriter, r *http.Request) {
 	}
 	outName := sliceOutputStem(filename) + outExt
 
+	earlyRPCPayload, rpcDone := tryConsumeSliceRPC(rpcCh)
+
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(outName, `"`, "_")))
-	w.Header().Set("X-Slice-Stats", `{"engine":"orcaslicer","source":"compute"}`)
+	w.Header().Set("X-Slice-Stats", buildComputeSliceStats(row, earlyRPCPayload, firstBuf[:n], isZip))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(firstBuf[:n])
 	if readErr == nil {
 		_, _ = io.Copy(w, io.LimitReader(outPR, maxWorkerSliceUploadBytes-int64(n)))
 	}
-	<-rpcCh
+	if !rpcDone {
+		<-rpcCh
+	}
 }
