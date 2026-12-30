@@ -1,0 +1,33 @@
+{
+  "title": "Custom Fields",
+  "newField": "New field",
+  "createField": "Create field",
+  "empty": "No custom fields defined",
+  "nameLabel": "Name",
+  "namePlaceholder": "Severity",
+  "keyLabel": "Key",
+  "keyPlaceholder": "severity",
+  "typeLabel": "Type",
+  "optionsLabel": "Options (comma-separated)",
+  "optionsPlaceholder": "low, medium, high",
+  "requiredLabel": "Required",
+  "types": {
+    "text": "Text",
+    "number": "Number",
+    "date": "Date",
+    "select": "Select",
+    "multi_select": "Multi-select",
+    "checkbox": "Checkbox",
+    "url": "URL",
+    "user": "User"
+  },
+  "required": "Required",
+  "none": "None",
+  "save": "Save",
+  "cancel": "Cancel",
+  "delete": "Delete",
+  "saved": "Saved",
+  "errors": {
+    "saveFailed": "Operation failed"
+  }
+}
