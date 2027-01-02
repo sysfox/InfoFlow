@@ -193,10 +193,27 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 	r.Get("/healthz", sysH.Healthz)
 	r.Get("/readyz", sysH.Readyz)
 
+	runtimeMetricsFn := func() telemetry.RuntimeMetricsSnapshot {
+		var snap telemetry.RuntimeMetricsSnapshot
+		if broker != nil {
+			snap.SSEConnections = broker.ActiveConnections()
+		}
+		if pool != nil {
+			st := pool.Status()
+			snap.DBState = string(st.State)
+			snap.DBFailovers = st.FailoverCount
+		}
+		if rdb != nil {
+			snap.RedisFallbackHits = rdb.Stats().FallbackHits
+		}
+		return snap
+	}
+
 	if cfg.MetricsToken != "" {
 		r.Handle("/metrics", telemetry.NewPrometheusHandler(telemetry.PrometheusOptions{
 			Collector:   deps.HTTPCollector,
 			BearerToken: cfg.MetricsToken,
+			RuntimeFunc: runtimeMetricsFn,
 		}))
 	}
 
@@ -602,8 +619,9 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 				adm.With(auth.RequireSessionOnly).Delete("/backups/{backupId}", adminH.DeleteBackup)
 				adm.Get("/metrics/live", adminH.LiveMetrics)
 				adm.Get("/metrics/prometheus", telemetry.NewPrometheusHandler(telemetry.PrometheusOptions{
-					Collector: deps.HTTPCollector,
-					Authorize: func(*http.Request) bool { return true },
+					Collector:   deps.HTTPCollector,
+					Authorize:   func(*http.Request) bool { return true },
+					RuntimeFunc: runtimeMetricsFn,
 				}).ServeHTTP)
 				adm.With(auth.RequireSessionOnly).Get("/logs", adminH.ListSystemLogs)
 				adm.With(auth.RequireSessionOnly).Get("/logs/export", adminH.ExportSystemLogs)
