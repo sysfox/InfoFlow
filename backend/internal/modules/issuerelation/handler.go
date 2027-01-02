@@ -252,8 +252,6 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-const maxBlockingCycleDepth = 32
-
 type blockingEdge struct {
 	Blocker uuid.UUID
 	Blocked uuid.UUID
@@ -298,13 +296,13 @@ func wouldCreateBlockingCycle(edges []blockingEdge, newBlocker, newBlocked uuid.
 	return false
 }
 
-func (h *Handler) hasBlockingCycle(ctx context.Context, wsID, sourceID, targetID uuid.UUID, relType string) (bool, error) {
+func (h *Handler) hasBlockingCycle(ctx context.Context, tx pgx.Tx, wsID, sourceID, targetID uuid.UUID, relType string) (bool, error) {
 	newBlocker, newBlocked, ok := normalizeBlockingEdge(sourceID, targetID, relType)
 	if !ok {
 		return false, nil
 	}
 	var createsCycle bool
-	err := h.db.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 		WITH RECURSIVE blocking_edges(blocker_id, blocked_id) AS (
 			SELECT
 				CASE WHEN relation_type = 'blocks' THEN source_issue_id ELSE target_issue_id END,
@@ -312,16 +310,15 @@ func (h *Handler) hasBlockingCycle(ctx context.Context, wsID, sourceID, targetID
 			FROM issue_relations
 			WHERE workspace_id = $1 AND relation_type IN ('blocks', 'blocked_by')
 		),
-		walk(node_id, depth, path) AS (
-			SELECT $2::uuid, 0, ARRAY[$2::uuid]
+		walk(node_id) AS (
+			SELECT $2::uuid
 			UNION ALL
-			SELECT e.blocked_id, w.depth + 1, w.path || e.blocked_id
+			SELECT e.blocked_id
 			FROM walk w
 			JOIN blocking_edges e ON e.blocker_id = w.node_id
-			WHERE w.depth < $4 AND NOT (e.blocked_id = ANY(w.path))
-		)
-		SELECT EXISTS (SELECT 1 FROM walk WHERE node_id = $3::uuid)
-	`, wsID, newBlocked, newBlocker, maxBlockingCycleDepth).Scan(&createsCycle)
+		) CYCLE node_id SET is_cycle USING cycle_path
+		SELECT EXISTS (SELECT 1 FROM walk WHERE node_id = $3::uuid AND NOT is_cycle)
+	`, wsID, newBlocked, newBlocker).Scan(&createsCycle)
 	return createsCycle, err
 }
 
@@ -384,16 +381,29 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if createsCycle, err := h.hasBlockingCycle(ctx, wsID, issueID, req.TargetIssueID, relType); err != nil {
+	tx, err := h.db.Begin(ctx)
+	if err != nil {
 		httpx.WriteError(w, err)
 		return
-	} else if createsCycle {
-		httpx.WriteError(w, httpx.Conflict("RELATION_CYCLE", "circular blocking dependency detected"))
-		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if relType == "blocks" || relType == "blocked_by" {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('issuerelation:' || $1::text))`, wsID.String()); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		if createsCycle, err := h.hasBlockingCycle(ctx, tx, wsID, issueID, req.TargetIssueID, relType); err != nil {
+			httpx.WriteError(w, err)
+			return
+		} else if createsCycle {
+			httpx.WriteError(w, httpx.Conflict("RELATION_CYCLE", "circular blocking dependency detected"))
+			return
+		}
 	}
 
 	relID := id.New()
-	_, err = h.db.Exec(ctx, `
+	_, err = tx.Exec(ctx, `
 		INSERT INTO issue_relations (id, workspace_id, project_id, source_issue_id, target_issue_id, relation_type, created_by)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`, relID, wsID, projID, issueID, req.TargetIssueID, relType, principal.UserID)
@@ -409,6 +419,11 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if err := tx.Commit(ctx); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
