@@ -1163,84 +1163,7 @@ export function IssueDetailDrawer({
                 )}
               </div>
 
-              {/* Custom Fields Section */}
-              <div className="border-t border-subtle pt-5">
-                <IssueCustomFieldsPanel
-                  workspaceId={wsId}
-                  projectId={projId}
-                  issueId={issue.id}
-                  readOnly={!canWrite}
-                />
-              </div>
-
-              {/* Time Logs Section (collapsed by default to keep comments/attachments visible) */}
-              <div className="border-t border-subtle pt-5">
-                <button
-                  type="button"
-                  onClick={() => setTimeLogsExpanded((prev) => !prev)}
-                  aria-expanded={timeLogsExpanded}
-                  className="flex w-full items-center justify-between gap-2 text-left rounded-md py-1 hover:bg-layer-1 transition-colors px-1 -mx-1"
-                >
-                  <span className="inline-flex items-center gap-1.5 text-12 font-semibold uppercase tracking-wide text-tertiary">
-                    {timeLogsExpanded ? (
-                      <ChevronDown className="h-3.5 w-3.5 text-icon-tertiary" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5 text-icon-tertiary" />
-                    )}
-                    <Clock className="h-3.5 w-3.5 text-icon-tertiary" />
-                    <span>{tPlanner("timeLogs.title")}</span>
-                  </span>
-                  {totalLoggedMinutes > 0 && (
-                    <span className="rounded-full bg-layer-2 border border-subtle px-1.5 h-5 inline-flex items-center text-11 font-medium text-secondary tabular-nums">
-                      {tPlanner("timeLogs.total", { value: formatMinutes(totalLoggedMinutes, tPlanner) })}
-                    </span>
-                  )}
-                </button>
-                {timeLogsExpanded && (
-                  <div className="mt-3">
-                    <IssueTimeLogsPanel
-                      workspaceId={wsId}
-                      projectId={projId}
-                      issueId={issue.id}
-                      canWrite={canWrite}
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* Linked Infrastructure Entities Section */}
-              <div className="border-t border-subtle pt-5">
-                <IssueEntityLinksPanel
-                  wsId={wsId}
-                  projId={projId}
-                  issueId={issue.id}
-                  canWrite={canWrite}
-                />
-              </div>
-
-              {/* Git Links Section */}
-              <div className="border-t border-subtle pt-5">
-                <IssueGitLinksPanel
-                  workspaceId={wsId}
-                  projectId={projId}
-                  issueId={issue.id}
-                  readOnly={!canWrite}
-                />
-              </div>
-
-              {/* Optional AI Actions */}
-              <div className="flex items-center justify-end">
-                <AiAssistActions
-                  wsId={wsId}
-                  mode="actions"
-                  projectId={projId}
-                  issueId={issue.id}
-                  text={issue.description ?? ""}
-                  hideWhenDisabled
-                />
-              </div>
-
-              {/* Attachments Section */}
+              {/* Attachments Section (above secondary metadata so mockups stay visible) */}
               <section
                 className="space-y-2.5 border-t border-subtle pt-5"
                 onDragOver={(e) => {
@@ -1353,6 +1276,83 @@ export function IssueDetailDrawer({
                   </p>
                 )}
               </section>
+
+              {/* Custom Fields Section */}
+              <div className="border-t border-subtle pt-5">
+                <IssueCustomFieldsPanel
+                  workspaceId={wsId}
+                  projectId={projId}
+                  issueId={issue.id}
+                  readOnly={!canWrite}
+                />
+              </div>
+
+              {/* Time Logs Section (collapsed by default to keep comments/attachments visible) */}
+              <div className="border-t border-subtle pt-5">
+                <button
+                  type="button"
+                  onClick={() => setTimeLogsExpanded((prev) => !prev)}
+                  aria-expanded={timeLogsExpanded}
+                  className="flex w-full items-center justify-between gap-2 text-left rounded-md py-1 hover:bg-layer-1 transition-colors px-1 -mx-1"
+                >
+                  <span className="inline-flex items-center gap-1.5 text-12 font-semibold uppercase tracking-wide text-tertiary">
+                    {timeLogsExpanded ? (
+                      <ChevronDown className="h-3.5 w-3.5 text-icon-tertiary" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 text-icon-tertiary" />
+                    )}
+                    <Clock className="h-3.5 w-3.5 text-icon-tertiary" />
+                    <span>{tPlanner("timeLogs.title")}</span>
+                  </span>
+                  {totalLoggedMinutes > 0 && (
+                    <span className="rounded-full bg-layer-2 border border-subtle px-1.5 h-5 inline-flex items-center text-11 font-medium text-secondary tabular-nums">
+                      {tPlanner("timeLogs.total", { value: formatMinutes(totalLoggedMinutes, tPlanner) })}
+                    </span>
+                  )}
+                </button>
+                {timeLogsExpanded && (
+                  <div className="mt-3">
+                    <IssueTimeLogsPanel
+                      workspaceId={wsId}
+                      projectId={projId}
+                      issueId={issue.id}
+                      canWrite={canWrite}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Linked Infrastructure Entities Section */}
+              <div className="border-t border-subtle pt-5">
+                <IssueEntityLinksPanel
+                  wsId={wsId}
+                  projId={projId}
+                  issueId={issue.id}
+                  canWrite={canWrite}
+                />
+              </div>
+
+              {/* Git Links Section */}
+              <div className="border-t border-subtle pt-5">
+                <IssueGitLinksPanel
+                  workspaceId={wsId}
+                  projectId={projId}
+                  issueId={issue.id}
+                  readOnly={!canWrite}
+                />
+              </div>
+
+              {/* Optional AI Actions */}
+              <div className="flex items-center justify-end">
+                <AiAssistActions
+                  wsId={wsId}
+                  mode="actions"
+                  projectId={projId}
+                  issueId={issue.id}
+                  text={issue.description ?? ""}
+                  hideWhenDisabled
+                />
+              </div>
 
               {/* Comments & Activity Tabs */}
               <section className="space-y-4 border-t border-subtle pt-5">
