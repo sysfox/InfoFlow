@@ -442,8 +442,8 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to create intake items"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -503,8 +503,8 @@ func (h *Handler) Accept(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to accept intake items"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -848,8 +848,8 @@ func (h *Handler) Decline(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to decline intake items"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -944,8 +944,8 @@ func (h *Handler) Duplicate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to mark intake items as duplicate"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -1047,8 +1047,8 @@ func (h *Handler) Snooze(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to snooze intake items"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -1140,8 +1140,8 @@ func (h *Handler) Reopen(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to reopen intake items"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -1213,8 +1213,8 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to delete intake items"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 

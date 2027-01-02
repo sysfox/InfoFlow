@@ -60,19 +60,21 @@ func (h *Handler) RegisterRoutes(r chi.Router) {
 }
 
 type checkinAccess struct {
-	wsRole   string
-	canRead  bool
-	canWrite bool
-	canAdmin bool
+	wsRole     string
+	canRead    bool
+	canWrite   bool
+	canAdmin   bool
+	isArchived bool
 }
 
 func computeProjectCheckinAccess(wsRole string, pa auth.ProjectAccess, isCreator bool) checkinAccess {
 	isManager := auth.IsWorkspaceManager(wsRole)
 	return checkinAccess{
-		wsRole:   wsRole,
-		canRead:  pa.CanRead,
-		canWrite: pa.CanWrite,
-		canAdmin: isManager || pa.CanAdmin || (pa.CanWrite && isCreator),
+		wsRole:     wsRole,
+		canRead:    pa.CanRead,
+		canWrite:   pa.CanWrite,
+		canAdmin:   isManager || pa.CanAdmin || (pa.CanWrite && isCreator),
+		isArchived: pa.IsArchived,
 	}
 }
 
@@ -285,8 +287,8 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, err)
 			return
 		}
-		if !pa.CanWrite {
-			httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to create check-ins"))
+		if err := auth.RequireProjectWritable(pa); err != nil {
+			httpx.WriteError(w, err)
 			return
 		}
 	} else if wsRole == auth.RoleGuest {
@@ -625,6 +627,10 @@ func (h *Handler) UpsertResponse(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to submit check-in responses"))
 		return
 	}
+	if acc.isArchived {
+		httpx.WriteError(w, httpx.Conflict("PROJECT_ARCHIVED", "project is archived"))
+		return
+	}
 	if !ci.IsEnabled {
 		httpx.WriteError(w, httpx.BadRequest("CHECKIN_DISABLED", "this check-in is disabled"))
 		return
@@ -702,6 +708,10 @@ func (h *Handler) DeleteResponse(w http.ResponseWriter, r *http.Request) {
 	}
 	if !acc.canWrite {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to delete check-in responses"))
+		return
+	}
+	if acc.isArchived {
+		httpx.WriteError(w, httpx.Conflict("PROJECT_ARCHIVED", "project is archived"))
 		return
 	}
 

@@ -638,8 +638,8 @@ func (h *Handler) CreateIssueLink(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to create git links"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	if err := h.ensureIssue(r.Context(), wsID, projID, issueID); err != nil {
@@ -736,8 +736,8 @@ func (h *Handler) DeleteIssueLink(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to delete git links"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	if err := h.ensureIssue(r.Context(), wsID, projID, issueID); err != nil {

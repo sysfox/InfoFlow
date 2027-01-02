@@ -146,8 +146,10 @@ func (h *Handler) requireIssueAccess(r *http.Request, write bool) (wsID, projID,
 	if !access.CanRead {
 		return uuid.Nil, uuid.Nil, uuid.Nil, principal, access, httpx.NotFound("project not found")
 	}
-	if write && !access.CanWrite {
-		return uuid.Nil, uuid.Nil, uuid.Nil, principal, access, httpx.Forbidden("FORBIDDEN", "insufficient project permissions")
+	if write {
+		if err := auth.RequireProjectWritable(access); err != nil {
+			return uuid.Nil, uuid.Nil, uuid.Nil, principal, access, err
+		}
 	}
 	var exists bool
 	if err := h.db.QueryRow(r.Context(), `

@@ -144,9 +144,10 @@ type updateRequest struct {
 }
 
 type scopeAccess struct {
-	canRead  bool
-	canWrite bool
-	canAdmin bool
+	canRead    bool
+	canWrite   bool
+	canAdmin   bool
+	isArchived bool
 }
 
 func (h *Handler) resolveScopeAccess(ctx context.Context, wsID uuid.UUID, projectID *uuid.UUID, userID uuid.UUID) (scopeAccess, error) {
@@ -169,9 +170,10 @@ func (h *Handler) resolveScopeAccess(ctx context.Context, wsID uuid.UUID, projec
 		return scopeAccess{}, err
 	}
 	return scopeAccess{
-		canRead:  access.CanRead,
-		canWrite: access.CanWrite,
-		canAdmin: access.CanAdmin,
+		canRead:    access.CanRead,
+		canWrite:   access.CanWrite,
+		canAdmin:   access.CanAdmin,
+		isArchived: access.IsArchived,
 	}, nil
 }
 
@@ -379,6 +381,10 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	if !access.canWrite {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to create pages"))
+		return
+	}
+	if access.isArchived {
+		httpx.WriteError(w, httpx.Conflict("PROJECT_ARCHIVED", "project is archived"))
 		return
 	}
 	if req.IsLocked && !access.canAdmin {
@@ -686,6 +692,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to update pages"))
 		return
 	}
+	if access.isArchived {
+		httpx.WriteError(w, httpx.Conflict("PROJECT_ARCHIVED", "project is archived"))
+		return
+	}
 
 	var req updateRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
@@ -904,6 +914,10 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	if !access.canWrite {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to delete pages"))
+		return
+	}
+	if access.isArchived {
+		httpx.WriteError(w, httpx.Conflict("PROJECT_ARCHIVED", "project is archived"))
 		return
 	}
 	if cur.IsLocked && !access.canAdmin {

@@ -707,6 +707,10 @@ func (h *Handler) AttachInitiativeProject(w http.ResponseWriter, r *http.Request
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions on project"))
 		return
 	}
+	if access.IsArchived {
+		httpx.WriteError(w, httpx.Conflict("PROJECT_ARCHIVED", "project is archived"))
+		return
+	}
 
 	var exists bool
 	if err := h.db.QueryRow(r.Context(), `
@@ -771,6 +775,10 @@ func (h *Handler) DetachInitiativeProject(w http.ResponseWriter, r *http.Request
 	}
 	if !access.CanWrite && !auth.IsWorkspaceManager(wsRole) {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions on project"))
+		return
+	}
+	if access.IsArchived {
+		httpx.WriteError(w, httpx.Conflict("PROJECT_ARCHIVED", "project is archived"))
 		return
 	}
 

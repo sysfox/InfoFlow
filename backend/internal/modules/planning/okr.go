@@ -187,8 +187,10 @@ func (h *Handler) validateObjectiveRefs(ctx context.Context, wsID, userID uuid.U
 		if err != nil {
 			return err
 		}
-		if write && !access.CanWrite {
-			return httpx.Forbidden("FORBIDDEN", "insufficient permissions on project")
+		if write {
+			if err := auth.RequireProjectWritable(access); err != nil {
+				return err
+			}
 		}
 	}
 	if initID != nil {
@@ -369,8 +371,10 @@ func (h *Handler) authorizeObjective(ctx context.Context, wsID, objID, userID uu
 		if err != nil {
 			return Objective{}, err
 		}
-		if write && !access.CanWrite {
-			return Objective{}, httpx.Forbidden("FORBIDDEN", "insufficient permissions on objective project")
+		if write {
+			if err := auth.RequireProjectWritable(access); err != nil {
+				return Objective{}, err
+			}
 		}
 	} else {
 		wsRole, err := auth.GetWorkspaceRole(ctx, h.db, wsID, userID)

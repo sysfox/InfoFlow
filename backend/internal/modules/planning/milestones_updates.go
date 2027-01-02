@@ -135,8 +135,8 @@ func (h *Handler) CreateMilestone(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to create milestones"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -214,8 +214,8 @@ func (h *Handler) UpdateMilestone(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to update milestones"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -335,8 +335,8 @@ func (h *Handler) DeleteMilestone(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to delete milestones"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -484,8 +484,8 @@ func (h *Handler) CreateProjectUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to post project updates"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -553,8 +553,8 @@ func (h *Handler) UpdateProjectUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -651,8 +651,8 @@ func (h *Handler) DeleteProjectUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -852,8 +852,8 @@ func (h *Handler) CreateHillChartDot(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to create hill chart dots"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -925,8 +925,8 @@ func (h *Handler) UpdateHillChartDot(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to update hill chart dots"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -1027,8 +1027,8 @@ func (h *Handler) DeleteHillChartDot(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to delete hill chart dots"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 

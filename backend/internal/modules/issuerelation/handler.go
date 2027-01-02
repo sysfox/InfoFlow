@@ -102,8 +102,10 @@ func (h *Handler) requireIssueAccess(r *http.Request, write bool) (wsID, projID,
 	if !access.CanRead {
 		return uuid.Nil, uuid.Nil, uuid.Nil, principal, httpx.NotFound("project not found")
 	}
-	if write && !access.CanWrite {
-		return uuid.Nil, uuid.Nil, uuid.Nil, principal, httpx.Forbidden("FORBIDDEN", "insufficient project permissions")
+	if write {
+		if err := auth.RequireProjectWritable(access); err != nil {
+			return uuid.Nil, uuid.Nil, uuid.Nil, principal, err
+		}
 	}
 
 	var exists bool
@@ -376,8 +378,8 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.NotFound("target issue not found"))
 		return
 	}
-	if !targetAccess.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions on target project"))
+	if err := auth.RequireProjectWritable(targetAccess); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -506,8 +508,8 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, httpx.NotFound("relation not found"))
 			return
 		}
-		if !otherAccess.CanWrite {
-			httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to delete this relation"))
+		if err := auth.RequireProjectWritable(otherAccess); err != nil {
+			httpx.WriteError(w, err)
 			return
 		}
 	}

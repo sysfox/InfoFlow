@@ -320,8 +320,8 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, err)
 			return
 		}
-		if !access.CanWrite {
-			httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to upload to this issue"))
+		if err := auth.RequireProjectWritable(access); err != nil {
+			httpx.WriteError(w, err)
 			return
 		}
 		hasScopeCheck = true
@@ -370,8 +370,8 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 				httpx.WriteError(w, err)
 				return
 			}
-			if !access.CanWrite {
-				httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to upload to this page"))
+			if err := auth.RequireProjectWritable(access); err != nil {
+				httpx.WriteError(w, err)
 				return
 			}
 			if pageLocked && !access.CanAdmin {
@@ -389,8 +389,8 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 				httpx.WriteError(w, err)
 				return
 			}
-			if !access.CanWrite {
-				httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to upload to this project"))
+			if err := auth.RequireProjectWritable(access); err != nil {
+				httpx.WriteError(w, err)
 				return
 			}
 		} else {
@@ -751,8 +751,8 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, err)
 			return
 		}
-		if !access.CanWrite {
-			httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to delete this attachment"))
+		if err := auth.RequireProjectWritable(access); err != nil {
+			httpx.WriteError(w, err)
 			return
 		}
 		if pageLocked && !access.CanAdmin {

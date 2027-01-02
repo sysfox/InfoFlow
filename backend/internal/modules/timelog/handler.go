@@ -275,8 +275,8 @@ func (h *Handler) CreateTimeLog(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to log time"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	if err := h.ensureIssueInProject(r.Context(), wsID, projID, issueID); err != nil {
@@ -350,8 +350,8 @@ func (h *Handler) UpdateTimeLog(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to update time logs"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -441,8 +441,8 @@ func (h *Handler) DeleteTimeLog(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to delete time logs"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 

@@ -284,8 +284,8 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to create modules"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -402,8 +402,8 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to update modules"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -554,8 +554,8 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to delete modules"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -607,8 +607,8 @@ func (h *Handler) AddIssue(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to modify module issues"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -685,8 +685,8 @@ func (h *Handler) RemoveIssue(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !access.CanWrite {
-		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to modify module issues"))
+	if err := auth.RequireProjectWritable(access); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
