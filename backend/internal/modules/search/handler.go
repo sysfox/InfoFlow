@@ -335,21 +335,21 @@ func buildChannelMessageSearchArgs(
 	// - workspace private channel: creator only
 	// - project private channel: project admin, or creator with project write role
 	privClause := `(
-		(c.project_id IS NULL AND c.slug LIKE 'dm:%' AND (SPLIT_PART(c.slug, ':', 2) = $2::text OR SPLIT_PART(c.slug, ':', 3) = $2::text))
+		(c.project_id IS NULL AND c.slug LIKE 'dm:%' AND (SPLIT_PART(c.slug, ':', 2) = $2::uuid::text OR SPLIT_PART(c.slug, ':', 3) = $2::uuid::text))
 		OR (c.slug NOT LIKE 'dm:%' AND (c.is_private = FALSE OR $3 = TRUE`
 	if !isManager {
-		privClause += ` OR (c.project_id IS NULL AND c.created_by = $2)`
+		privClause += ` OR (c.project_id IS NULL AND c.created_by = $2::uuid)`
 		privClause += ` OR (c.project_id IS NOT NULL AND EXISTS (
 			SELECT 1 FROM project_members pm
-			WHERE pm.project_id = c.project_id AND pm.user_id = $2
-			  AND (pm.role = 'admin' OR (pm.role = 'member' AND c.created_by = $2))
+			WHERE pm.project_id = c.project_id AND pm.user_id = $2::uuid
+			  AND (pm.role = 'admin' OR (pm.role = 'member' AND c.created_by = $2::uuid))
 		))`
 		// For public projects where member has no explicit project_members row,
 		// they have implicit member (write) access and can see their own private channel.
 		if wsRole != auth.RoleGuest {
-			privClause += ` OR (c.project_id IS NOT NULL AND c.created_by = $2 AND NOT EXISTS (
+			privClause += ` OR (c.project_id IS NOT NULL AND c.created_by = $2::uuid AND NOT EXISTS (
 				SELECT 1 FROM project_members pm
-				WHERE pm.project_id = c.project_id AND pm.user_id = $2
+				WHERE pm.project_id = c.project_id AND pm.user_id = $2::uuid
 			))`
 		}
 	}
