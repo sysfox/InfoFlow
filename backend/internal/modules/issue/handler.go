@@ -757,6 +757,12 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 
 	// Lock child and target parent in deterministic UUID order to prevent concurrent A->B / B->A cycles & deadlocks.
 	if req.ParentID.Set && req.ParentID.Value != nil {
+		// Serialize every parent change in this project: row locks on {self, newParent} alone cannot stop
+		// disjoint concurrent edits (B->A, D->C, then A->D and C->B) from closing a cycle.
+		if _, lockErr := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "issue-hierarchy:"+projID.String()); lockErr != nil {
+			httpx.WriteError(w, lockErr)
+			return
+		}
 		lockRows, lockErr := tx.Query(ctx, `
 			SELECT id FROM issues
 			WHERE project_id = $1 AND workspace_id = $2 AND id = ANY($3)
