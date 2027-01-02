@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -163,4 +164,22 @@ func TestRequireSystemOwnerMiddleware(t *testing.T) {
 			t.Fatalf("expected 200, got %d", rec.Code)
 		}
 	})
+}
+
+func TestRequireProjectWritable(t *testing.T) {
+	if err := RequireProjectWritable(ProjectAccess{CanWrite: true, IsArchived: false}); err != nil {
+		t.Fatalf("expected active writable project to pass, got %v", err)
+	}
+
+	err := RequireProjectWritable(ProjectAccess{CanWrite: false, IsArchived: false})
+	var apiErr *httpx.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code != "FORBIDDEN" {
+		t.Fatalf("expected 403 FORBIDDEN for read-only access, got %v", err)
+	}
+
+	err = RequireProjectWritable(ProjectAccess{CanWrite: true, IsArchived: true})
+	apiErr = nil
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict || apiErr.Code != "PROJECT_ARCHIVED" {
+		t.Fatalf("expected 409 PROJECT_ARCHIVED for archived project, got %v", err)
+	}
 }

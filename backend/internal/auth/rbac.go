@@ -27,10 +27,22 @@ type ProjectAccess struct {
 	WorkspaceRole    string
 	ProjectRole      string
 	IsPrivate        bool
+	IsArchived       bool
 	CanRead          bool
 	CanWrite         bool
 	CanAdmin         bool
 	CanDeleteProject bool
+}
+
+// RequireProjectWritable rejects read-only callers (403) and mutations on archived projects (409).
+func RequireProjectWritable(access ProjectAccess) error {
+	if !access.CanWrite {
+		return httpx.Forbidden("FORBIDDEN", "insufficient project permissions")
+	}
+	if access.IsArchived {
+		return httpx.Conflict("PROJECT_ARCHIVED", "project is archived")
+	}
+	return nil
 }
 
 func GetWorkspaceRole(ctx context.Context, db *db.Manager, wsID, userID uuid.UUID) (string, error) {
@@ -76,13 +88,14 @@ func GetProjectAccess(ctx context.Context, db *db.Manager, wsID, projID, userID 
 	}
 
 	var isPrivate bool
+	var isArchived bool
 	var projRole *string
 	err = db.QueryRow(ctx, `
-		SELECT p.is_private, pm.role
+		SELECT p.is_private, p.is_archived, pm.role
 		FROM projects p
 		LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $3
 		WHERE p.id = $1 AND p.workspace_id = $2
-	`, projID, wsID, userID).Scan(&isPrivate, &projRole)
+	`, projID, wsID, userID).Scan(&isPrivate, &isArchived, &projRole)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ProjectAccess{}, httpx.NotFound("project not found")
@@ -93,6 +106,7 @@ func GetProjectAccess(ctx context.Context, db *db.Manager, wsID, projID, userID 
 	access := ProjectAccess{
 		WorkspaceRole: wsRole,
 		IsPrivate:     isPrivate,
+		IsArchived:    isArchived,
 	}
 
 	switch wsRole {
