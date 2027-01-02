@@ -75,6 +75,7 @@ type transferEntry struct {
 	meta      TransferMeta
 	reader    io.ReadCloser
 	writer    io.WriteCloser
+	onHeaders func(http.Header)
 	expiresAt time.Time
 }
 
@@ -191,6 +192,10 @@ func clampTransferTTL(ttl time.Duration, fallback time.Duration) time.Duration {
 }
 
 func (r *TransferRegistry) registerWithTTL(meta TransferMeta, reader io.ReadCloser, writer io.WriteCloser, ttl time.Duration) (string, time.Time, error) {
+	return r.registerWithHeaders(meta, reader, writer, ttl, nil)
+}
+
+func (r *TransferRegistry) registerWithHeaders(meta TransferMeta, reader io.ReadCloser, writer io.WriteCloser, ttl time.Duration, onHeaders func(http.Header)) (string, time.Time, error) {
 	tokenID, err := randomTokenID()
 	if err != nil {
 		return "", time.Time{}, err
@@ -219,6 +224,7 @@ func (r *TransferRegistry) registerWithTTL(meta TransferMeta, reader io.ReadClos
 		meta:      meta,
 		reader:    reader,
 		writer:    writer,
+		onHeaders: onHeaders,
 		expiresAt: expiresAt,
 	}
 	r.mu.Unlock()
@@ -264,11 +270,17 @@ func (r *TransferRegistry) CreatePushTicket(meta TransferMeta, writer io.WriteCl
 
 // CreatePushTicketWithTTL registers an agent->server stream (PUT) with a bounded TTL (10s..15m).
 func (r *TransferRegistry) CreatePushTicketWithTTL(meta TransferMeta, writer io.WriteCloser, ttl time.Duration) (string, time.Time, error) {
+	return r.CreatePushTicketWithHeaders(meta, writer, ttl, nil)
+}
+
+// CreatePushTicketWithHeaders registers an agent->server stream (PUT) with a bounded TTL
+// and an optional callback invoked with a clone of the incoming request headers before body copy begins.
+func (r *TransferRegistry) CreatePushTicketWithHeaders(meta TransferMeta, writer io.WriteCloser, ttl time.Duration, onHeaders func(http.Header)) (string, time.Time, error) {
 	if writer == nil {
 		return "", time.Time{}, errors.New("push transfer writer must not be nil")
 	}
 	meta.Direction = TransferPush
-	return r.registerWithTTL(meta, nil, writer, clampTransferTTL(ttl, r.ttl))
+	return r.registerWithHeaders(meta, nil, writer, clampTransferTTL(ttl, r.ttl), onHeaders)
 }
 
 // Len returns the number of unclaimed tickets currently held in memory.
@@ -496,6 +508,10 @@ func servePullStream(w http.ResponseWriter, req *http.Request, entry *transferEn
 
 func servePushStream(w http.ResponseWriter, req *http.Request, entry *transferEntry) {
 	defer func() { _ = req.Body.Close() }()
+
+	if entry.onHeaders != nil {
+		entry.onHeaders(req.Header.Clone())
+	}
 
 	done := make(chan struct{})
 	watcherDone := make(chan struct{})

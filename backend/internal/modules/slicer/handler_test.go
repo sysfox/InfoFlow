@@ -129,7 +129,7 @@ func TestProbeWorkerHealthAndRelaySlice(t *testing.T) {
 			seenSliceAuth = r.Header.Get("Authorization")
 			seenContentType = r.Header.Get("Content-Type")
 			_, _ = io.ReadAll(r.Body)
-			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Type", "application/vnd.ms-package.3dmanufacturing-3dmodel+xml")
 			w.Header().Set("Content-Disposition", `attachment; filename="plate_1.gcode.3mf"`)
 			w.Header().Set("X-Slice-Stats", `{"layerCount":10}`)
 			_, _ = w.Write([]byte("PK\x03\x04fake3mf"))
@@ -144,8 +144,12 @@ func TestProbeWorkerHealthAndRelaySlice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encrypt: %v", err)
 	}
+	var seenSliceTimeout time.Duration
 	h := NewHandler(nil, secret)
 	h.httpClientFactory = func(timeout time.Duration) *http.Client {
+		if timeout > seenSliceTimeout {
+			seenSliceTimeout = timeout
+		}
 		return &http.Client{Timeout: timeout}
 	}
 
@@ -182,6 +186,12 @@ func TestProbeWorkerHealthAndRelaySlice(t *testing.T) {
 	}
 	if rr.Header().Get("X-Slice-Stats") != `{"layerCount":10}` {
 		t.Fatalf("expected X-Slice-Stats preserved, got %q", rr.Header().Get("X-Slice-Stats"))
+	}
+	if seenSliceTimeout < 210*time.Second {
+		t.Fatalf("expected relay upstream timeout >= 210s, got %s", seenSliceTimeout)
+	}
+	if got := rr.Header().Get("Content-Type"); got != "application/vnd.ms-package.3dmanufacturing-3dmodel+xml" {
+		t.Fatalf("expected upstream Content-Type preserved, got %q", got)
 	}
 	if rr.Body.String() != "PK\x03\x04fake3mf" {
 		t.Fatalf("unexpected relayed body: %q", rr.Body.String())

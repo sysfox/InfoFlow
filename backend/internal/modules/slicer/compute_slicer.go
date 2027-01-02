@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -368,6 +369,14 @@ func parseOptionalArrange(raw string) (*bool, error) {
 	return &v, nil
 }
 
+const (
+	defaultComputeSliceTimeoutSec = 180
+	computeSliceRPCMargin         = 180 * time.Second
+	computeSlicePullTicketTTL     = 3 * time.Minute
+	computeSlicePushTicketTTL     = 7 * time.Minute
+	maxSliceStatsHeaderBytes      = 4096
+)
+
 func buildComputeSliceRPCPayload(
 	sliceID uuid.UUID,
 	filename string,
@@ -386,7 +395,7 @@ func buildComputeSliceRPCPayload(
 		"output_transfer_url": "/api/v1/agent/compute/transfers/" + pushTicket,
 		"max_input_bytes":     maxWorkerSliceUploadBytes,
 		"max_output_bytes":    maxWorkerSliceUploadBytes,
-		"timeout_sec":         180,
+		"timeout_sec":         defaultComputeSliceTimeoutSec,
 	}
 	if b := strings.ToLower(strings.TrimSpace(brand)); b != "" {
 		if len(b) > 64 {
@@ -444,7 +453,55 @@ func parseGcodeDurationSeconds(raw string) (int64, bool) {
 	return total, matched
 }
 
+func mergeSliceStatsMap(stats map[string]any, raw json.RawMessage) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return
+	}
+	var parsed map[string]any
+	if json.Unmarshal(raw, &parsed) != nil {
+		return
+	}
+	if e, ok := parsed["engine"].(string); ok && strings.TrimSpace(e) != "" {
+		stats["engine"] = strings.TrimSpace(e)
+	}
+	if v, ok := parsed["version"].(string); ok && strings.TrimSpace(v) != "" {
+		stats["version"] = strings.TrimSpace(v)
+	}
+	if f, ok := parsed["filename"].(string); ok && strings.TrimSpace(f) != "" {
+		stats["filename"] = strings.TrimSpace(f)
+	}
+	for _, key := range []string{"bytes", "layerCount", "estimatedSeconds", "filamentWeightG", "filamentLengthMm"} {
+		if val, exists := parsed[key]; exists && val != nil {
+			stats[key] = val
+		}
+	}
+	if _, ok := stats["layerCount"]; !ok {
+		if val, exists := parsed["layer_count"]; exists && val != nil {
+			stats["layerCount"] = val
+		}
+	}
+	if _, ok := stats["estimatedSeconds"]; !ok {
+		if val, exists := parsed["estimated_seconds"]; exists && val != nil {
+			stats["estimatedSeconds"] = val
+		}
+	}
+	if _, ok := stats["filamentWeightG"]; !ok {
+		if val, exists := parsed["filament_weight_g"]; exists && val != nil {
+			stats["filamentWeightG"] = val
+		}
+	}
+	if _, ok := stats["filamentLengthMm"]; !ok {
+		if val, exists := parsed["filament_length_mm"]; exists && val != nil {
+			stats["filamentLengthMm"] = val
+		}
+	}
+}
+
 func buildComputeSliceStats(row computeSlicerRow, rpcPayload json.RawMessage, firstChunk []byte, isZip bool) string {
+	return buildComputeSliceStatsWithHeader(row, rpcPayload, nil, firstChunk, isZip)
+}
+
+func buildComputeSliceStatsWithHeader(row computeSlicerRow, rpcPayload, pushHeaderStats json.RawMessage, firstChunk []byte, isZip bool) string {
 	engine := strings.TrimSpace(row.dto.SlicerEngine)
 	if engine == "" {
 		engine = "orcaslicer"
@@ -457,45 +514,8 @@ func buildComputeSliceStats(row computeSlicerRow, rpcPayload json.RawMessage, fi
 		stats["version"] = ver
 	}
 
-	if len(bytes.TrimSpace(rpcPayload)) > 0 {
-		var parsed map[string]any
-		if json.Unmarshal(rpcPayload, &parsed) == nil {
-			if e, ok := parsed["engine"].(string); ok && strings.TrimSpace(e) != "" {
-				stats["engine"] = strings.TrimSpace(e)
-			}
-			if v, ok := parsed["version"].(string); ok && strings.TrimSpace(v) != "" {
-				stats["version"] = strings.TrimSpace(v)
-			}
-			if f, ok := parsed["filename"].(string); ok && strings.TrimSpace(f) != "" {
-				stats["filename"] = strings.TrimSpace(f)
-			}
-			for _, key := range []string{"bytes", "layerCount", "estimatedSeconds", "filamentWeightG", "filamentLengthMm"} {
-				if val, exists := parsed[key]; exists && val != nil {
-					stats[key] = val
-				}
-			}
-			if _, ok := stats["layerCount"]; !ok {
-				if val, exists := parsed["layer_count"]; exists && val != nil {
-					stats["layerCount"] = val
-				}
-			}
-			if _, ok := stats["estimatedSeconds"]; !ok {
-				if val, exists := parsed["estimated_seconds"]; exists && val != nil {
-					stats["estimatedSeconds"] = val
-				}
-			}
-			if _, ok := stats["filamentWeightG"]; !ok {
-				if val, exists := parsed["filament_weight_g"]; exists && val != nil {
-					stats["filamentWeightG"] = val
-				}
-			}
-			if _, ok := stats["filamentLengthMm"]; !ok {
-				if val, exists := parsed["filament_length_mm"]; exists && val != nil {
-					stats["filamentLengthMm"] = val
-				}
-			}
-		}
-	}
+	mergeSliceStatsMap(stats, pushHeaderStats)
+	mergeSliceStatsMap(stats, rpcPayload)
 
 	if !isZip && len(firstChunk) > 0 {
 		for _, line := range strings.Split(string(firstChunk), "\n") {
@@ -584,7 +604,7 @@ func (h *Handler) SliceWithComputeNode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(5 * time.Minute))
+	_ = rc.SetReadDeadline(time.Now().Add(computeSlicePushTicketTTL))
 	r.Body = http.MaxBytesReader(w, r.Body, maxWorkerSliceUploadBytes)
 
 	defer func() {
@@ -632,19 +652,31 @@ func (h *Handler) SliceWithComputeNode(w http.ResponseWriter, r *http.Request) {
 		WorkspaceID: wsID,
 		Filename:    filename,
 		MaxBytes:    maxWorkerSliceUploadBytes,
-	}, io.NopCloser(io.LimitReader(file, maxWorkerSliceUploadBytes)), 2*time.Minute)
+	}, io.NopCloser(io.LimitReader(file, maxWorkerSliceUploadBytes)), computeSlicePullTicketTTL)
 	if err != nil {
 		httpx.WriteError(w, httpx.NewError(http.StatusServiceUnavailable, "TRANSFER_BUSY", err.Error()))
 		return
 	}
 
+	var pushMetaMu sync.Mutex
+	var pushStatsHeader json.RawMessage
+	var pushFilename string
 	outPR, outPW := io.Pipe()
-	pushTicket, _, err := h.computeTransfers.CreatePushTicketWithTTL(compute.TransferMeta{
+	pushTicket, _, err := h.computeTransfers.CreatePushTicketWithHeaders(compute.TransferMeta{
 		NodeID:      nodeID,
 		WorkspaceID: wsID,
 		Filename:    sliceOutputStem(filename) + ".gcode.3mf",
 		MaxBytes:    maxWorkerSliceUploadBytes,
-	}, outPW, 5*time.Minute)
+	}, outPW, computeSlicePushTicketTTL, func(hdr http.Header) {
+		pushMetaMu.Lock()
+		defer pushMetaMu.Unlock()
+		if raw := strings.TrimSpace(hdr.Get("X-Slice-Stats")); raw != "" && len(raw) <= maxSliceStatsHeaderBytes && json.Valid([]byte(raw)) {
+			pushStatsHeader = json.RawMessage(raw)
+		}
+		if fn := strings.TrimSpace(hdr.Get("X-Slice-Filename")); fn != "" && len(fn) <= 200 {
+			pushFilename = safeSliceFilename(fn)
+		}
+	})
 	if err != nil {
 		_ = outPR.Close()
 		_ = outPW.Close()
@@ -659,7 +691,8 @@ func (h *Handler) SliceWithComputeNode(w http.ResponseWriter, r *http.Request) {
 		h.computeTransfers.Abort(pushTicket, errors.New("slice request ended"))
 	}()
 
-	rpcCtx, cancelRPC := context.WithTimeout(r.Context(), 3*time.Minute)
+	rpcTimeout := time.Duration(defaultComputeSliceTimeoutSec)*time.Second + computeSliceRPCMargin
+	rpcCtx, cancelRPC := context.WithTimeout(r.Context(), rpcTimeout)
 	defer cancelRPC()
 
 	ctxDone := make(chan struct{})
@@ -678,7 +711,7 @@ func (h *Handler) SliceWithComputeNode(w http.ResponseWriter, r *http.Request) {
 	rpcCh := make(chan computeSliceRPCResult, 1)
 	go func() {
 		rpcPayload := buildComputeSliceRPCPayload(sliceID, filename, brand, model, arrange, settings, pullTicket, pushTicket)
-		resp, rpcErr := h.computeHub.SendRequest(rpcCtx, nodeID, "compute.slicer_slice", rpcPayload, 3*time.Minute)
+		resp, rpcErr := h.computeHub.SendRequest(rpcCtx, nodeID, "compute.slicer_slice", rpcPayload, rpcTimeout)
 		if rpcErr != nil {
 			h.computeTransfers.Abort(pullTicket, rpcErr)
 			h.computeTransfers.Abort(pushTicket, rpcErr)
@@ -730,13 +763,21 @@ func (h *Handler) SliceWithComputeNode(w http.ResponseWriter, r *http.Request) {
 		outExt = ".gcode.3mf"
 		contentType = "application/vnd.ms-package.3dmanufacturing-3dmodel+xml"
 	}
+	pushMetaMu.Lock()
+	capturedStats := pushStatsHeader
+	capturedFilename := pushFilename
+	pushMetaMu.Unlock()
+
 	outName := sliceOutputStem(filename) + outExt
+	if capturedFilename != "" && strings.HasSuffix(strings.ToLower(capturedFilename), outExt) {
+		outName = capturedFilename
+	}
 
 	earlyRPCPayload, rpcDone := tryConsumeSliceRPC(rpcCh)
 
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(outName, `"`, "_")))
-	w.Header().Set("X-Slice-Stats", buildComputeSliceStats(row, earlyRPCPayload, firstBuf[:n], isZip))
+	w.Header().Set("X-Slice-Stats", buildComputeSliceStatsWithHeader(row, earlyRPCPayload, capturedStats, firstBuf[:n], isZip))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(firstBuf[:n])
 	if readErr == nil {

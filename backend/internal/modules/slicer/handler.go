@@ -814,6 +814,8 @@ func (h *Handler) relaySliceRequest(w http.ResponseWriter, r *http.Request, rec 
 		return httpx.Internal("failed to decrypt worker token")
 	}
 
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(5 * time.Minute))
 	r.Body = http.MaxBytesReader(w, r.Body, maxWorkerSliceUploadBytes)
 	targetURL := strings.TrimRight(rec.dto.EndpointURL, "/") + "/slice"
 	outReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, targetURL, r.Body)
@@ -827,14 +829,18 @@ func (h *Handler) relaySliceRequest(w http.ResponseWriter, r *http.Request, rec 
 		outReq.Header.Set("Authorization", "Bearer "+token)
 	}
 
-	client := h.httpClientFactory(120 * time.Second)
+	client := h.httpClientFactory(240 * time.Second)
 	resp, err := client.Do(outReq)
 	if err != nil {
 		return httpx.NewError(http.StatusBadGateway, "WORKER_UNREACHABLE", err.Error())
 	}
 	defer resp.Body.Close()
 
-	w.Header().Set("Content-Type", "application/octet-stream")
+	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ct)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if cd := resp.Header.Get("Content-Disposition"); cd != "" {
 		w.Header().Set("Content-Disposition", cd)

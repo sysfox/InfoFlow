@@ -207,6 +207,67 @@ func TestBuildComputeSliceStatsPropagationAndFallback(t *testing.T) {
 	if mf["engine"] != "orcaslicer" || mf["source"] != "compute" {
 		t.Fatalf("unexpected fallback: %v", mf)
 	}
+
+	// Push header stats captured before RPC completes are preserved
+	hdrStats := json.RawMessage(`{"engine":"orcaslicer","version":"2.3.0","layerCount":55,"estimatedSeconds":1234,"filamentWeightG":8.5,"filamentLengthMm":2800.1}`)
+	fromHdr := buildComputeSliceStatsWithHeader(row, nil, hdrStats, nil, true)
+	var mh map[string]any
+	if err := json.Unmarshal([]byte(fromHdr), &mh); err != nil {
+		t.Fatal(err)
+	}
+	if mh["layerCount"] != float64(55) || mh["estimatedSeconds"] != float64(1234) || mh["filamentWeightG"] != 8.5 {
+		t.Fatalf("unexpected header stats: %v", mh)
+	}
+}
+
+func TestPushTicketCapturesSliceStatsHeader(t *testing.T) {
+	reg := compute.NewTransferRegistry("secret", 16)
+	r := chi.NewRouter()
+	r.Put("/agent/compute/transfers/{ticket}", reg.ServeAgentTransfer)
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+
+	nodeID := uuid.New()
+	pr, pw := io.Pipe()
+	var gotStats, gotFile string
+	ticket, _, err := reg.CreatePushTicketWithHeaders(compute.TransferMeta{
+		NodeID: nodeID, WorkspaceID: uuid.New(), Filename: "cube.gcode.3mf", MaxBytes: 1024,
+	}, pw, time.Minute, func(hdr http.Header) {
+		gotStats = hdr.Get("X-Slice-Stats")
+		gotFile = hdr.Get("X-Slice-Filename")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		req, _ := http.NewRequest(http.MethodPut, srv.URL+"/agent/compute/transfers/"+ticket, strings.NewReader("PK\x03\x04data"))
+		req.Header.Set("X-Node-ID", nodeID.String())
+		req.Header.Set("X-Slice-Stats", `{"layerCount":12,"estimatedSeconds":90}`)
+		req.Header.Set("X-Slice-Filename", "cube.gcode.3mf")
+		resp, doErr := http.DefaultClient.Do(req)
+		if doErr != nil {
+			done <- doErr
+			return
+		}
+		_ = resp.Body.Close()
+		done <- nil
+	}()
+
+	data, err := io.ReadAll(pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "PK\x03\x04data" {
+		t.Fatalf("unexpected body: %q", string(data))
+	}
+	if gotStats != `{"layerCount":12,"estimatedSeconds":90}` || gotFile != "cube.gcode.3mf" {
+		t.Fatalf("unexpected captured headers: stats=%q file=%q", gotStats, gotFile)
+	}
 }
 
 func TestTryConsumeSliceRPCNoDeadlockOnEarlyErrorOrEmpty(t *testing.T) {
