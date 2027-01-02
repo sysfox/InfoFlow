@@ -84,7 +84,28 @@ func (s *LocalDiskStore) Open(_ context.Context, key string) (io.ReadCloser, err
 	if err != nil {
 		return nil, err
 	}
-	return os.Open(full)
+	linfo, err := os.Lstat(full)
+	if err != nil {
+		return nil, err
+	}
+	if !linfo.Mode().IsRegular() {
+		return nil, errors.New("storage path is not a regular file")
+	}
+	f, err := os.Open(full)
+	if err != nil {
+		return nil, err
+	}
+	finfo, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	// Re-check the opened handle to close the Lstat/Open race window.
+	if !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
+		_ = f.Close()
+		return nil, errors.New("storage path is not a regular file")
+	}
+	return f, nil
 }
 
 func (s *LocalDiskStore) Delete(_ context.Context, key string) error {

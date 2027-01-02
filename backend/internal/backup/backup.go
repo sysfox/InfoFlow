@@ -2,6 +2,7 @@ package backup
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -557,6 +558,13 @@ func addUploadsToTar(tw *tar.Writer, uploadDir string, modTime time.Time) ([]Man
 			return walkErr
 		}
 		if d.IsDir() {
+			if p != uploadDir && strings.HasPrefix(d.Name(), ".infoflow-restore-") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		// Skip symlinks, devices, sockets and FIFOs: only regular files are archived.
+		if !d.Type().IsRegular() {
 			return nil
 		}
 		name := d.Name()
@@ -571,20 +579,14 @@ func addUploadsToTar(tw *tar.Writer, uploadDir string, modTime time.Time) ([]Man
 		if strings.HasPrefix(relSlash, "..") {
 			return errors.New("upload path escapes root")
 		}
-		data, err := os.ReadFile(p)
+		entryPath := path.Join("uploads", relSlash)
+		entry, err := addFileToTar(tw, p, entryPath, relSlash, modTime)
 		if err != nil {
 			return err
 		}
-		entryPath := path.Join("uploads", relSlash)
-		if err := writeTarBytes(tw, entryPath, data, modTime); err != nil {
-			return err
+		if entry != nil {
+			entries = append(entries, *entry)
 		}
-		entries = append(entries, ManifestEntry{
-			Name:   relSlash,
-			Path:   entryPath,
-			Size:   int64(len(data)),
-			SHA256: sha256Hex(data),
-		})
 		return nil
 	})
 	return entries, err
@@ -630,6 +632,7 @@ func VerifyArchive(archivePath string) (*VerifyResult, error) {
 	actualSums := make(map[string]string)
 	actualSizes := make(map[string]int64)
 	var manifestBytes []byte
+	var expanded int64
 
 	for {
 		hdr, err := tr.Next()
@@ -652,8 +655,13 @@ func VerifyArchive(archivePath string) (*VerifyResult, error) {
 			res.Errors = append(res.Errors, fmt.Sprintf("unsafe archive path %q", hdr.Name))
 			continue
 		}
+		if hdr.Size < 0 || expanded+hdr.Size > maxArchiveExpandedBytes {
+			res.Errors = append(res.Errors, fmt.Sprintf("archive exceeds %d byte expanded size limit", maxArchiveExpandedBytes))
+			return res, nil
+		}
+		expanded += hdr.Size
 		if clean == "manifest.json" {
-			manifestBytes, err = io.ReadAll(tr)
+			manifestBytes, err = readLimited(tr, maxManifestBytes)
 			if err != nil {
 				res.Errors = append(res.Errors, "failed to read manifest.json: "+err.Error())
 				return res, nil
@@ -734,61 +742,27 @@ func RestoreArchive(ctx context.Context, mgr *db.Manager, uploadDir, archivePath
 		return nil, fmt.Errorf("backup archive integrity verification failed: %s", strings.Join(verify.Errors, "; "))
 	}
 
-	f, err := os.Open(archivePath)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	gzr, err := gzip.NewReader(f)
-	if err != nil {
-		return nil, err
-	}
-	defer gzr.Close()
-
-	tr := tar.NewReader(gzr)
-	tableData := make(map[string][]byte)
-	uploadData := make(map[string][]byte)
-	var manifest Manifest
-
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
+	restoreUploads := opts.RestoreUploads && uploadDir != ""
+	var absUpload string
+	if restoreUploads {
+		absUpload, err = filepath.Abs(uploadDir)
 		if err != nil {
 			return nil, err
 		}
-		if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink {
-			return nil, fmt.Errorf("unsafe link archive entry %q", hdr.Name)
-		}
-		if hdr.Typeflag != tar.TypeReg {
-			continue
-		}
-		clean, ok := cleanArchiveEntryPath(hdr.Name)
-		if !ok {
-			return nil, fmt.Errorf("unsafe archive path %q", hdr.Name)
-		}
-		data, err := io.ReadAll(tr)
-		if err != nil {
+		if err := os.MkdirAll(absUpload, 0o750); err != nil {
 			return nil, err
 		}
-		switch {
-		case clean == "manifest.json":
-			if err := json.Unmarshal(data, &manifest); err != nil {
-				return nil, fmt.Errorf("parse manifest.json: %w", err)
-			}
-		case strings.HasPrefix(clean, "database/") && strings.HasSuffix(clean, ".jsonl"):
-			tbl := strings.TrimSuffix(strings.TrimPrefix(clean, "database/"), ".jsonl")
-			tableData[tbl] = data
-		case strings.HasPrefix(clean, "uploads/"):
-			rel := strings.TrimPrefix(clean, "uploads/")
-			uploadData[rel] = data
-		}
 	}
+
+	// Stage every archive entry to disk (bounded) instead of holding the whole archive in memory.
+	staged, err := stageArchive(archivePath, absUpload, restoreUploads)
+	if err != nil {
+		return nil, err
+	}
+	defer staged.Close()
 
 	result := &RestoreResult{
-		SchemaVersion: manifest.SchemaVersion,
+		SchemaVersion: staged.manifest.SchemaVersion,
 		TableCounts:   map[string]int64{},
 	}
 
@@ -801,7 +775,7 @@ func RestoreArchive(ctx context.Context, mgr *db.Manager, uploadDir, archivePath
 	// Clear business tables in reverse FK order.
 	for i := len(db.BusinessTables) - 1; i >= 0; i-- {
 		tbl := db.BusinessTables[i].Name
-		if _, has := tableData[tbl]; !has {
+		if _, has := staged.tables[tbl]; !has {
 			continue
 		}
 		exists, err := db.TableExists(ctx, tx, tbl)
@@ -817,7 +791,7 @@ func RestoreArchive(ctx context.Context, mgr *db.Manager, uploadDir, archivePath
 
 	// Restore in parent-before-child FK order with 2-pass self-ref handling.
 	for _, spec := range db.BusinessTables {
-		raw, ok := tableData[spec.Name]
+		tablePath, ok := staged.tables[spec.Name]
 		if !ok {
 			continue
 		}
@@ -847,11 +821,7 @@ func RestoreArchive(ctx context.Context, mgr *db.Manager, uploadDir, archivePath
 			parentID string
 		}
 		var count int64
-		for _, lineBytes := range bytes.Split(raw, []byte{'\n'}) {
-			line := strings.TrimSpace(string(lineBytes))
-			if line == "" {
-				continue
-			}
+		err = forEachJSONLine(tablePath, func(line string) error {
 			insertLine := line
 			if spec.SelfRefColumn != "" {
 				var obj map[string]any
@@ -876,9 +846,13 @@ func RestoreArchive(ctx context.Context, mgr *db.Manager, uploadDir, archivePath
 			stmt := fmt.Sprintf("INSERT INTO %s (%s) SELECT %s FROM json_populate_record(NULL::%s, $1::json)",
 				tblIdent, colList, colList, tblIdent)
 			if _, err := tx.Exec(ctx, stmt, insertLine); err != nil {
-				return nil, fmt.Errorf("restore row in %s: %w", spec.Name, err)
+				return fmt.Errorf("restore row in %s: %w", spec.Name, err)
 			}
 			count++
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
 		for _, upd := range selfRefUpdates {
 			stmt := fmt.Sprintf("UPDATE %s SET %s = $2 WHERE id = $1",
@@ -900,28 +874,12 @@ func RestoreArchive(ctx context.Context, mgr *db.Manager, uploadDir, archivePath
 	}
 
 	// Restore uploads safely after DB commit.
-	if opts.RestoreUploads && uploadDir != "" && len(uploadData) > 0 {
-		absUpload, err := filepath.Abs(uploadDir)
+	if restoreUploads && len(staged.uploads) > 0 {
+		n, err := restoreStagedUploads(absUpload, staged.uploads)
 		if err != nil {
 			return nil, err
 		}
-		if err := os.MkdirAll(absUpload, 0o750); err != nil {
-			return nil, err
-		}
-		for rel, data := range uploadData {
-			target := filepath.Join(absUpload, filepath.FromSlash(rel))
-			check, err := filepath.Rel(absUpload, target)
-			if err != nil || strings.HasPrefix(check, "..") {
-				return nil, fmt.Errorf("upload restore path escapes root: %s", rel)
-			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
-				return nil, err
-			}
-			if err := os.WriteFile(target, data, 0o640); err != nil {
-				return nil, err
-			}
-			result.UploadsRestored++
-		}
+		result.UploadsRestored = n
 	}
 
 	result.DurationMS = time.Since(start).Milliseconds()
@@ -1193,4 +1151,306 @@ func fileSHA256(p string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// Limits applied while reading untrusted archives. Variables so tests can lower them.
+var (
+	maxManifestBytes        int64 = 64 << 20
+	maxArchiveExpandedBytes int64 = 64 << 30
+	maxJSONLRowBytes              = 256 << 20
+)
+
+// readLimited reads at most max bytes from r and fails if the stream is larger.
+func readLimited(r io.Reader, max int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > max {
+		return nil, fmt.Errorf("entry exceeds %d byte limit", max)
+	}
+	return data, nil
+}
+
+// addFileToTar streams a regular file into tw while hashing it. It returns (nil, nil) when the
+// path is not a regular file (symlink, device, socket, fifo) so callers can skip it.
+func addFileToTar(tw *tar.Writer, p, entryPath, name string, modTime time.Time) (*ManifestEntry, error) {
+	linfo, err := os.Lstat(p)
+	if err != nil {
+		return nil, err
+	}
+	if !linfo.Mode().IsRegular() {
+		return nil, nil
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	finfo, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	// Guard against a regular file being swapped for a symlink/special file between Lstat and Open.
+	if !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
+		return nil, nil
+	}
+	size := finfo.Size()
+	hdr := &tar.Header{Name: entryPath, Mode: 0o640, Size: size, ModTime: modTime}
+	if err := tw.WriteHeader(hdr); err != nil {
+		return nil, err
+	}
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(tw, h), io.LimitReader(f, size))
+	if err != nil {
+		return nil, err
+	}
+	if n != size {
+		return nil, fmt.Errorf("upload %s changed while archiving", name)
+	}
+	return &ManifestEntry{
+		Name:   name,
+		Path:   entryPath,
+		Size:   size,
+		SHA256: hex.EncodeToString(h.Sum(nil)),
+	}, nil
+}
+
+// stagedArchive holds archive entries extracted to a private temp directory.
+type stagedArchive struct {
+	dir      string
+	manifest Manifest
+	tables   map[string]string // table name -> staged .jsonl path
+	uploads  map[string]string // relative upload path -> staged file path
+}
+
+func (s *stagedArchive) Close() {
+	if s != nil && s.dir != "" {
+		_ = os.RemoveAll(s.dir)
+	}
+}
+
+// stageArchive streams a verified archive into stageRoot (or the OS temp dir when empty),
+// enforcing per-entry and total size limits and rejecting unsafe entries.
+func stageArchive(archivePath, stageRoot string, wantUploads bool) (*stagedArchive, error) {
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	gzr, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, err
+	}
+	defer gzr.Close()
+
+	dir, err := os.MkdirTemp(stageRoot, ".infoflow-restore-*")
+	if err != nil {
+		return nil, fmt.Errorf("create restore staging dir: %w", err)
+	}
+	st := &stagedArchive{
+		dir:     dir,
+		tables:  map[string]string{},
+		uploads: map[string]string{},
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			st.Close()
+		}
+	}()
+
+	tr := tar.NewReader(gzr)
+	var expanded int64
+	seq := 0
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink {
+			return nil, fmt.Errorf("unsafe link archive entry %q", hdr.Name)
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		clean, okPath := cleanArchiveEntryPath(hdr.Name)
+		if !okPath {
+			return nil, fmt.Errorf("unsafe archive path %q", hdr.Name)
+		}
+		if hdr.Size < 0 || expanded+hdr.Size > maxArchiveExpandedBytes {
+			return nil, fmt.Errorf("archive exceeds %d byte expanded size limit", maxArchiveExpandedBytes)
+		}
+		expanded += hdr.Size
+
+		switch {
+		case clean == "manifest.json":
+			if hdr.Size > maxManifestBytes {
+				return nil, fmt.Errorf("manifest.json exceeds %d byte limit", maxManifestBytes)
+			}
+			data, err := readLimited(tr, maxManifestBytes)
+			if err != nil {
+				return nil, fmt.Errorf("read manifest.json: %w", err)
+			}
+			if err := json.Unmarshal(data, &st.manifest); err != nil {
+				return nil, fmt.Errorf("parse manifest.json: %w", err)
+			}
+		case strings.HasPrefix(clean, "database/") && strings.HasSuffix(clean, ".jsonl"):
+			tbl := strings.TrimSuffix(strings.TrimPrefix(clean, "database/"), ".jsonl")
+			seq++
+			dst := filepath.Join(dir, fmt.Sprintf("t%06d.jsonl", seq))
+			if err := copyEntryToFile(dst, tr, hdr.Size); err != nil {
+				return nil, fmt.Errorf("stage table %s: %w", tbl, err)
+			}
+			st.tables[tbl] = dst
+		case wantUploads && strings.HasPrefix(clean, "uploads/"):
+			rel := strings.TrimPrefix(clean, "uploads/")
+			seq++
+			dst := filepath.Join(dir, fmt.Sprintf("u%06d.bin", seq))
+			if err := copyEntryToFile(dst, tr, hdr.Size); err != nil {
+				return nil, fmt.Errorf("stage upload %s: %w", rel, err)
+			}
+			st.uploads[rel] = dst
+		}
+	}
+	ok = true
+	return st, nil
+}
+
+func copyEntryToFile(dst string, r io.Reader, size int64) error {
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(out, io.LimitReader(r, size))
+	closeErr := out.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if n != size {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+
+// forEachJSONLine calls fn for every non-empty line of a JSONL file without loading it entirely.
+func forEachJSONLine(path string, fn func(line string) error) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64<<10), maxJSONLRowBytes)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		if err := fn(line); err != nil {
+			return err
+		}
+	}
+	return sc.Err()
+}
+
+// restoreStagedUploads copies staged upload files under root without following symlinks:
+// every existing path component must be a real directory and the final target, if present,
+// must be a regular file. Files are written to a temp file and renamed into place.
+func restoreStagedUploads(root string, uploads map[string]string) (int, error) {
+	restored := 0
+	for rel, src := range uploads {
+		target := filepath.Join(root, filepath.FromSlash(rel))
+		check, err := filepath.Rel(root, target)
+		if err != nil || check == "." || strings.HasPrefix(check, "..") || filepath.IsAbs(check) {
+			return restored, fmt.Errorf("upload restore path escapes root: %s", rel)
+		}
+		parent := filepath.Dir(target)
+		if err := mkdirAllNoSymlink(root, parent); err != nil {
+			return restored, fmt.Errorf("prepare upload dir for %s: %w", rel, err)
+		}
+		if info, err := os.Lstat(target); err == nil {
+			if !info.Mode().IsRegular() {
+				return restored, fmt.Errorf("refusing to overwrite non-regular upload target: %s", rel)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return restored, err
+		}
+		if err := copyFileAtomic(src, parent, target); err != nil {
+			return restored, fmt.Errorf("restore upload %s: %w", rel, err)
+		}
+		restored++
+	}
+	return restored, nil
+}
+
+// mkdirAllNoSymlink creates dir (which must be inside root) one segment at a time,
+// failing if any existing segment is a symlink or not a directory.
+func mkdirAllNoSymlink(root, dir string) error {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return fmt.Errorf("path escapes root: %s", dir)
+	}
+	if rel == "." {
+		return nil
+	}
+	cur := root
+	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		cur = filepath.Join(cur, seg)
+		info, err := os.Lstat(cur)
+		switch {
+		case err == nil:
+			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+				return fmt.Errorf("unsafe non-directory path component: %s", cur)
+			}
+		case errors.Is(err, os.ErrNotExist):
+			if err := os.Mkdir(cur, 0o750); err != nil {
+				return err
+			}
+		default:
+			return err
+		}
+	}
+	return nil
+}
+
+func copyFileAtomic(src, dir, target string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(dir, ".restore-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := io.Copy(tmp, in); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Chmod(tmpName, 0o640); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
