@@ -53,8 +53,9 @@ type Principal struct {
 	UserID      uuid.UUID
 	Email       string
 	Name        string
-	AuthKind    string // "session" or "pat"
-	SessionHash string // populated for session auth
+	AuthKind    string   // "session" or "pat"
+	SessionHash string   // populated for session auth
+	Scopes      []string // populated for PAT auth; empty or ["*"] means full access
 }
 
 type SessionData struct {
@@ -470,11 +471,11 @@ func (a *Authenticator) resolvePAT(ctx context.Context, raw string) (Principal, 
 	var expiresAt *time.Time
 	var isActive bool
 	err := a.db.QueryRow(ctx, `
-		SELECT u.id, u.email, u.name, u.is_active, t.expires_at
+		SELECT u.id, u.email, u.name, u.is_active, t.expires_at, COALESCE(t.scopes, ARRAY['*']::text[])
 		FROM api_tokens t
 		JOIN users u ON u.id = t.user_id
 		WHERE t.token_hash = $1
-	`, hash).Scan(&p.UserID, &p.Email, &p.Name, &isActive, &expiresAt)
+	`, hash).Scan(&p.UserID, &p.Email, &p.Name, &isActive, &expiresAt, &p.Scopes)
 	if err != nil {
 		if isClientCanceled(ctx, err) {
 			return Principal{}, context.Canceled

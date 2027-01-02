@@ -38,14 +38,16 @@ type TokenItem struct {
 	ID         uuid.UUID  `json:"id"`
 	Name       string     `json:"name"`
 	Prefix     string     `json:"prefix"`
+	Scopes     []string   `json:"scopes"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	ExpiresAt  *time.Time `json:"expires_at"`
 	CreatedAt  time.Time  `json:"created_at"`
 }
 
 type createTokenRequest struct {
-	Name          string `json:"name"`
-	ExpiresInDays *int   `json:"expires_in_days"`
+	Name          string   `json:"name"`
+	ExpiresInDays *int     `json:"expires_in_days"`
+	Scopes        []string `json:"scopes"`
 }
 
 type createTokenResponse struct {
@@ -63,7 +65,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := h.db.Query(r.Context(), `
-		SELECT id, name, prefix, last_used_at, expires_at, created_at
+		SELECT id, name, prefix, COALESCE(scopes, ARRAY['*']::text[]), last_used_at, expires_at, created_at
 		FROM api_tokens
 		WHERE user_id = $1
 		ORDER BY created_at DESC
@@ -78,11 +80,14 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var item TokenItem
 		if err := rows.Scan(
-			&item.ID, &item.Name, &item.Prefix,
+			&item.ID, &item.Name, &item.Prefix, &item.Scopes,
 			&item.LastUsedAt, &item.ExpiresAt, &item.CreatedAt,
 		); err != nil {
 			httpx.WriteError(w, err)
 			return
+		}
+		if len(item.Scopes) == 0 {
+			item.Scopes = []string{auth.ScopeAll}
 		}
 		items = append(items, item)
 	}
@@ -121,6 +126,12 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	scopes, err := auth.NormalizeTokenScopes(req.Scopes)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
 	var expiresAt *time.Time
 	if req.ExpiresInDays != nil {
 		days := *req.ExpiresInDays
@@ -144,11 +155,11 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 	var item TokenItem
 	err = h.db.QueryRow(r.Context(), `
-		INSERT INTO api_tokens (id, user_id, name, prefix, token_hash, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		RETURNING id, name, prefix, last_used_at, expires_at, created_at
-	`, id.New(), p.UserID, name, prefix, tokenHash, expiresAt).Scan(
-		&item.ID, &item.Name, &item.Prefix,
+		INSERT INTO api_tokens (id, user_id, name, prefix, token_hash, scopes, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		RETURNING id, name, prefix, scopes, last_used_at, expires_at, created_at
+	`, id.New(), p.UserID, name, prefix, tokenHash, scopes, expiresAt).Scan(
+		&item.ID, &item.Name, &item.Prefix, &item.Scopes,
 		&item.LastUsedAt, &item.ExpiresAt, &item.CreatedAt,
 	)
 	if err != nil {
@@ -173,7 +184,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		TargetType:  "api_token",
 		TargetID:    item.ID.String(),
 		TargetLabel: item.Name,
-		Details:     map[string]any{"token_prefix": item.Prefix},
+		Details:     map[string]any{"token_prefix": item.Prefix, "scopes": item.Scopes},
 	})
 	httpx.WriteJSON(w, http.StatusCreated, createTokenResponse{
 		Token: rawToken,

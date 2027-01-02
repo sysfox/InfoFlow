@@ -104,6 +104,7 @@ func TestCreateValidation(t *testing.T) {
 		{"expires_in_days zero", `{"name":"ci","expires_in_days":0}`, "VALIDATION_ERROR"},
 		{"expires_in_days negative", `{"name":"ci","expires_in_days":-10}`, "VALIDATION_ERROR"},
 		{"expires_in_days over max", `{"name":"ci","expires_in_days":3651}`, "VALIDATION_ERROR"},
+		{"invalid scope rejected", `{"name":"ci","scopes":["read","root"]}`, "INVALID_SCOPE"},
 	}
 
 	for _, tc := range cases {
