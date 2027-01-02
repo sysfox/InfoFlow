@@ -416,6 +416,14 @@ export function App() {
           }
         />
         <Route
+          path="admin/migrations"
+          element={
+            <Suspense fallback={<PageSkeleton variant="default" />}>
+              <SystemOverviewPage />
+            </Suspense>
+          }
+        />
+        <Route
           path="admin/backups"
           element={
             <Suspense fallback={<PageSkeleton variant="default" />}>

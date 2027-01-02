@@ -284,7 +284,7 @@ export function SystemLogsPage() {
             {t("logs.title")}
           </h1>
           <Badge variant="neutral" size="md">
-            {total}
+            {logsQuery.isLoading ? "—" : total}
           </Badge>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -334,7 +334,11 @@ export function SystemLogsPage() {
         <div className="rounded-xl border border-subtle bg-surface-1 px-4 py-3">
           <div className="text-12 text-tertiary">{t("logs.summary.total24h")}</div>
           <div className="mt-1 text-20 font-semibold text-primary tabular-nums">
-            {summaryQuery.data?.total ?? 0}
+            {summaryQuery.isLoading ? (
+              <Skeleton className="h-6 w-12" />
+            ) : (
+              summaryQuery.data?.total ?? "—"
+            )}
           </div>
         </div>
         <button
@@ -352,7 +356,13 @@ export function SystemLogsPage() {
         >
           <div className="text-12 text-tertiary">{t("logs.summary.errors24h")}</div>
           <div className="mt-1 text-20 font-semibold text-danger-primary tabular-nums">
-            {levelMap.get("error") ?? 0}
+            {summaryQuery.isLoading ? (
+              <Skeleton className="h-6 w-10" />
+            ) : summaryQuery.data ? (
+              levelMap.get("error") ?? 0
+            ) : (
+              "—"
+            )}
           </div>
         </button>
         <button
@@ -370,7 +380,13 @@ export function SystemLogsPage() {
         >
           <div className="text-12 text-tertiary">{t("logs.summary.warnings24h")}</div>
           <div className="mt-1 text-20 font-semibold text-warning-primary tabular-nums">
-            {levelMap.get("warn") ?? 0}
+            {summaryQuery.isLoading ? (
+              <Skeleton className="h-6 w-10" />
+            ) : summaryQuery.data ? (
+              levelMap.get("warn") ?? 0
+            ) : (
+              "—"
+            )}
           </div>
         </button>
         <button
@@ -388,7 +404,13 @@ export function SystemLogsPage() {
         >
           <div className="text-12 text-tertiary">{t("logs.summary.security24h")}</div>
           <div className="mt-1 text-20 font-semibold text-accent-primary tabular-nums">
-            {levelMap.get("security") ?? 0}
+            {summaryQuery.isLoading ? (
+              <Skeleton className="h-6 w-10" />
+            ) : summaryQuery.data ? (
+              levelMap.get("security") ?? 0
+            ) : (
+              "—"
+            )}
           </div>
         </button>
       </div>
