@@ -96,15 +96,15 @@ func TestCreateValidation(t *testing.T) {
 		body     string
 		wantCode string
 	}{
-		{"invalid JSON", `{bad`, "INVALID_JSON"},
-		{"unknown field rejected", `{"name":"ci","extra":true}`, "INVALID_JSON"},
+		{"invalid JSON", `{bad`, "BAD_REQUEST"},
+		{"unknown field rejected", `{"name":"ci","extra":true}`, "BAD_REQUEST"},
 		{"empty name", `{"name":"   "}`, "VALIDATION_ERROR"},
 		{"ASCII name > 100 runes", `{"name":"` + tooLongASCII + `"}`, "VALIDATION_ERROR"},
 		{"UTF-8 name > 100 runes", `{"name":"` + tooLongUTF8 + `"}`, "VALIDATION_ERROR"},
 		{"expires_in_days zero", `{"name":"ci","expires_in_days":0}`, "VALIDATION_ERROR"},
 		{"expires_in_days negative", `{"name":"ci","expires_in_days":-10}`, "VALIDATION_ERROR"},
 		{"expires_in_days over max", `{"name":"ci","expires_in_days":3651}`, "VALIDATION_ERROR"},
-		{"invalid scope rejected", `{"name":"ci","scopes":["read","root"]}`, "INVALID_SCOPE"},
+		{"invalid scope rejected", `{"name":"ci","scopes":["read","root"]}`, "INVALID_SCOPES"},
 	}
 
 	for _, tc := range cases {

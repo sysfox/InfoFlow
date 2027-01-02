@@ -112,7 +112,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 	var req createTokenRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
-		httpx.WriteError(w, err)
+		httpx.WriteError(w, mapTokenDecodeError(err))
 		return
 	}
 
@@ -128,7 +128,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 	scopes, err := auth.NormalizeTokenScopes(req.Scopes)
 	if err != nil {
-		httpx.WriteError(w, err)
+		httpx.WriteError(w, mapTokenScopeError(err))
 		return
 	}
 
