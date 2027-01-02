@@ -239,6 +239,7 @@
     "uploading": "Uploading...",
     "inspecting": "Inspecting...",
     "md5Label": "MD5",
+    "thumbnailError": "Failed to load thumbnail preview.",
     "platesLabel": "Plates",
     "objectsLabel": "Objects",
     "bedLeveling": "Bed Leveling",

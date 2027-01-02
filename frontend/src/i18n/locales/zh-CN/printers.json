@@ -239,6 +239,7 @@
     "uploading": "上传中...",
     "inspecting": "解析中...",
     "md5Label": "MD5",
+    "thumbnailError": "缩略图预览加载失败。",
     "platesLabel": "盘面",
     "objectsLabel": "对象列表",
     "bedLeveling": "自动调平",

@@ -245,6 +245,10 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
                   src={`data:image/png;base64,${inspected.thumbnail_png_b64}`}
                   alt="3MF preview"
                   className="h-24 w-24 rounded border border-subtle object-contain bg-surface-1"
+                  onError={() => {
+                    setInspected((prev) => (prev ? { ...prev, thumbnail_png_b64: undefined } : null));
+                    onFeedback(t("printers:files.thumbnailError"));
+                  }}
                 />
               )}
               <div className="text-12 space-y-1 min-w-0">
@@ -376,7 +380,21 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
         }}
         title={thumbModal?.name || ""}
       >
-        {thumbModal && <img src={thumbModal.src} alt={thumbModal.name} className="w-full max-h-96 object-contain rounded-lg bg-layer-1" />}
+        {thumbModal && (
+          <img
+            src={thumbModal.src}
+            alt={thumbModal.name}
+            className="w-full max-h-96 object-contain rounded-lg bg-layer-1"
+            onError={() => {
+              if (thumbUrlRef.current) {
+                URL.revokeObjectURL(thumbUrlRef.current);
+                thumbUrlRef.current = null;
+              }
+              setThumbModal(null);
+              onFeedback(t("printers:files.thumbnailError"));
+            }}
+          />
+        )}
       </Modal>
 
       {/* Start Print Modal */}

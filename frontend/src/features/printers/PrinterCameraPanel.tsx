@@ -249,7 +249,15 @@ export function PrinterCameraPanel({
       ) : (
         <div className="relative aspect-video w-full overflow-hidden rounded-lg border border-subtle bg-layer-1 flex items-center justify-center">
           {frameSrc ? (
-            <img src={frameSrc} alt={printer.name} className="h-full w-full object-contain" />
+            <img
+              src={frameSrc}
+              alt={printer.name}
+              className="h-full w-full object-contain"
+              onError={() => {
+                setFrameSrc("");
+                setError(t("camera.error", { message: "failed to decode frame" }));
+              }}
+            />
           ) : (
             <span className="text-12 text-tertiary">
               {connecting ? t("camera.connecting") : t("camera.idle")}
