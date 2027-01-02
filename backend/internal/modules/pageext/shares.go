@@ -243,6 +243,7 @@ func (h *Handler) ViewPublicShare(w http.ResponseWriter, r *http.Request) {
 		JOIN pages p ON p.id = s.page_id AND p.workspace_id = s.workspace_id
 		WHERE s.token_hash = $1
 		  AND s.is_enabled = TRUE
+		  AND p.is_locked = FALSE
 		  AND (s.expires_at IS NULL OR s.expires_at > NOW())
 	`, tokenHash).Scan(&view.Title, &view.Content, &view.UpdatedAt)
 	if err != nil {

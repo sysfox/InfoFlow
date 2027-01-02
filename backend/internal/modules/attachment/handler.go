@@ -329,9 +329,10 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 
 	if pageID != nil {
 		var pageProjID *uuid.UUID
+		var pageLocked bool
 		err := h.db.QueryRow(r.Context(), `
-			SELECT project_id FROM pages WHERE id = $1 AND workspace_id = $2
-		`, *pageID, wsID).Scan(&pageProjID)
+			SELECT project_id, is_locked FROM pages WHERE id = $1 AND workspace_id = $2
+		`, *pageID, wsID).Scan(&pageProjID, &pageLocked)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				httpx.WriteError(w, httpx.NotFound("page not found"))
@@ -359,6 +360,10 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 				httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "guests cannot upload to workspace pages"))
 				return
 			}
+			if pageLocked && !auth.IsWorkspaceManager(wsRole) {
+				httpx.WriteError(w, httpx.Forbidden("PAGE_LOCKED", "page is locked and only admins can upload attachments"))
+				return
+			}
 		} else {
 			access, err := auth.GetProjectAccess(r.Context(), h.db, wsID, *pageProjID, principal.UserID)
 			if err != nil {
@@ -367,6 +372,10 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 			}
 			if !access.CanWrite {
 				httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to upload to this page"))
+				return
+			}
+			if pageLocked && !access.CanAdmin {
+				httpx.WriteError(w, httpx.Forbidden("PAGE_LOCKED", "page is locked and only admins can upload attachments"))
 				return
 			}
 		}
@@ -726,6 +735,16 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	pageLocked := false
+	if att.PageID != nil {
+		if err := h.db.QueryRow(r.Context(), `
+			SELECT is_locked FROM pages WHERE id = $1 AND workspace_id = $2
+		`, *att.PageID, wsID).Scan(&pageLocked); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, err)
+			return
+		}
+	}
+
 	if att.ProjectID != nil {
 		access, err := auth.GetProjectAccess(r.Context(), h.db, wsID, *att.ProjectID, principal.UserID)
 		if err != nil {
@@ -736,6 +755,10 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to delete this attachment"))
 			return
 		}
+		if pageLocked && !access.CanAdmin {
+			httpx.WriteError(w, httpx.Forbidden("PAGE_LOCKED", "page is locked and only admins can delete its attachments"))
+			return
+		}
 	} else {
 		wsRole, err := auth.GetWorkspaceRole(r.Context(), h.db, wsID, principal.UserID)
 		if err != nil {
@@ -744,6 +767,10 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		}
 		if wsRole == auth.RoleGuest || (att.UploadedBy != principal.UserID && !auth.IsWorkspaceManager(wsRole)) {
 			httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to delete this attachment"))
+			return
+		}
+		if pageLocked && !auth.IsWorkspaceManager(wsRole) {
+			httpx.WriteError(w, httpx.Forbidden("PAGE_LOCKED", "page is locked and only admins can delete its attachments"))
 			return
 		}
 	}
