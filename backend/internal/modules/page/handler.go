@@ -475,49 +475,164 @@ func escapeLikePattern(s string) string {
 
 // replaceWikiLinksInMarkdown updates exact [[oldTitle]] and [[oldTitle|alias]] references
 // to newTitle using literal string replacement (no regex, zero ReDoS risk).
+// Fenced and inline code spans are left untouched, and a newTitle that would
+// break out of the link syntax ("[[", "]]", "|", newline) is never inserted.
 func replaceWikiLinksInMarkdown(content, oldTitle, newTitle string) (string, bool) {
 	if oldTitle == "" || newTitle == "" || oldTitle == newTitle || !strings.Contains(content, "[["+oldTitle) {
+		return content, false
+	}
+	if strings.ContainsAny(newTitle, "|\r\n") || strings.Contains(newTitle, "[[") || strings.Contains(newTitle, "]]") {
 		return content, false
 	}
 	repl := strings.NewReplacer(
 		"[["+oldTitle+"]]", "[["+newTitle+"]]",
 		"[["+oldTitle+"|", "[["+newTitle+"|",
 	)
-	updated := repl.Replace(content)
+	var out strings.Builder
+	out.Grow(len(content))
+	var fenceChar byte
+	fenceLen := 0
+	for _, line := range strings.SplitAfter(content, "\n") {
+		trimmed := strings.TrimLeft(line, " ")
+		indentOK := len(line)-len(trimmed) <= 3
+		if fenceLen > 0 {
+			out.WriteString(line)
+			if indentOK {
+				if n := leadingRun(trimmed, fenceChar); n >= fenceLen && strings.TrimSpace(trimmed[n:]) == "" {
+					fenceLen = 0
+				}
+			}
+			continue
+		}
+		if indentOK && len(trimmed) > 0 && (trimmed[0] == '`' || trimmed[0] == '~') {
+			if n := leadingRun(trimmed, trimmed[0]); n >= 3 && (trimmed[0] == '~' || !strings.Contains(trimmed[n:], "`")) {
+				fenceChar, fenceLen = trimmed[0], n
+				out.WriteString(line)
+				continue
+			}
+		}
+		out.WriteString(replaceOutsideInlineCode(line, repl))
+	}
+	updated := out.String()
 	return updated, updated != content
 }
 
-func renameWikiLinksInWorkspace(ctx context.Context, tx pgx.Tx, wsID, renamedPageID uuid.UUID, oldTitle, newTitle string) ([]uuid.UUID, error) {
+func leadingRun(s string, ch byte) int {
+	n := 0
+	for n < len(s) && s[n] == ch {
+		n++
+	}
+	return n
+}
+
+// replaceOutsideInlineCode applies repl to s except inside backtick code spans.
+func replaceOutsideInlineCode(s string, repl *strings.Replacer) string {
+	if !strings.Contains(s, "`") {
+		return repl.Replace(s)
+	}
+	var out strings.Builder
+	i := 0
+	textStart := 0
+	for i < len(s) {
+		if s[i] != '`' {
+			i++
+			continue
+		}
+		n := leadingRun(s[i:], '`')
+		closeAt := -1
+		for j := i + n; j < len(s); {
+			if s[j] != '`' {
+				j++
+				continue
+			}
+			m := leadingRun(s[j:], '`')
+			if m == n {
+				closeAt = j + m
+				break
+			}
+			j += m
+		}
+		if closeAt < 0 {
+			i += n
+			continue
+		}
+		out.WriteString(repl.Replace(s[textStart:i]))
+		out.WriteString(s[i:closeAt])
+		i = closeAt
+		textStart = closeAt
+	}
+	out.WriteString(repl.Replace(s[textStart:]))
+	return out.String()
+}
+
+type renamedLinkPage struct {
+	id        uuid.UUID
+	projectID *uuid.UUID
+}
+
+// renameWikiLinksInWorkspace rewrites wiki links to a renamed page in other pages of the
+// workspace. Only unlocked pages the actor can write (workspace scope, or projects where
+// the actor has write access) are touched.
+func renameWikiLinksInWorkspace(ctx context.Context, tx pgx.Tx, wsID, renamedPageID, actorID uuid.UUID, oldTitle, newTitle string) ([]renamedLinkPage, error) {
 	if oldTitle == "" || newTitle == "" || oldTitle == newTitle {
+		return nil, nil
+	}
+	var wsRole string
+	if err := tx.QueryRow(ctx, `
+		SELECT role FROM workspace_members WHERE workspace_id = $1 AND user_id = $2
+	`, wsID, actorID).Scan(&wsRole); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if wsRole != auth.RoleOwner && wsRole != auth.RoleAdmin && wsRole != auth.RoleMember {
 		return nil, nil
 	}
 	pattern := "%[[" + escapeLikePattern(oldTitle) + "%"
 	rows, err := tx.Query(ctx, `
-		SELECT id, content
-		FROM pages
-		WHERE workspace_id = $1
-		  AND id <> $2
-		  AND content LIKE $3 ESCAPE '\'
-		ORDER BY updated_at DESC
-		LIMIT $4
-		FOR UPDATE
-	`, wsID, renamedPageID, pattern, maxWikiLinkRenamePages)
+		SELECT pg.id, pg.project_id, pg.content
+		FROM pages pg
+		LEFT JOIN projects pr ON pr.id = pg.project_id
+		LEFT JOIN project_members pm ON pm.project_id = pg.project_id AND pm.user_id = $4
+		WHERE pg.workspace_id = $1
+		  AND pg.id <> $2
+		  AND pg.is_locked = FALSE
+		  AND pg.content LIKE $3 ESCAPE '\'
+		  AND (
+		    $5 IN ('owner', 'admin')
+		    OR (
+		      $5 = 'member'
+		      AND (
+		        pg.project_id IS NULL
+		        OR (
+		          (pr.is_private = FALSE OR pm.user_id IS NOT NULL)
+		          AND COALESCE(pm.role, 'member') IN ('member', 'admin')
+		        )
+		      )
+		    )
+		  )
+		ORDER BY pg.updated_at DESC
+		LIMIT $6
+		FOR UPDATE OF pg
+	`, wsID, renamedPageID, pattern, actorID, wsRole, maxWikiLinkRenamePages)
 	if err != nil {
 		return nil, err
 	}
 	type candidate struct {
-		id      uuid.UUID
-		content string
+		id        uuid.UUID
+		projectID *uuid.UUID
+		content   string
 	}
 	var updates []candidate
 	for rows.Next() {
 		var c candidate
-		if scanErr := rows.Scan(&c.id, &c.content); scanErr != nil {
+		if scanErr := rows.Scan(&c.id, &c.projectID, &c.content); scanErr != nil {
 			rows.Close()
 			return nil, scanErr
 		}
 		if next, changed := replaceWikiLinksInMarkdown(c.content, oldTitle, newTitle); changed {
-			updates = append(updates, candidate{id: c.id, content: next})
+			updates = append(updates, candidate{id: c.id, projectID: c.projectID, content: next})
 		}
 	}
 	rowsErr := rows.Err()
@@ -526,18 +641,18 @@ func renameWikiLinksInWorkspace(ctx context.Context, tx pgx.Tx, wsID, renamedPag
 		return nil, rowsErr
 	}
 
-	updatedIDs := make([]uuid.UUID, 0, len(updates))
+	updated := make([]renamedLinkPage, 0, len(updates))
 	for _, u := range updates {
 		if _, err := tx.Exec(ctx, `
 			UPDATE pages
-			SET content = $1, updated_at = NOW()
-			WHERE id = $2 AND workspace_id = $3
-		`, u.content, u.id, wsID); err != nil {
+			SET content = $1, updated_by = $4, updated_at = NOW()
+			WHERE id = $2 AND workspace_id = $3 AND is_locked = FALSE
+		`, u.content, u.id, wsID, actorID); err != nil {
 			return nil, err
 		}
-		updatedIDs = append(updatedIDs, u.id)
+		updated = append(updated, renamedLinkPage{id: u.id, projectID: u.projectID})
 	}
-	return updatedIDs, nil
+	return updated, nil
 }
 
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
@@ -696,9 +811,9 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var renamedLinkPageIDs []uuid.UUID
+	var renamedLinkPages []renamedLinkPage
 	if curTitle != oldTitle {
-		renamedLinkPageIDs, err = renameWikiLinksInWorkspace(ctx, tx, wsID, pageID, oldTitle, curTitle)
+		renamedLinkPages, err = renameWikiLinksInWorkspace(ctx, tx, wsID, pageID, principal.UserID, oldTitle, curTitle)
 		if err != nil {
 			httpx.WriteError(w, err)
 			return
@@ -721,11 +836,12 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		ProjectID:   updated.ProjectID,
 		EntityID:    &pageID,
 	})
-	for _, refID := range renamedLinkPageIDs {
-		idCopy := refID
+	for _, ref := range renamedLinkPages {
+		idCopy := ref.id
 		h.broker.Publish(ctx, realtime.Event{
 			Type:        "page.updated",
 			WorkspaceID: wsID,
+			ProjectID:   ref.projectID,
 			EntityID:    &idCopy,
 		})
 	}

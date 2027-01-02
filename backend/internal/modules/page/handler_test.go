@@ -159,3 +159,17 @@ func TestPageETagIfMatchPrecondition(t *testing.T) {
 		t.Fatalf("expected 412 PRECONDITION_FAILED on stale If-Match, got %v", err)
 	}
 }
+
+func TestReplaceWikiLinksInMarkdownSkipsCodeAndUnsafeTitles(t *testing.T) {
+	in := "[[Old]] `[[Old]]` ``a `[[Old]]` b``\n```go\n[[Old]]\n```\n~~~\n[[Old]]\n~~~\n[[Old|x]]\n"
+	want := "[[New]] `[[Old]]` ``a `[[Old]]` b``\n```go\n[[Old]]\n```\n~~~\n[[Old]]\n~~~\n[[New|x]]\n"
+	got, changed := replaceWikiLinksInMarkdown(in, "Old", "New")
+	if !changed || got != want {
+		t.Fatalf("got=(%q, %v), want=(%q, true)", got, changed, want)
+	}
+	for _, bad := range []string{"A|B", "A]]B", "A[[B", "A\nB"} {
+		if out, ch := replaceWikiLinksInMarkdown("[[Old]]", "Old", bad); ch || out != "[[Old]]" {
+			t.Fatalf("title %q must not be inserted, got (%q, %v)", bad, out, ch)
+		}
+	}
+}
