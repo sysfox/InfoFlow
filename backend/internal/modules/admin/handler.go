@@ -692,17 +692,9 @@ func (h *Handler) SyncAgentReleases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	syncCtx := r.Context()
-	if host := strings.TrimSpace(r.Host); host != "" {
-		scheme := "http"
-		if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto == "https" || proto == "http" {
-			scheme = proto
-		} else if r.TLS != nil {
-			scheme = "https"
-		}
-		syncCtx = ota.WithPublicURL(syncCtx, scheme+"://"+host)
-	}
-	res, err := h.ota.SyncAgents(syncCtx, req.DispatchOnline, &p.UserID)
+	// Do not derive OTA download URLs from untrusted Host / X-Forwarded-Proto headers;
+	// automatic OTA dispatch requires the configured fixed INFOFLOW_PUBLIC_URL.
+	res, err := h.ota.SyncAgents(r.Context(), req.DispatchOnline, &p.UserID)
 	if err != nil {
 		httpx.WriteError(w, httpx.Conflict("OTA_SYNC_FAILED", err.Error()))
 		return

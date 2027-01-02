@@ -178,9 +178,7 @@ func (h *Handler) resolvePublicURL(r *http.Request) string {
 		return h.publicURL
 	}
 	scheme := "http"
-	if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto == "https" || proto == "http" {
-		scheme = proto
-	} else if r.TLS != nil {
+	if r.TLS != nil || h.requireHTTPS || httpx.IsTrustedHTTPSForwarded(r) {
 		scheme = "https"
 	}
 	host := sanitizeHost(r.Host)

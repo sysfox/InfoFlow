@@ -417,6 +417,11 @@ func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 	}
 }
 
+// IsTrustedHTTPSForwarded reports whether r arrived over HTTPS via a configured trusted proxy.
+func IsTrustedHTTPSForwarded(r *http.Request) bool {
+	return isTrustedHTTPSForwarded(r)
+}
+
 func isTrustedHTTPSForwarded(r *http.Request) bool {
 	if r == nil {
 		return false

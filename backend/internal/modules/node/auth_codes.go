@@ -138,7 +138,7 @@ func (h *Handler) CreateAuthCode(w http.ResponseWriter, r *http.Request) {
 		resp["install_cmd_windows"] = winCmd
 	} else {
 		resp["install_cmd_guided"] = "curl -fsSL " + masterURL + "/api/v1/agent/install.sh | sudo bash"
-		resp["install_cmd_headless"] = "curl -fsSL " + masterURL + "/api/v1/agent/install.sh | sudo bash -s -- --master " + masterURL + " --auth-code " + rawCode + " --yes"
+		resp["install_cmd_headless"] = "curl -fsSL " + masterURL + "/api/v1/agent/install.sh | sudo INFOFLOW_AUTH_CODE='" + rawCode + "' bash -s -- --master " + masterURL + " --yes"
 	}
 	httpx.WriteJSON(w, http.StatusCreated, resp)
 }
