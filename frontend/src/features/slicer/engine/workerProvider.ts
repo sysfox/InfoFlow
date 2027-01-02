@@ -418,6 +418,29 @@ function sanitizeProcessForRemote(process: ProcessProfile): ProcessProfile {
   return { ...process, others };
 }
 
+export function resolveBrowserDirectOrigin(endpointUrl: string): string {
+  let u: URL;
+  try {
+    u = new URL(endpointUrl.trim());
+  } catch {
+    throw new Error("Invalid browser_direct endpoint");
+  }
+  const host = u.hostname.toLowerCase();
+  if (
+    u.protocol !== "http:" ||
+    (host !== "127.0.0.1" && host !== "localhost") ||
+    !u.port ||
+    u.username ||
+    u.password ||
+    u.search ||
+    u.hash ||
+    u.pathname.replace(/\/+$/, "") !== ""
+  ) {
+    throw new Error("browser_direct endpoint must be http://127.0.0.1:<port> or http://localhost:<port>");
+  }
+  return u.origin;
+}
+
 export async function sliceWithExternalWorker(opts: {
   worker: SlicerWorkerDTO;
   wsId: string;
@@ -442,9 +465,9 @@ export async function sliceWithExternalWorker(opts: {
 
   let resp: Response;
   if (worker.mode === "browser_direct") {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { "X-Requested-With": "InfoFlow" };
     if (directToken) headers.Authorization = `Bearer ${directToken}`;
-    const url = `${worker.endpoint_url.replace(/\/+$/, "")}/slice`;
+    const url = `${resolveBrowserDirectOrigin(worker.endpoint_url)}/slice`;
     resp = await fetch(url, { method: "POST", body: fd, headers });
   } else {
     resp = await proxySliceFn(wsId, worker.id, fd);

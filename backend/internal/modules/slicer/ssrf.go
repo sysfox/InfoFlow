@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -114,9 +115,27 @@ func isLoopbackHostname(host string) bool {
 	return false
 }
 
+// validateBrowserDirectOrigin restricts browser_direct workers to a bare loopback origin so a
+// stored endpoint cannot steer browsers to arbitrary remote or path-prefixed targets.
+func validateBrowserDirectOrigin(u *url.URL, scheme, host string) error {
+	if scheme != "http" {
+		return httpx.BadRequest("INVALID_ENDPOINT", "browser_direct endpoint must use http://127.0.0.1:<port> or http://localhost:<port>")
+	}
+	if h := strings.ToLower(host); h != "127.0.0.1" && h != "localhost" {
+		return httpx.BadRequest("INVALID_ENDPOINT", "browser_direct endpoint host must be 127.0.0.1 or localhost")
+	}
+	if n, err := strconv.Atoi(u.Port()); err != nil || n < 1 || n > 65535 {
+		return httpx.BadRequest("INVALID_ENDPOINT", "browser_direct endpoint must include a port")
+	}
+	if strings.Trim(u.EscapedPath(), "/") != "" {
+		return httpx.BadRequest("INVALID_ENDPOINT", "browser_direct endpoint must not include a path")
+	}
+	return nil
+}
+
 // validateWorkerEndpoint validates and normalizes a slicer worker endpoint URL.
 // - remote_proxy: http/https only, no userinfo, must resolve exclusively to public global-unicast IPs.
-// - browser_direct: backend never dials it; allows loopback http (127.0.0.1/localhost/[::1]) or https.
+// - browser_direct: backend never dials it; only http://127.0.0.1:<port> or http://localhost:<port> with no path.
 func validateWorkerEndpoint(mode, rawURL string) (string, error) {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
@@ -149,8 +168,8 @@ func validateWorkerEndpoint(mode, rawURL string) (string, error) {
 			return "", httpx.BadRequest("ENDPOINT_BLOCKED", err.Error())
 		}
 	case WorkerModeBrowserDirect:
-		if scheme == "http" && !isLoopbackHostname(host) {
-			return "", httpx.BadRequest("INVALID_ENDPOINT", "browser_direct http endpoints must target localhost/127.0.0.1/[::1]; use https for remote hosts")
+		if err := validateBrowserDirectOrigin(u, scheme, host); err != nil {
+			return "", err
 		}
 	default:
 		return "", httpx.BadRequest("INVALID_MODE", "mode must be remote_proxy or browser_direct")

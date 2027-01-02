@@ -70,8 +70,6 @@ func TestValidateWorkerEndpointSSRF(t *testing.T) {
 	allowedDirect := []string{
 		"http://127.0.0.1:7123/",
 		"http://localhost:7123",
-		"http://[::1]:7123",
-		"https://slicer.example.com",
 	}
 	for _, raw := range allowedDirect {
 		if _, err := validateWorkerEndpoint(WorkerModeBrowserDirect, raw); err != nil {
@@ -79,8 +77,21 @@ func TestValidateWorkerEndpointSSRF(t *testing.T) {
 		}
 	}
 
-	if _, err := validateWorkerEndpoint(WorkerModeBrowserDirect, "http://93.184.216.34:7123"); err == nil {
-		t.Error("expected browser_direct to reject non-loopback plain http")
+	blockedDirect := []string{
+		"http://93.184.216.34:7123",
+		"https://slicer.example.com",
+		"https://127.0.0.1:7123",
+		"http://[::1]:7123",
+		"http://127.0.0.1",
+		"http://localhost",
+		"http://127.0.0.1:7123/proxy",
+		"http://localhost:7123/%2e%2e/x",
+		"http://127.0.0.2:7123",
+	}
+	for _, raw := range blockedDirect {
+		if _, err := validateWorkerEndpoint(WorkerModeBrowserDirect, raw); err == nil {
+			t.Errorf("expected browser_direct to reject %q", raw)
+		}
 	}
 }
 
