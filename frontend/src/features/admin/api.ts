@@ -25,6 +25,37 @@ function buildQuery(params: Record<string, string | number | undefined>): string
   return qs ? `?${qs}` : "";
 }
 
+async function downloadAuthenticatedFile(path: string, fallbackFilename: string): Promise<void> {
+  const token = getBearerToken();
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(buildApiUrl(path), { credentials: "include", headers });
+  if (!res.ok) {
+    let message = `Download failed (${res.status})`;
+    let code = "HTTP_ERROR";
+    try {
+      const json = await res.json();
+      if (json?.error?.message) message = json.error.message;
+      if (json?.error?.code) code = json.error.code;
+    } catch {
+      // non-JSON error body
+    }
+    throw new ApiError(res.status, { code, message });
+  }
+  const cd = res.headers.get("Content-Disposition") ?? "";
+  const match = cd.match(/filename="?([^";]+)"?/i);
+  const filename = match?.[1] || fallbackFilename;
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export const adminApi = {
   getOverview() {
     return api.getData<AdminOverview>("/api/v1/admin/overview");
@@ -46,6 +77,14 @@ export const adminApi = {
 
   getLog(logId: string) {
     return api.getData<SystemLogEntry>(`/api/v1/admin/logs/${encodeURIComponent(logId)}`);
+  },
+
+  exportLogs(filters: SystemLogFilterParams, format: "csv" | "json") {
+    const { limit: _limit, offset: _offset, ...exportFilters } = filters;
+    return downloadAuthenticatedFile(
+      `/api/v1/admin/logs/export${buildQuery({ ...exportFilters, format })}`,
+      `system-logs.${format}`
+    );
   },
 
   listReports(filters: ReportListFilter) {
@@ -91,35 +130,11 @@ export const adminApi = {
     );
   },
 
-  async downloadBackup(backupId: string, filename: string): Promise<void> {
-    const token = getBearerToken();
-    const headers: Record<string, string> = {};
-    if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch(
-      buildApiUrl(`/api/v1/admin/backups/${encodeURIComponent(backupId)}/download`),
-      { credentials: "include", headers }
+  downloadBackup(backupId: string, filename: string): Promise<void> {
+    return downloadAuthenticatedFile(
+      `/api/v1/admin/backups/${encodeURIComponent(backupId)}/download`,
+      filename
     );
-    if (!res.ok) {
-      let message = `Download failed (${res.status})`;
-      let code = "HTTP_ERROR";
-      try {
-        const json = await res.json();
-        if (json?.error?.message) message = json.error.message;
-        if (json?.error?.code) code = json.error.code;
-      } catch {
-        // non-JSON error body
-      }
-      throw new ApiError(res.status, { code, message });
-    }
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
 
   deleteBackup(backupId: string) {

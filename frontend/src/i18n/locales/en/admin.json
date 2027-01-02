@@ -85,6 +85,9 @@
     },
     "emptyTitle": "No matching log entries",
     "loadError": "Failed to load system logs",
+    "exportCsv": "Export CSV",
+    "exportJson": "Export JSON",
+    "exportError": "Failed to export system logs",
     "detail": {
       "title": "Log Detail",
       "message": "Message",

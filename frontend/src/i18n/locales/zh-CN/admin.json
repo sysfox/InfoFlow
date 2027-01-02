@@ -85,6 +85,9 @@
     },
     "emptyTitle": "暂无匹配的日志记录",
     "loadError": "加载系统日志失败",
+    "exportCsv": "导出 CSV",
+    "exportJson": "导出 JSON",
+    "exportError": "导出系统日志失败",
     "detail": {
       "title": "日志详情",
       "message": "消息",

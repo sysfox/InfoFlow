@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Copy,
   Check,
+  Download,
   Filter,
   RefreshCw,
   ScrollText,
@@ -125,6 +126,8 @@ export function SystemLogsPage() {
   const [page, setPage] = useState(0);
   const [selectedLog, setSelectedLog] = useState<SystemLogEntry | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<"csv" | "json" | null>(null);
+  const [exportError, setExportError] = useState("");
 
   const filters: SystemLogFilterParams = useMemo(() => {
     const fromVal = customFrom ? new Date(customFrom).toISOString() : rangeToFromISO(range);
@@ -259,6 +262,18 @@ export function SystemLogsPage() {
     );
   };
 
+  const handleExport = async (format: "csv" | "json") => {
+    setExportError("");
+    setExportingFormat(format);
+    try {
+      await adminApi.exportLogs(filters, format);
+    } catch (err) {
+      setExportError(err instanceof ApiError ? err.message : t("logs.exportError"));
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
   return (
     <div className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8 space-y-5">
       {/* Header */}
@@ -272,19 +287,47 @@ export function SystemLogsPage() {
             {total}
           </Badge>
         </div>
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() => {
-            void logsQuery.refetch();
-            void summaryQuery.refetch();
-          }}
-          loading={logsQuery.isFetching}
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-          <span>{t("common.refresh")}</span>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => void handleExport("csv")}
+            loading={exportingFormat === "csv"}
+            disabled={exportingFormat !== null}
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>{t("logs.exportCsv")}</span>
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => void handleExport("json")}
+            loading={exportingFormat === "json"}
+            disabled={exportingFormat !== null}
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>{t("logs.exportJson")}</span>
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              void logsQuery.refetch();
+              void summaryQuery.refetch();
+            }}
+            loading={logsQuery.isFetching}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>{t("common.refresh")}</span>
+          </Button>
+        </div>
       </div>
+
+      {exportError && (
+        <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-4 py-2.5 text-12 text-danger-primary">
+          {exportError}
+        </div>
+      )}
 
       {/* Summary KPI strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
