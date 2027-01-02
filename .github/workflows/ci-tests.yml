@@ -106,10 +106,10 @@ jobs:
           run_frontend="false"
           run_fullstack_e2e="false"
 
-          if matches '^(scripts/|release\.config\.json$|backend/internal/buildinfo/|frontend/package\.json$|agent/Cargo\.toml$|agent/crates/(agent-common|compute-agent)/Cargo\.toml$|deploy/Dockerfile\.agent$|\.github/workflows/ci-tests\.yml$)'; then
+          if matches '^(scripts/|release\.config\.json$|backend/internal/buildinfo/|frontend/package\.json$|agent/Cargo\.toml$|agent/crates/(agent-common|compute-agent)/Cargo\.toml$|deploy/Dockerfile\.agent$|\.github/workflows/(ci-tests|release)\.yml$)'; then
             run_version_check="true"
           fi
-          if matches '^(deploy/|tests/|scripts/|backend/internal/modules/node/install_agent\.sh$|Dockerfile$|vercel\.json$|frontend/vercel\.json$|frontend/index\.html$|frontend/public/theme-init\.js$|\.gitignore$|\.github/workflows/ci-tests\.yml$)'; then
+          if matches '^(deploy/|tests/|scripts/|backend/internal/modules/node/install_agent\.sh$|Dockerfile$|\.dockerignore$|\.railway/|vercel\.json$|frontend/vercel\.json$|frontend/index\.html$|frontend/public/theme-init\.js$|\.gitignore$|\.github/workflows/(ci-tests|release)\.yml$)'; then
             run_deploy_config_guard="true"
           fi
           if matches '^(backend/|\.github/workflows/ci-tests\.yml$)'; then
@@ -121,7 +121,7 @@ jobs:
           if matches '^(frontend/|\.github/workflows/ci-tests\.yml$)'; then
             run_frontend="true"
           fi
-          if [[ "${is_renovate}" != "true" ]] && matches '^(backend/|frontend/|deploy/|Dockerfile$|tests/|\.github/workflows/ci-tests\.yml$)'; then
+          if [[ "${is_renovate}" != "true" ]] && matches '^(backend/|frontend/|deploy/|Dockerfile$|\.dockerignore$|\.railway/|tests/|\.github/workflows/ci-tests\.yml$)'; then
             run_fullstack_e2e="true"
           fi
 
