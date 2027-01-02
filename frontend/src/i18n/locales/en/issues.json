@@ -118,6 +118,11 @@
     "optional": "(optional)",
     "noCycle": "No cycle",
     "noModule": "No module",
+    "bugTemplate": "Bug template",
+    "bugTemplateBody": "### Steps to reproduce\n1. \n\n### Expected behavior\n\n### Actual behavior\n",
+    "removeAttachment": "Remove attachment",
+    "watchOnCreate": "Watch this issue for updates",
+    "attachmentUploadPartialError": "Issue created, but some pasted images failed to upload.",
     "labelsLabel": "Labels"
   },
   "drawer": {

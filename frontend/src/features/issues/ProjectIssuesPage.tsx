@@ -14,7 +14,7 @@ import {
   Table2,
   X,
 } from "lucide-react";
-import { ApiError } from "../../api/client";
+import { api, ApiError } from "../../api/client";
 import type { ListResponse } from "../../types/api";
 import {
   Badge,
@@ -36,8 +36,9 @@ import {
   fetchWorkspaceMembers,
   moveIssue,
   updateIssue,
+  uploadIssueAttachment,
 } from "./api";
-import { CreateIssueModal } from "./CreateIssueModal";
+import { CreateIssueModal, type CreateIssueSubmitOptions } from "./CreateIssueModal";
 import { BulkActionBar } from "./components";
 import { IssueDetailDrawer } from "./IssueDetailDrawer";
 import { KanbanView } from "./KanbanView";
@@ -356,8 +357,29 @@ export function ProjectIssuesPage() {
   }, [setSearchParams]);
 
   // Create issue handler
-  const handleCreateIssue = async (payload: CreateIssuePayload) => {
+  const handleCreateIssue = async (
+    payload: CreateIssuePayload,
+    options?: CreateIssueSubmitOptions
+  ) => {
     const created = await createIssue(wsId, projId, payload);
+    const files = options?.attachments ?? [];
+    let uploadFailed = false;
+    for (const file of files) {
+      try {
+        await uploadIssueAttachment(wsId, projId, created.id, file);
+      } catch {
+        uploadFailed = true;
+      }
+    }
+    if (options?.watch) {
+      try {
+        await api.post(
+          `/api/v1/workspaces/${wsId}/projects/${projId}/issues/${created.id}/watch`
+        );
+      } catch {
+        // Non-fatal: issue is already created.
+      }
+    }
     void queryClient.invalidateQueries({ queryKey: issueQueryKeys.issuesRoot(wsId, projId) });
     void queryClient.invalidateQueries({ queryKey: issueQueryKeys.project(wsId, projId) });
     if (payload.parent_id) {
@@ -371,7 +393,11 @@ export function ProjectIssuesPage() {
     if (payload.module_id) {
       void queryClient.invalidateQueries({ queryKey: issueQueryKeys.modules(wsId, projId) });
     }
-    showToast("success", t("issues:page.createdToast", { identifier: created.identifier }));
+    if (uploadFailed) {
+      showToast("error", t("issues:createModal.attachmentUploadPartialError"));
+    } else {
+      showToast("success", t("issues:page.createdToast", { identifier: created.identifier }));
+    }
   };
 
   // Optimistic move mutation for Kanban drag-and-drop

@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type ClipboardEvent, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { GitBranch, Eye, Pencil } from "lucide-react";
+import { Bell, Bug, Eye, GitBranch, Paperclip, Pencil, X } from "lucide-react";
 import { ApiError } from "../../api/client";
 import { Button, Input, Modal, cn } from "../../components/ui";
 import { LabelChip, PRIORITY_OPTIONS, sortStatesByPosition } from "./issueMeta";
@@ -16,6 +16,11 @@ import type {
   State,
 } from "./types";
 
+export interface CreateIssueSubmitOptions {
+  attachments?: File[];
+  watch?: boolean;
+}
+
 export interface CreateIssueModalProps {
   open: boolean;
   onClose: () => void;
@@ -27,7 +32,13 @@ export interface CreateIssueModalProps {
   defaultStateId?: string | null;
   parentId?: string | null;
   parentIdentifier?: string | null;
-  onSubmit: (payload: CreateIssuePayload) => Promise<void>;
+  onSubmit: (payload: CreateIssuePayload, options?: CreateIssueSubmitOptions) => Promise<void>;
+}
+
+interface PendingAttachment {
+  id: string;
+  file: File;
+  previewUrl: string | null;
 }
 
 export function CreateIssueModal({
@@ -62,6 +73,8 @@ export function CreateIssueModal({
   const [estimate, setEstimate] = useState("");
   const [cycleId, setCycleId] = useState("");
   const [moduleId, setModuleId] = useState("");
+  const [watchIssue, setWatchIssue] = useState(false);
+  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
@@ -79,13 +92,76 @@ export function CreateIssueModal({
     setEstimate("");
     setCycleId("");
     setModuleId("");
+    setWatchIssue(false);
+    setPendingAttachments((prev) => {
+      prev.forEach((p) => {
+        if (p.previewUrl) URL.revokeObjectURL(p.previewUrl);
+      });
+      return [];
+    });
     setError("");
   }, [open, defaultStateId, fallbackStateId]);
+
+  useEffect(() => {
+    return () => {
+      pendingAttachments.forEach((p) => {
+        if (p.previewUrl) URL.revokeObjectURL(p.previewUrl);
+      });
+    };
+  }, [pendingAttachments]);
 
   const toggleLabel = (labelId: string) => {
     setSelectedLabelIds((prev) =>
       prev.includes(labelId) ? prev.filter((id) => id !== labelId) : [...prev, labelId]
     );
+  };
+
+  const applyBugTemplate = () => {
+    const tpl = t("issues:createModal.bugTemplateBody");
+    setDescription((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${tpl}` : tpl));
+    setDescTab("edit");
+    if (priority === "none") setPriority("high");
+    const bugLabel = labels.find((l) => l.name.trim().toLowerCase() === "bug");
+    if (bugLabel && !selectedLabelIds.includes(bugLabel.id)) {
+      setSelectedLabelIds((prev) => [...prev, bugLabel.id]);
+    }
+  };
+
+  const handlePaste = (e: ClipboardEvent<HTMLFormElement>) => {
+    const items = Array.from(e.clipboardData?.items ?? []);
+    const pastedImages: File[] = [];
+    for (const item of items) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) {
+          const ext = file.type.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "png";
+          const named =
+            file.name && file.name !== "image.png"
+              ? file
+              : new File([file], `screenshot-${Date.now()}-${pastedImages.length + 1}.${ext}`, {
+                  type: file.type,
+                });
+          pastedImages.push(named);
+        }
+      }
+    }
+    if (pastedImages.length === 0) return;
+    setPendingAttachments((prev) => [
+      ...prev,
+      ...pastedImages.map((file, idx) => ({
+        id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+        file,
+        previewUrl: URL.createObjectURL(file),
+      })),
+    ]);
+  };
+
+  const removePendingAttachment = (attId: string) => {
+    setPendingAttachments((prev) => {
+      const target = prev.find((p) => p.id === attId);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((p) => p.id !== attId);
+    });
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -114,20 +190,26 @@ export function CreateIssueModal({
     setError("");
     setSubmitting(true);
     try {
-      await onSubmit({
-        title: trimmed,
-        description: description || "",
-        state_id: stateId || null,
-        priority,
-        assignee_id: assigneeId || null,
-        parent_id: parentId || null,
-        start_date: startDate || null,
-        due_date: dueDate || null,
-        estimate: parsedEstimate,
-        label_ids: selectedLabelIds,
-        cycle_id: cycleId || null,
-        module_id: moduleId || null,
-      });
+      await onSubmit(
+        {
+          title: trimmed,
+          description: description || "",
+          state_id: stateId || null,
+          priority,
+          assignee_id: assigneeId || null,
+          parent_id: parentId || null,
+          start_date: startDate || null,
+          due_date: dueDate || null,
+          estimate: parsedEstimate,
+          label_ids: selectedLabelIds,
+          cycle_id: cycleId || null,
+          module_id: moduleId || null,
+        },
+        {
+          attachments: pendingAttachments.map((p) => p.file),
+          watch: watchIssue,
+        }
+      );
       onClose();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : t("issues:createModal.createFailed"));
@@ -158,7 +240,7 @@ export function CreateIssueModal({
         </>
       }
     >
-      <form id="create-issue-form" onSubmit={handleSubmit} className="space-y-4">
+      <form id="create-issue-form" onSubmit={handleSubmit} onPaste={handlePaste} className="space-y-4">
         {parentId && (
           <div className="flex items-center gap-2 rounded-md bg-layer-1 border border-subtle px-3 py-2 text-12 text-secondary">
             <GitBranch className="h-3.5 w-3.5 text-icon-tertiary shrink-0" />
@@ -183,11 +265,20 @@ export function CreateIssueModal({
 
         {/* Markdown Description */}
         <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <label htmlFor="create-issue-desc" className="text-12 font-medium text-secondary">
               {t("issues:createModal.descriptionLabel")}
             </label>
-            <div className="inline-flex items-center rounded-md border border-subtle bg-layer-1 p-0.5">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={applyBugTemplate}
+                className="inline-flex items-center gap-1 rounded-md border border-subtle bg-layer-1 px-2 py-0.5 text-11 font-medium text-secondary hover:bg-surface-1 hover:text-primary transition-colors"
+              >
+                <Bug className="h-3 w-3 text-danger-primary" />
+                {t("issues:createModal.bugTemplate")}
+              </button>
+              <div className="inline-flex items-center rounded-md border border-subtle bg-layer-1 p-0.5">
               <button
                 type="button"
                 onClick={() => setDescTab("edit")}
@@ -213,6 +304,7 @@ export function CreateIssueModal({
                 <Eye className="h-3 w-3" /> {t("issues:createModal.previewTab")}
               </button>
             </div>
+            </div>
           </div>
 
           {descTab === "edit" ? (
@@ -235,9 +327,36 @@ export function CreateIssueModal({
               )}
             </div>
           )}
+          {pendingAttachments.length > 0 && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              {pendingAttachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="group relative flex items-center gap-1.5 rounded-md border border-subtle bg-layer-1 p-1 pr-2"
+                >
+                  {att.previewUrl ? (
+                    <img
+                      src={att.previewUrl}
+                      alt={att.file.name}
+                      className="h-8 w-8 rounded object-cover border border-subtle"
+                    />
+                  ) : (
+                    <Paperclip className="h-3.5 w-3.5 text-icon-tertiary ml-1" />
+                  )}
+                  <span className="max-w-[140px] truncate text-11 text-secondary">{att.file.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => removePendingAttachment(att.id)}
+                    aria-label={t("issues:createModal.removeAttachment")}
+                    className="rounded p-0.5 text-tertiary hover:bg-surface-1 hover:text-danger-primary transition-colors"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
-
-        {/* Core Metadata Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="flex flex-col gap-1.5">
             <label htmlFor="create-issue-state" className="text-12 font-medium text-secondary">
@@ -389,6 +508,17 @@ export function CreateIssueModal({
             </div>
           </div>
         )}
+
+        <label className="inline-flex items-center gap-2 text-12 text-secondary cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={watchIssue}
+            onChange={(e) => setWatchIssue(e.target.checked)}
+            className="h-3.5 w-3.5 rounded border-subtle text-accent-primary focus:ring-accent-subtle"
+          />
+          <Bell className="h-3.5 w-3.5 text-icon-tertiary" />
+          <span>{t("issues:createModal.watchOnCreate")}</span>
+        </label>
 
         {error && (
           <div className="rounded-md bg-danger-subtle border border-danger-subtle px-3 py-2 text-12 text-danger-primary">
