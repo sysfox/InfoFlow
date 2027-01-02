@@ -209,12 +209,18 @@ export function CyclesPage() {
         payload
       ),
     onSuccess: (created) => {
-      void queryClient.invalidateQueries({ queryKey: ["cycles", wsId, projId] });
       setModalOpen(false);
       setEditingCycle(null);
       setForm(EMPTY_FORM);
       setFormError("");
-      setSelectedCycleId(created.id);
+      if (created?.id) {
+        queryClient.setQueryData<CycleWithStats[]>(["cycles", wsId, projId], (prev) => {
+          const list = prev ?? [];
+          return list.some((c) => c.id === created.id) ? list : [created, ...list];
+        });
+        setSelectedCycleId(created.id);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["cycles", wsId, projId] });
     },
     onError: (err) => {
       setFormError(err instanceof ApiError ? err.message : t("cycles:errors.createFailed"));
@@ -239,12 +245,17 @@ export function CyclesPage() {
         `/api/v1/workspaces/${wsId}/projects/${projId}/cycles/${id}`,
         payload
       ),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["cycles", wsId, projId] });
+    onSuccess: (updated) => {
       setModalOpen(false);
       setEditingCycle(null);
       setForm(EMPTY_FORM);
       setFormError("");
+      if (updated?.id) {
+        queryClient.setQueryData<CycleWithStats[]>(["cycles", wsId, projId], (prev) =>
+          (prev ?? []).map((c) => (c.id === updated.id ? { ...c, ...updated } : c))
+        );
+      }
+      void queryClient.invalidateQueries({ queryKey: ["cycles", wsId, projId] });
     },
     onError: (err) => {
       setFormError(err instanceof ApiError ? err.message : t("cycles:errors.updateFailed"));
@@ -319,6 +330,7 @@ export function CyclesPage() {
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (createMutation.isPending || updateMutation.isPending) return;
     setFormError("");
     const name = form.name.trim();
     if (!name) {

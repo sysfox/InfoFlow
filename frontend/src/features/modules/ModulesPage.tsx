@@ -232,12 +232,18 @@ export function ModulesPage() {
         payload
       ),
     onSuccess: (created) => {
-      void queryClient.invalidateQueries({ queryKey: ["modules", wsId, projId] });
       setModalOpen(false);
       setEditingModule(null);
       setForm(EMPTY_FORM);
       setFormError("");
-      setSelectedModuleId(created.id);
+      if (created?.id) {
+        queryClient.setQueryData<ModuleWithStats[]>(["modules", wsId, projId], (prev) => {
+          const list = prev ?? [];
+          return list.some((m) => m.id === created.id) ? list : [created, ...list];
+        });
+        setSelectedModuleId(created.id);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["modules", wsId, projId] });
     },
     onError: (err) => {
       setFormError(err instanceof ApiError ? err.message : t("modules:errors.createFailed"));
@@ -263,12 +269,17 @@ export function ModulesPage() {
         `/api/v1/workspaces/${wsId}/projects/${projId}/modules/${id}`,
         payload
       ),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["modules", wsId, projId] });
+    onSuccess: (updated) => {
       setModalOpen(false);
       setEditingModule(null);
       setForm(EMPTY_FORM);
       setFormError("");
+      if (updated?.id) {
+        queryClient.setQueryData<ModuleWithStats[]>(["modules", wsId, projId], (prev) =>
+          (prev ?? []).map((m) => (m.id === updated.id ? { ...m, ...updated } : m))
+        );
+      }
+      void queryClient.invalidateQueries({ queryKey: ["modules", wsId, projId] });
     },
     onError: (err) => {
       setFormError(err instanceof ApiError ? err.message : t("modules:errors.updateFailed"));
@@ -343,6 +354,7 @@ export function ModulesPage() {
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (createMutation.isPending || updateMutation.isPending) return;
     setFormError("");
     const name = form.name.trim();
     if (!name) {
