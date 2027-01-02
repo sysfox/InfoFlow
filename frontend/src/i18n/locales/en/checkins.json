@@ -30,6 +30,9 @@
     "stressed": "Stressed"
   },
   "responsesCount": "{{count}} responses",
+  "copyMarkdown": "Copy Markdown",
+  "copiedMarkdown": "Copied",
+  "exportMarkdown": "Export .md",
   "cancel": "Cancel",
   "delete": "Delete",
   "errors": {

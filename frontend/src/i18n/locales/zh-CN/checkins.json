@@ -30,6 +30,9 @@
     "stressed": "紧张"
   },
   "responsesCount": "{{count}} 条回复",
+  "copyMarkdown": "复制 Markdown",
+  "copiedMarkdown": "已复制",
+  "exportMarkdown": "导出 .md",
   "cancel": "取消",
   "delete": "删除",
   "errors": {

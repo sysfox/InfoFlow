@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { CalendarCheck, Plus, Trash2 } from "lucide-react";
+import { CalendarCheck, Check, Copy, Download, Plus, Trash2 } from "lucide-react";
 import {
   Avatar,
   Badge,
@@ -24,7 +24,7 @@ import {
   upsertCheckinResponse,
   useCheckinsT,
 } from "./api";
-import type { CheckinMood } from "./types";
+import type { CheckinDateGroup, CheckinMood } from "./types";
 
 const MOODS: CheckinMood[] = ["", "great", "good", "okay", "blocked", "stressed"];
 
@@ -49,6 +49,37 @@ function todayISO(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function buildCheckinMarkdown(
+  title: string,
+  prompt: string,
+  groups: CheckinDateGroup[],
+  formatMood: (mood: CheckinMood) => string
+): string {
+  const lines: string[] = [`# ${title}`];
+  if (prompt) lines.push("", prompt);
+  for (const grp of groups) {
+    lines.push("", `## ${grp.response_date}`);
+    for (const resp of grp.responses) {
+      const author = resp.author?.name ?? "Unknown";
+      const moodTag = resp.mood ? ` (${formatMood(resp.mood)})` : "";
+      lines.push("", `### ${author}${moodTag}`, "", resp.body);
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
+function downloadMarkdownFile(filename: string, content: string): void {
+  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
 export function CheckinsPage() {
   const { wsId } = useParams<{ wsId: string }>();
   const t = useCheckinsT();
@@ -65,6 +96,7 @@ export function CheckinsPage() {
   const [body, setBody] = useState("");
   const [mood, setMood] = useState<CheckinMood>("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [copiedSummary, setCopiedSummary] = useState(false);
 
   const checkinsQuery = useQuery({
     queryKey: checkinKeys.list(wsId ?? ""),
@@ -157,7 +189,7 @@ export function CheckinsPage() {
           </Button>
         </div>
         <div className="flex-1 overflow-y-auto p-2">
-          {checkinsQuery.isLoading ? (
+          {checkinsQuery.isLoading && !checkinsQuery.isFetched ? (
             <SkeletonRow />
           ) : checkinsQuery.isError ? (
             <div role="alert" className="px-2 py-4 text-center text-12 text-danger-primary">
@@ -216,6 +248,50 @@ export function CheckinsPage() {
                 {active.prompt && <p className="mt-1 text-13 text-secondary">{active.prompt}</p>}
               </div>
               <div className="flex items-center gap-2">
+                {groups.length > 0 && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={t("copyMarkdown")}
+                      onClick={() => {
+                        const md = buildCheckinMarkdown(
+                          active.title,
+                          active.prompt,
+                          groups,
+                          (m) => t(`moods.${m === "" ? "none" : m}`)
+                        );
+                        void navigator.clipboard?.writeText(md).then(() => {
+                          setCopiedSummary(true);
+                          window.setTimeout(() => setCopiedSummary(false), 1500);
+                        });
+                      }}
+                    >
+                      {copiedSummary ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      <span className="hidden sm:inline">
+                        {copiedSummary ? t("copiedMarkdown") : t("copyMarkdown")}
+                      </span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={t("exportMarkdown")}
+                      onClick={() => {
+                        const md = buildCheckinMarkdown(
+                          active.title,
+                          active.prompt,
+                          groups,
+                          (m) => t(`moods.${m === "" ? "none" : m}`)
+                        );
+                        const safe = active.title.replace(/[^\w\u4e00-\u9fa5.-]+/g, "_").slice(0, 60) || "checkin";
+                        downloadMarkdownFile(`${safe}.md`, md);
+                      }}
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">{t("exportMarkdown")}</span>
+                    </Button>
+                  </>
+                )}
                 <Button
                   size="sm"
                   variant="secondary"
