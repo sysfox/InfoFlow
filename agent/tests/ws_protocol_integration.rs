@@ -507,12 +507,21 @@ async fn ws_rpc_roundtrip_files_process_services_and_monitors() {
                 let res: MonitorResultPayload =
                     serde_json::from_value(env.payload.unwrap()).expect("MonitorResultPayload");
                 if res.monitor_id == "mon-tcp-1" {
-                    assert!(res.success, "TCP monitor failed: {}", res.error_msg);
-                    assert_eq!(res.status_code, 0);
+                    // H-4 SSRF hardening blocks loopback monitor probes end-to-end.
+                    assert!(!res.success, "loopback TCP monitor should be blocked by SSRF guard");
+                    assert!(
+                        res.error_msg.contains("blocked"),
+                        "unexpected TCP monitor error: {}",
+                        res.error_msg
+                    );
                     got_tcp = true;
                 } else if res.monitor_id == "mon-http-1" {
-                    assert!(res.success, "HTTP monitor failed: {}", res.error_msg);
-                    assert_eq!(res.status_code, 200);
+                    assert!(!res.success, "loopback HTTP monitor should be blocked by SSRF guard");
+                    assert!(
+                        res.error_msg.contains("blocked"),
+                        "unexpected HTTP monitor error: {}",
+                        res.error_msg
+                    );
                     got_http = true;
                 }
             }
