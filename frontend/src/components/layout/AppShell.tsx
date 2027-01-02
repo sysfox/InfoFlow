@@ -687,13 +687,6 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                     icon={<Zap className="h-4 w-4" />}
                     label={t("nav.automations")}
                   />
-                  <SidebarLink
-                    to={`/w/${wsId}/slicer`}
-                    collapsed={isCollapsed}
-                    touch={isMobileDrawer}
-                    icon={<Scissors className="h-4 w-4" />}
-                    label={t("nav.slicer")}
-                  />
                 </>
               )}
             </div>
@@ -828,11 +821,35 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                                 compact
                               />
                               <SidebarLink
+                                to={`/w/${wsId}/projects/${project.id}/planning`}
+                                collapsed={false}
+                                touch={isMobileDrawer}
+                                icon={<Target className="h-3.5 w-3.5" />}
+                                label={t("nav.planning")}
+                                compact
+                              />
+                              <SidebarLink
+                                to={`/w/${wsId}/projects/${project.id}/insights`}
+                                collapsed={false}
+                                touch={isMobileDrawer}
+                                icon={<BarChart3 className="h-3.5 w-3.5" />}
+                                label={t("nav.insights")}
+                                compact
+                              />
+                              <SidebarLink
                                 to={`/w/${wsId}/projects/${project.id}/pages`}
                                 collapsed={false}
                                 touch={isMobileDrawer}
                                 icon={<FileText className="h-3.5 w-3.5" />}
                                 label={t("nav.pages")}
+                                compact
+                              />
+                              <SidebarLink
+                                to={`/w/${wsId}/projects/${project.id}/whiteboards`}
+                                collapsed={false}
+                                touch={isMobileDrawer}
+                                icon={<LayoutGrid className="h-3.5 w-3.5" />}
+                                label={t("nav.whiteboards")}
                                 compact
                               />
                               <SidebarLink
@@ -904,6 +921,13 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                 touch={isMobileDrawer}
                 icon={<Printer className="h-4 w-4" />}
                 label={t("nav.printers")}
+              />
+              <SidebarLink
+                to={`/w/${wsId}/slicer`}
+                collapsed={isCollapsed}
+                touch={isMobileDrawer}
+                icon={<Scissors className="h-4 w-4" />}
+                label={t("nav.slicer")}
               />
             </div>
           )}
