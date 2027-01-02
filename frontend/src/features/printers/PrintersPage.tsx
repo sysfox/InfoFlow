@@ -394,6 +394,32 @@ export function PrintersPage() {
             <EmptyState
               icon={<Printer className="h-5 w-5" />}
               title={t("printers:fleet.emptyTitle")}
+              action={
+                canManage ? (
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setDiscNodeId(onlineNodes[0]?.id || "");
+                        setDiscError("");
+                        setDiscoverOpen(true);
+                      }}
+                    >
+                      <Radar className="h-3.5 w-3.5" />
+                      {t("printers:hub.discoverBtn")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => openPairWithPrefill({ brand: "bambulab" })}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      {t("printers:hub.addPrinterBtn")}
+                    </Button>
+                  </div>
+                ) : undefined
+              }
             />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">

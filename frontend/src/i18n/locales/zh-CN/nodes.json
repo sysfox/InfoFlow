@@ -134,6 +134,7 @@
     "maxUsesField": "最大使用次数",
     "expiresField": "有效期 (小时)",
     "generateButton": "生成授权码",
+    "emptyTitle": "暂无节点授权码",
     "createFailed": "生成授权码失败。",
     "readOnlyNotice": "只读视图：仅工作区管理员和所有者可以生成或删除节点授权码。",
     "loadFailed": "加载授权码列表失败。",
@@ -363,6 +364,7 @@
   },
   "audit": {
     "filterPlaceholder": "按操作过滤（如 enroll、exec、terminal）...",
+    "readOnlyNotice": "只读视图：仅工作区管理员和所有者可以查看节点审计日志。",
     "refresh": "刷新",
     "pagination": "显示第 {{from}}–{{to}} 条，共 {{total}} 条",
     "prev": "上一页",

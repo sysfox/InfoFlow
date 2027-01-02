@@ -179,7 +179,7 @@ export function NodesPage() {
         {tab === "monitors" && <MonitorsTab wsId={wsId} canManage={canManage} />}
         {tab === "alerts" && <AlertsTab wsId={wsId} canManage={canManage} />}
         {tab === "releases" && <NodeUpdateCenter wsId={wsId} canManage={canManage} isSystemAdmin={isSystemAdmin} />}
-        {tab === "audit" && <AuditTab wsId={wsId} />}
+        {tab === "audit" && <AuditTab wsId={wsId} canManage={canManage} />}
       </div>
     </div>
   );
@@ -915,7 +915,7 @@ function AuthCodesTab({
   const codesQuery = useQuery({
     queryKey: ["node-auth-codes", wsId],
     queryFn: () => nodesApi.listAuthCodes(wsId),
-    enabled: Boolean(wsId),
+    enabled: Boolean(wsId) && canManage,
   });
 
   const computeReleasesQuery = useQuery({
@@ -1070,7 +1070,7 @@ function AuthCodesTab({
         </div>
       )}
 
-      {codesQuery.isError && (
+      {canManage && codesQuery.isError && (
         <div className="rounded-lg border border-danger-subtle bg-danger-subtle px-3.5 py-2.5 text-12 text-danger-primary">
           {errorMessage(codesQuery.error, t("authCodes.loadFailed"))}
         </div>
@@ -1081,12 +1081,19 @@ function AuthCodesTab({
         </div>
       )}
 
+      {canManage && (
       <div
         tabIndex={0}
         role="region"
         aria-label={t("hub.tabs.authCodes")}
         className="rounded-xl border border-subtle bg-surface-1 overflow-x-auto overscroll-x-contain"
       >
+        {(codesQuery.data?.data ?? []).length === 0 && !codesQuery.isLoading ? (
+          <EmptyState
+            icon={<KeyRound className="h-5 w-5" />}
+            title={t("authCodes.emptyTitle")}
+          />
+        ) : (
         <table className="w-full text-12">
           <thead className="bg-surface-2 text-tertiary border-b border-subtle">
             <tr>
@@ -1137,7 +1144,9 @@ function AuthCodesTab({
             })}
           </tbody>
         </table>
+        )}
       </div>
+      )}
 
       <details className="rounded-xl border border-subtle bg-surface-1 group">
         <summary className="px-4 py-3 text-13 font-semibold text-primary cursor-pointer flex items-center gap-2 list-none select-none">
@@ -1721,7 +1730,7 @@ function AlertsTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
 
 // --- 7. Audit Logs ---
 
-function AuditTab({ wsId }: { wsId: string }) {
+function AuditTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
   const { t } = useTranslation("nodes");
   const [action, setAction] = useState("");
   const [offset, setOffset] = useState(0);
@@ -1729,9 +1738,18 @@ function AuditTab({ wsId }: { wsId: string }) {
   const logsQuery = useQuery({
     queryKey: ["node-audit-logs", wsId, action, offset],
     queryFn: () => nodesApi.listAuditLogs(wsId, { action: action || undefined, limit: pageSize, offset }),
+    enabled: Boolean(wsId) && canManage,
   });
   const logs = logsQuery.data?.data ?? [];
   const logsTotal = logsQuery.data?.meta?.total ?? logs.length;
+
+  if (!canManage) {
+    return (
+      <div className="rounded-lg border border-subtle bg-surface-2 px-3.5 py-2.5 text-12 text-secondary">
+        {t("audit.readOnlyNotice")}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3">

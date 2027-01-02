@@ -134,6 +134,7 @@
     "maxUsesField": "Max Uses",
     "expiresField": "Expires (h)",
     "generateButton": "Generate Code",
+    "emptyTitle": "No authorization codes yet",
     "createFailed": "Failed to create code.",
     "readOnlyNotice": "Read-only view: workspace admins and owners can generate or delete node authorization codes.",
     "loadFailed": "Failed to load authorization codes.",
@@ -363,6 +364,7 @@
   },
   "audit": {
     "filterPlaceholder": "Filter by action (e.g. enroll, exec, terminal)...",
+    "readOnlyNotice": "Read-only view: workspace admins and owners can view node audit logs.",
     "refresh": "Refresh",
     "pagination": "Showing {{from}}–{{to}} of {{total}}",
     "prev": "Prev",
