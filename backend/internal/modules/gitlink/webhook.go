@@ -17,7 +17,7 @@ const (
 	maxWebhookLinks    = 100
 )
 
-var issueIdentRe = regexp.MustCompile(`[\p{L}\p{N}][\p{L}\p{N}_.]{0,63}-\d+`)
+var issueIdentRe = regexp.MustCompile(`[\p{L}\p{N}][\p{L}\p{N}_.-]{0,63}-\d+`)
 
 type extractedLink struct {
 	Kind       string
@@ -47,6 +47,17 @@ func isIdentBoundary(s string, idx int, before bool) bool {
 	return !(r == '_' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'))
 }
 
+func addExtractedIdent(seen map[string]struct{}, out []string, ident string) []string {
+	if ident == "" || len(out) >= maxExtractedIssues {
+		return out
+	}
+	if _, ok := seen[ident]; ok {
+		return out
+	}
+	seen[ident] = struct{}{}
+	return append(out, ident)
+}
+
 func extractIdentifiers(texts ...string) []string {
 	seen := make(map[string]struct{})
 	out := make([]string, 0)
@@ -60,13 +71,20 @@ func extractIdentifiers(texts ...string) []string {
 				continue
 			}
 			m := t[idx[0]:idx[1]]
-			if _, ok := seen[m]; ok {
-				continue
-			}
-			seen[m] = struct{}{}
-			out = append(out, m)
+			out = addExtractedIdent(seen, out, m)
 			if len(out) >= maxExtractedIssues {
 				return out
+			}
+			// For hyphenated tokens like "feature-FE-CORE-42", also emit hyphen-boundary suffixes
+			// ("FE-CORE-42", "CORE-42") while preserving the full identifier first.
+			numSep := strings.LastIndexByte(m, '-')
+			for i := 0; i < numSep; i++ {
+				if m[i] == '-' && i+1 < numSep {
+					out = addExtractedIdent(seen, out, m[i+1:])
+					if len(out) >= maxExtractedIssues {
+						return out
+					}
+				}
 			}
 		}
 	}

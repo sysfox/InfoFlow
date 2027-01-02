@@ -282,3 +282,16 @@ func TestExtractIdentifiersFlexible(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractIdentifiersHyphenated(t *testing.T) {
+	got := extractIdentifiers("feat: resolve FE-CORE-42 and feature/fix-FE-CORE-7")
+	want := []string{"FE-CORE-42", "CORE-42", "fix-FE-CORE-7", "FE-CORE-7", "CORE-7"}
+	if len(got) != len(want) {
+		t.Fatalf("extractIdentifiers = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("extractIdentifiers[%d] = %q, want %q (all: %v)", i, got[i], want[i], got)
+		}
+	}
+}
