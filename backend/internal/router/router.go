@@ -145,7 +145,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 	savedViewH := savedview.NewHandler(pool, broker)
 	issueRelH := issuerelation.NewHandler(pool, broker)
 	checklistH := checklist.NewHandler(pool, broker)
-	myIssuesH := myissues.NewHandler(pool, broker)
+	myIssuesH := myissues.NewHandler(pool, broker).WithRedis(rdb).WithStorage(store).WithStorageService(deps.Storage)
 	planningH := planning.NewHandler(pool, broker)
 	timelogH := timelog.NewHandler(pool, broker)
 	insightsH := insights.NewHandler(pool, broker)
