@@ -974,6 +974,17 @@ input[type="range"].if-range::-moz-range-track {
 .if-prose ol {
   list-style: decimal;
 }
+.if-prose ul.contains-task-list,
+.if-prose li.task-list-item {
+  list-style: none;
+}
+.if-prose ul.contains-task-list {
+  padding-left: 0;
+}
+.if-prose li.task-list-item input[type="checkbox"] {
+  margin-right: 0.45em;
+  vertical-align: middle;
+}
 .if-prose code {
   background: var(--bg-layer-2);
   border: 1px solid var(--border-subtle);
@@ -997,6 +1008,11 @@ input[type="range"].if-range::-moz-range-track {
   color: var(--txt-link-primary);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+.if-prose a:not([href]) {
+  color: var(--txt-secondary);
+  text-decoration: line-through;
+  cursor: not-allowed;
 }
 .if-prose blockquote {
   border-left: 3px solid var(--border-strong);
