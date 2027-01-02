@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -336,9 +337,17 @@ func TestWriteErrorForRequestIgnoresContextCanceled(t *testing.T) {
 	}
 
 	rec2 := httptest.NewRecorder()
+	var logBuf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(prev)
+
 	WriteError(rec2, context.Canceled)
 	if rec2.Body.Len() != 0 {
 		t.Fatalf("expected empty body on WriteError(context.Canceled), got %q", rec2.Body.String())
+	}
+	if logBuf.Len() != 0 {
+		t.Fatalf("expected no log output on WriteError(context.Canceled), got %q", logBuf.String())
 	}
 }
 

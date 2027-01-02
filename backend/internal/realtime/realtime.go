@@ -318,7 +318,7 @@ func (b *Broker) verifyPrincipalDB(ctx context.Context, p auth.Principal) (bool,
 func (b *Broker) ServeSSE(w http.ResponseWriter, r *http.Request) {
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
 	if err != nil {
-		httpx.WriteError(w, err)
+		httpx.WriteErrorForRequest(w, r, err)
 		return
 	}
 	principal := auth.MustPrincipal(r.Context())
@@ -336,7 +336,7 @@ func (b *Broker) ServeSSE(w http.ResponseWriter, r *http.Request) {
 
 	allowedIDs, allProjects, wsRole, err := loadACL(r.Context(), wsID, principal.UserID)
 	if err != nil {
-		httpx.WriteError(w, err)
+		httpx.WriteErrorForRequest(w, r, err)
 		return
 	}
 
