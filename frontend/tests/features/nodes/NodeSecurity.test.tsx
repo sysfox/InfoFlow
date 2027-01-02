@@ -497,7 +497,7 @@ describe("NodesPage & NodeDetailPage RBAC UI gating", () => {
   });
 
   it("enforces read-only UI for regular workspace members in NodesPage (no Add Node, Generate Code, Delete, or Batch Update)", async () => {
-    mockBackend({ role: "member", isSystemAdmin: false });
+    const memberFetch = mockBackend({ role: "member", isSystemAdmin: false });
     const user = userEvent.setup();
     renderNodesRoute("/w/ws-1/nodes");
 
@@ -510,7 +510,10 @@ describe("NodesPage & NodeDetailPage RBAC UI gating", () => {
         "Read-only view: workspace admins and owners can generate or delete node authorization codes."
       )
     ).toBeInTheDocument();
-    expect(await screen.findByText("sg-batch")).toBeInTheDocument();
+    expect(screen.queryByText("sg-batch")).not.toBeInTheDocument();
+    expect(
+      memberFetch.mock.calls.some(([u]) => String(u).includes("/auth-codes"))
+    ).toBe(false);
     expect(screen.queryByRole("button", { name: "Generate Code" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
 

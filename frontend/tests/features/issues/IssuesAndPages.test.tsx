@@ -362,7 +362,8 @@ describe("CreateIssueModal state reset across opens", () => {
         priority: "none",
         label_ids: [],
         estimate: null,
-      })
+      }),
+      { attachments: [], watch: false }
     );
     expect(onClose).toHaveBeenCalledTimes(1);
   });
