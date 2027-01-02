@@ -8,7 +8,7 @@ import {
   type FormEvent,
   type ImgHTMLAttributes,
 } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import ReactMarkdown, { type Components } from "react-markdown";
@@ -273,13 +273,18 @@ function formatUpdatedAt(iso: string): string {
 export function PagesPage() {
   const { t, i18n } = useTranslation("pages");
   const { t: tExt } = useTranslation("pageExt");
-  const { wsId, projId } = useParams<{ wsId: string; projId?: string }>();
+  const { wsId, projId, pageId: routePageId } = useParams<{
+    wsId: string;
+    projId?: string;
+    pageId?: string;
+  }>();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
 
   const isProjectMode = Boolean(projId);
   const scopeKey = projId ?? "workspace";
-  const pageParam = searchParams.get("page");
+  const pageParam = routePageId ?? searchParams.get("page");
 
   const [selectedPageId, setSelectedPageId] = useState<string | null>(pageParam);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -305,7 +310,6 @@ export function PagesPage() {
   const [mode, setMode] = useState<EditorMode>(() =>
     typeof window !== "undefined" && window.innerWidth < 768 ? "preview" : "split"
   );
-  const effectiveMode: EditorMode = isCompactViewport && mode === "split" ? "edit" : mode;
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
   const [saveError, setSaveError] = useState("");
   const [uploading, setUploading] = useState(false);
@@ -507,6 +511,17 @@ export function PagesPage() {
   const canEditCurrent = Boolean(
     selectedPage && canWrite && (!selectedPage.is_locked || canAdmin)
   );
+  const effectiveMode: EditorMode = !canEditCurrent
+    ? "preview"
+    : isCompactViewport && mode === "split"
+      ? "edit"
+      : mode;
+
+  useEffect(() => {
+    if (routePageId) {
+      setSelectedPageId(routePageId);
+    }
+  }, [routePageId]);
 
   const selectPage = useCallback(
     (nextId: string) => {
@@ -519,16 +534,23 @@ export function PagesPage() {
         if (!proceed) return;
       }
       setSelectedPageId(nextId);
-      setSearchParams(
-        (prev) => {
-          const next = new URLSearchParams(prev);
-          next.set("page", nextId);
-          return next;
-        },
-        { replace: true }
-      );
+      if (routePageId && wsId) {
+        const basePath = projId
+          ? `/w/${encodeURIComponent(wsId)}/projects/${encodeURIComponent(projId)}/pages`
+          : `/w/${encodeURIComponent(wsId)}/pages`;
+        navigate(`${basePath}/${encodeURIComponent(nextId)}`, { replace: true });
+      } else {
+        setSearchParams(
+          (prev) => {
+            const next = new URLSearchParams(prev);
+            next.set("page", nextId);
+            return next;
+          },
+          { replace: true }
+        );
+      }
     },
-    [selectedPageId, isDirty, canEditCurrent, setSearchParams, t]
+    [selectedPageId, isDirty, canEditCurrent, routePageId, wsId, projId, navigate, setSearchParams, t]
   );
 
   // Mutations
@@ -1019,51 +1041,53 @@ export function PagesPage() {
                     <span className="hidden sm:inline">{t("toolbar.locked")}</span>
                   </Badge>
                 )}
-                {!isCompactViewport && <SaveStatusIndicator status={saveStatus} />}
+                {!isCompactViewport && canEditCurrent && <SaveStatusIndicator status={saveStatus} />}
               </div>
             )}
           </div>
 
           {selectedPage && (
             <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-1.5 min-w-0 max-w-full ml-auto">
-              {/* Mode switcher (Split hidden below md) */}
-              <div
-                role="tablist"
-                aria-label={t("toolbar.editModeAria")}
-                className="inline-flex shrink-0 items-center rounded-md bg-layer-1 border border-subtle p-0.5"
-              >
-                {(
-                  [
-                    { key: "edit", label: t("toolbar.modes.edit"), icon: Pencil },
-                    { key: "split", label: t("toolbar.modes.split"), icon: Columns2 },
-                    { key: "preview", label: t("toolbar.modes.preview"), icon: Eye },
-                  ] as const
-                ).map((item) => {
-                  const Icon = item.icon;
-                  const active = effectiveMode === item.key;
-                  return (
-                    <button
-                      key={item.key}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      aria-label={item.label}
-                      title={item.label}
-                      onClick={() => setMode(item.key)}
-                      className={cn(
-                        "items-center gap-1 rounded px-2 h-8 sm:h-6 text-11 font-medium transition-colors whitespace-nowrap",
-                        item.key === "split" ? "hidden md:inline-flex" : "inline-flex",
-                        active
-                          ? "bg-surface-1 text-primary shadow-raised-100"
-                          : "text-secondary hover:text-primary"
-                      )}
-                    >
-                      <Icon className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
-                      <span className="hidden sm:inline">{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              {/* Mode switcher (Split hidden below md; hidden for read-only users) */}
+              {canEditCurrent && (
+                <div
+                  role="tablist"
+                  aria-label={t("toolbar.editModeAria")}
+                  className="inline-flex shrink-0 items-center rounded-md bg-layer-1 border border-subtle p-0.5"
+                >
+                  {(
+                    [
+                      { key: "edit", label: t("toolbar.modes.edit"), icon: Pencil },
+                      { key: "split", label: t("toolbar.modes.split"), icon: Columns2 },
+                      { key: "preview", label: t("toolbar.modes.preview"), icon: Eye },
+                    ] as const
+                  ).map((item) => {
+                    const Icon = item.icon;
+                    const active = effectiveMode === item.key;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        aria-label={item.label}
+                        title={item.label}
+                        onClick={() => setMode(item.key)}
+                        className={cn(
+                          "items-center gap-1 rounded px-2 h-8 sm:h-6 text-11 font-medium transition-colors whitespace-nowrap",
+                          item.key === "split" ? "hidden md:inline-flex" : "inline-flex",
+                          active
+                            ? "bg-surface-1 text-primary shadow-raised-100"
+                            : "text-secondary hover:text-primary"
+                        )}
+                      >
+                        <Icon className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
+                        <span className="hidden sm:inline">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {/* Hidden file input for image upload */}
               <input
@@ -1271,7 +1295,7 @@ export function PagesPage() {
                     </span>
                   )}
                 </div>
-                {isCompactViewport && (
+                {isCompactViewport && canEditCurrent && (
                   <span className="shrink-0">
                     <SaveStatusIndicator status={saveStatus} />
                   </span>

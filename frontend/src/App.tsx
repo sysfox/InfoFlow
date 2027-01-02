@@ -331,6 +331,7 @@ export function App() {
           }
         />
         <Route path="pages" element={<PagesPage />} />
+        <Route path="pages/:pageId" element={<PagesPage />} />
         <Route
           path="inbox"
           element={
@@ -443,6 +444,7 @@ export function App() {
             }
           />
           <Route path="pages" element={<PagesPage />} />
+          <Route path="pages/:pageId" element={<PagesPage />} />
           <Route
             path="whiteboards"
             element={
