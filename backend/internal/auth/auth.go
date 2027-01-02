@@ -55,6 +55,7 @@ type Principal struct {
 	Name        string
 	AuthKind    string   // "session" or "pat"
 	SessionHash string   // populated for session auth
+	TokenHash   string   // populated for PAT auth
 	Scopes      []string // populated for PAT auth; empty or ["*"] means full access
 }
 
@@ -494,6 +495,7 @@ func (a *Authenticator) resolvePAT(ctx context.Context, raw string) (Principal, 
 	}
 	_, _ = a.db.Exec(ctx, "UPDATE api_tokens SET last_used_at = NOW() WHERE token_hash = $1", hash)
 	p.AuthKind = AuthPAT
+	p.TokenHash = hash
 	return p, nil
 }
 

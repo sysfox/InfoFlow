@@ -333,6 +333,48 @@ func (h *LogHub) subscribeInternal(jobID uuid.UUID, withReplay bool) ([]LogChunk
 	return replay, overflowed, sub.ch, unsubscribe, true
 }
 
+// verifyStreamPrincipal checks that the caller's session/PAT and user account remain active
+// during long-lived compute SSE streams. Returns true when DB is unavailable in unit tests
+// without a configured pool (caller still re-runs ACL checks).
+func (h *Handler) verifyStreamPrincipal(ctx context.Context, p auth.Principal) bool {
+	if h.db == nil || h.db.ActivePool() == nil {
+		return true
+	}
+	var active bool
+	var err error
+	switch {
+	case p.AuthKind == auth.AuthCookie && p.SessionHash != "":
+		err = h.db.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1
+				FROM user_sessions s
+				JOIN users u ON u.id = s.user_id
+				WHERE s.token_hash = $1
+				  AND s.user_id = $2
+				  AND s.expires_at > NOW()
+				  AND u.is_active = TRUE
+			)
+		`, p.SessionHash, p.UserID).Scan(&active)
+	case p.AuthKind == auth.AuthPAT && p.TokenHash != "":
+		err = h.db.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1
+				FROM api_tokens t
+				JOIN users u ON u.id = t.user_id
+				WHERE t.token_hash = $1
+				  AND t.user_id = $2
+				  AND (t.expires_at IS NULL OR t.expires_at > NOW())
+				  AND u.is_active = TRUE
+			)
+		`, p.TokenHash, p.UserID).Scan(&active)
+	default:
+		err = h.db.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND is_active = TRUE)
+		`, p.UserID).Scan(&active)
+	}
+	return err == nil && active
+}
+
 func (h *Handler) authorizeJobLogAccess(ctx context.Context, wsID, jobID, userID uuid.UUID) (JobDTO, error) {
 	wsRole, err := getWorkspaceRoleFn(ctx, h.db, wsID, userID)
 	if err != nil {
@@ -683,6 +725,12 @@ func (h *Handler) StreamJobLogsSSE(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-ticker.C:
+			if !h.verifyStreamPrincipal(r.Context(), p) {
+				return
+			}
+			if _, err := h.authorizeJobLogAccess(r.Context(), wsID, jobID, p.UserID); err != nil {
+				return
+			}
 			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
 				return
 			}

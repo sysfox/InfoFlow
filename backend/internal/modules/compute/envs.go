@@ -855,6 +855,12 @@ func (h *Handler) StreamEnvOpSSE(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-ticker.C:
+			if !h.verifyStreamPrincipal(r.Context(), p) {
+				return
+			}
+			if _, err := h.authorizeEnvOpAccess(r.Context(), wsID, nodeID, opID, p.UserID); err != nil {
+				return
+			}
 			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
 				return
 			}

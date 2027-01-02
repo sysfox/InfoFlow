@@ -307,6 +307,20 @@ func (b *Broker) verifyPrincipalDB(ctx context.Context, p auth.Principal) (bool,
 		`, p.SessionHash, p.UserID).Scan(&active)
 		return active, err
 	}
+	if p.AuthKind == auth.AuthPAT && p.TokenHash != "" {
+		err := b.db.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1
+				FROM api_tokens t
+				JOIN users u ON u.id = t.user_id
+				WHERE t.token_hash = $1
+				  AND t.user_id = $2
+				  AND (t.expires_at IS NULL OR t.expires_at > NOW())
+				  AND u.is_active = TRUE
+			)
+		`, p.TokenHash, p.UserID).Scan(&active)
+		return active, err
+	}
 	err := b.db.QueryRow(ctx, `
 		SELECT EXISTS(
 			SELECT 1 FROM users WHERE id = $1 AND is_active = TRUE
