@@ -98,6 +98,24 @@ type Handler struct {
 	signingSecret     string
 	rateLimitPerMin   int64
 	ipRateLimitPerMin int64
+	allowedOrigins    []string
+}
+
+// WithAllowedOrigins configures allowed cross-origin values for auth mutation Origin checks.
+func (h *Handler) WithAllowedOrigins(origins []string) *Handler {
+	h.allowedOrigins = origins
+	return h
+}
+
+func (h *Handler) checkOrigin(r *http.Request) error {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return nil
+	}
+	if !httpx.IsSameOriginOrAllowedRequest(r, origin, h.allowedOrigins, h.cookieCfg.Secure) {
+		return httpx.Forbidden("INVALID_ORIGIN", "cross-origin auth request rejected")
+	}
+	return nil
 }
 
 // NewHandler constructs an auth module Handler.
@@ -195,6 +213,10 @@ type changePasswordRequest struct {
 // Setup performs first-run initialization: creates the owner account, default workspace,
 // default General (GEN) project with 5 seeded workflow states, and issues a session.
 func (h *Handler) Setup(w http.ResponseWriter, r *http.Request) {
+	if err := h.checkOrigin(r); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 	if err := h.checkRateLimit(r, "setup"); err != nil {
 		httpx.WriteErrorForRequest(w, r, err)
 		return
@@ -388,6 +410,10 @@ func (h *Handler) Setup(w http.ResponseWriter, r *http.Request) {
 
 // Register creates a new user account when open registration is enabled.
 func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
+	if err := h.checkOrigin(r); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 	if !h.allowRegistration {
 		httpx.WriteError(w, httpx.Forbidden("REGISTRATION_DISABLED", "public registration is disabled"))
 		return
@@ -516,6 +542,10 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 
 // Login authenticates an existing user by email and password and issues a session.
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
+	if err := h.checkOrigin(r); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 	if err := h.checkIPRateLimit(r, "login_ip"); err != nil {
 		httpx.WriteErrorForRequest(w, r, err)
 		return

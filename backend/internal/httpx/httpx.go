@@ -171,8 +171,20 @@ func WriteError(w http.ResponseWriter, err error) {
 	})
 }
 
+func isJSONContentType(ct string) bool {
+	ct = strings.TrimSpace(ct)
+	if ct == "" {
+		return false
+	}
+	mediaType := strings.ToLower(strings.TrimSpace(strings.SplitN(ct, ";", 2)[0]))
+	return mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
+}
+
 func DecodeJSON(r *http.Request, dst any) error {
 	defer r.Body.Close()
+	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" && !isJSONContentType(ct) {
+		return NewError(http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json")
+	}
 	limited := io.LimitReader(r.Body, 2<<20) // 2 MiB JSON cap
 	dec := json.NewDecoder(limited)
 	dec.DisallowUnknownFields()
