@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import { Eye, EyeOff } from "lucide-react";
 import { api, ApiError } from "../../api/client";
 import { authQueryKeys, useAuth } from "../../hooks/useAuth";
 import type { AcceptInviteResponse, InvitePreview } from "../../types/api";
@@ -25,6 +26,7 @@ export function InviteAcceptPage() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -213,14 +215,36 @@ export function InviteAcceptPage() {
         ) : undefined
       }
     >
-      <div className="mb-5 flex items-center justify-between rounded-lg bg-layer-1 border border-subtle px-3.5 py-2.5">
-        <div>
-          <p className="text-13 font-medium text-primary">{invite.workspace_name}</p>
-          <p className="text-11 text-tertiary font-code">/{invite.workspace_slug}</p>
+      <div className="mb-5 rounded-lg bg-layer-1 border border-subtle px-3.5 py-2.5 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-13 font-medium text-primary truncate">{invite.workspace_name}</p>
+            <p className="text-11 text-tertiary font-code truncate">/{invite.workspace_slug}</p>
+          </div>
+          <Badge variant="accent" size="md">
+            {getRoleLabel(invite.role)}
+          </Badge>
         </div>
-        <Badge variant="accent" size="md">
-          {getRoleLabel(invite.role)}
-        </Badge>
+        {(invite.inviter_name || invite.project_name || invite.expires_at) && (
+          <div className="flex flex-wrap gap-x-3 gap-y-1 border-t border-subtle/70 pt-2 text-11 text-secondary">
+            {invite.inviter_name && (
+              <span>{t("invite.invitedBy", { name: invite.inviter_name })}</span>
+            )}
+            {invite.project_name && (
+              <span>
+                {t("invite.targetProject", { name: invite.project_name })}
+                {invite.project_role ? ` (${invite.project_role})` : ""}
+              </span>
+            )}
+            {invite.expires_at && !Number.isNaN(Date.parse(invite.expires_at)) && (
+              <span className="tabular-nums">
+                {t("invite.expiresAt", {
+                  date: new Date(invite.expires_at).toLocaleDateString(),
+                })}
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {invite.email_required && (
@@ -279,24 +303,36 @@ export function InviteAcceptPage() {
             required
           />
           <div className="space-y-2">
-            <Input
-              id="invite-password"
-              type="password"
-              label={t("invite.passwordLabel")}
-              placeholder={t("invite.passwordPlaceholder")}
-              autoComplete="new-password"
-              value={password}
-              onChange={(e) => {
-                setPassword(e.target.value);
-                if (error) setError("");
-              }}
-              aria-describedby="invite-password-policy"
-              required
-              minLength={PASSWORD_MIN_LENGTH}
-              maxLength={PASSWORD_MAX_LENGTH}
-            />
+            <div className="relative">
+              <Input
+                id="invite-password"
+                type={showPassword ? "text" : "password"}
+                label={t("invite.passwordLabel")}
+                placeholder={t("invite.passwordPlaceholder")}
+                autoComplete="new-password"
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (error) setError("");
+                }}
+                aria-describedby="invite-password-policy"
+                className="pr-9"
+                required
+                minLength={PASSWORD_MIN_LENGTH}
+                maxLength={PASSWORD_MAX_LENGTH}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={t(showPassword ? "invite.hidePassword" : "invite.showPassword")}
+                className="absolute right-2.5 bottom-2 text-tertiary hover:text-primary transition-colors"
+              >
+                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
             <PasswordStrengthIndicator id="invite-password-policy" password={password} />
           </div>
+          <p className="text-11 text-tertiary">{t("invite.privacyNote")}</p>
           {error && (
             <div className="rounded-md bg-danger-subtle px-3 py-2 text-12 text-danger-primary">
               {error}

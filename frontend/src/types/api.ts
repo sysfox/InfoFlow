@@ -98,6 +98,9 @@ export interface InvitePreview {
   email_required: boolean;
   email_hint?: string;
   expires_at: string;
+  inviter_name?: string;
+  project_name?: string;
+  project_role?: string;
 }
 
 export interface AcceptedUser {
