@@ -203,6 +203,9 @@
     "createProject": "Create project",
     "pulse": {
       "projects": "Projects",
+      "myTasks": "My tasks",
+      "highPriority": "High priority",
+      "overdue": "Overdue",
       "nodes": "Nodes",
       "printers": "3D Printers",
       "docs": "Docs",

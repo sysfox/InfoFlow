@@ -3,7 +3,10 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
+  AlertTriangle,
   Archive,
+  CalendarClock,
+  CheckSquare,
   CircleDot,
   Contrast,
   FileText,
@@ -16,6 +19,8 @@ import {
   Settings,
 } from "lucide-react";
 import { api, ApiError } from "../../api/client";
+import { isDateOverdue } from "../issues/issueMeta";
+import { fetchMyIssues, myIssuesKeys } from "../my-issues/api";
 import { nodesApi } from "../nodes/api";
 import { printersApi } from "../printers/api";
 import { PortfolioInsightsSection } from "./PortfolioInsightsSection";
@@ -92,6 +97,13 @@ export function WorkspaceOverviewPage() {
     staleTime: 30_000,
   });
 
+  const myIssuesQuery = useQuery({
+    queryKey: myIssuesKeys.list(wsId ?? "", { scope: "assigned", limit: 200 }),
+    queryFn: () => fetchMyIssues(wsId!, { scope: "assigned", limit: 200 }),
+    enabled: Boolean(wsId && canAccessWorkspaceTools),
+    staleTime: 30_000,
+  });
+
   const closeCreateProjectModal = () => {
     setCreateProjectOpen(false);
     setNewProjName("");
@@ -116,7 +128,18 @@ export function WorkspaceOverviewPage() {
   const projects = projectsQuery.data ?? [];
   const nodesSummary = nodesSummaryQuery.data?.summary;
   const printersSummary = printersSummaryQuery.data?.summary;
+  const hasHardware = Boolean(
+    (nodesSummary?.total_nodes ?? 0) > 0 || (printersSummary?.total_printers ?? 0) > 0
+  );
   const docsCount = pagesQuery.data?.length ?? 0;
+  const openMyIssues = (myIssuesQuery.data ?? []).filter(
+    (item) => item.state?.state_group !== "completed" && item.state?.state_group !== "cancelled"
+  );
+  const openTasksCount = openMyIssues.length;
+  const highPriorityCount = openMyIssues.filter(
+    (item) => item.priority === "urgent" || item.priority === "high"
+  ).length;
+  const overdueCount = openMyIssues.filter((item) => isDateOverdue(item.due_date)).length;
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto space-y-5 sm:space-y-6">
@@ -163,82 +186,148 @@ export function WorkspaceOverviewPage() {
       {/* Workspace Pulse Strip */}
       {wsId && canAccessWorkspaceTools && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <a
-            href="#workspace-projects"
-            className="group flex flex-col justify-between rounded-xl bg-surface-1 border border-subtle p-3.5 sm:p-4 min-h-[88px] sm:min-h-[96px] shadow-raised-100 hover:border-strong transition-colors"
-          >
-            <div className="flex items-center justify-between gap-2 text-secondary">
-              <span className="text-12 font-medium truncate">{t("home.pulse.projects")}</span>
-              <FolderKanban className="h-4 w-4 shrink-0 text-icon-tertiary group-hover:text-accent-primary transition-colors" />
-            </div>
-            <div className="mt-2 space-y-1">
-              {projectsQuery.isLoading ? (
-                <Skeleton className="h-6 w-10" />
-              ) : (
-                <span className="block text-20 font-semibold leading-tight text-primary tabular-nums">
-                  {projects.length}
-                </span>
-              )}
-              <div className="min-h-[18px]" aria-hidden="true" />
-            </div>
-          </a>
+          {hasHardware ? (
+            <>
+              <Link
+                to={`/w/${wsId}/my-issues`}
+                className="group flex flex-col justify-between rounded-xl bg-surface-1 border border-subtle p-3.5 sm:p-4 min-h-[88px] sm:min-h-[96px] shadow-raised-100 hover:border-strong transition-colors"
+              >
+                <div className="flex items-center justify-between gap-2 text-secondary">
+                  <span className="text-12 font-medium truncate">{t("home.pulse.myTasks")}</span>
+                  <CheckSquare className="h-4 w-4 shrink-0 text-icon-tertiary group-hover:text-accent-primary transition-colors" />
+                </div>
+                <div className="mt-2 space-y-1">
+                  {myIssuesQuery.isLoading ? (
+                    <Skeleton className="h-6 w-10" />
+                  ) : (
+                    <span className="block text-20 font-semibold leading-tight text-primary tabular-nums">
+                      {openTasksCount}
+                    </span>
+                  )}
+                  <div className="min-h-[18px]" aria-hidden="true" />
+                </div>
+              </Link>
 
-          <Link
-            to={`/w/${wsId}/nodes`}
-            className="group flex flex-col justify-between rounded-xl bg-surface-1 border border-subtle p-3.5 sm:p-4 min-h-[88px] sm:min-h-[96px] shadow-raised-100 hover:border-strong transition-colors"
-          >
-            <div className="flex items-center justify-between gap-2 text-secondary">
-              <span className="text-12 font-medium truncate">{t("home.pulse.nodes")}</span>
-              <Server className="h-4 w-4 shrink-0 text-icon-tertiary group-hover:text-accent-primary transition-colors" />
-            </div>
-            <div className="mt-2 space-y-1">
-              {nodesSummaryQuery.isLoading ? (
-                <Skeleton className="h-6 w-14" />
-              ) : (
-                <span className="block text-20 font-semibold leading-tight text-primary tabular-nums whitespace-nowrap">
-                  {nodesSummary
-                    ? `${nodesSummary.online_nodes} / ${nodesSummary.total_nodes}`
-                    : "0 / 0"}
-                </span>
-              )}
-              <div className="flex flex-wrap items-center gap-1.5 min-h-[18px]">
-                <span className="text-11 text-tertiary whitespace-nowrap">
-                  {t("home.pulse.online")}
-                </span>
-                {nodesSummary && nodesSummary.firing_alerts > 0 && (
-                  <Badge variant="warning" size="sm">
-                    {t("home.pulse.alerts", { count: nodesSummary.firing_alerts })}
-                  </Badge>
-                )}
-              </div>
-            </div>
-          </Link>
+              <Link
+                to={`/w/${wsId}/nodes`}
+                className="group flex flex-col justify-between rounded-xl bg-surface-1 border border-subtle p-3.5 sm:p-4 min-h-[88px] sm:min-h-[96px] shadow-raised-100 hover:border-strong transition-colors"
+              >
+                <div className="flex items-center justify-between gap-2 text-secondary">
+                  <span className="text-12 font-medium truncate">{t("home.pulse.nodes")}</span>
+                  <Server className="h-4 w-4 shrink-0 text-icon-tertiary group-hover:text-accent-primary transition-colors" />
+                </div>
+                <div className="mt-2 space-y-1">
+                  {nodesSummaryQuery.isLoading ? (
+                    <Skeleton className="h-6 w-14" />
+                  ) : (
+                    <span className="block text-20 font-semibold leading-tight text-primary tabular-nums whitespace-nowrap">
+                      {nodesSummary
+                        ? `${nodesSummary.online_nodes} / ${nodesSummary.total_nodes}`
+                        : "0 / 0"}
+                    </span>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1.5 min-h-[18px]">
+                    <span className="text-11 text-tertiary whitespace-nowrap">
+                      {t("home.pulse.online")}
+                    </span>
+                    {nodesSummary && nodesSummary.firing_alerts > 0 && (
+                      <Badge variant="warning" size="sm">
+                        {t("home.pulse.alerts", { count: nodesSummary.firing_alerts })}
+                      </Badge>
+                    )}
+                  </div>
+                </div>
+              </Link>
 
-          <Link
-            to={`/w/${wsId}/printers`}
-            className="group flex flex-col justify-between rounded-xl bg-surface-1 border border-subtle p-3.5 sm:p-4 min-h-[88px] sm:min-h-[96px] shadow-raised-100 hover:border-strong transition-colors"
-          >
-            <div className="flex items-center justify-between gap-2 text-secondary">
-              <span className="text-12 font-medium truncate">{t("home.pulse.printers")}</span>
-              <Printer className="h-4 w-4 shrink-0 text-icon-tertiary group-hover:text-accent-primary transition-colors" />
-            </div>
-            <div className="mt-2 space-y-1">
-              {printersSummaryQuery.isLoading ? (
-                <Skeleton className="h-6 w-10" />
-              ) : (
-                <span className="block text-20 font-semibold leading-tight text-primary tabular-nums">
-                  {printersSummary ? printersSummary.total_printers : 0}
-                </span>
-              )}
-              <div className="flex flex-wrap items-center gap-1.5 min-h-[18px]">
-                {printersSummary && printersSummary.printing_count > 0 && (
-                  <Badge variant="info" size="sm">
-                    {t("home.pulse.printing", { count: printersSummary.printing_count })}
-                  </Badge>
-                )}
-              </div>
-            </div>
-          </Link>
+              <Link
+                to={`/w/${wsId}/printers`}
+                className="group flex flex-col justify-between rounded-xl bg-surface-1 border border-subtle p-3.5 sm:p-4 min-h-[88px] sm:min-h-[96px] shadow-raised-100 hover:border-strong transition-colors"
+              >
+                <div className="flex items-center justify-between gap-2 text-secondary">
+                  <span className="text-12 font-medium truncate">{t("home.pulse.printers")}</span>
+                  <Printer className="h-4 w-4 shrink-0 text-icon-tertiary group-hover:text-accent-primary transition-colors" />
+                </div>
+                <div className="mt-2 space-y-1">
+                  {printersSummaryQuery.isLoading ? (
+                    <Skeleton className="h-6 w-10" />
+                  ) : (
+                    <span className="block text-20 font-semibold leading-tight text-primary tabular-nums">
+                      {printersSummary ? printersSummary.total_printers : 0}
+                    </span>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1.5 min-h-[18px]">
+                    {printersSummary && printersSummary.printing_count > 0 && (
+                      <Badge variant="info" size="sm">
+                        {t("home.pulse.printing", { count: printersSummary.printing_count })}
+                      </Badge>
+                    )}
+                  </div>
+                </div>
+              </Link>
+            </>
+          ) : (
+            <>
+              <Link
+                to={`/w/${wsId}/my-issues`}
+                className="group flex flex-col justify-between rounded-xl bg-surface-1 border border-subtle p-3.5 sm:p-4 min-h-[88px] sm:min-h-[96px] shadow-raised-100 hover:border-strong transition-colors"
+              >
+                <div className="flex items-center justify-between gap-2 text-secondary">
+                  <span className="text-12 font-medium truncate">{t("home.pulse.myTasks")}</span>
+                  <CheckSquare className="h-4 w-4 shrink-0 text-icon-tertiary group-hover:text-accent-primary transition-colors" />
+                </div>
+                <div className="mt-2 space-y-1">
+                  {myIssuesQuery.isLoading ? (
+                    <Skeleton className="h-6 w-10" />
+                  ) : (
+                    <span className="block text-20 font-semibold leading-tight text-primary tabular-nums">
+                      {openTasksCount}
+                    </span>
+                  )}
+                  <div className="min-h-[18px]" aria-hidden="true" />
+                </div>
+              </Link>
+
+              <Link
+                to={`/w/${wsId}/my-issues`}
+                className="group flex flex-col justify-between rounded-xl bg-surface-1 border border-subtle p-3.5 sm:p-4 min-h-[88px] sm:min-h-[96px] shadow-raised-100 hover:border-strong transition-colors"
+              >
+                <div className="flex items-center justify-between gap-2 text-secondary">
+                  <span className="text-12 font-medium truncate">{t("home.pulse.highPriority")}</span>
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-icon-tertiary group-hover:text-accent-primary transition-colors" />
+                </div>
+                <div className="mt-2 space-y-1">
+                  {myIssuesQuery.isLoading ? (
+                    <Skeleton className="h-6 w-10" />
+                  ) : (
+                    <span className="block text-20 font-semibold leading-tight text-primary tabular-nums">
+                      {highPriorityCount}
+                    </span>
+                  )}
+                  <div className="min-h-[18px]" aria-hidden="true" />
+                </div>
+              </Link>
+
+              <Link
+                to={`/w/${wsId}/my-issues`}
+                className="group flex flex-col justify-between rounded-xl bg-surface-1 border border-subtle p-3.5 sm:p-4 min-h-[88px] sm:min-h-[96px] shadow-raised-100 hover:border-strong transition-colors"
+              >
+                <div className="flex items-center justify-between gap-2 text-secondary">
+                  <span className="text-12 font-medium truncate">{t("home.pulse.overdue")}</span>
+                  <CalendarClock className="h-4 w-4 shrink-0 text-icon-tertiary group-hover:text-accent-primary transition-colors" />
+                </div>
+                <div className="mt-2 space-y-1">
+                  {myIssuesQuery.isLoading ? (
+                    <Skeleton className="h-6 w-10" />
+                  ) : (
+                    <span className="block text-20 font-semibold leading-tight text-primary tabular-nums">
+                      {overdueCount}
+                    </span>
+                  )}
+                  <div className="min-h-[18px]" aria-hidden="true" />
+                </div>
+              </Link>
+            </>
+          )}
 
           <Link
             to={`/w/${wsId}/pages`}

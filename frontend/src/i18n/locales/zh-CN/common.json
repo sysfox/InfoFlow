@@ -203,6 +203,9 @@
     "createProject": "创建项目",
     "pulse": {
       "projects": "项目",
+      "myTasks": "我的待办",
+      "highPriority": "高优先级",
+      "overdue": "已逾期",
       "nodes": "子节点",
       "printers": "3D 打印机",
       "docs": "文档",
