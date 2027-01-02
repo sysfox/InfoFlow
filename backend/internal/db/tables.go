@@ -28,6 +28,8 @@ type Querier interface {
 var BusinessTables = []TableSpec{
 	{Name: "users"},
 	{Name: "workspaces"},
+	{Name: "slicer_presets"},
+	{Name: "slicer_workers"},
 	{Name: "workspace_members"},
 	{Name: "workspace_invites"},
 	{Name: "api_tokens"},
