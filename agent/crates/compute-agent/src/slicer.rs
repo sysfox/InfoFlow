@@ -328,6 +328,7 @@ fn candidate_binaries(data_root: &Path, override_bin: &str) -> Vec<PathBuf> {
 fn probe_version(bin: &Path) -> Option<String> {
     let mut cmd = Command::new(bin);
     cmd.arg("--version")
+        .env_remove("INFOFLOW_AUTH_CODE")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -876,6 +877,40 @@ async fn run_managed_install(rt: Arc<ComputeRuntime>, data_root: PathBuf, overri
             return Err("refusing non-HTTPS OrcaSlicer download URL".to_string());
         }
 
+        // Resolve expected SHA-256 from env override or GitHub release asset `digest` field
+        // ("sha256:<hex>"). Fail closed if no valid 64-hex digest is available.
+        let expected_sha256: String = std::env::var("ORCA_SLICER_SHA256")
+            .ok()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                rel_json
+                    .get("assets")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| {
+                        arr.iter().find(|a| {
+                            a.get("name").and_then(Value::as_str) == Some(asset_name.as_str())
+                        })
+                    })
+                    .and_then(|a| a.get("digest").and_then(Value::as_str))
+                    .map(|d| {
+                        d.trim()
+                            .strip_prefix("sha256:")
+                            .or_else(|| d.trim().strip_prefix("SHA256:"))
+                            .unwrap_or(d.trim())
+                            .to_ascii_lowercase()
+                    })
+            })
+            .unwrap_or_default();
+        if expected_sha256.len() != 64
+            || !expected_sha256.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err(format!(
+                "refusing OrcaSlicer download for {}: missing or invalid SHA-256 digest (set ORCA_SLICER_SHA256 or ensure release asset provides sha256 digest)",
+                asset_name
+            ));
+        }
+
         info!(tag = %tag, asset = %asset_name, "downloading managed OrcaSlicer");
         update_install_state(
             &rt,
@@ -933,6 +968,7 @@ async fn run_managed_install(rt: Arc<ComputeRuntime>, data_root: PathBuf, overri
 
         let mut file = fs::File::create(&tmp_archive)
             .map_err(|e| format!("failed to create temp archive: {}", e))?;
+        let mut hasher = <sha2::Sha256 as sha2::Digest>::new();
         let mut downloaded: u64 = 0;
         let mut last_pct: u8 = 10;
         let mut stream = resp.bytes_stream();
@@ -949,6 +985,7 @@ async fn run_managed_install(rt: Arc<ComputeRuntime>, data_root: PathBuf, overri
                 let _ = fs::remove_file(&tmp_archive);
                 return Err("OrcaSlicer download exceeded 512 MiB limit".to_string());
             }
+            sha2::Digest::update(&mut hasher, &chunk);
             if let Err(e) = file.write_all(&chunk) {
                 let _ = fs::remove_file(&tmp_archive);
                 return Err(format!("failed to write downloaded archive: {}", e));
@@ -970,6 +1007,14 @@ async fn run_managed_install(rt: Arc<ComputeRuntime>, data_root: PathBuf, overri
             }
         }
         drop(file);
+        let actual_sha256 = hex::encode(sha2::Digest::finalize(hasher));
+        if !actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
+            let _ = fs::remove_file(&tmp_archive);
+            return Err(format!(
+                "OrcaSlicer SHA-256 mismatch for {}: expected {}, got {}",
+                asset_name, expected_sha256, actual_sha256
+            ));
+        }
 
         update_install_state(
             &rt,
@@ -1021,6 +1066,7 @@ async fn run_managed_install(rt: Arc<ComputeRuntime>, data_root: PathBuf, overri
                 Duration::from_secs(120),
                 tokio::process::Command::new(&dest_appimage)
                     .arg("--appimage-extract")
+                    .env_remove("INFOFLOW_AUTH_CODE")
                     .current_dir(&staging_dir)
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
@@ -3053,7 +3099,8 @@ async fn run_orca_command_with_timeout(
         for arg in args {
             cmd.arg(arg);
         }
-        cmd.stdin(std::process::Stdio::null())
+        cmd.env_remove("INFOFLOW_AUTH_CODE")
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
