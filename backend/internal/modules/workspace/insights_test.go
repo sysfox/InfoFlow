@@ -26,17 +26,24 @@ func TestProjectVisibilitySQL(t *testing.T) {
 		}
 	})
 
-	for _, role := range []string{auth.RoleOwner, auth.RoleAdmin, auth.RoleMember} {
-		t.Run(role+" sees public and explicitly assigned private projects", func(t *testing.T) {
+	for _, role := range []string{auth.RoleOwner, auth.RoleAdmin} {
+		t.Run(role+" sees all non-archived projects including private", func(t *testing.T) {
 			sql := projectVisibilitySQL(role)
-			if !strings.Contains(sql, "(p.is_private = FALSE OR pm.user_id IS NOT NULL)") {
+			if sql != "p.workspace_id = $1 AND p.is_archived = FALSE" {
 				t.Fatalf("unexpected visibility predicate for %s: %s", role, sql)
-			}
-			if !strings.Contains(sql, "p.is_archived = FALSE") {
-				t.Fatalf("expected archived exclusion for %s: %s", role, sql)
 			}
 		})
 	}
+
+	t.Run("member sees public and explicitly assigned private projects", func(t *testing.T) {
+		sql := projectVisibilitySQL(auth.RoleMember)
+		if !strings.Contains(sql, "(p.is_private = FALSE OR pm.user_id IS NOT NULL)") {
+			t.Fatalf("unexpected visibility predicate for member: %s", sql)
+		}
+		if !strings.Contains(sql, "p.is_archived = FALSE") {
+			t.Fatalf("expected archived exclusion for member: %s", sql)
+		}
+	})
 }
 
 func TestBuildWorkspaceInsights(t *testing.T) {

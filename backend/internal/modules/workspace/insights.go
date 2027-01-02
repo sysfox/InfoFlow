@@ -32,14 +32,19 @@ type WorkspaceInsights struct {
 	PerProject          []ProjectInsight `json:"per_project"`
 }
 
-// projectVisibilitySQL returns the WHERE predicate enforcing workspace/project RBAC.
-// Guests only see projects with an explicit project_members row; other members see
-// public projects plus private projects where they are explicit members.
+// projectVisibilitySQL returns the WHERE predicate enforcing workspace/project RBAC,
+// matching project/handler.go: owner/admin see all non-archived projects in the
+// workspace; guests only see explicit project memberships; members see public
+// projects plus private projects where they are explicit members.
 func projectVisibilitySQL(wsRole string) string {
-	if wsRole == auth.RoleGuest {
+	switch wsRole {
+	case auth.RoleOwner, auth.RoleAdmin:
+		return "p.workspace_id = $1 AND p.is_archived = FALSE"
+	case auth.RoleGuest:
 		return "p.workspace_id = $1 AND p.is_archived = FALSE AND pm.user_id IS NOT NULL"
+	default:
+		return "p.workspace_id = $1 AND p.is_archived = FALSE AND (p.is_private = FALSE OR pm.user_id IS NOT NULL)"
 	}
-	return "p.workspace_id = $1 AND p.is_archived = FALSE AND (p.is_private = FALSE OR pm.user_id IS NOT NULL)"
 }
 
 // buildWorkspaceInsights aggregates per-project metrics into workspace totals.
