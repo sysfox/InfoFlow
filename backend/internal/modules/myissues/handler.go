@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -17,6 +18,8 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/infoflow/infoflow/backend/internal/modules/issue"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
+	"github.com/infoflow/infoflow/backend/internal/redisx"
+	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -52,11 +55,58 @@ var validPriorities = map[string]bool{
 type Handler struct {
 	db     *db.Manager
 	broker *realtime.Broker
+	redis  *redisx.Client
+	store  storage.ObjectStore
+	svc    storage.Service
 }
 
 // NewHandler creates a new myissues Handler.
 func NewHandler(db *db.Manager, broker *realtime.Broker) *Handler {
 	return &Handler{db: db, broker: broker}
+}
+
+// WithRedis enables project metadata cache invalidation after bulk mutations.
+func (h *Handler) WithRedis(rdb *redisx.Client) *Handler {
+	h.redis = rdb
+	return h
+}
+
+// WithStorage sets the local object store used to remove orphaned attachments.
+func (h *Handler) WithStorage(store storage.ObjectStore) *Handler {
+	h.store = store
+	return h
+}
+
+// WithStorageService sets the storage service (S3/local) used to remove orphaned attachments.
+func (h *Handler) WithStorageService(svc storage.Service) *Handler {
+	h.svc = svc
+	return h
+}
+
+func (h *Handler) invalidateProjectMetaCache(ctx context.Context, projID uuid.UUID) {
+	if h.redis != nil {
+		h.redis.Del(ctx, "if:cache:proj:"+projID.String()+":meta")
+	}
+}
+
+func (h *Handler) deleteStoredRefs(ctx context.Context, refs []storage.ObjectRef) {
+	if (h.store == nil && h.svc == nil) || len(refs) == 0 {
+		return
+	}
+	for _, ref := range refs {
+		if ref.Backend == "" {
+			ref.Backend = storage.BackendLocal
+		}
+		var err error
+		if h.svc != nil && (ref.Backend == storage.BackendS3 || h.store == nil) {
+			err = h.svc.DeleteObject(ctx, ref)
+		} else if h.store != nil && ref.Backend == storage.BackendLocal {
+			err = h.store.Delete(ctx, ref.Key)
+		}
+		if err != nil {
+			slog.Warn("failed to remove orphaned attachment object", "storage_backend", ref.Backend, "storage_key", ref.Key, "err", err)
+		}
+	}
 }
 
 // RegisterRoutes mounts my-issues and bulk mutation routes on the provided authenticated router.
@@ -493,6 +543,19 @@ func (h *Handler) BulkMutate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient project permissions"))
 		return
 	}
+	var archived bool
+	if err := h.db.QueryRow(r.Context(), `SELECT is_archived FROM projects WHERE id = $1 AND workspace_id = $2`, projID, wsID).Scan(&archived); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.NotFound("project not found"))
+			return
+		}
+		httpx.WriteError(w, err)
+		return
+	}
+	if archived {
+		httpx.WriteError(w, httpx.Conflict("PROJECT_ARCHIVED", "cannot modify resources in an archived project"))
+		return
+	}
 
 	var req BulkMutationRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
@@ -601,6 +664,31 @@ func (h *Handler) BulkMutate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Delete {
+		// Remove issue-only attachments first (attachments.issue_id is ON DELETE SET NULL).
+		attRows, attErr := tx.Query(ctx, `
+			DELETE FROM attachments
+			WHERE workspace_id = $1 AND issue_id = ANY($2) AND page_id IS NULL
+			RETURNING storage_backend, storage_bucket, storage_key
+		`, wsID, matched)
+		if attErr != nil {
+			httpx.WriteError(w, attErr)
+			return
+		}
+		var storageRefs []storage.ObjectRef
+		for attRows.Next() {
+			var ref storage.ObjectRef
+			if scanErr := attRows.Scan(&ref.Backend, &ref.Bucket, &ref.Key); scanErr != nil {
+				attRows.Close()
+				httpx.WriteError(w, scanErr)
+				return
+			}
+			storageRefs = append(storageRefs, ref)
+		}
+		attRows.Close()
+		if err := attRows.Err(); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
 		tag, delErr := tx.Exec(ctx, `
 			DELETE FROM issues WHERE workspace_id = $1 AND project_id = $2 AND id = ANY($3)
 		`, wsID, projID, matched)
@@ -612,6 +700,8 @@ func (h *Handler) BulkMutate(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, err)
 			return
 		}
+		h.deleteStoredRefs(ctx, storageRefs)
+		h.invalidateProjectMetaCache(ctx, projID)
 		h.broker.Publish(ctx, realtime.Event{
 			Type:        "issue.bulk_deleted",
 			WorkspaceID: wsID,
