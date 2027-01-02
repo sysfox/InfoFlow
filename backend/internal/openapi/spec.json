@@ -1,0 +1,311 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "InfoFlow API",
+    "version": "0.6.1",
+    "description": "Core REST API for InfoFlow workspace collaboration, issue tracking, Wiki docs, node management, and 3D printer operations."
+  },
+  "servers": [
+    {
+      "url": "/api/v1",
+      "description": "Current InfoFlow instance API base path"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "cookieAuth": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "infoflow_session"
+      },
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "PAT"
+      }
+    },
+    "schemas": {
+      "ErrorEnvelope": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": ["code", "message"],
+            "properties": {
+              "code": { "type": "string" },
+              "message": { "type": "string" }
+            }
+          }
+        }
+      },
+      "CycleRolloverRequest": {
+        "type": "object",
+        "required": ["target_cycle_id"],
+        "properties": {
+          "target_cycle_id": { "type": "string", "format": "uuid" }
+        }
+      },
+      "CycleRolloverResponse": {
+        "type": "object",
+        "required": ["moved_count", "target_cycle_id"],
+        "properties": {
+          "moved_count": { "type": "integer", "minimum": 0 },
+          "target_cycle_id": { "type": "string", "format": "uuid" }
+        }
+      }
+    }
+  },
+  "security": [
+    { "cookieAuth": [] },
+    { "bearerAuth": [] }
+  ],
+  "paths": {
+    "/system/status": {
+      "get": {
+        "summary": "Get instance initialization status",
+        "security": [],
+        "responses": { "200": { "description": "System status payload" } }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "summary": "Retrieve embedded OpenAPI 3.1 specification",
+        "security": [],
+        "responses": { "200": { "description": "OpenAPI 3.1 JSON document" } }
+      }
+    },
+    "/auth/setup": {
+      "post": {
+        "summary": "Complete first-time instance initialization",
+        "security": [],
+        "responses": {
+          "201": { "description": "Instance initialized" },
+          "409": { "description": "Already initialized", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } } } }
+        }
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "summary": "Authenticate with email and password",
+        "security": [],
+        "responses": {
+          "200": { "description": "Authenticated session created" },
+          "401": { "description": "Invalid credentials" },
+          "429": { "description": "Rate limited" }
+        }
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "summary": "Revoke current session",
+        "responses": { "200": { "description": "Logged out" } }
+      }
+    },
+    "/auth/me": {
+      "get": {
+        "summary": "Get current authenticated principal",
+        "responses": { "200": { "description": "Current user profile" } }
+      }
+    },
+    "/tokens": {
+      "get": {
+        "summary": "List personal API tokens (session-only)",
+        "responses": { "200": { "description": "Token list" }, "403": { "description": "Session required" } }
+      },
+      "post": {
+        "summary": "Create personal API token (session-only)",
+        "responses": { "201": { "description": "Token created (secret returned once)" } }
+      }
+    },
+    "/workspaces": {
+      "get": {
+        "summary": "List workspaces visible to caller",
+        "responses": { "200": { "description": "Workspace list" } }
+      },
+      "post": {
+        "summary": "Create workspace",
+        "responses": { "201": { "description": "Workspace created" } }
+      }
+    },
+    "/workspaces/{wsId}/insights": {
+      "get": {
+        "summary": "Get workspace-wide portfolio insights rollup",
+        "parameters": [
+          { "name": "wsId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": { "200": { "description": "Portfolio KPI rollup and per-project breakdown" } }
+      }
+    },
+    "/workspaces/{wsId}/members": {
+      "get": {
+        "summary": "List workspace members",
+        "parameters": [
+          { "name": "wsId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": { "200": { "description": "Member list" } }
+      }
+    },
+    "/workspaces/{wsId}/invites": {
+      "get": {
+        "summary": "List workspace invites",
+        "parameters": [
+          { "name": "wsId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": { "200": { "description": "Invite list" } }
+      },
+      "post": {
+        "summary": "Create workspace invite (session-only)",
+        "parameters": [
+          { "name": "wsId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": { "201": { "description": "Invite created" } }
+      }
+    },
+    "/workspaces/{wsId}/projects": {
+      "get": {
+        "summary": "List visible projects in workspace",
+        "parameters": [
+          { "name": "wsId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": { "200": { "description": "Project list" } }
+      },
+      "post": {
+        "summary": "Create project",
+        "parameters": [
+          { "name": "wsId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": { "201": { "description": "Project created" } }
+      }
+    },
+    "/workspaces/{wsId}/projects/{projId}/states": {
+      "get": {
+        "summary": "List project workflow states (state_group: backlog, unstarted, started, completed, cancelled)",
+        "parameters": [
+          { "name": "wsId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "projId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": { "200": { "description": "State list" } }
+      }
+    },
+    "/workspaces/{wsId}/projects/{projId}/issues": {
+      "get": {
+        "summary": "List and filter project issues",
+        "parameters": [
+          { "name": "wsId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "projId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "priority", "in": "query", "schema": { "type": "string" } },
+          { "name": "state_group", "in": "query", "schema": { "type": "string" } },
+          { "name": "due_before", "in": "query", "schema": { "type": "string", "format": "date" } },
+          { "name": "due_after", "in": "query", "schema": { "type": "string", "format": "date" } },
+          { "name": "overdue", "in": "query", "schema": { "type": "boolean" } },
+          { "name": "missing_due", "in": "query", "schema": { "type": "boolean" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "maximum": 500 } },
+          { "name": "offset", "in": "query", "schema": { "type": "integer", "minimum": 0 } }
+        ],
+        "responses": { "200": { "description": "Paginated issue list" } }
+      },
+      "post": {
+        "summary": "Create project issue",
+        "parameters": [
+          { "name": "wsId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "projId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": { "201": { "description": "Issue created" } }
+      }
+    },
+    "/workspaces/{wsId}/projects/{projId}/issues/{issueId}/comments": {
+      "get": {
+        "summary": "List comments on an issue",
+        "responses": { "200": { "description": "Comment list" } }
+      },
+      "post": {
+        "summary": "Add comment to an issue (JSON field: body)",
+        "responses": { "201": { "description": "Comment created" } }
+      }
+    },
+    "/workspaces/{wsId}/projects/{projId}/cycles": {
+      "get": {
+        "summary": "List project cycles",
+        "responses": { "200": { "description": "Cycle list" } }
+      },
+      "post": {
+        "summary": "Create project cycle",
+        "responses": { "201": { "description": "Cycle created" } }
+      }
+    },
+    "/workspaces/{wsId}/projects/{projId}/cycles/{cycleId}/rollover": {
+      "post": {
+        "summary": "Atomically roll over incomplete issues to another cycle in the same project",
+        "parameters": [
+          { "name": "wsId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "projId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "cycleId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CycleRolloverRequest" } } }
+        },
+        "responses": {
+          "200": { "description": "Rollover result", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CycleRolloverResponse" } } } },
+          "400": { "description": "Invalid target or self-rollover" },
+          "409": { "description": "Project is archived" }
+        }
+      }
+    },
+    "/workspaces/{wsId}/projects/{projId}/modules": {
+      "get": {
+        "summary": "List project modules",
+        "responses": { "200": { "description": "Module list" } }
+      },
+      "post": {
+        "summary": "Create project module",
+        "responses": { "201": { "description": "Module created" } }
+      }
+    },
+    "/workspaces/{wsId}/pages": {
+      "get": {
+        "summary": "List Wiki pages in workspace",
+        "responses": { "200": { "description": "Page list" } }
+      },
+      "post": {
+        "summary": "Create Wiki page",
+        "responses": { "201": { "description": "Page created" } }
+      }
+    },
+    "/workspaces/{wsId}/search": {
+      "get": {
+        "summary": "Search issues and Wiki pages across visible workspace projects",
+        "parameters": [
+          { "name": "wsId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "q", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Search results" } }
+      }
+    },
+    "/workspaces/{wsId}/events": {
+      "get": {
+        "summary": "Subscribe to workspace Server-Sent Events stream",
+        "responses": { "200": { "description": "text/event-stream" } }
+      }
+    },
+    "/workspaces/{wsId}/nodes": {
+      "get": {
+        "summary": "List managed compute/infrastructure nodes",
+        "responses": { "200": { "description": "Node list" } }
+      }
+    },
+    "/workspaces/{wsId}/printers": {
+      "get": {
+        "summary": "List connected 3D printers",
+        "responses": { "200": { "description": "Printer list" } }
+      }
+    },
+    "/admin/overview": {
+      "get": {
+        "summary": "System administrator instance overview",
+        "responses": { "200": { "description": "Overview payload" }, "403": { "description": "System admin required" } }
+      }
+    }
+  }
+}
