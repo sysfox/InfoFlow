@@ -188,6 +188,39 @@ describe("ChannelsPage", () => {
     expect(screen.queryByRole("button", { name: "Add reaction" })).not.toBeInTheDocument();
   });
 
+  it("shows messages oldest first and renders Markdown safely", async () => {
+    const newer: ChannelMessage = { ...SAMPLE_MSG, id: "m-new", body: "Newest line" };
+    const older: ChannelMessage = {
+      ...SAMPLE_MSG,
+      id: "m-old",
+      body: "Oldest `inline` [docs](https://example.com)\nsecond line\n```ts\nconst a = 1;\n```\n<script>alert(1)</script>",
+    };
+    renderChannels("member", [newer, older]);
+
+    expect(await screen.findByText("Newest line")).toBeInTheDocument();
+    const oldestEl = screen.getByText("second line", { exact: false });
+    const newestEl = screen.getByText("Newest line");
+    expect(
+      oldestEl.compareDocumentPosition(newestEl) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    expect(screen.getByText("inline").tagName).toBe("CODE");
+    expect(screen.getByText("const a = 1;").closest("pre")).not.toBeNull();
+    const link = screen.getByRole("link", { name: "docs" });
+    expect(link).toHaveAttribute("href", "https://example.com");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(document.querySelector("script")).toBeNull();
+  });
+
+  it("opens a single pane on mobile and goes back to the list", async () => {
+    const user = userEvent.setup();
+    renderChannels("member", [SAMPLE_MSG]);
+
+    expect(await screen.findByText("Hello team")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.getByRole("button", { name: /general/ })).toBeInTheDocument();
+  });
+
   it("shows error state when channels fail to load", async () => {
     vi.spyOn(channelsApi, "fetchChannels").mockRejectedValue(new Error("boom"));
 

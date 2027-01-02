@@ -1,9 +1,10 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   Archive,
+  ChevronLeft,
   Hash,
   Lock,
   MessageSquare,
@@ -42,6 +43,7 @@ import {
   useChannelsT,
 } from "./api";
 import type { ChannelMessage } from "./types";
+import { ChannelMarkdown } from "./ChannelMarkdown";
 
 const QUICK_EMOJIS = ["👍", "❤️", "🎉", "👀", "🚀"];
 
@@ -57,7 +59,8 @@ export function ChannelsPage() {
   const [pinnedOnly, setPinnedOnly] = useState(false);
   const [threadParent, setThreadParent] = useState<ChannelMessage | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
-
+  const [mobileView, setMobileView] = useState<"list" | "chat">("list");
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [isPrivate, setIsPrivate] = useState(false);
@@ -103,6 +106,12 @@ export function ChannelsPage() {
     enabled: Boolean(wsId && activeChannel && threadParent),
   });
 
+  const newestMessageId = messagesQuery.data?.data?.[0]?.id;
+  useEffect(() => {
+    const el = messagesEndRef.current?.parentElement;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [activeChannel?.id, newestMessageId, messagesQuery.isSuccess, mobileView, Boolean(threadParent)]);
+
   const invalidateChannels = () => {
     if (wsId) void queryClient.invalidateQueries({ queryKey: channelKeys.all(wsId) });
   };
@@ -121,6 +130,7 @@ export function ChannelsPage() {
       setDescription("");
       setIsPrivate(false);
       setSelectedId(created.id);
+      setMobileView("chat");
       invalidateChannels();
     },
     onError: () => setErrorMsg(t("errors.saveFailed")),
@@ -141,6 +151,7 @@ export function ChannelsPage() {
     onSuccess: () => {
       setErrorMsg(null);
       setSelectedId(null);
+      setMobileView("list");
       invalidateChannels();
     },
     onError: () => setErrorMsg(t("errors.saveFailed")),
@@ -201,8 +212,8 @@ export function ChannelsPage() {
 
   if (!wsId) return null;
 
-  const messages = messagesQuery.data?.data ?? [];
-  const replies = threadQuery.data?.data ?? [];
+  const messages = [...(messagesQuery.data?.data ?? [])].reverse();
+  const replies = [...(threadQuery.data?.data ?? [])].reverse();
 
   const canAdminChannel =
     canWrite && (isManager || (Boolean(user?.id) && activeChannel?.created_by === user?.id));
@@ -267,9 +278,9 @@ export function ChannelsPage() {
                 </div>
               </div>
             ) : (
-              <p className="mt-1 whitespace-pre-wrap break-words text-13 text-primary">
-                {msg.body}
-              </p>
+              <div className="mt-1">
+                <ChannelMarkdown body={msg.body} />
+              </div>
             )}
 
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
@@ -376,7 +387,12 @@ export function ChannelsPage() {
 
   return (
     <div className="flex h-full w-full overflow-hidden">
-      <aside className="flex w-60 shrink-0 flex-col border-r border-subtle bg-surface-1">
+      <aside
+        className={cn(
+          "w-full shrink-0 flex-col border-r border-subtle bg-surface-1 md:flex md:w-60",
+          mobileView === "list" ? "flex" : "hidden"
+        )}
+      >
         <div className="flex items-center justify-between border-b border-subtle px-3 py-2.5">
           <h1 className="text-14 font-semibold text-primary">{t("title")}</h1>
           {canWrite && (
@@ -414,6 +430,7 @@ export function ChannelsPage() {
                   onClick={() => {
                     setSelectedId(ch.id);
                     setThreadParent(null);
+                    setMobileView("chat");
                   }}
                   className={cn(
                     "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-13 transition-colors",
@@ -449,7 +466,12 @@ export function ChannelsPage() {
         </div>
       </aside>
 
-      <main className="flex min-w-0 flex-1 flex-col bg-canvas">
+      <main
+        className={cn(
+          "min-w-0 flex-1 flex-col bg-canvas md:flex",
+          mobileView === "chat" && !threadParent ? "flex" : "hidden"
+        )}
+      >
         {!activeChannel ? (
           <div className="flex flex-1 items-center justify-center">
             <EmptyState icon={<Hash className="h-6 w-6" />} title={t("selectChannel")} />
@@ -458,6 +480,14 @@ export function ChannelsPage() {
           <>
             <header className="flex flex-wrap items-center justify-between gap-2 border-b border-subtle bg-surface-1 px-4 py-2.5">
               <div className="flex min-w-0 items-center gap-2">
+                <button
+                  type="button"
+                  aria-label={t("back")}
+                  onClick={() => setMobileView("list")}
+                  className="rounded p-1 text-tertiary hover:bg-layer-2 hover:text-primary md:hidden"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
                 {activeChannel.is_private ? (
                   <Lock className="h-4 w-4 shrink-0 text-secondary" />
                 ) : (
@@ -542,6 +572,7 @@ export function ChannelsPage() {
               ) : (
                 messages.map((m) => renderMessage(m))
               )}
+              <div ref={messagesEndRef} />
             </div>
 
             {canWrite && !activeChannel.is_archived && (
@@ -580,7 +611,7 @@ export function ChannelsPage() {
       </main>
 
       {threadParent && activeChannel && (
-        <aside className="flex w-80 shrink-0 flex-col border-l border-subtle bg-surface-1">
+        <aside className="flex w-full shrink-0 flex-col border-l border-subtle bg-surface-1 md:w-80">
           <div className="flex items-center justify-between border-b border-subtle px-3 py-2.5">
             <h3 className="text-13 font-semibold text-primary">{t("thread")}</h3>
             <button
