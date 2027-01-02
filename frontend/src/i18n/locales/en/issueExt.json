@@ -51,6 +51,8 @@
     "issue": "Issue",
     "empty": "No issues",
     "unscheduledCount": "{{count}} unscheduled",
+    "unscheduledTitle": "Unscheduled ({{count}})",
+    "scheduleToday": "Schedule for today",
     "weekdays": {
       "mon": "Mon",
       "tue": "Tue",

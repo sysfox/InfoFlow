@@ -51,6 +51,8 @@
     "issue": "任务",
     "empty": "暂无任务",
     "unscheduledCount": "{{count}} 项未排期",
+    "unscheduledTitle": "未排期（{{count}}）",
+    "scheduleToday": "排期到今天",
     "weekdays": {
       "mon": "周一",
       "tue": "周二",

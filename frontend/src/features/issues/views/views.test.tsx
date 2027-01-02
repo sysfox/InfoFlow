@@ -99,6 +99,38 @@ describe("Issue views (Calendar, Timeline, Gallery)", () => {
     await user.click(screen.getByRole("button", { name: /IF-1.*Calibrate extruder/ }));
     expect(onSelectIssue).toHaveBeenCalledWith(issue);
 
+    const unscheduledIssue = makeIssue({
+      id: "iss-u1",
+      identifier: "IF-2",
+      title: "Unplanned sensor test",
+      start_date: null,
+      due_date: null,
+    });
+    const onUpdateDates = vi.fn();
+    rerender(
+      <TimelineView
+        issues={[issue, unscheduledIssue]}
+        states={[STATE_TODO]}
+        onSelectIssue={onSelectIssue}
+        onUpdateDates={onUpdateDates}
+        canWrite
+      />
+    );
+    const pill = screen.getByRole("button", { name: "1 unscheduled" });
+    expect(pill).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Unplanned sensor test")).not.toBeInTheDocument();
+
+    await user.click(pill);
+    expect(pill).toHaveAttribute("aria-expanded", "true");
+    await user.click(screen.getByRole("button", { name: /IF-2.*Unplanned sensor test/ }));
+    expect(onSelectIssue).toHaveBeenCalledWith(unscheduledIssue);
+
+    await user.click(screen.getByRole("button", { name: "Schedule for today" }));
+    expect(onUpdateDates).toHaveBeenCalledWith("iss-u1", {
+      start_date: expect.any(String),
+      due_date: expect.any(String),
+    });
+
     rerender(
       <TimelineView
         issues={[makeIssue({ start_date: null, due_date: null })]}
@@ -106,6 +138,7 @@ describe("Issue views (Calendar, Timeline, Gallery)", () => {
       />
     );
     expect(screen.getByText("1 unscheduled")).toBeInTheDocument();
+    expect(screen.getByText("Unscheduled (1)")).toBeInTheDocument();
 
     rerender(<TimelineView issues={[]} states={[STATE_TODO]} />);
     expect(screen.getByText("No issues")).toBeInTheDocument();

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { CalendarPlus, ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from "lucide-react";
 import type { IssueItem, State } from "../types";
 import { Avatar, Button, cn } from "../../../components/ui";
 
@@ -82,6 +82,9 @@ export function TimelineView({
     () => issues.filter((i) => !i.start_date && !i.due_date),
     [issues]
   );
+  const [unscheduledOpen, setUnscheduledOpen] = useState(false);
+  const showUnscheduledPanel =
+    unscheduled.length > 0 && (unscheduledOpen || scheduled.length === 0);
 
   const handleBarPointerDown = (e: React.PointerEvent<HTMLDivElement>, issue: IssueItem) => {
     if (!canWrite || !onUpdateDates) return;
@@ -115,10 +118,29 @@ export function TimelineView({
 
   return (
     <div className="rounded-lg border border-subtle bg-surface-1 overflow-hidden">
-      <div className="flex items-center justify-between border-b border-subtle px-3 py-2">
-        <span className="text-xs font-medium text-secondary tabular-nums">
-          {formatDay(days[0])} – {formatDay(days[days.length - 1])}
-        </span>
+      <div className="flex items-center justify-between gap-2 border-b border-subtle px-3 py-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-xs font-medium text-secondary tabular-nums">
+            {formatDay(days[0])} – {formatDay(days[days.length - 1])}
+          </span>
+          {unscheduled.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setUnscheduledOpen((prev) => !prev)}
+              aria-expanded={showUnscheduledPanel}
+              className="inline-flex items-center gap-1 rounded-full border border-subtle bg-layer-1 px-2 py-0.5 text-[11px] font-medium text-secondary hover:text-primary hover:bg-layer-2 transition-colors"
+            >
+              <span className="tabular-nums">
+                {t("views.unscheduledCount", { count: unscheduled.length })}
+              </span>
+              {showUnscheduledPanel ? (
+                <ChevronUp className="h-3 w-3" />
+              ) : (
+                <ChevronDown className="h-3 w-3" />
+              )}
+            </button>
+          )}
+        </div>
         <div className="flex items-center gap-1">
           <Button
             size="sm"
@@ -230,15 +252,65 @@ export function TimelineView({
             );
           })}
 
-          {scheduled.length === 0 && (
+          {scheduled.length === 0 && issues.length === 0 && (
             <div className="px-4 py-8 text-center text-xs text-tertiary">
-              {issues.length === 0
-                ? t("views.empty")
-                : t("views.unscheduledCount", { count: unscheduled.length })}
+              {t("views.empty")}
             </div>
           )}
         </div>
       </div>
+
+      {showUnscheduledPanel && (
+        <div className="border-t border-subtle bg-layer-1/50 px-3 py-2">
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[11px] font-medium text-tertiary">
+              {t("views.unscheduledTitle", { count: unscheduled.length })}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {unscheduled.map((issue) => {
+              const state = issue.state ?? stateMap.get(issue.state_id);
+              return (
+                <div
+                  key={issue.id}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-subtle bg-surface-1 px-2 py-1 text-xs shadow-xs"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectIssue?.(issue)}
+                    className="inline-flex min-w-0 items-center gap-1.5 text-left hover:text-accent-primary"
+                  >
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: state?.color ?? "#64748b" }}
+                    />
+                    <span className="shrink-0 font-mono text-[10px] text-tertiary">
+                      {issue.identifier}
+                    </span>
+                    <span className="truncate max-w-[200px] text-primary">{issue.title}</span>
+                  </button>
+                  {canWrite && onUpdateDates && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateDates(issue.id, {
+                          start_date: todayStr,
+                          due_date: todayStr,
+                        })
+                      }
+                      title={t("views.scheduleToday")}
+                      aria-label={t("views.scheduleToday")}
+                      className="shrink-0 rounded p-0.5 text-tertiary hover:bg-layer-2 hover:text-primary"
+                    >
+                      <CalendarPlus className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
