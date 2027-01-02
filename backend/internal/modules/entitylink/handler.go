@@ -17,6 +17,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/modules/compute"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -167,7 +168,11 @@ func (h *Handler) ensureEntityAccessible(ctx context.Context, wsID uuid.UUID, us
 	switch entityType {
 	case "node":
 		var name string
-		err := h.db.QueryRow(ctx, `SELECT name FROM nodes WHERE id = $1 AND workspace_id = $2`, entityID, wsID).Scan(&name)
+		err := h.db.QueryRow(ctx, `
+			SELECT name FROM nodes
+			WHERE id = $1 AND workspace_id = $2
+			  AND (node_kind <> 'compute' OR `+compute.NodeAccessPredicate("nodes.workspace_id", "nodes.id", "$3", "$4")+`)
+		`, entityID, wsID, auth.IsWorkspaceManager(wsRole), userID).Scan(&name)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", httpx.NotFound("node not found")
 		}
@@ -181,14 +186,22 @@ func (h *Handler) ensureEntityAccessible(ctx context.Context, wsID uuid.UUID, us
 		return name, err
 	case "compute_job":
 		var name string
-		err := h.db.QueryRow(ctx, `SELECT name FROM compute_jobs WHERE id = $1 AND workspace_id = $2`, entityID, wsID).Scan(&name)
+		err := h.db.QueryRow(ctx, `
+			SELECT name FROM compute_jobs
+			WHERE id = $1 AND workspace_id = $2
+			  AND `+compute.NodeAccessPredicate("compute_jobs.workspace_id", "compute_jobs.node_id", "$3", "$4")+`
+		`, entityID, wsID, auth.IsWorkspaceManager(wsRole), userID).Scan(&name)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", httpx.NotFound("compute job not found")
 		}
 		return name, err
 	case "compute_bundle":
 		var name string
-		err := h.db.QueryRow(ctx, `SELECT filename FROM compute_bundles WHERE id = $1 AND workspace_id = $2`, entityID, wsID).Scan(&name)
+		err := h.db.QueryRow(ctx, `
+			SELECT filename FROM compute_bundles
+			WHERE id = $1 AND workspace_id = $2
+			  AND `+compute.NodeAccessPredicate("compute_bundles.workspace_id", "compute_bundles.node_id", "$3", "$4")+`
+		`, entityID, wsID, auth.IsWorkspaceManager(wsRole), userID).Scan(&name)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", httpx.NotFound("compute bundle not found")
 		}
@@ -267,7 +280,8 @@ func (h *Handler) enrichSnapshots(ctx context.Context, wsID uuid.UUID, userID uu
 		rows, err := h.db.Query(ctx, `
 			SELECT id, name, status, hostname, os_name, arch, agent_version, COALESCE(last_seen_at, updated_at)
 			FROM nodes WHERE workspace_id = $1 AND id = ANY($2)
-		`, wsID, ids)
+			  AND (node_kind <> 'compute' OR `+compute.NodeAccessPredicate("nodes.workspace_id", "nodes.id", "$3", "$4")+`)
+		`, wsID, ids, auth.IsWorkspaceManager(wsRole), userID)
 		if err != nil {
 			return nil, err
 		}
@@ -327,7 +341,8 @@ func (h *Handler) enrichSnapshots(ctx context.Context, wsID uuid.UUID, userID uu
 		rows, err := h.db.Query(ctx, `
 			SELECT id, name, status, exit_code, COALESCE(finished_at, started_at, updated_at)
 			FROM compute_jobs WHERE workspace_id = $1 AND id = ANY($2)
-		`, wsID, ids)
+			  AND `+compute.NodeAccessPredicate("compute_jobs.workspace_id", "compute_jobs.node_id", "$3", "$4")+`
+		`, wsID, ids, auth.IsWorkspaceManager(wsRole), userID)
 		if err != nil {
 			return nil, err
 		}
@@ -357,7 +372,8 @@ func (h *Handler) enrichSnapshots(ctx context.Context, wsID uuid.UUID, userID uu
 		rows, err := h.db.Query(ctx, `
 			SELECT id, filename, storage_mode, size_bytes, created_at
 			FROM compute_bundles WHERE workspace_id = $1 AND id = ANY($2)
-		`, wsID, ids)
+			  AND `+compute.NodeAccessPredicate("compute_bundles.workspace_id", "compute_bundles.node_id", "$3", "$4")+`
+		`, wsID, ids, auth.IsWorkspaceManager(wsRole), userID)
 		if err != nil {
 			return nil, err
 		}

@@ -1044,13 +1044,7 @@ func (h *Handler) toolListEntityLinks(ctx context.Context, p auth.Principal, raw
 		return nil, httpx.NotFound("issue not found")
 	}
 
-	type linkItem struct {
-		ID         uuid.UUID `json:"id"`
-		EntityType string    `json:"entity_type"`
-		EntityID   uuid.UUID `json:"entity_id"`
-		Label      string    `json:"label"`
-		CreatedAt  time.Time `json:"created_at"`
-	}
+	type linkItem = entityLinkItem
 
 	rows, err := h.db.Query(ctx, `
 		SELECT id, entity_type, entity_id, label, created_at
@@ -1081,6 +1075,15 @@ func (h *Handler) toolListEntityLinks(ctx context.Context, p auth.Principal, raw
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	rows.Close()
+
+	if !auth.IsWorkspaceManager(wsRole) && len(items) > 0 {
+		allowed, err := h.allowedComputeLinkTargets(ctx, wsID, p.UserID, items)
+		if err != nil {
+			return nil, err
+		}
+		items = filterComputeLinks(items, allowed)
 	}
 
 	if !allProjects && len(items) > 0 {

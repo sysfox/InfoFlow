@@ -297,6 +297,12 @@ var (
 	}
 )
 
+// IsNodeMember reports whether userID has an explicit compute_node_members grant on nodeID
+// in wsID. Non-admin workspace members must pass this check to use a compute node.
+func IsNodeMember(ctx context.Context, dbMgr *db.Manager, wsID, nodeID, userID uuid.UUID) (bool, error) {
+	return isMemberAuthorizedFn(ctx, dbMgr, wsID, nodeID, userID)
+}
+
 func (h *Handler) requireSystemAdminSession(ctx context.Context, p auth.Principal, msg string) error {
 	isAdmin, err := isInstanceOwnerFn(ctx, h.db, p.UserID)
 	if err != nil {

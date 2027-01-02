@@ -15,6 +15,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/modules/compute"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -438,8 +439,10 @@ func (h *Handler) checkEntityReadable(ctx context.Context, wsID uuid.UUID, userI
 		}
 		var name, status string
 		err = h.db.QueryRow(ctx, `
-			SELECT name, status FROM nodes WHERE id = $1 AND workspace_id = $2
-		`, targetID, wsID).Scan(&name, &status)
+			SELECT name, status FROM nodes
+			WHERE id = $1 AND workspace_id = $2
+			  AND (node_kind <> 'compute' OR `+compute.NodeAccessPredicate("nodes.workspace_id", "nodes.id", "$3", "$4")+`)
+		`, targetID, wsID, auth.IsWorkspaceManager(wsRole), userID).Scan(&name, &status)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return false, nil, "", "", nil
@@ -472,8 +475,10 @@ func (h *Handler) checkEntityReadable(ctx context.Context, wsID uuid.UUID, userI
 		}
 		var name, status string
 		err = h.db.QueryRow(ctx, `
-			SELECT name, status FROM compute_jobs WHERE id = $1 AND workspace_id = $2
-		`, targetID, wsID).Scan(&name, &status)
+			SELECT name, status FROM compute_jobs
+			WHERE id = $1 AND workspace_id = $2
+			  AND `+compute.NodeAccessPredicate("compute_jobs.workspace_id", "compute_jobs.node_id", "$3", "$4")+`
+		`, targetID, wsID, auth.IsWorkspaceManager(wsRole), userID).Scan(&name, &status)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return false, nil, "", "", nil

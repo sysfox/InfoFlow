@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/infoflow/infoflow/backend/internal/modules/compute"
@@ -97,25 +98,85 @@ func (h *Handler) queryComputeSlicerNode(ctx context.Context, wsID, nodeID uuid.
 	return row, nil
 }
 
+// listComputeSlicerNodesSQL lists slicer-enabled compute nodes bound to a workspace ($1).
+// Non-manager members ($2 = false) only see nodes they were explicitly granted in
+// compute_node_members ($3 = user id), matching compute.AuthorizeComputeAccess.
+const listComputeSlicerNodesSQL = `
+	SELECT n.id, n.name, b.display_name, n.status, n.os_name, n.arch, n.platform,
+	       n.compute_config, n.compute_capabilities, b.enabled, b.allow_slicer
+	FROM node_workspace_bindings b
+	JOIN nodes n ON n.id = b.node_id
+	WHERE b.workspace_id = $1
+	  AND n.node_kind = 'compute'
+	  AND b.enabled = TRUE
+	  AND b.allow_slicer = TRUE
+	  AND n.status <> 'revoked'
+	  AND ($2::boolean OR EXISTS (
+		SELECT 1 FROM compute_node_members m
+		WHERE m.workspace_id = b.workspace_id AND m.node_id = b.node_id AND m.user_id = $3
+	  ))
+	ORDER BY n.status = 'online' DESC, COALESCE(NULLIF(b.display_name, ''), n.name) ASC, n.created_at DESC
+`
+
+// isComputeNodeMemberFn is overridable in tests.
+var isComputeNodeMemberFn = compute.IsNodeMember
+
+// requireComputeReadAccess authorizes workspace owner/admin/member callers and returns their role.
+func (h *Handler) requireComputeReadAccess(r *http.Request) (uuid.UUID, auth.Principal, string, error) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		return uuid.Nil, auth.Principal{}, "", err
+	}
+	p := auth.MustPrincipal(r.Context())
+	wsRole, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin, auth.RoleMember)
+	if err != nil {
+		return uuid.Nil, auth.Principal{}, "", err
+	}
+	return wsID, p, wsRole, nil
+}
+
+// requireComputeNodeAccess authorizes the caller for a specific compute node: workspace
+// owners/admins always pass, while plain members need an explicit compute_node_members grant.
+func (h *Handler) requireComputeNodeAccess(r *http.Request) (uuid.UUID, uuid.UUID, error) {
+	wsID, p, wsRole, err := h.requireComputeReadAccess(r)
+	if err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	nodeID, err := httpx.ParseUUIDParam(r, "nodeId")
+	if err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	if err := h.authorizeComputeNodeMember(r.Context(), wsRole, wsID, nodeID, p.UserID); err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	return wsID, nodeID, nil
+}
+
+func (h *Handler) authorizeComputeNodeMember(ctx context.Context, wsRole string, wsID, nodeID, userID uuid.UUID) error {
+	if auth.IsWorkspaceManager(wsRole) {
+		return nil
+	}
+	if wsRole != auth.RoleMember {
+		return httpx.Forbidden("FORBIDDEN", "not authorized to access this compute node")
+	}
+	ok, err := isComputeNodeMemberFn(ctx, h.db, wsID, nodeID, userID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return httpx.Forbidden("FORBIDDEN", "not authorized to access this compute node")
+	}
+	return nil
+}
+
 // ListComputeSlicerNodes lists compute nodes enabled as OrcaSlicer engines in the workspace.
 func (h *Handler) ListComputeSlicerNodes(w http.ResponseWriter, r *http.Request) {
-	wsID, _, err := h.requireReadAccess(r)
+	wsID, p, wsRole, err := h.requireComputeReadAccess(r)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	rows, err := h.db.Query(r.Context(), `
-		SELECT n.id, n.name, b.display_name, n.status, n.os_name, n.arch, n.platform,
-		       n.compute_config, n.compute_capabilities, b.enabled, b.allow_slicer
-		FROM node_workspace_bindings b
-		JOIN nodes n ON n.id = b.node_id
-		WHERE b.workspace_id = $1
-		  AND n.node_kind = 'compute'
-		  AND b.enabled = TRUE
-		  AND b.allow_slicer = TRUE
-		  AND n.status <> 'revoked'
-		ORDER BY n.status = 'online' DESC, COALESCE(NULLIF(b.display_name, ''), n.name) ASC, n.created_at DESC
-	`, wsID)
+	rows, err := h.db.Query(r.Context(), listComputeSlicerNodesSQL, wsID, auth.IsWorkspaceManager(wsRole), p.UserID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -152,12 +213,7 @@ func (h *Handler) ListComputeSlicerNodes(w http.ResponseWriter, r *http.Request)
 
 // CheckComputeSlicerHealth probes OrcaSlicer availability on an enabled compute node.
 func (h *Handler) CheckComputeSlicerHealth(w http.ResponseWriter, r *http.Request) {
-	wsID, _, err := h.requireReadAccess(r)
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	nodeID, err := httpx.ParseUUIDParam(r, "nodeId")
+	wsID, nodeID, err := h.requireComputeNodeAccess(r)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -496,12 +552,7 @@ func tryConsumeSliceRPC(rpcCh <-chan computeSliceRPCResult) (json.RawMessage, bo
 // SliceWithComputeNode relays a 3D mesh to an enabled compute node running OrcaSlicer
 // via single-use HMAC streaming transfer tickets (zero disk buffering on master).
 func (h *Handler) SliceWithComputeNode(w http.ResponseWriter, r *http.Request) {
-	wsID, _, err := h.requireReadAccess(r)
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	nodeID, err := httpx.ParseUUIDParam(r, "nodeId")
+	wsID, nodeID, err := h.requireComputeNodeAccess(r)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
