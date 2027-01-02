@@ -88,16 +88,38 @@ struct ManagedSession {
     printer: UnifiedPrinter,
 }
 
+const MAX_STAGED_FILES: usize = 32;
+const STAGED_FILE_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+
 struct StagedFile {
     path: PathBuf,
     filename: String,
     size_bytes: usize,
+    created_at: std::time::Instant,
 }
 
 impl Drop for StagedFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+fn prune_staged_files(map: &mut HashMap<String, StagedFile>) {
+    let now = std::time::Instant::now();
+    map.retain(|_, f| now.duration_since(f.created_at) < STAGED_FILE_TTL);
+}
+
+fn create_secure_temp_file(path: &std::path::Path) -> Result<std::fs::File, String> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    opts.open(path)
+        .map_err(|e| format!("failed to create staging file: {}", e))
 }
 
 struct LivePrinterTask {
@@ -1193,16 +1215,23 @@ impl PrinterHub {
         let safe_name = sanitize_filename(&filename);
         let upload_id = uuid::Uuid::new_v4().to_string();
         let path = std::env::temp_dir().join(format!("infoflow-printer-up-{}.tmp", upload_id));
-        std::fs::File::create(&path)
-            .map_err(|e| format!("failed to create staging file: {}", e))?;
-        self.uploads.lock().await.insert(
-            upload_id.clone(),
-            StagedFile {
-                path,
-                filename: safe_name,
-                size_bytes: 0,
-            },
-        );
+        {
+            let mut guard = self.uploads.lock().await;
+            prune_staged_files(&mut guard);
+            if guard.len() >= MAX_STAGED_FILES {
+                return Err("too many concurrent printer uploads".into());
+            }
+            let _f = create_secure_temp_file(&path)?;
+            guard.insert(
+                upload_id.clone(),
+                StagedFile {
+                    path,
+                    filename: safe_name,
+                    size_bytes: 0,
+                    created_at: std::time::Instant::now(),
+                },
+            );
+        }
         Ok(json!({ "upload_id": upload_id }))
     }
 
@@ -1376,27 +1405,46 @@ impl PrinterHub {
         let target = parse_target(&p)?;
         let filename = req_str(&p, "filename")?;
         let safe_name = sanitize_filename(&filename);
+        {
+            let mut guard = self.downloads.lock().await;
+            prune_staged_files(&mut guard);
+            if guard.len() >= MAX_STAGED_FILES {
+                return Err("too many concurrent printer downloads".into());
+            }
+        }
         let session = self.get_or_create_session(&target).await?;
-        let bytes = match &session.printer {
-            UnifiedPrinter::BambuLab(bl) => bl
-                .download_timelapse(&safe_name)
-                .await
-                .map_err(|e| e.to_string())?,
+        let download_id = uuid::Uuid::new_v4().to_string();
+        let path = std::env::temp_dir().join(format!("infoflow-printer-tl-{}.tmp", download_id));
+        let std_file = create_secure_temp_file(&path)?;
+        let mut async_file = tokio::fs::File::from_std(std_file);
+        let size_bytes = match &session.printer {
+            UnifiedPrinter::BambuLab(bl) => {
+                match bl
+                    .download_timelapse_to_writer(&safe_name, &mut async_file, MAX_DOWNLOAD_BYTES)
+                    .await
+                {
+                    Ok(n) => n as usize,
+                    Err(e) => {
+                        drop(async_file);
+                        let _ = std::fs::remove_file(&path);
+                        return Err(e.to_string());
+                    }
+                }
+            }
             UnifiedPrinter::FlashForge(_) => {
+                drop(async_file);
+                let _ = std::fs::remove_file(&path);
                 return Err("LAN timelapse download is only supported on Bambu Lab printers".into());
             }
         };
-        let download_id = uuid::Uuid::new_v4().to_string();
-        let path = std::env::temp_dir().join(format!("infoflow-printer-tl-{}.tmp", download_id));
-        std::fs::write(&path, &bytes)
-            .map_err(|e| format!("failed to stage timelapse: {}", e))?;
-        let size_bytes = bytes.len();
+        drop(async_file);
         self.downloads.lock().await.insert(
             download_id.clone(),
             StagedFile {
                 path,
                 filename: safe_name.clone(),
                 size_bytes,
+                created_at: std::time::Instant::now(),
             },
         );
         Ok(json!({

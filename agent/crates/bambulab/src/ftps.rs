@@ -289,7 +289,16 @@ impl BambuFtpsClient {
         Ok(())
     }
 
-    pub async fn download_file(&self, remote_path: &str) -> Result<Vec<u8>> {
+    /// Maximum bytes read into memory by [`Self::download_file`] (256 MiB).
+    pub const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+
+    /// Stream `remote_path` from the printer into `writer`, failing if the transfer exceeds `max_bytes`.
+    pub async fn download_file_to_writer<W: tokio::io::AsyncWrite + Unpin>(
+        &self,
+        remote_path: &str,
+        writer: &mut W,
+        max_bytes: u64,
+    ) -> Result<u64> {
         validate_remote_path(remote_path)?;
         let mut ctrl = self.open_control().await?;
         let tcp = self.open_pasv_tcp(&mut ctrl).await?;
@@ -299,15 +308,47 @@ impl BambuFtpsClient {
             return Err(PrinterError::Ftp(format!("RETR failed {code}: {msg}")));
         }
         let mut data = self.upgrade_data_tls(tcp).await?;
-        let mut out = Vec::new();
-        tokio::time::timeout(self.transfer_timeout, data.read_to_end(&mut out))
-            .await
-            .map_err(|_| PrinterError::Timeout(format!("FTPS RETR {remote_path}")))?
-            .map_err(|e| PrinterError::Ftp(format!("RETR read: {e}")))?;
+        let total = tokio::time::timeout(self.transfer_timeout, async {
+            let mut buf = [0u8; 64 * 1024];
+            let mut written: u64 = 0;
+            loop {
+                let n = data
+                    .read(&mut buf)
+                    .await
+                    .map_err(|e| PrinterError::Ftp(format!("RETR read: {e}")))?;
+                if n == 0 {
+                    break;
+                }
+                written = written.saturating_add(n as u64);
+                if written > max_bytes {
+                    return Err(PrinterError::Ftp(format!(
+                        "RETR {remote_path} exceeds maximum size limit ({max_bytes} bytes)"
+                    )));
+                }
+                writer
+                    .write_all(&buf[..n])
+                    .await
+                    .map_err(|e| PrinterError::Ftp(format!("RETR write: {e}")))?;
+            }
+            writer
+                .flush()
+                .await
+                .map_err(|e| PrinterError::Ftp(format!("RETR flush: {e}")))?;
+            Ok::<u64, PrinterError>(written)
+        })
+        .await
+        .map_err(|_| PrinterError::Timeout(format!("FTPS RETR {remote_path}")))??;
         let _ = data.shutdown().await;
         drop(data);
         let _ = Self::read_reply(&mut ctrl, self.timeout).await?;
         let _ = Self::send_cmd(&mut ctrl, "QUIT", self.timeout).await;
+        Ok(total)
+    }
+
+    pub async fn download_file(&self, remote_path: &str) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.download_file_to_writer(remote_path, &mut out, Self::MAX_DOWNLOAD_BYTES)
+            .await?;
         Ok(out)
     }
 

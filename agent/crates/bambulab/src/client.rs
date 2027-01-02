@@ -190,6 +190,23 @@ impl BambuClient {
         self.ftps.download_file(&path).await
     }
 
+    /// Stream a timelapse video from `/timelapse/<name>` into `writer`, bounded by `max_bytes`.
+    pub async fn download_timelapse_to_writer<W: tokio::io::AsyncWrite + Unpin>(
+        &self,
+        filename: &str,
+        writer: &mut W,
+        max_bytes: u64,
+    ) -> Result<u64> {
+        let path = if filename.starts_with('/') {
+            filename.to_string()
+        } else {
+            format!("/timelapse/{filename}")
+        };
+        self.ftps
+            .download_file_to_writer(&path, writer, max_bytes)
+            .await
+    }
+
     /// List cached print archives (`/cache`).
     pub async fn list_cache(&self) -> Result<Vec<FileEntry>> {
         self.ftps.list_dir("/cache").await
