@@ -201,19 +201,19 @@ export function PrinterCloudPanel({
               <Button size="sm" variant="secondary" disabled={busy || !bambuToken} onClick={() => void runBambu("get_bound_devices")}>
                 {t("cloud.devicesBtn")}
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy || !bambuToken} onClick={() => void runBambu("list_tasks", { limit: 20 })}>
+              <Button size="sm" variant="secondary" disabled={busy || !bambuToken} onClick={() => void runBambu("list_tasks", { limit: 20 })}>
                 {t("cloud.tasksBtn")}
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy || !bambuToken} onClick={() => void runBambu("list_projects")}>
+              <Button size="sm" variant="secondary" disabled={busy || !bambuToken} onClick={() => void runBambu("list_projects")}>
                 {t("cloud.projectsBtn")}
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy || !bambuToken} onClick={() => void runBambu("get_slicer_settings")}>
+              <Button size="sm" variant="secondary" disabled={busy || !bambuToken} onClick={() => void runBambu("get_slicer_settings")}>
                 {t("cloud.slicerBtn")}
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy || !bambuToken} onClick={() => void runBambu("get_user_uid")}>
+              <Button size="sm" variant="secondary" disabled={busy || !bambuToken} onClick={() => void runBambu("get_user_uid")}>
                 {t("cloud.uidBtn")}
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy || !bambuToken} onClick={() => void runBambu("get_device_versions")}>
+              <Button size="sm" variant="secondary" disabled={busy || !bambuToken} onClick={() => void runBambu("get_device_versions")}>
                 {t("cloud.versionsBtn")}
               </Button>
             </div>
@@ -233,7 +233,7 @@ export function PrinterCloudPanel({
               <Button size="sm" variant="secondary" disabled={busy || !bambuToken || !deviceId || !deviceName} onClick={() => void runBambu("rename_device", { dev_id: deviceId, new_name: deviceName })}>
                 {t("cloud.renameBtn")}
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy || !bambuToken || !deviceId} onClick={() => void runBambu("get_ttcode", { dev_id: deviceId })}>
+              <Button size="sm" variant="secondary" disabled={busy || !bambuToken || !deviceId} onClick={() => void runBambu("get_ttcode", { dev_id: deviceId })}>
                 {t("cloud.ttcodeBtn")}
               </Button>
               <Button size="sm" variant="danger" disabled={busy || !bambuToken || !deviceId} onClick={() => void runBambu("unbind_device", { dev_id: deviceId })}>
@@ -252,7 +252,7 @@ export function PrinterCloudPanel({
                     {onImportDevice && (
                       <Button
                         size="sm"
-                        variant="ghost"
+                        variant="secondary"
                         onClick={() =>
                           onImportDevice({
                             brand: "bambulab",
@@ -313,7 +313,7 @@ export function PrinterCloudPanel({
               <Button size="sm" variant="secondary" disabled={busy || !ffCaptcha} onClick={() => void runFF("oauth_captcha_login", { client_id: ffClientId, username: ffAccount, captcha: ffCaptcha })}>
                 {t("cloud.captchaLoginBtn")}
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy || !ffRefreshToken} onClick={() => void runFF("oauth_refresh_token", { client_id: ffClientId, refresh_token: ffRefreshToken })}>
+              <Button size="sm" variant="secondary" disabled={busy || !ffRefreshToken} onClick={() => void runFF("oauth_refresh_token", { client_id: ffClientId, refresh_token: ffRefreshToken })}>
                 {t("cloud.refreshBtn")}
               </Button>
             </div>
@@ -336,25 +336,25 @@ export function PrinterCloudPanel({
               <Button size="sm" variant="secondary" disabled={busy || !ffToken} onClick={() => void runFF("list_devices")}>
                 {t("cloud.devicesBtn")}
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy || !ffToken} onClick={() => void runFF("device_details")}>
+              <Button size="sm" variant="secondary" disabled={busy || !ffToken} onClick={() => void runFF("device_details")}>
                 {t("cloud.detailsBtn")}
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy || !ffToken || !deviceId} onClick={() => void runFF("list_local_files", { device_id: deviceId })}>
+              <Button size="sm" variant="secondary" disabled={busy || !ffToken || !deviceId} onClick={() => void runFF("list_local_files", { device_id: deviceId })}>
                 {t("cloud.localFilesBtn")}
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy || !ffToken || !deviceId} onClick={() => void runFF("list_timelapse_videos", { device_id: deviceId, page_size: 20 })}>
+              <Button size="sm" variant="secondary" disabled={busy || !ffToken || !deviceId} onClick={() => void runFF("list_timelapse_videos", { device_id: deviceId, page_size: 20 })}>
                 {t("cloud.timelapseBtn")}
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy || !ffToken} onClick={() => void runFF("mqtt_config")}>
+              <Button size="sm" variant="secondary" disabled={busy || !ffToken} onClick={() => void runFF("mqtt_config")}>
                 {t("cloud.mqttBtn")}
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy || !ffToken} onClick={() => void runFF("list_print_history")}>
+              <Button size="sm" variant="secondary" disabled={busy || !ffToken} onClick={() => void runFF("list_print_history")}>
                 {t("cloud.historyBtn")}
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy || !ffToken} onClick={() => void runFF("get_upload_config")}>
+              <Button size="sm" variant="secondary" disabled={busy || !ffToken} onClick={() => void runFF("get_upload_config")}>
                 {t("cloud.uploadCfgBtn")}
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy || !ffToken} onClick={() => void runFF("check_software_update")}>
+              <Button size="sm" variant="secondary" disabled={busy || !ffToken} onClick={() => void runFF("check_software_update")}>
                 {t("cloud.updateCheckBtn")}
               </Button>
             </div>

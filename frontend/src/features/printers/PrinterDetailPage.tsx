@@ -10,6 +10,7 @@ import {
   Layers,
   Move,
   Plug,
+  Printer,
   RefreshCw,
   Scissors,
   Settings,
@@ -29,7 +30,7 @@ import { PrinterAdvancedTab } from "./PrinterAdvancedTab";
 import { PrinterCloudPanel } from "./PrinterCloudPanel";
 import { EntityLinkedIssuesSection } from "../entity-links";
 import type { ManagedNode, Workspace } from "../../types/api";
-import { Badge, Button, cn, ConfirmDeleteModal, PageSkeleton } from "../../components/ui";
+import { Badge, Button, cn, ConfirmDeleteModal, EmptyState, PageSkeleton } from "../../components/ui";
 
 type DetailTab = "overview" | "motion" | "material" | "files" | "advanced" | "cloud";
 
@@ -151,7 +152,10 @@ export function PrinterDetailPage() {
           <ArrowLeft className="h-4 w-4" />
           {t("detail.backToFleet")}
         </Link>
-        <p className="text-14 text-danger-primary">{t("detail.notFound")}</p>
+        <EmptyState
+          icon={<Printer className="h-5 w-5" />}
+          title={t("detail.notFound")}
+        />
       </div>
     );
   }
