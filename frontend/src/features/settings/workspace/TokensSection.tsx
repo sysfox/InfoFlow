@@ -25,6 +25,21 @@ const EXPIRY_DAY_PRESETS = [
   { labelKey: "settings:tokens.presets.never", value: "" },
 ] as const;
 
+const TOKEN_SCOPES = [
+  { value: "*", labelKey: "tokens.scopes.all" },
+  { value: "read", labelKey: "tokens.scopes.read" },
+  { value: "write", labelKey: "tokens.scopes.write" },
+  { value: "nodes", labelKey: "tokens.scopes.nodes" },
+  { value: "printers", labelKey: "tokens.scopes.printers" },
+  { value: "compute", labelKey: "tokens.scopes.compute" },
+  { value: "admin", labelKey: "tokens.scopes.admin" },
+] as const;
+
+function scopeLabelKey(scope: string): (typeof TOKEN_SCOPES)[number]["labelKey"] | null {
+  const match = TOKEN_SCOPES.find((item) => item.value === scope);
+  return match ? match.labelKey : null;
+}
+
 export function TokensSection({ workspaceId }: { workspaceId?: string } = {}) {
   const { t } = useTranslation("settings");
   const queryClient = useQueryClient();
@@ -38,6 +53,7 @@ export function TokensSection({ workspaceId }: { workspaceId?: string } = {}) {
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
   const [expiresInDays, setExpiresInDays] = useState("90");
+  const [selectedScopes, setSelectedScopes] = useState<string[]>(["*"]);
   const [formError, setFormError] = useState("");
 
   const [newRawToken, setNewRawToken] = useState<string | null>(null);
@@ -51,7 +67,7 @@ export function TokensSection({ workspaceId }: { workspaceId?: string } = {}) {
   });
 
   const createMutation = useMutation({
-    mutationFn: (payload: { name: string; expires_in_days?: number }) =>
+    mutationFn: (payload: { name: string; expires_in_days?: number; scopes: string[] }) =>
       api.postData<CreateTokenResponse>("/api/v1/tokens", payload),
     onSuccess: (res) => {
       setNewRawToken(res.token);
@@ -59,6 +75,7 @@ export function TokensSection({ workspaceId }: { workspaceId?: string } = {}) {
       setCreateOpen(false);
       setName("");
       setExpiresInDays("90");
+      setSelectedScopes(["*"]);
       setFormError("");
       void queryClient.invalidateQueries({ queryKey: ["api-tokens"] });
     },
@@ -79,6 +96,19 @@ export function TokensSection({ workspaceId }: { workspaceId?: string } = {}) {
     },
   });
 
+  const toggleScope = (scope: string) => {
+    setFormError("");
+    setSelectedScopes((prev) => {
+      if (scope === "*") {
+        return prev.includes("*") ? [] : ["*"];
+      }
+      const withoutAll = prev.filter((s) => s !== "*");
+      return withoutAll.includes(scope)
+        ? withoutAll.filter((s) => s !== scope)
+        : [...withoutAll, scope];
+    });
+  };
+
   const handleCreate = (e: FormEvent) => {
     e.preventDefault();
     setFormError("");
@@ -87,8 +117,15 @@ export function TokensSection({ workspaceId }: { workspaceId?: string } = {}) {
       setFormError(t("tokens.nameValidation"));
       return;
     }
+    if (selectedScopes.length === 0) {
+      setFormError(t("tokens.scopeValidation"));
+      return;
+    }
 
-    const payload: { name: string; expires_in_days?: number } = { name: trimmed };
+    const payload: { name: string; expires_in_days?: number; scopes: string[] } = {
+      name: trimmed,
+      scopes: selectedScopes,
+    };
     if (expiresInDays.trim()) {
       const days = Number(expiresInDays);
       if (!Number.isInteger(days) || days < 1 || days > 3650) {
@@ -131,6 +168,7 @@ export function TokensSection({ workspaceId }: { workspaceId?: string } = {}) {
               setFormError("");
               setName("");
               setExpiresInDays("90");
+              setSelectedScopes(["*"]);
               setCreateOpen(true);
             }}
           >
@@ -159,6 +197,7 @@ export function TokensSection({ workspaceId }: { workspaceId?: string } = {}) {
                 size="sm"
                 onClick={() => {
                   setFormError("");
+                  setSelectedScopes(["*"]);
                   setCreateOpen(true);
                 }}
               >
@@ -174,6 +213,7 @@ export function TokensSection({ workspaceId }: { workspaceId?: string } = {}) {
                 <tr className="border-b border-subtle bg-layer-1/50 text-11 font-medium uppercase tracking-wider text-tertiary">
                   <th className="px-5 py-2.5">{t("tokens.columns.name")}</th>
                   <th className="px-4 py-2.5">{t("tokens.columns.prefix")}</th>
+                  <th className="px-4 py-2.5">{t("tokens.columns.scopes")}</th>
                   <th className="px-4 py-2.5">{t("tokens.columns.lastUsed")}</th>
                   <th className="px-4 py-2.5">{t("tokens.columns.expires")}</th>
                   <th className="px-5 py-2.5 text-right">{t("tokens.columns.actions")}</th>
@@ -204,6 +244,22 @@ export function TokensSection({ workspaceId }: { workspaceId?: string } = {}) {
                         <code className="rounded border border-subtle bg-layer-2 px-1.5 py-0.5 font-code text-12 text-secondary">
                           {tok.prefix}…
                         </code>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap gap-1">
+                          {(tok.scopes && tok.scopes.length > 0 ? tok.scopes : ["*"]).map((scope) => {
+                            const key = scopeLabelKey(scope);
+                            return (
+                              <Badge
+                                key={scope}
+                                variant={scope === "*" ? "neutral" : "accent"}
+                                size="sm"
+                              >
+                                {key ? t(key) : scope}
+                              </Badge>
+                            );
+                          })}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-12 text-secondary whitespace-nowrap">
                         {tok.last_used_at ? formatDateTime(tok.last_used_at) : t("common.neverUsed")}
@@ -295,6 +351,35 @@ export function TokensSection({ workspaceId }: { workspaceId?: string } = {}) {
                   {t(preset.labelKey.replace("settings:", "") as "tokens.presets.never")}
                 </button>
               ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="block text-12 font-medium text-secondary">
+              {t("tokens.scopesLabel")}
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {TOKEN_SCOPES.map((scope) => {
+                const checked = selectedScopes.includes(scope.value);
+                return (
+                  <label
+                    key={scope.value}
+                    className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-12 cursor-pointer transition-colors ${
+                      checked
+                        ? "border-accent-strong bg-accent-subtle text-accent-primary font-medium"
+                        : "border-subtle bg-layer-1 text-secondary hover:text-primary"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleScope(scope.value)}
+                      className="h-3.5 w-3.5 rounded border-strong"
+                    />
+                    <span>{t(scope.labelKey)}</span>
+                  </label>
+                );
+              })}
             </div>
           </div>
 

@@ -280,13 +280,25 @@
     "revokeFailed": "Failed to revoke API token.",
     "nameValidation": "Token name must be between 1 and 100 characters.",
     "daysValidation": "Expiry days must be an integer between 1 and 3650.",
+    "scopeValidation": "Select at least one scope.",
     "emptyTitle": "No API tokens yet",
     "columns": {
       "name": "Name",
       "prefix": "Prefix",
+      "scopes": "Scopes",
       "lastUsed": "Last used",
       "expires": "Expires",
       "actions": "Actions"
+    },
+    "scopesLabel": "Scopes",
+    "scopes": {
+      "all": "Full access (*)",
+      "read": "Read",
+      "write": "Write",
+      "nodes": "Nodes",
+      "printers": "Printers",
+      "compute": "Compute",
+      "admin": "Admin"
     },
     "modalTitle": "Create Personal API token",
     "modalSubmit": "Create token",
