@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 
@@ -174,6 +177,54 @@ func (h *Handler) ListMonitors(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteList(w, http.StatusOK, list, int64(len(list)), len(list), 0)
 }
 
+var (
+	linkLocalV4Prefix = netip.MustParsePrefix("169.254.0.0/16")
+	linkLocalV6Prefix = netip.MustParsePrefix("fe80::/10")
+	awsIMDSV6Addr     = netip.MustParseAddr("fd00:ec2::254")
+)
+
+func isBlockedIMDSHost(rawHost string) bool {
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rawHost)), ".")
+	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	if host == "" {
+		return false
+	}
+	if host == "metadata.google.internal" {
+		return true
+	}
+	// Strip IPv6 zone ID (e.g. fe80::1%eth0) before parsing.
+	if i := strings.IndexByte(host, '%'); i >= 0 {
+		host = host[:i]
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	return linkLocalV4Prefix.Contains(addr) || linkLocalV6Prefix.Contains(addr) || addr == awsIMDSV6Addr
+}
+
+func validateMonitorTarget(monitorType, target string) error {
+	if monitorType == "http" {
+		u, err := url.Parse(target)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+			return httpx.BadRequest("INVALID_TARGET", "http monitor target must start with http:// or https://")
+		}
+		if isBlockedIMDSHost(u.Hostname()) {
+			return httpx.BadRequest("INVALID_TARGET", "link-local metadata endpoints are not allowed as monitor targets")
+		}
+		return nil
+	}
+	host := target
+	if h, _, err := net.SplitHostPort(target); err == nil {
+		host = h
+	}
+	if isBlockedIMDSHost(host) {
+		return httpx.BadRequest("INVALID_TARGET", "link-local metadata endpoints are not allowed as monitor targets")
+	}
+	return nil
+}
+
 func (h *Handler) CreateMonitor(w http.ResponseWriter, r *http.Request) {
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
 	if err != nil {
@@ -202,8 +253,8 @@ func (h *Handler) CreateMonitor(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("INVALID_TYPE", "monitor_type must be 'tcp' or 'http'"))
 		return
 	}
-	if req.MonitorType == "http" && !strings.HasPrefix(req.Target, "http://") && !strings.HasPrefix(req.Target, "https://") {
-		httpx.WriteError(w, httpx.BadRequest("INVALID_TARGET", "http monitor target must start with http:// or https://"))
+	if err := validateMonitorTarget(req.MonitorType, req.Target); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	if req.IntervalSec <= 0 {
