@@ -193,6 +193,26 @@ func sessionKeyForEpoch(epoch uint64, hash string) string {
 	return fmt.Sprintf("if:sess:v%d:%s", epoch, hash)
 }
 
+func (s *SessionStore) revokedKey(hash string) string {
+	var epoch uint64
+	if s.cache != nil {
+		epoch = s.cache.RecoveryEpoch()
+	}
+	return revokedKeyForEpoch(epoch, hash)
+}
+
+func revokedKeyForEpoch(epoch uint64, hash string) string {
+	return fmt.Sprintf("if:sess:rev:%d:%s", epoch, hash)
+}
+
+func (s *SessionStore) isRevoked(ctx context.Context, hash string) bool {
+	if s.cache == nil || !s.cache.IsAvailable() {
+		return false
+	}
+	var flag bool
+	return s.cache.GetJSONRedisOnly(ctx, s.revokedKey(hash), &flag) && flag
+}
+
 func (s *SessionStore) Create(ctx context.Context, userID uuid.UUID, email, name string) (rawToken string, hash string, err error) {
 	rawToken, hash, err = GenerateOpaqueToken("if_sess_")
 	if err != nil {
@@ -227,6 +247,9 @@ func (s *SessionStore) Create(ctx context.Context, userID uuid.UUID, email, name
 func (s *SessionStore) Get(ctx context.Context, hash string) (*SessionData, error) {
 	// 1. Fast path: Redis-only short-TTL cache (never local fallbackCache).
 	if s.cache != nil && s.cache.IsAvailable() {
+		if s.isRevoked(ctx, hash) {
+			return nil, ErrSessionNotFound
+		}
 		var cached SessionData
 		if s.cache.GetJSONRedisOnly(ctx, s.sessionKey(hash), &cached) && cached.UserID != uuid.Nil {
 			return &cached, nil
@@ -253,7 +276,11 @@ func (s *SessionStore) Get(ctx context.Context, hash string) (*SessionData, erro
 	}
 
 	// Best-effort Redis-only cache backfill capped to sessionCacheMaxTTL.
+	// Re-check tombstone so a concurrent Revoke cannot be resurrected by a stale DB read.
 	if s.cache != nil && s.cache.IsAvailable() {
+		if s.isRevoked(ctx, hash) {
+			return nil, ErrSessionNotFound
+		}
 		if cacheTTL := sessionCacheTTL(time.Until(expiresAt)); cacheTTL > 0 {
 			s.cache.SetJSONRedisOnly(ctx, s.sessionKey(hash), data, cacheTTL)
 		}
@@ -267,6 +294,9 @@ func (s *SessionStore) Revoke(ctx context.Context, userID uuid.UUID, hash string
 		_, dbErr = s.db.Exec(ctx, "DELETE FROM user_sessions WHERE token_hash = $1", hash)
 	}
 	if s.cache != nil {
+		if s.cache.IsAvailable() {
+			s.cache.SetJSONRedisOnly(ctx, s.revokedKey(hash), true, sessionCacheMaxTTL)
+		}
 		if !s.cache.DelRedisOnly(ctx, s.sessionKey(hash)) {
 			s.cache.BumpRecoveryEpoch()
 		}
@@ -296,6 +326,9 @@ func (s *SessionStore) RevokeAll(ctx context.Context, userID uuid.UUID) error {
 	for rows.Next() {
 		var h string
 		if scanErr := rows.Scan(&h); scanErr == nil {
+			if s.cache != nil && s.cache.IsAvailable() {
+				s.cache.SetJSONRedisOnly(ctx, revokedKeyForEpoch(epoch, h), true, sessionCacheMaxTTL)
+			}
 			keys = append(keys, sessionKeyForEpoch(epoch, h))
 		}
 	}
@@ -592,16 +625,20 @@ func RequireSessionOnly(next http.Handler) http.Handler {
 }
 
 // OptionalAuth populates principal context if a valid credential is provided, without rejecting anonymous requests.
-// When an unsafe method is authenticated via session cookie, CSRF Origin/X-Requested-With validation is enforced.
+// When an unsafe method carries a session cookie (and no Bearer header), CSRF Origin/X-Requested-With validation
+// is enforced even if session resolution hits a transient backend error.
 func (a *Authenticator) OptionalAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if p, usedCookie, err := a.resolve(r); err == nil {
-			if usedCookie {
+		p, usedCookie, err := a.resolve(r)
+		if usedCookie {
+			if c, cErr := r.Cookie(CookieName); cErr == nil && c.Value != "" {
 				if csrfErr := a.validateCookieCSRF(r); csrfErr != nil {
 					httpx.WriteErrorForRequest(w, r, csrfErr)
 					return
 				}
 			}
+		}
+		if err == nil {
 			if !PATAllowsRequest(p, r.Method, r.URL.Path) {
 				httpx.WriteErrorForRequest(w, r, httpx.Forbidden("INSUFFICIENT_SCOPE", "API token does not have the scope required for this request"))
 				return
