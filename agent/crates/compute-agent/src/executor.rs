@@ -22,6 +22,26 @@ const LOG_FLUSH_INTERVAL: Duration = Duration::from_millis(200);
 const LOG_FLUSH_BYTES: usize = 8 * 1024;
 const MAX_LOG_TAIL_BYTES: usize = 64 * 1024;
 const GPU_SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
+pub(crate) const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const CANCEL_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+
+pub(crate) async fn join_pipe_task(mut handle: tokio::task::JoinHandle<()>, timeout: Duration) {
+    if tokio::time::timeout(timeout, &mut handle).await.is_err() {
+        handle.abort();
+    }
+}
+
+/// Computes the post-exit pipe drain deadline once `child.wait()` finishes.
+/// Returns `Some(deadline)` to bound waiting for EOF when a surviving descendant
+/// keeps inherited stdout/stderr handles open.
+fn post_exit_drain_deadline(cancelled_or_timed_out: bool) -> tokio::time::Instant {
+    let dur = if cancelled_or_timed_out {
+        CANCEL_PIPE_DRAIN_TIMEOUT
+    } else {
+        PIPE_DRAIN_TIMEOUT
+    };
+    tokio::time::Instant::now() + dur
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct GpuPeakStats {
@@ -322,24 +342,41 @@ impl JobExecutor {
         job: JobDispatchPayload,
         out_tx: mpsc::Sender<Envelope>,
     ) {
-        // Guard against duplicate dispatch for an already active job.
-        {
+        // Atomically guard against duplicate dispatch, paused state, and global concurrency limit.
+        let reject_reason = {
+            let cfg = self.cfg.read().await;
             let mut map = self.active.write().await;
             if map.contains_key(&job.job_id) {
                 return;
             }
-            map.insert(
-                job.job_id.clone(),
-                ActiveJobInfo {
-                    job_id: job.job_id.clone(),
-                    workspace_id: job.workspace_id.clone(),
-                    name: job.name.clone(),
-                    status: "preparing".to_string(),
-                    log_offset: 0,
-                    cancelled: false,
-                    tree: None,
-                },
-            );
+            let max_conc = cfg.global_max_concurrency.max(1) as usize;
+            if cfg.paused {
+                Some("compute node is paused".to_string())
+            } else if map.len() >= max_conc {
+                Some(format!(
+                    "compute node is at max concurrency ({}/{})",
+                    map.len(),
+                    max_conc
+                ))
+            } else {
+                map.insert(
+                    job.job_id.clone(),
+                    ActiveJobInfo {
+                        job_id: job.job_id.clone(),
+                        workspace_id: job.workspace_id.clone(),
+                        name: job.name.clone(),
+                        status: "preparing".to_string(),
+                        log_offset: 0,
+                        cancelled: false,
+                        tree: None,
+                    },
+                );
+                None
+            }
+        };
+        if let Some(reason) = reject_reason {
+            let _ = self.emit_failed_ack(&out_tx, &job.job_id, &reason).await;
+            return;
         }
 
         let exec = self.clone();
@@ -911,6 +948,7 @@ impl JobExecutor {
                         let uv_bin = if cfg!(windows) { "uv.exe" } else { "uv" };
                         if let Some(uv) = env_probe::which_in_path(uv_bin) {
                             let mut cmd = std::process::Command::new(uv);
+                            cmd.env_remove("INFOFLOW_AUTH_CODE");
                             cmd.args(["pip", "install", "--python", &py_install.to_string_lossy()]);
                             if let Some(ref cp) = constraint_for_install {
                                 cmd.args(["-c", &cp.to_string_lossy()]);
@@ -929,6 +967,7 @@ impl JobExecutor {
                             }
                         }
                         let mut cmd = std::process::Command::new(&py_install);
+                        cmd.env_remove("INFOFLOW_AUTH_CODE");
                         cmd.args(["-m", "pip", "install"]);
                         if let Some(ref cp) = constraint_for_install {
                             cmd.args(["-c", &cp.to_string_lossy()]);
@@ -1156,25 +1195,50 @@ impl JobExecutor {
         let mut wait_done = false;
         let mut chunks_done = false;
         let mut log_write_warned = false;
+        let mut drain_deadline: Option<tokio::time::Instant> = None;
+        let mut pipe_drain_timed_out = false;
+
+        #[allow(clippy::too_many_arguments)]
+        fn ingest_chunk(
+            job_id: &str,
+            stream: &'static str,
+            data: Vec<u8>,
+            log_file: &mut fs::File,
+            log_write_warned: &mut bool,
+            log_offset: &mut u64,
+            pending_stdout: &mut String,
+            pending_stderr: &mut String,
+        ) {
+            let s = decode_process_output(&data);
+            if let Err(e) = log_file.write_all(s.as_bytes()) {
+                if !*log_write_warned {
+                    *log_write_warned = true;
+                    warn!(job_id = %job_id, error = %e, "failed to write job output.log");
+                }
+            }
+            *log_offset = log_offset.saturating_add(s.len() as u64);
+            if stream == "stderr" {
+                pending_stderr.push_str(&s);
+            } else {
+                pending_stdout.push_str(&s);
+            }
+        }
 
         while !wait_done || !chunks_done {
             tokio::select! {
                 maybe_chunk = chunk_rx.recv(), if !chunks_done => {
                     match maybe_chunk {
                         Some((stream, data)) => {
-                            let s = decode_process_output(&data);
-                            if let Err(e) = log_file.write_all(s.as_bytes()) {
-                                if !log_write_warned {
-                                    log_write_warned = true;
-                                    warn!(job_id = %job.job_id, error = %e, "failed to write job output.log");
-                                }
-                            }
-                            log_offset = log_offset.saturating_add(s.len() as u64);
-                            if stream == "stderr" {
-                                pending_stderr.push_str(&s);
-                            } else {
-                                pending_stdout.push_str(&s);
-                            }
+                            ingest_chunk(
+                                &job.job_id,
+                                stream,
+                                data,
+                                &mut log_file,
+                                &mut log_write_warned,
+                                &mut log_offset,
+                                &mut pending_stdout,
+                                &mut pending_stderr,
+                            );
                             if pending_stdout.len() + pending_stderr.len() >= LOG_FLUSH_BYTES
                                 || last_flush.elapsed() >= LOG_FLUSH_INTERVAL
                             {
@@ -1203,6 +1267,20 @@ impl JobExecutor {
                         Ok(st) => exit_code = st.code(),
                         Err(e) => warn!(job_id = %job.job_id, error = %e, "child.wait error"),
                     }
+                    let fast_drain = timed_out || self.is_cancelled(&job.job_id).await;
+                    drain_deadline = Some(post_exit_drain_deadline(fast_drain));
+                }
+                _ = async {
+                    if let Some(dl) = drain_deadline {
+                        tokio::time::sleep_until(dl).await;
+                    }
+                }, if wait_done && !chunks_done && drain_deadline.is_some() => {
+                    pipe_drain_timed_out = true;
+                    warn!(
+                        job_id = %job.job_id,
+                        "stdout/stderr pipe did not reach EOF after process exit; aborting pipe readers"
+                    );
+                    break;
                 }
                 _ = tokio::time::sleep_until(deadline), if !wait_done && !timed_out => {
                     timed_out = true;
@@ -1211,11 +1289,32 @@ impl JobExecutor {
             }
         }
 
-        if let Some(t) = stdout_task {
-            let _ = t.await;
-        }
-        if let Some(t) = stderr_task {
-            let _ = t.await;
+        if pipe_drain_timed_out {
+            if let Some(t) = stdout_task {
+                t.abort();
+            }
+            if let Some(t) = stderr_task {
+                t.abort();
+            }
+            while let Ok((stream, data)) = chunk_rx.try_recv() {
+                ingest_chunk(
+                    &job.job_id,
+                    stream,
+                    data,
+                    &mut log_file,
+                    &mut log_write_warned,
+                    &mut log_offset,
+                    &mut pending_stdout,
+                    &mut pending_stderr,
+                );
+            }
+        } else {
+            if let Some(t) = stdout_task {
+                join_pipe_task(t, CANCEL_PIPE_DRAIN_TIMEOUT).await;
+            }
+            if let Some(t) = stderr_task {
+                join_pipe_task(t, CANCEL_PIPE_DRAIN_TIMEOUT).await;
+            }
         }
         flush_logs(
             out_tx,
@@ -1850,6 +1949,7 @@ pub fn build_shell_command_args(command: &str, shell_hint: Option<&str>) -> (Str
 fn build_shell_command(command: &str, shell_hint: Option<&str>) -> tokio::process::Command {
     let (prog, args) = build_shell_command_args(command, shell_hint);
     let mut cmd = tokio::process::Command::new(prog);
+    cmd.env_remove("INFOFLOW_AUTH_CODE");
     cmd.args(args);
     cmd
 }
@@ -2303,5 +2403,257 @@ mod tests {
         }]);
         assert_eq!(stats.peak_util, Some(85.5));
         assert_eq!(stats.peak_mem_mb, Some(4096));
+    }
+
+    #[tokio::test]
+    async fn join_pipe_task_aborts_hung_reader_on_timeout() {
+        let handle = tokio::spawn(async move {
+            futures_util::future::pending::<()>().await;
+        });
+        let started = Instant::now();
+        join_pipe_task(handle, Duration::from_millis(60)).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "hung pipe reader blocked past timeout"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_job_exits_and_clears_active_slot() {
+        let root = std::env::temp_dir().join(format!("infoflow-exec-cancel-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let mut cfg = ComputeAgentConfig::default();
+        cfg.data_root = root.to_string_lossy().into_owned();
+        let exec = JobExecutor::new(
+            Arc::new(RwLock::new(cfg)),
+            Arc::new(RwLock::new(Vec::new())),
+        );
+        let (tx, mut rx) = mpsc::channel::<Envelope>(64);
+        let cmd = if cfg!(windows) {
+            "Start-Sleep -Seconds 30".to_string()
+        } else {
+            "sleep 30".to_string()
+        };
+        let job = JobDispatchPayload {
+            job_id: "job-cancel-1".into(),
+            workspace_id: "ws-cancel".into(),
+            name: "cancel-test".into(),
+            command: cmd,
+            env_preset: String::new(),
+            auto_install_requirements: false,
+            extra_env: HashMap::new(),
+            bundle_id: None,
+            bundle_download_url: None,
+            bundle_sha256: String::new(),
+            bundle_filename: String::new(),
+            max_archive_files: None,
+            working_subdir: String::new(),
+            output_subdir: "outputs".into(),
+            timeout_sec: 60,
+            isolate_storage: true,
+            isolate_python: true,
+            shell: None,
+            task_dir: String::new(),
+            conda_env_mode: String::new(),
+            conda_python_version: String::new(),
+            conda_packages: Vec::new(),
+            conda_pip_packages: Vec::new(),
+            conda_torch_gpu: String::new(),
+            allow_task_conda_env: true,
+        };
+        exec.dispatch_job(job, tx).await;
+
+        let mut running = false;
+        let wait_start = Instant::now();
+        while wait_start.elapsed() < Duration::from_secs(10) {
+            if let Ok(Some(env)) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                if env.msg_type == "compute.job_ack"
+                    && env
+                        .payload
+                        .as_ref()
+                        .and_then(|p| p.get("status"))
+                        .and_then(|v| v.as_str())
+                        == Some("running")
+                {
+                    running = true;
+                    break;
+                }
+            }
+        }
+        assert!(running, "job should transition to running");
+
+        assert!(exec.cancel_job("job-cancel-1").await);
+
+        let mut finished_status = None;
+        let cancel_start = Instant::now();
+        while cancel_start.elapsed() < Duration::from_secs(10) {
+            if let Ok(Some(env)) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                if env.msg_type == "compute.job_finished" {
+                    finished_status = env
+                        .payload
+                        .as_ref()
+                        .and_then(|p| p.get("status"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                    break;
+                }
+            }
+        }
+        assert_eq!(finished_status.as_deref(), Some("cancelled"));
+
+        for _ in 0..20 {
+            if !exec.active_job_ids().await.contains("job-cancel-1") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            !exec.active_job_ids().await.contains("job-cancel-1"),
+            "cancelled job must be removed from active slot map"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn detached_pipe_holder_does_not_hang_job_completion() {
+        let root = std::env::temp_dir().join(format!("infoflow-exec-pipe-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let mut cfg = ComputeAgentConfig::default();
+        cfg.data_root = root.to_string_lossy().into_owned();
+        let exec = JobExecutor::new(
+            Arc::new(RwLock::new(cfg)),
+            Arc::new(RwLock::new(Vec::new())),
+        );
+        let (tx, mut rx) = mpsc::channel::<Envelope>(64);
+        let started = Instant::now();
+        let res = exec
+            .run_job_inner(
+                JobDispatchPayload {
+                    job_id: "job-pipe-1".into(),
+                    workspace_id: "ws-pipe".into(),
+                    name: "pipe-test".into(),
+                    // Spawn a detached child in a new session that keeps stdout open after parent exits.
+                    command: "echo before_detach; setsid sh -c 'sleep 30' </dev/null &".into(),
+                    env_preset: String::new(),
+                    auto_install_requirements: false,
+                    extra_env: HashMap::new(),
+                    bundle_id: None,
+                    bundle_download_url: None,
+                    bundle_sha256: String::new(),
+                    bundle_filename: String::new(),
+                    max_archive_files: None,
+                    working_subdir: String::new(),
+                    output_subdir: "outputs".into(),
+                    timeout_sec: 60,
+                    isolate_storage: true,
+                    isolate_python: true,
+                    shell: None,
+                    task_dir: String::new(),
+                    conda_env_mode: String::new(),
+                    conda_python_version: String::new(),
+                    conda_packages: Vec::new(),
+                    conda_pip_packages: Vec::new(),
+                    conda_torch_gpu: String::new(),
+                    allow_task_conda_env: true,
+                },
+                &tx,
+            )
+            .await;
+        assert!(res.is_ok(), "job failed: {:?}", res);
+        assert!(
+            started.elapsed() < Duration::from_secs(6),
+            "job hung waiting for detached pipe holder EOF"
+        );
+        let mut saw_finished = false;
+        while let Ok(env) = rx.try_recv() {
+            if env.msg_type == "compute.job_finished" {
+                saw_finished = true;
+            }
+        }
+        assert!(saw_finished);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn dispatch_job_rejects_when_paused_or_at_max_concurrency() {
+        let mut cfg = ComputeAgentConfig::default();
+        cfg.paused = true;
+        cfg.global_max_concurrency = 1;
+        let cfg_lock = Arc::new(RwLock::new(cfg));
+        let exec = JobExecutor::new(cfg_lock.clone(), Arc::new(RwLock::new(Vec::new())));
+        let (tx, mut rx) = mpsc::channel::<Envelope>(16);
+
+        let make_job = |id: &str| JobDispatchPayload {
+            job_id: id.into(),
+            workspace_id: "ws-gate".into(),
+            name: "gate-test".into(),
+            command: "echo hi".into(),
+            env_preset: String::new(),
+            auto_install_requirements: false,
+            extra_env: HashMap::new(),
+            bundle_id: None,
+            bundle_download_url: None,
+            bundle_sha256: String::new(),
+            bundle_filename: String::new(),
+            max_archive_files: None,
+            working_subdir: String::new(),
+            output_subdir: "outputs".into(),
+            timeout_sec: 60,
+            isolate_storage: true,
+            isolate_python: true,
+            shell: None,
+            task_dir: String::new(),
+            conda_env_mode: String::new(),
+            conda_python_version: String::new(),
+            conda_packages: Vec::new(),
+            conda_pip_packages: Vec::new(),
+            conda_torch_gpu: String::new(),
+            allow_task_conda_env: true,
+        };
+
+        // Paused node rejects dispatch cleanly with failed ack and leaves active map empty.
+        exec.dispatch_job(make_job("job-paused"), tx.clone()).await;
+        let ack_paused = rx.recv().await.expect("expected failed ack when paused");
+        assert_eq!(ack_paused.msg_type, "compute.job_ack");
+        let p_paused = ack_paused.payload.unwrap();
+        assert_eq!(p_paused.get("status").and_then(|v| v.as_str()), Some("failed"));
+        assert!(
+            p_paused
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .contains("paused")
+        );
+        assert!(exec.active_job_ids().await.is_empty());
+
+        // Unpause with max concurrency = 1 and pre-occupy one active slot.
+        cfg_lock.write().await.paused = false;
+        exec.active.write().await.insert(
+            "job-existing".to_string(),
+            ActiveJobInfo {
+                job_id: "job-existing".to_string(),
+                workspace_id: "ws-gate".to_string(),
+                name: "existing".to_string(),
+                status: "running".to_string(),
+                log_offset: 0,
+                cancelled: false,
+                tree: None,
+            },
+        );
+        exec.dispatch_job(make_job("job-over-limit"), tx).await;
+        let ack_full = rx.recv().await.expect("expected failed ack when at capacity");
+        assert_eq!(ack_full.msg_type, "compute.job_ack");
+        let p_full = ack_full.payload.unwrap();
+        assert_eq!(p_full.get("status").and_then(|v| v.as_str()), Some("failed"));
+        assert!(
+            p_full
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .contains("max concurrency")
+        );
+        assert!(!exec.active_job_ids().await.contains("job-over-limit"));
+        assert!(exec.active_job_ids().await.contains("job-existing"));
     }
 }

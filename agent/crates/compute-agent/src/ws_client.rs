@@ -591,7 +591,11 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
                     "compute.job_cancel" => {
                         if let Some(p) = env.payload {
                             if let Some(job_id) = p.get("job_id").and_then(|v| v.as_str()) {
-                                let _ = rt.executor.cancel_job(job_id).await;
+                                let rt_c = rt.clone();
+                                let jid = job_id.to_string();
+                                tokio::spawn(async move {
+                                    let _ = rt_c.executor.cancel_job(&jid).await;
+                                });
                             }
                         }
                     }
@@ -690,6 +694,15 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
     result
 }
 
+fn clamp_bundle_max_bytes(requested: u64, max_bundle_mb: i64) -> u64 {
+    let local_limit = (max_bundle_mb.max(1) as u64).saturating_mul(1024 * 1024);
+    if requested > 0 {
+        requested.min(local_limit)
+    } else {
+        local_limit
+    }
+}
+
 async fn handle_bundle_receive(
     rt: Arc<ComputeRuntime>,
     req: BundleReceivePayload,
@@ -739,11 +752,7 @@ async fn handle_bundle_receive(
         .join("cache")
         .join("bundles");
     let tmp_dest = cache_dir.join(format!("incoming-{}{}", req.bundle_id, ext));
-    let max_bytes = if req.max_bytes > 0 {
-        req.max_bytes
-    } else {
-        (cfg.max_bundle_mb.max(1) as u64).saturating_mul(1024 * 1024)
-    };
+    let max_bytes = clamp_bundle_max_bytes(req.max_bytes, cfg.max_bundle_mb);
 
     let dl = files::download_bundle_streaming(
         &full_url,
@@ -1809,5 +1818,19 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clamp_bundle_max_bytes_enforces_local_config_limit() {
+        let ten_mb = 10 * 1024 * 1024u64;
+        // Requested larger than local limit is clamped down.
+        assert_eq!(clamp_bundle_max_bytes(ten_mb * 5, 10), ten_mb);
+        // Requested smaller than local limit is preserved.
+        assert_eq!(clamp_bundle_max_bytes(1024, 10), 1024);
+        // Zero / unset requested defaults to local limit.
+        assert_eq!(clamp_bundle_max_bytes(0, 10), ten_mb);
+        // Non-positive config clamps to at least 1 MiB.
+        assert_eq!(clamp_bundle_max_bytes(10 * 1024 * 1024, 0), 1024 * 1024);
+        assert_eq!(clamp_bundle_max_bytes(0, -5), 1024 * 1024);
     }
 }

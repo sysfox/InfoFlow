@@ -6,6 +6,12 @@ use tokio::process::Child;
 pub struct ProcessTreeHandle {
     #[cfg(windows)]
     job: usize, // HANDLE cast to usize for Send + Sync
+    #[cfg(windows)]
+    root_pid: u32,
+    #[cfg(windows)]
+    root_handle: usize, // HANDLE cast to usize for Send + Sync; pins PID identity until Drop
+    #[cfg(windows)]
+    assigned_to_job: bool,
     #[cfg(unix)]
     pgid: i32,
 }
@@ -20,6 +26,12 @@ impl Drop for ProcessTreeHandle {
     fn drop(&mut self) {
         #[cfg(windows)]
         {
+            if self.root_handle != 0 {
+                unsafe {
+                    windows_sys::Win32::Foundation::CloseHandle(self.root_handle as _);
+                }
+                self.root_handle = 0;
+            }
             if self.job != 0 {
                 unsafe {
                     windows_sys::Win32::Foundation::CloseHandle(self.job as _);
@@ -66,13 +78,15 @@ pub fn spawn_and_track(
 
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
         use windows_sys::Win32::System::JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
             SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         };
-        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_ALL_ACCESS};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+        };
 
         let pid = child
             .id()
@@ -94,16 +108,36 @@ pub fn spawn_and_track(
                 CloseHandle(job);
                 return Err("SetInformationJobObject failed".into());
             }
-            let proc_handle = OpenProcess(PROCESS_ALL_ACCESS, 0, pid);
+            let mut assigned_to_job = false;
+            let mut root_handle: usize = 0;
+            let proc_handle = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA | PROCESS_TERMINATE,
+                0,
+                pid,
+            );
             if proc_handle != 0 {
                 let assigned = AssignProcessToJobObject(job, proc_handle);
-                CloseHandle(proc_handle);
-                if assigned == 0 {
-                    // May fail if running inside a nested job that forbids breakaway; still keep handle.
-                    tracing::warn!(pid, "AssignProcessToJobObject returned 0");
+                let assign_err = if assigned == 0 { GetLastError() } else { 0 };
+                root_handle = proc_handle as usize;
+                if assigned != 0 {
+                    assigned_to_job = true;
+                } else {
+                    // May fail if running inside a nested job that forbids breakaway; fallback kills by PID tree.
+                    tracing::warn!(pid, err = assign_err, "AssignProcessToJobObject failed; will fall back to PID tree kill");
                 }
+            } else {
+                let open_err = GetLastError();
+                tracing::warn!(pid, err = open_err, "OpenProcess failed for Job Object assignment; will fall back to PID tree kill");
             }
-            Ok((child, ProcessTreeHandle { job: job as usize }))
+            Ok((
+                child,
+                ProcessTreeHandle {
+                    job: job as usize,
+                    root_pid: pid,
+                    root_handle,
+                    assigned_to_job,
+                },
+            ))
         }
     }
 
@@ -116,15 +150,104 @@ pub fn spawn_and_track(
     }
 }
 
+#[cfg(windows)]
+fn kill_pid_tree_windows(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+
+    if pid == 0 {
+        return;
+    }
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let taskkill = std::env::var_os("SystemRoot")
+        .map(|r| std::path::PathBuf::from(r).join("System32").join("taskkill.exe"))
+        .unwrap_or_else(|| std::path::PathBuf::from("taskkill.exe"));
+    let _ = std::process::Command::new(taskkill)
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if h != 0 {
+            let _ = TerminateProcess(h, 1);
+            CloseHandle(h);
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_stat_state_and_pgrp(stat: &str) -> Option<(char, i32)> {
+    let close_paren = stat.rfind(')')?;
+    let rest = stat.get(close_paren + 1..)?.trim_start();
+    let mut fields = rest.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    let _ppid = fields.next()?;
+    let pgrp: i32 = fields.next()?.parse().ok()?;
+    Some((state, pgrp))
+}
+
+#[cfg(unix)]
+fn pgid_has_live_process(pgid: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(rd) = std::fs::read_dir("/proc") {
+            let mut saw_proc = false;
+            for entry in rd.flatten() {
+                let name = entry.file_name();
+                let Some(s) = name.to_str() else { continue };
+                if !s.bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
+                saw_proc = true;
+                if let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) {
+                    if let Some((state, proc_pgrp)) = parse_proc_stat_state_and_pgrp(&stat) {
+                        if proc_pgrp == pgid && state != 'Z' {
+                            return true;
+                        }
+                    }
+                }
+            }
+            if saw_proc {
+                return false;
+            }
+        }
+    }
+    unsafe { libc::kill(-pgid, 0) == 0 }
+}
+
 fn kill_tree_impl(handle: &ProcessTreeHandle) {
     #[cfg(windows)]
     {
+        use windows_sys::Win32::Foundation::GetLastError;
         use windows_sys::Win32::System::JobObjects::TerminateJobObject;
-        if handle.job != 0 {
-            unsafe {
-                TerminateJobObject(handle.job as _, 1);
+        if handle.assigned_to_job && handle.job != 0 {
+            let ok = unsafe { TerminateJobObject(handle.job as _, 1) };
+            if ok != 0 {
+                return;
+            }
+            let err = unsafe { GetLastError() };
+            tracing::warn!(pid = handle.root_pid, err, "TerminateJobObject failed; falling back to PID tree kill");
+        }
+        if handle.root_handle != 0 {
+            use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+            const STILL_ACTIVE: u32 = 259;
+            let mut exit_code: u32 = 0;
+            let ok = unsafe { GetExitCodeProcess(handle.root_handle as _, &mut exit_code) };
+            if ok == 0 || exit_code != STILL_ACTIVE {
+                tracing::debug!(
+                    pid = handle.root_pid,
+                    ok,
+                    exit_code,
+                    "root process already exited; skipping PID tree fallback to avoid killing a reused PID"
+                );
+                return;
             }
         }
+        kill_pid_tree_windows(handle.root_pid);
     }
 
     #[cfg(unix)]
@@ -139,8 +262,7 @@ fn kill_tree_impl(handle: &ProcessTreeHandle) {
         // Grace period up to 10 seconds before escalating to SIGKILL on -pgid.
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
-            let alive = unsafe { libc::kill(-pgid, 0) == 0 };
-            if !alive {
+            if !pgid_has_live_process(pgid) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -248,6 +370,73 @@ mod tests {
         }
         assert!(dead, "descendant PID {} should be terminated by kill_tree", dpid);
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn parses_proc_stat_state_and_pgrp_with_spaces_and_parens() {
+        let stat = "4242 (my (weird) proc) Z 100 4242 100 0 -1 4194304";
+        assert_eq!(parse_proc_stat_state_and_pgrp(stat), Some(('Z', 4242)));
+        let running = "99 (python3) S 1 99 99 0 -1 0";
+        assert_eq!(parse_proc_stat_state_and_pgrp(running), Some(('S', 99)));
+        assert_eq!(parse_proc_stat_state_and_pgrp("malformed"), None);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_pid_tree_fallback_kills_unassigned_descendants() {
+        let tmp = std::env::temp_dir().join(format!("infoflow-ptree-fb-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let pid_file = tmp.join("child.pid");
+        let script = format!(
+            "$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 60' -PassThru -WindowStyle Hidden; Set-Content -Path '{}' -Value $p.Id; Start-Sleep -Seconds 60",
+            pid_file.to_string_lossy().replace('\'', "''")
+        );
+        let mut cmd = tokio::process::Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+        prepare_command_for_tree(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let root_pid = child.id().unwrap();
+
+        let mut descendant_pid: Option<u32> = None;
+        for _ in 0..80 {
+            if let Ok(raw) = std::fs::read_to_string(&pid_file) {
+                if let Ok(pid) = raw.trim().parse::<u32>() {
+                    descendant_pid = Some(pid);
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let dpid = descendant_pid.expect("descendant PID file should be written");
+        assert!(is_pid_alive(dpid));
+
+        let root_handle = unsafe {
+            windows_sys::Win32::System::Threading::OpenProcess(
+                windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION
+                    | windows_sys::Win32::System::Threading::PROCESS_TERMINATE,
+                0,
+                root_pid,
+            )
+        } as usize;
+        let handle = std::sync::Arc::new(ProcessTreeHandle {
+            job: 0,
+            root_pid,
+            root_handle,
+            assigned_to_job: false,
+        });
+        kill_tree_async(handle).await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+
+        let mut dead = false;
+        for _ in 0..50 {
+            if !is_pid_alive(dpid) {
+                dead = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(dead, "fallback PID tree kill should terminate descendant PID {}", dpid);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

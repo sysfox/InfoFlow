@@ -411,6 +411,7 @@ struct TorchVerifyResult {
 
 fn new_silent_python_cmd(py: &Path) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(py);
+    cmd.env_remove("INFOFLOW_AUTH_CODE");
     cmd.stdin(std::process::Stdio::null());
     #[cfg(windows)]
     {
@@ -990,6 +991,7 @@ where
     F: FnMut(&str, u8, &str, &str) + Send,
     T: FnMut(Arc<ProcessTreeHandle>) + Send,
 {
+    cmd.env_remove("INFOFLOW_AUTH_CODE");
     let (mut child, tree) = process_tree::spawn_and_track(cmd)?;
     let tree_arc = Arc::new(tree);
     on_spawn(tree_arc.clone());
@@ -1030,41 +1032,71 @@ where
     let mut wait_done = false;
     let mut chunks_done = false;
     let mut exit_code: Option<i32> = None;
+    let mut drain_deadline: Option<tokio::time::Instant> = None;
+    let mut pipe_drain_timed_out = false;
+
+    let mut handle_bytes = |bytes: Vec<u8>| {
+        let text = executor::decode_process_output(&bytes);
+        for line in text.lines() {
+            if let Some((st, pct, msg)) = parse_conda_progress(line) {
+                if default_stage.0 != "torch_gpu" {
+                    cur_stage = st;
+                }
+                if pct >= cur_pct {
+                    cur_pct = pct;
+                }
+                cur_msg = msg;
+            }
+        }
+        on_progress(cur_stage, cur_pct, &cur_msg, &text);
+    };
 
     while !wait_done || !chunks_done {
         tokio::select! {
             maybe = rx.recv(), if !chunks_done => {
                 match maybe {
-                    Some(bytes) => {
-                        let text = executor::decode_process_output(&bytes);
-                        for line in text.lines() {
-                            if let Some((st, pct, msg)) = parse_conda_progress(line) {
-                                if default_stage.0 != "torch_gpu" {
-                                    cur_stage = st;
-                                }
-                                if pct >= cur_pct {
-                                    cur_pct = pct;
-                                }
-                                cur_msg = msg;
-                            }
-                        }
-                        on_progress(cur_stage, cur_pct, &cur_msg, &text);
-                    }
+                    Some(bytes) => handle_bytes(bytes),
                     None => chunks_done = true,
                 }
             }
             st = child.wait(), if !wait_done => {
                 wait_done = true;
                 exit_code = st.ok().and_then(|s| s.code());
+                let dur = if is_cancelled() {
+                    executor::CANCEL_PIPE_DRAIN_TIMEOUT
+                } else {
+                    executor::PIPE_DRAIN_TIMEOUT
+                };
+                drain_deadline = Some(tokio::time::Instant::now() + dur);
+            }
+            _ = async {
+                if let Some(dl) = drain_deadline {
+                    tokio::time::sleep_until(dl).await;
+                }
+            }, if wait_done && !chunks_done && drain_deadline.is_some() => {
+                pipe_drain_timed_out = true;
+                break;
             }
         }
     }
 
-    if let Some(t) = stdout_task {
-        let _ = t.await;
-    }
-    if let Some(t) = stderr_task {
-        let _ = t.await;
+    if pipe_drain_timed_out {
+        if let Some(t) = stdout_task {
+            t.abort();
+        }
+        if let Some(t) = stderr_task {
+            t.abort();
+        }
+        while let Ok(bytes) = rx.try_recv() {
+            handle_bytes(bytes);
+        }
+    } else {
+        if let Some(t) = stdout_task {
+            executor::join_pipe_task(t, executor::CANCEL_PIPE_DRAIN_TIMEOUT).await;
+        }
+        if let Some(t) = stderr_task {
+            executor::join_pipe_task(t, executor::CANCEL_PIPE_DRAIN_TIMEOUT).await;
+        }
     }
     if is_cancelled() {
         return Err("cancelled".to_string());
