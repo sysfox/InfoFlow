@@ -265,17 +265,29 @@ func (h *Handler) validateKRRefs(ctx context.Context, wsID, userID uuid.UUID, ob
 	return nil
 }
 
-func (h *Handler) loadKeyResults(ctx context.Context, objIDs []uuid.UUID) (map[uuid.UUID][]KeyResult, error) {
+func uuidPtrEqual(a, b *uuid.UUID) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func (h *Handler) loadKeyResults(ctx context.Context, objIDs []uuid.UUID, accessible map[uuid.UUID]struct{}, allProjects bool) (map[uuid.UUID][]KeyResult, error) {
 	result := make(map[uuid.UUID][]KeyResult, len(objIDs))
 	if len(objIDs) == 0 {
 		return result, nil
 	}
 	rows, err := h.db.Query(ctx, `
-		SELECT id, objective_id, title, metric_type, start_value, current_value, target_value,
-		       unit, linked_issue_id, linked_project_id, owner_id, created_at, updated_at
-		FROM key_results
-		WHERE objective_id = ANY($1)
-		ORDER BY created_at ASC
+		SELECT kr.id, kr.objective_id, kr.title, kr.metric_type, kr.start_value, kr.current_value, kr.target_value,
+		       kr.unit, kr.linked_issue_id, kr.linked_project_id, kr.owner_id, kr.created_at, kr.updated_at,
+		       i.project_id
+		FROM key_results kr
+		LEFT JOIN issues i ON i.id = kr.linked_issue_id
+		WHERE kr.objective_id = ANY($1)
+		ORDER BY kr.created_at ASC
 	`, objIDs)
 	if err != nil {
 		return nil, err
@@ -284,13 +296,29 @@ func (h *Handler) loadKeyResults(ctx context.Context, objIDs []uuid.UUID) (map[u
 
 	for rows.Next() {
 		var kr KeyResult
+		var linkedIssueProjID *uuid.UUID
 		if err := rows.Scan(
 			&kr.ID, &kr.ObjectiveID, &kr.Title, &kr.MetricType,
 			&kr.StartValue, &kr.CurrentValue, &kr.TargetValue,
 			&kr.Unit, &kr.LinkedIssueID, &kr.LinkedProjectID, &kr.OwnerID,
-			&kr.CreatedAt, &kr.UpdatedAt,
+			&kr.CreatedAt, &kr.UpdatedAt, &linkedIssueProjID,
 		); err != nil {
 			return nil, err
+		}
+		// Redact links pointing into private projects the viewer cannot access.
+		if !allProjects {
+			if kr.LinkedProjectID != nil {
+				if _, ok := accessible[*kr.LinkedProjectID]; !ok {
+					kr.LinkedProjectID = nil
+				}
+			}
+			if kr.LinkedIssueID != nil {
+				if linkedIssueProjID == nil {
+					kr.LinkedIssueID = nil
+				} else if _, ok := accessible[*linkedIssueProjID]; !ok {
+					kr.LinkedIssueID = nil
+				}
+			}
 		}
 		kr.ProgressPct = computeKRProgress(kr.MetricType, kr.StartValue, kr.CurrentValue, kr.TargetValue)
 		result[kr.ObjectiveID] = append(result[kr.ObjectiveID], kr)
@@ -298,7 +326,7 @@ func (h *Handler) loadKeyResults(ctx context.Context, objIDs []uuid.UUID) (map[u
 	return result, rows.Err()
 }
 
-func (h *Handler) fetchObjective(ctx context.Context, wsID, objID uuid.UUID) (Objective, error) {
+func (h *Handler) fetchObjective(ctx context.Context, wsID, objID, userID uuid.UUID) (Objective, error) {
 	var o Objective
 	err := h.db.QueryRow(ctx, `
 		SELECT id, workspace_id, project_id, initiative_id, title, description,
@@ -315,7 +343,11 @@ func (h *Handler) fetchObjective(ctx context.Context, wsID, objID uuid.UUID) (Ob
 		}
 		return Objective{}, err
 	}
-	krMap, err := h.loadKeyResults(ctx, []uuid.UUID{o.ID})
+	accessible, allProjects, _, err := auth.AccessibleProjectIDs(ctx, h.db, wsID, userID)
+	if err != nil {
+		return Objective{}, err
+	}
+	krMap, err := h.loadKeyResults(ctx, []uuid.UUID{o.ID}, accessible, allProjects)
 	if err != nil {
 		return Objective{}, err
 	}
@@ -328,7 +360,7 @@ func (h *Handler) fetchObjective(ctx context.Context, wsID, objID uuid.UUID) (Ob
 }
 
 func (h *Handler) authorizeObjective(ctx context.Context, wsID, objID, userID uuid.UUID, write bool) (Objective, error) {
-	o, err := h.fetchObjective(ctx, wsID, objID)
+	o, err := h.fetchObjective(ctx, wsID, objID, userID)
 	if err != nil {
 		return Objective{}, err
 	}
@@ -443,7 +475,7 @@ func (h *Handler) ListObjectives(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	krMap, err := h.loadKeyResults(r.Context(), objIDs)
+	krMap, err := h.loadKeyResults(r.Context(), objIDs, accessible, allProjects)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -534,7 +566,7 @@ func (h *Handler) CreateObjective(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	created, err := h.fetchObjective(r.Context(), wsID, objID)
+	created, err := h.fetchObjective(r.Context(), wsID, objID, principal.UserID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -622,7 +654,7 @@ func (h *Handler) UpdateObjective(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := h.fetchObjective(r.Context(), wsID, objID)
+	updated, err := h.fetchObjective(r.Context(), wsID, objID, principal.UserID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -737,7 +769,7 @@ func (h *Handler) CreateKeyResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := h.fetchObjective(ctx, wsID, objID)
+	updated, err := h.fetchObjective(ctx, wsID, objID, principal.UserID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -837,6 +869,7 @@ func (h *Handler) UpdateKeyResult(w http.ResponseWriter, r *http.Request) {
 		}
 		curUnit = unit
 	}
+	origIssue, origProject, origOwner := curIssue, curProject, curOwner
 	if req.LinkedIssueID.set {
 		curIssue = req.LinkedIssueID.value
 	}
@@ -846,7 +879,19 @@ func (h *Handler) UpdateKeyResult(w http.ResponseWriter, r *http.Request) {
 	if req.OwnerID.set {
 		curOwner = req.OwnerID.value
 	}
-	if err := h.validateKRRefs(ctx, wsID, principal.UserID, obj.ProjectID, curIssue, curProject, curOwner); err != nil {
+	// Only re-validate links/owner that actually changed so a KR owner updating progress
+	// (current_value) is not blocked by an unchanged private project link.
+	var checkIssue, checkProject, checkOwner *uuid.UUID
+	if !uuidPtrEqual(curIssue, origIssue) {
+		checkIssue = curIssue
+	}
+	if !uuidPtrEqual(curProject, origProject) {
+		checkProject = curProject
+	}
+	if !uuidPtrEqual(curOwner, origOwner) {
+		checkOwner = curOwner
+	}
+	if err := h.validateKRRefs(ctx, wsID, principal.UserID, obj.ProjectID, checkIssue, checkProject, checkOwner); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -869,7 +914,7 @@ func (h *Handler) UpdateKeyResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := h.fetchObjective(ctx, wsID, objID)
+	updated, err := h.fetchObjective(ctx, wsID, objID, principal.UserID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -929,7 +974,7 @@ func (h *Handler) DeleteKeyResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := h.fetchObjective(ctx, wsID, objID)
+	updated, err := h.fetchObjective(ctx, wsID, objID, principal.UserID)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
