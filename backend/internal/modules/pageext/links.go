@@ -45,7 +45,7 @@ var (
 	fencedCodeRe  = regexp.MustCompile("(?s)```.*?```|~~~.*?~~~")
 	inlineCodeRe  = regexp.MustCompile("`[^`\\n]*`")
 	wikiLinkRe    = regexp.MustCompile(`\[\[([^\[\]\n]+)\]\]`)
-	issueIdentRe  = regexp.MustCompile(`([\p{L}\p{N}][\p{L}\p{N}_.]{0,63}-[0-9]{1,8})`)
+	issueIdentRe  = regexp.MustCompile(`([\p{L}\p{N}][\p{L}\p{N}_.-]{0,63}-[0-9]{1,8})`)
 )
 
 type linkKey struct {
@@ -125,15 +125,29 @@ func extractMarkdownRefs(md string) (pageUUIDs []uuid.UUID, pageTitles []string,
 	}
 
 	seenIdent := make(map[string]struct{})
+	addIdent := func(ident string) {
+		if ident == "" {
+			return
+		}
+		if _, ok := seenIdent[ident]; !ok {
+			seenIdent[ident] = struct{}{}
+			issueIdents = append(issueIdents, ident)
+		}
+	}
 	for _, idx := range issueIdentRe.FindAllStringSubmatchIndex(cleaned, maxLinksPerPage*2) {
 		start, end := idx[2], idx[3]
 		if !isIdentBoundaryBefore(cleaned, start) || !isIdentBoundaryAfter(cleaned, end) {
 			continue
 		}
 		ident := cleaned[start:end]
-		if _, ok := seenIdent[ident]; !ok {
-			seenIdent[ident] = struct{}{}
-			issueIdents = append(issueIdents, ident)
+		addIdent(ident)
+		// For hyphenated tokens like "fix-FE-CORE-42", also emit hyphen-boundary suffixes
+		// ("FE-CORE-42", "CORE-42") while keeping the full identifier first.
+		numSep := strings.LastIndexByte(ident, '-')
+		for i := 0; i < numSep; i++ {
+			if ident[i] == '-' && i+1 < numSep {
+				addIdent(ident[i+1:])
+			}
 		}
 	}
 	return pageUUIDs, pageTitles, issueIdents
