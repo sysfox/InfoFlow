@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/db"
+	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/infoflow/infoflow/backend/internal/storage"
 )
@@ -390,5 +391,34 @@ func TestListValidatesMultiValueAndDueDateFilters(t *testing.T) {
 				t.Fatalf("expected error code %q, got %q", tc.wantCode, resp.Error.Code)
 			}
 		})
+	}
+}
+
+func TestIssueETagIfMatchPrecondition(t *testing.T) {
+	id := uuid.New().String()
+	t1 := time.Date(2027, 1, 2, 12, 0, 0, 123, time.UTC)
+	t2 := t1.Add(time.Second)
+	etag1 := httpx.WeakETag(id, t1)
+	etag2 := httpx.WeakETag(id, t2)
+
+	// No If-Match header -> allowed.
+	reqNone := httptest.NewRequest(http.MethodPatch, "/issues/"+id, nil)
+	if err := httpx.CheckIfMatch(reqNone, etag1); err != nil {
+		t.Fatalf("expected nil without If-Match, got %v", err)
+	}
+
+	// Matching If-Match -> allowed.
+	reqMatch := httptest.NewRequest(http.MethodPatch, "/issues/"+id, nil)
+	reqMatch.Header.Set("If-Match", etag1)
+	if err := httpx.CheckIfMatch(reqMatch, etag1); err != nil {
+		t.Fatalf("expected nil on matching If-Match, got %v", err)
+	}
+
+	// Stale If-Match -> 412 PRECONDITION_FAILED.
+	reqStale := httptest.NewRequest(http.MethodPatch, "/issues/"+id, nil)
+	reqStale.Header.Set("If-Match", etag1)
+	err := httpx.CheckIfMatch(reqStale, etag2)
+	if err == nil || err.Status != http.StatusPreconditionFailed || err.Code != "PRECONDITION_FAILED" {
+		t.Fatalf("expected 412 PRECONDITION_FAILED on stale If-Match, got %v", err)
 	}
 }

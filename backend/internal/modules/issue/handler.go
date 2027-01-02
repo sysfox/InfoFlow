@@ -717,6 +717,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	httpx.SetETag(w, httpx.WeakETag(item.ID.String(), item.UpdatedAt))
 	httpx.WriteJSON(w, http.StatusOK, IssueDetail{
 		Issue:       item,
 		SubIssues:   subIssues,
@@ -787,15 +788,16 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		curStartDate  *time.Time
 		curDueDate    *time.Time
 		curEstimate   *int16
+		curUpdatedAt  time.Time
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT title, description, state_id, priority, assignee_id, parent_id, position, start_date, due_date, estimate
+		SELECT title, description, state_id, priority, assignee_id, parent_id, position, start_date, due_date, estimate, updated_at
 		FROM issues
 		WHERE id = $1 AND project_id = $2 AND workspace_id = $3
 		FOR UPDATE
 	`, issueID, projID, wsID).Scan(
 		&curTitle, &curDesc, &curStateID, &curPriority, &curAssigneeID,
-		&curParentID, &curPosition, &curStartDate, &curDueDate, &curEstimate,
+		&curParentID, &curPosition, &curStartDate, &curDueDate, &curEstimate, &curUpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -803,6 +805,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		httpx.WriteError(w, err)
+		return
+	}
+	if preErr := httpx.CheckIfMatch(r, httpx.WeakETag(issueID.String(), curUpdatedAt)); preErr != nil {
+		httpx.WriteError(w, preErr)
 		return
 	}
 
@@ -1036,6 +1042,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.afterIssueUpdated(ctx, wsID, projID, issueID, principal.UserID, updated.Identifier, newTitle, curDesc, newDesc, curStateID, newStateID, curPriority, newPriority, curAssigneeID, newAssigneeID)
+	httpx.SetETag(w, httpx.WeakETag(updated.ID.String(), updated.UpdatedAt))
 	httpx.WriteJSON(w, http.StatusOK, updated)
 }
 
