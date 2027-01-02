@@ -46,6 +46,22 @@ describe("inbox helpers", () => {
     expect(inboxApi.isSafeInternalUrl("")).toBe(false);
     expect(inboxApi.isSafeInternalUrl(null)).toBe(false);
   });
+
+  it("localizes known English system notification prefixes in zh-CN", () => {
+    expect(inboxApi.localizeNotificationTitle("Assigned to SCAL-251: Refactor Event Bus", "zh-CN")).toBe(
+      "指派给你：SCAL-251: Refactor Event Bus"
+    );
+    expect(inboxApi.localizeNotificationTitle("Comment on CORE-1: Welcome flow", "zh-CN")).toBe(
+      "评论了 CORE-1: Welcome flow"
+    );
+    expect(inboxApi.localizeNotificationTitle("Mentioned in CORE-2", "zh-CN")).toBe(
+      "在以下内容中提及了你：CORE-2"
+    );
+    expect(inboxApi.localizeNotificationTitle("Custom title", "zh-CN")).toBe("Custom title");
+    expect(inboxApi.localizeNotificationTitle("Assigned to SCAL-251: Refactor Event Bus", "en")).toBe(
+      "Assigned to SCAL-251: Refactor Event Bus"
+    );
+  });
 });
 
 describe("InboxPage", () => {
@@ -115,6 +131,30 @@ describe("InboxPage", () => {
     );
 
     expect(await screen.findByText("All caught up")).toBeInTheDocument();
+  });
+
+  it("localizes notification prefix in zh-CN and mutes row delete button at rest", async () => {
+    await i18n.changeLanguage("zh-CN");
+    vi.spyOn(inboxApi, "fetchInbox").mockResolvedValue({
+      items: [{ ...SAMPLE_NOTIF, title: "Assigned to SCAL-251: Refactor Event Bus" }],
+      total: 1,
+      unread_count: 1,
+    });
+
+    render(
+      <QueryClientProvider client={makeClient()}>
+        <MemoryRouter initialEntries={["/w/ws-1/inbox"]}>
+          <Routes>
+            <Route path="/w/:wsId/inbox" element={<InboxPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText("指派给你：SCAL-251: Refactor Event Bus")).toBeInTheDocument();
+    const deleteBtn = screen.getByRole("button", { name: "删除" });
+    expect(deleteBtn.className).toContain("opacity-40");
+    expect(deleteBtn.className).toContain("hover:text-danger-primary");
   });
 });
 

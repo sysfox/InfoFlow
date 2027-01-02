@@ -75,6 +75,24 @@ export function isSafeInternalUrl(url?: string | null): boolean {
   return url.startsWith("/") && !url.startsWith("//");
 }
 
+const ZH_CN_NOTIFICATION_PREFIXES: ReadonlyArray<[string, string]> = [
+  ["Assigned to ", "指派给你："],
+  ["Comment on ", "评论了 "],
+  ["Mentioned in ", "在以下内容中提及了你："],
+];
+
+export function localizeNotificationTitle(title: string, language?: string): string {
+  if (!language || !language.toLowerCase().startsWith("zh")) {
+    return title;
+  }
+  for (const [prefix, localized] of ZH_CN_NOTIFICATION_PREFIXES) {
+    if (title.startsWith(prefix)) {
+      return `${localized}${title.slice(prefix.length)}`;
+    }
+  }
+  return title;
+}
+
 export function useInboxT() {
   return useTranslation("inbox").t;
 }

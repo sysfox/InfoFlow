@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, CheckCheck } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { formatRelativeTime } from "../../i18n/format";
 import { Avatar, Button, Spinner, cn } from "../../components/ui";
 import {
   fetchInbox,
   inboxKeys,
   isSafeInternalUrl,
+  localizeNotificationTitle,
   markAllNotificationsRead,
   updateNotification,
   useInboxT,
@@ -21,6 +23,7 @@ export interface NotificationBellPopoverProps {
 
 export function NotificationBellPopover({ workspaceId, className }: NotificationBellPopoverProps) {
   const t = useInboxT();
+  const { i18n } = useTranslation("inbox");
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -187,7 +190,7 @@ export function NotificationBellPopover({ workspaceId, className }: Notification
                           item.is_read ? "font-normal text-secondary" : "font-semibold text-primary"
                         )}
                       >
-                        {item.title}
+                        {localizeNotificationTitle(item.title, i18n.language)}
                       </span>
                       <span className="text-10 text-tertiary shrink-0 tabular-nums">
                         {formatRelativeTime(item.created_at)}

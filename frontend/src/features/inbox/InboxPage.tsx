@@ -20,6 +20,7 @@ import {
   fetchInbox,
   inboxKeys,
   isSafeInternalUrl,
+  localizeNotificationTitle,
   markAllNotificationsRead,
   updateNotification,
   useInboxT,
@@ -63,7 +64,7 @@ export function InboxPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const t = useInboxT();
-  const { t: tCommon } = useTranslation("common");
+  const { t: tCommon, i18n } = useTranslation("common");
 
   const [tab, setTab] = useState<InboxTab>("unread");
   const [kindFilter, setKindFilter] = useState<"all" | NotificationKind>("all");
@@ -270,7 +271,7 @@ export function InboxPage() {
                         item.is_read ? "font-medium text-secondary" : "font-semibold text-primary"
                       )}
                     >
-                      {item.title}
+                      {localizeNotificationTitle(item.title, i18n.language)}
                     </span>
                     <Badge variant="neutral" size="sm">
                       {t(`kinds.${item.kind}`)}
@@ -375,8 +376,9 @@ export function InboxPage() {
                     title={tCommon("actions.delete")}
                     aria-label={tCommon("actions.delete")}
                     onClick={() => deleteMutation.mutate(item.id)}
+                    className="text-tertiary opacity-40 transition-all hover:text-danger-primary hover:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
                   >
-                    <Trash2 className="h-3.5 w-3.5 text-danger-primary" />
+                    <Trash2 className="h-3.5 w-3.5" />
                   </Button>
                 </div>
               </div>
