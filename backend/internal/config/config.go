@@ -56,7 +56,11 @@ type Config struct {
 	ReportDir            string
 	ReportWebhookURL     string
 	ReportWebhookSecret  string
-	RateLimitPerMin      int64
+	RateLimitPerMin         int64
+	AuthRateLimitPerMin     int64
+	AuthIPRateLimitPerMin   int64
+	InviteRateLimitPerMin   int64
+	InviteIPRateLimitPerMin int64
 	AgentReleasesDir           string
 	BundledAgentReleasesDir    string
 	AgentMaxBinaryMB           int64
@@ -134,7 +138,11 @@ func Load() (*Config, error) {
 		ReportDir:            envOr("INFOFLOW_REPORT_DIR", filepath.Join(defaultDataDir, "reports")),
 		ReportWebhookURL:     strings.TrimSpace(os.Getenv("INFOFLOW_REPORT_WEBHOOK_URL")),
 		ReportWebhookSecret:  strings.TrimSpace(os.Getenv("INFOFLOW_REPORT_WEBHOOK_SECRET")),
-		RateLimitPerMin:      envInt64("INFOFLOW_RATE_LIMIT_PER_MIN", 300),
+		RateLimitPerMin:         envInt64("INFOFLOW_RATE_LIMIT_PER_MIN", 300),
+		AuthRateLimitPerMin:     envInt64("INFOFLOW_AUTH_RATE_LIMIT_PER_MIN", 10),
+		AuthIPRateLimitPerMin:   envInt64("INFOFLOW_AUTH_IP_RATE_LIMIT_PER_MIN", 60),
+		InviteRateLimitPerMin:   envInt64("INFOFLOW_INVITE_RATE_LIMIT_PER_MIN", 30),
+		InviteIPRateLimitPerMin: envInt64("INFOFLOW_INVITE_IP_RATE_LIMIT_PER_MIN", 120),
 		AgentReleasesDir:           envOr("INFOFLOW_AGENT_RELEASES_DIR", filepath.Join(defaultDataDir, "agent-releases")),
 		BundledAgentReleasesDir:    strings.TrimSpace(os.Getenv("INFOFLOW_BUNDLED_AGENT_RELEASES_DIR")),
 		AgentMaxBinaryMB:           envInt64("INFOFLOW_AGENT_MAX_BINARY_MB", 64),

@@ -10,7 +10,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -1294,6 +1296,10 @@ func (h *Handler) PreviewInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tokenHash := auth.HashToken(rawToken)
+	if err := h.checkInviteRateLimit(r, "preview_invite", tokenHash); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 
 	var (
 		wsName    string
@@ -1343,22 +1349,45 @@ func (h *Handler) PreviewInvite(w http.ResponseWriter, r *http.Request) {
 }
 
 const (
-	inviteRateLimitPerMinute = 10
-	minInvitePasswordLen     = 8
-	maxInvitePasswordLen     = 128
+	defaultInviteRateLimitPerMin   int64 = 30
+	defaultInviteIPRateLimitPerMin int64 = 120
+	inviteRateLimitRetryAfterSecs        = 60
+	minInvitePasswordLen                 = 8
+	maxInvitePasswordLen                 = 128
 )
 
-func (h *Handler) checkRateLimit(r *http.Request, action string) error {
+func envPositiveInviteLimit(key string, fallback int64) int64 {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
+}
+
+func (h *Handler) checkInviteRateLimit(r *http.Request, action, tokenHash string) error {
 	if h.redis == nil {
 		return nil
 	}
-	key := "if:rl:" + action + ":" + httpx.ClientIP(r)
-	allowed, err := h.redis.AllowFixedWindow(r.Context(), key, inviteRateLimitPerMinute, time.Minute)
+	ip := httpx.ClientIP(r)
+	ipLimit := envPositiveInviteLimit("INFOFLOW_INVITE_IP_RATE_LIMIT_PER_MIN", defaultInviteIPRateLimitPerMin)
+	if allowed, err := h.redis.AllowFixedWindow(r.Context(), "if:rl:"+action+"_ip:"+ip, ipLimit, time.Minute); err == nil && !allowed {
+		return httpx.TooManyRequestsWithRetryAfter("too many requests, please try again later", inviteRateLimitRetryAfterSecs)
+	}
+	prefix := tokenHash
+	if len(prefix) > 12 {
+		prefix = prefix[:12]
+	}
+	keyLimit := envPositiveInviteLimit("INFOFLOW_INVITE_RATE_LIMIT_PER_MIN", defaultInviteRateLimitPerMin)
+	allowed, err := h.redis.AllowFixedWindow(r.Context(), "if:rl:"+action+":"+ip+":"+prefix, keyLimit, time.Minute)
 	if err != nil {
 		return nil
 	}
 	if !allowed {
-		return httpx.TooManyRequests("too many requests, please try again later")
+		return httpx.TooManyRequestsWithRetryAfter("too many requests, please try again later", inviteRateLimitRetryAfterSecs)
 	}
 	return nil
 }
@@ -1371,16 +1400,16 @@ func validateInvitePassword(pw string) error {
 }
 
 func (h *Handler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
-	if err := h.checkRateLimit(r, "accept_invite"); err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
 	rawToken := strings.TrimSpace(chi.URLParam(r, "token"))
 	if rawToken == "" {
 		httpx.WriteError(w, httpx.NotFound("invite not found"))
 		return
 	}
 	tokenHash := auth.HashToken(rawToken)
+	if err := h.checkInviteRateLimit(r, "accept_invite", tokenHash); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 
 	principal, authenticated := auth.PrincipalFromContext(r.Context())
 

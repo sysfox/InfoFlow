@@ -198,3 +198,23 @@ func TestLoadTrustedProxies(t *testing.T) {
 		t.Fatal("expected error for invalid INFOFLOW_TRUSTED_PROXIES entry")
 	}
 }
+
+func TestLoadAuthAndInviteRateLimits(t *testing.T) {
+	clearRailwayAndInfoFlowEnv(t)
+	t.Setenv("INFOFLOW_DATABASE_URL", "postgres://local/infoflow")
+	t.Setenv("INFOFLOW_AUTH_RATE_LIMIT_PER_MIN", "15")
+	t.Setenv("INFOFLOW_AUTH_IP_RATE_LIMIT_PER_MIN", "90")
+	t.Setenv("INFOFLOW_INVITE_RATE_LIMIT_PER_MIN", "40")
+	t.Setenv("INFOFLOW_INVITE_IP_RATE_LIMIT_PER_MIN", "160")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if cfg.AuthRateLimitPerMin != 15 || cfg.AuthIPRateLimitPerMin != 90 {
+		t.Fatalf("unexpected auth limits: per=%d ip=%d", cfg.AuthRateLimitPerMin, cfg.AuthIPRateLimitPerMin)
+	}
+	if cfg.InviteRateLimitPerMin != 40 || cfg.InviteIPRateLimitPerMin != 160 {
+		t.Fatalf("unexpected invite limits: per=%d ip=%d", cfg.InviteRateLimitPerMin, cfg.InviteIPRateLimitPerMin)
+	}
+}

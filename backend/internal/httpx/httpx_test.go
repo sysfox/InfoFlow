@@ -278,6 +278,23 @@ func TestCORSMiddlewareAllowsComputeBundleHeader(t *testing.T) {
 	}
 }
 
+func TestWriteErrorSetsRetryAfterOn429(t *testing.T) {
+	rec := httptest.NewRecorder()
+	WriteError(rec, TooManyRequestsWithRetryAfter("slow down", 42))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429, got %d", rec.Code)
+	}
+	if got := rec.Header().Get("Retry-After"); got != "42" {
+		t.Fatalf("expected Retry-After=42, got %q", got)
+	}
+
+	recDefault := httptest.NewRecorder()
+	WriteError(recDefault, TooManyRequests("slow down"))
+	if got := recDefault.Header().Get("Retry-After"); got != "60" {
+		t.Fatalf("expected default Retry-After=60, got %q", got)
+	}
+}
+
 func containsHeaderToken(headerList, target string) bool {
 	for start := 0; start < len(headerList); {
 		end := start

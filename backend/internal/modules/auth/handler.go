@@ -2,11 +2,15 @@ package authmod
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"math/big"
 	"net/http"
 	"net/mail"
+	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -31,8 +35,10 @@ const (
 	defaultProjectName   = "General"
 	defaultProjectIdent  = "GEN"
 
-	rateLimitPerMinute = 10
-	maxEmailLen        = 254
+	defaultAuthRateLimitPerMin   int64 = 10
+	defaultAuthIPRateLimitPerMin int64 = 60
+	authRateLimitRetryAfterSecs        = 60
+	maxEmailLen                        = 254
 	maxNameRunes       = 120
 	maxWorkspaceRunes  = 100
 	minPasswordLen     = 8
@@ -90,6 +96,8 @@ type Handler struct {
 	allowRegistration bool
 	svc               storage.Service
 	signingSecret     string
+	rateLimitPerMin   int64
+	ipRateLimitPerMin int64
 }
 
 // NewHandler constructs an auth module Handler.
@@ -100,6 +108,8 @@ func NewHandler(db *db.Manager, redis *redisx.Client, sessions *auth.SessionStor
 		sessions:          sessions,
 		cookieCfg:         cookieCfg,
 		allowRegistration: allowRegistration,
+		rateLimitPerMin:   envPositiveInt64("INFOFLOW_AUTH_RATE_LIMIT_PER_MIN", defaultAuthRateLimitPerMin),
+		ipRateLimitPerMin: envPositiveInt64("INFOFLOW_AUTH_IP_RATE_LIMIT_PER_MIN", defaultAuthIPRateLimitPerMin),
 	}
 }
 
@@ -506,7 +516,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 
 // Login authenticates an existing user by email and password and issues a session.
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
-	if err := h.checkRateLimit(r, "login"); err != nil {
+	if err := h.checkIPRateLimit(r, "login_ip"); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -520,6 +530,11 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 	if email == "" || req.Password == "" {
 		httpx.WriteError(w, httpx.BadRequest("VALIDATION_ERROR", "email and password are required"))
+		return
+	}
+
+	if err := h.checkRateLimitKey(r, "login:"+httpx.ClientIP(r)+":"+hashRateLimitToken(email)); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -874,22 +889,61 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
+func envPositiveInt64(key string, fallback int64) int64 {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
+}
+
+func hashRateLimitToken(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:6])
+}
+
+func (h *Handler) effectiveRateLimit() int64 {
+	if h.rateLimitPerMin > 0 {
+		return h.rateLimitPerMin
+	}
+	return defaultAuthRateLimitPerMin
+}
+
+func (h *Handler) effectiveIPRateLimit() int64 {
+	if h.ipRateLimitPerMin > 0 {
+		return h.ipRateLimitPerMin
+	}
+	return defaultAuthIPRateLimitPerMin
+}
+
 func (h *Handler) checkRateLimit(r *http.Request, action string) error {
 	return h.checkRateLimitKey(r, action+":"+httpx.ClientIP(r))
 }
 
+func (h *Handler) checkIPRateLimit(r *http.Request, action string) error {
+	return h.checkRateLimitKeyLimit(r, action+":"+httpx.ClientIP(r), h.effectiveIPRateLimit())
+}
+
 func (h *Handler) checkRateLimitKey(r *http.Request, suffix string) error {
-	if h.redis == nil {
+	return h.checkRateLimitKeyLimit(r, suffix, h.effectiveRateLimit())
+}
+
+func (h *Handler) checkRateLimitKeyLimit(r *http.Request, suffix string, limit int64) error {
+	if h.redis == nil || limit <= 0 {
 		return nil
 	}
 	key := "if:rl:" + suffix
-	allowed, err := h.redis.AllowFixedWindow(r.Context(), key, rateLimitPerMinute, time.Minute)
+	allowed, err := h.redis.AllowFixedWindow(r.Context(), key, limit, time.Minute)
 	if err != nil {
 		// AllowFixedWindow falls back to in-memory on Redis outages; fail open only on unexpected errors.
 		return nil
 	}
 	if !allowed {
-		return httpx.TooManyRequests("too many requests, please try again later")
+		return httpx.TooManyRequestsWithRetryAfter("too many requests, please try again later", authRateLimitRetryAfterSecs)
 	}
 	return nil
 }

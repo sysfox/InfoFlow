@@ -30,10 +30,11 @@ type ctxKey string
 const RequestIDKey ctxKey = "request_id"
 
 type APIError struct {
-	Status  int            `json:"-"`
-	Code    string         `json:"code"`
-	Message string         `json:"message"`
-	Details map[string]any `json:"details,omitempty"`
+	Status            int            `json:"-"`
+	RetryAfterSeconds int            `json:"-"`
+	Code              string         `json:"code"`
+	Message           string         `json:"message"`
+	Details           map[string]any `json:"details,omitempty"`
 }
 
 func (e *APIError) Error() string {
@@ -49,7 +50,20 @@ func Unauthorized(msg string) *APIError       { return NewError(http.StatusUnaut
 func Forbidden(code, msg string) *APIError    { return NewError(http.StatusForbidden, code, msg) }
 func NotFound(msg string) *APIError           { return NewError(http.StatusNotFound, "NOT_FOUND", msg) }
 func Conflict(code, msg string) *APIError     { return NewError(http.StatusConflict, code, msg) }
-func TooManyRequests(msg string) *APIError    { return NewError(http.StatusTooManyRequests, "RATE_LIMITED", msg) }
+func TooManyRequests(msg string) *APIError {
+	return TooManyRequestsWithRetryAfter(msg, 60)
+}
+func TooManyRequestsWithRetryAfter(msg string, retryAfterSeconds int) *APIError {
+	if retryAfterSeconds <= 0 {
+		retryAfterSeconds = 60
+	}
+	return &APIError{
+		Status:            http.StatusTooManyRequests,
+		RetryAfterSeconds: retryAfterSeconds,
+		Code:              "RATE_LIMITED",
+		Message:           msg,
+	}
+}
 func Internal(msg string) *APIError           { return NewError(http.StatusInternalServerError, "INTERNAL_ERROR", msg) }
 func ServiceUnavailable(msg string) *APIError { return NewError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", msg) }
 
@@ -82,6 +96,13 @@ type HTTPErrorProvider interface {
 func WriteError(w http.ResponseWriter, err error) {
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
+		if apiErr.Status == http.StatusTooManyRequests && w.Header().Get("Retry-After") == "" {
+			secs := apiErr.RetryAfterSeconds
+			if secs <= 0 {
+				secs = 60
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(apiErr.Status)
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": apiErr})
@@ -528,7 +549,7 @@ func RateLimitMiddleware(limiter RateLimiter, limitPerMin int64) func(http.Handl
 					Message:    "global rate limit exceeded",
 					HTTPStatus: sysaudit.IntPtr(http.StatusTooManyRequests),
 				})
-				WriteError(w, TooManyRequests("global rate limit exceeded, please retry shortly"))
+				WriteError(w, TooManyRequestsWithRetryAfter("global rate limit exceeded, please retry shortly", 60))
 				return
 			}
 			next.ServeHTTP(w, r)

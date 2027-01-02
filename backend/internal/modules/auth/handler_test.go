@@ -61,8 +61,8 @@ func TestSetupAndChangePasswordRateLimited(t *testing.T) {
 
 	h := NewHandler(nil, rdb, nil, auth.CookieConfig{}, false)
 
-	// Exhaust Setup rate limit (10/min) -> 11th request must return 429 before touching DB or Argon2id.
-	for i := 0; i < rateLimitPerMinute; i++ {
+	// Exhaust Setup rate limit -> 11th request must return 429 with Retry-After before touching DB or Argon2id.
+	for i := int64(0); i < defaultAuthRateLimitPerMin; i++ {
 		if err := h.checkRateLimit(httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", nil), "setup"); err != nil {
 			t.Fatalf("setup call %d unexpectedly limited: %v", i+1, err)
 		}
@@ -73,10 +73,13 @@ func TestSetupAndChangePasswordRateLimited(t *testing.T) {
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 on rate-limited Setup, got %d", rec.Code)
 	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Fatal("expected Retry-After header on 429 Setup response")
+	}
 
-	// Exhaust ChangePassword rate limit -> next request must return 429.
+	// Exhaust ChangePassword rate limit -> next request must return 429 with Retry-After.
 	uid := uuid.New()
-	for i := 0; i < rateLimitPerMinute; i++ {
+	for i := int64(0); i < defaultAuthRateLimitPerMin; i++ {
 		r := httptest.NewRequest(http.MethodPost, "/api/v1/auth/password", nil)
 		r.RemoteAddr = "198.51.100.20:1234"
 		if err := h.checkRateLimit(r, "change_password"); err != nil {
@@ -90,5 +93,42 @@ func TestSetupAndChangePasswordRateLimited(t *testing.T) {
 	h.ChangePassword(cpRec, cpReq)
 	if cpRec.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 on rate-limited ChangePassword, got %d", cpRec.Code)
+	}
+	if cpRec.Header().Get("Retry-After") == "" {
+		t.Fatal("expected Retry-After header on 429 ChangePassword response")
+	}
+}
+
+func TestLoginRateLimitIsNATAwareAndSetsRetryAfter(t *testing.T) {
+	t.Setenv("INFOFLOW_AUTH_RATE_LIMIT_PER_MIN", "2")
+	t.Setenv("INFOFLOW_AUTH_IP_RATE_LIMIT_PER_MIN", "10")
+
+	rdb, err := redisx.ConnectOptional(context.Background(), "", redisx.Options{})
+	if err != nil {
+		t.Fatalf("ConnectOptional: %v", err)
+	}
+	defer func() { _ = rdb.Close() }()
+
+	h := NewHandler(nil, rdb, nil, auth.CookieConfig{}, false)
+
+	makeReq := func(email string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"email":"`+email+`","password":"pw"}`))
+		r.RemoteAddr = "203.0.113.7:5555"
+		return r
+	}
+
+	// User A consumes their 2-req per-(IP, email) bucket -> 3rd returns 429 with Retry-After.
+	for i := 0; i < 2; i++ {
+		if err := h.checkRateLimitKey(makeReq("alice@example.com"), "login:203.0.113.7:"+hashRateLimitToken("alice@example.com")); err != nil {
+			t.Fatalf("alice call %d unexpectedly limited: %v", i+1, err)
+		}
+	}
+	if err := h.checkRateLimitKey(makeReq("alice@example.com"), "login:203.0.113.7:"+hashRateLimitToken("alice@example.com")); err == nil {
+		t.Fatal("expected alice 3rd call to be rate limited")
+	}
+
+	// User B on the same NAT IP still has their own bucket available.
+	if err := h.checkRateLimitKey(makeReq("bob@example.com"), "login:203.0.113.7:"+hashRateLimitToken("bob@example.com")); err != nil {
+		t.Fatalf("bob on same NAT IP should not be blocked by alice: %v", err)
 	}
 }
