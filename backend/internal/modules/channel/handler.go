@@ -694,6 +694,52 @@ func (h *Handler) loadMessageReactions(ctx context.Context, msgIDs []uuid.UUID, 
 	return out, rows.Err()
 }
 
+func escapeLike(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+func buildMessageSearchClause(rawQ string, startIdx int) (clause string, args []any) {
+	q := strings.TrimSpace(rawQ)
+	if q == "" {
+		return "", nil
+	}
+	fields := strings.Fields(q)
+	seen := make(map[string]struct{}, len(fields))
+	parts := make([]string, 0, min(len(fields), 8))
+	idx := startIdx
+	for _, f := range fields {
+		key := strings.ToLower(f)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		parts = append(parts, `m.body ILIKE $`+itoa(idx)+` ESCAPE '\'`)
+		args = append(args, "%"+escapeLike(f)+"%")
+		idx++
+		if len(parts) >= 8 {
+			break
+		}
+	}
+	if len(parts) == 0 {
+		return "", nil
+	}
+	return " AND (" + strings.Join(parts, " AND ") + ")", args
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}
+
 func (h *Handler) ListMessages(w http.ResponseWriter, r *http.Request) {
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
 	if err != nil {
@@ -725,6 +771,15 @@ func (h *Handler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		topLevelOnly = false
 	}
 	pinnedOnly := q.Get("pinned") == "true"
+	searchQuery := strings.TrimSpace(q.Get("q"))
+	if searchQuery != "" && q.Get("parent_id") == "" {
+		// Searching inside a channel should find matching thread replies as well.
+		topLevelOnly = false
+	}
+
+	countArgs := []any{channelID, parentFilter, topLevelOnly, pinnedOnly}
+	searchClause, searchArgs := buildMessageSearchClause(searchQuery, len(countArgs)+1)
+	countArgs = append(countArgs, searchArgs...)
 
 	var total int64
 	if err := h.db.QueryRow(r.Context(), `
@@ -733,11 +788,15 @@ func (h *Handler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		WHERE m.channel_id = $1
 		  AND ($2::uuid IS NULL OR m.parent_id = $2)
 		  AND ($3::bool = FALSE OR m.parent_id IS NULL)
-		  AND ($4::bool = FALSE OR m.is_pinned = TRUE)
-	`, channelID, parentFilter, topLevelOnly, pinnedOnly).Scan(&total); err != nil {
+		  AND ($4::bool = FALSE OR m.is_pinned = TRUE)`+searchClause, countArgs...).Scan(&total); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
+
+	selectArgs := append([]any{}, countArgs...)
+	limitIdx := len(selectArgs) + 1
+	offsetIdx := limitIdx + 1
+	selectArgs = append(selectArgs, limit, offset)
 
 	rows, err := h.db.Query(r.Context(), `
 		SELECT m.id, m.channel_id, m.parent_id, m.author_id, m.body, m.attachments,
@@ -749,10 +808,9 @@ func (h *Handler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		WHERE m.channel_id = $1
 		  AND ($2::uuid IS NULL OR m.parent_id = $2)
 		  AND ($3::bool = FALSE OR m.parent_id IS NULL)
-		  AND ($4::bool = FALSE OR m.is_pinned = TRUE)
+		  AND ($4::bool = FALSE OR m.is_pinned = TRUE)`+searchClause+`
 		ORDER BY m.created_at DESC
-		LIMIT $5 OFFSET $6
-	`, channelID, parentFilter, topLevelOnly, pinnedOnly, limit, offset)
+		LIMIT $`+itoa(limitIdx)+` OFFSET $`+itoa(offsetIdx), selectArgs...)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

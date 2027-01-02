@@ -105,6 +105,46 @@ func TestTokenizeQuery(t *testing.T) {
 	}
 }
 
+func TestBuildChannelMessageSearchQuery_ACLAndEscaping(t *testing.T) {
+	wsID := uuid.New()
+	userID := uuid.New()
+	projA := uuid.New()
+	tokens := tokenizeQuery(`release 50%_done`)
+
+	// Guest: restricted to project channels only, never workspace channels.
+	guestSQL, guestArgs := buildChannelMessageSearchQuery(wsID, userID, nil, false, auth.RoleGuest, []uuid.UUID{projA}, tokens, 20, 0)
+	if !strings.Contains(guestSQL, "c.project_id = ANY($4)") {
+		t.Fatalf("expected guest project channel restriction:\n%s", guestSQL)
+	}
+	if strings.Contains(guestSQL, "c.project_id IS NULL OR c.project_id = ANY") {
+		t.Fatalf("guest must not include workspace channels:\n%s", guestSQL)
+	}
+	if !strings.Contains(guestSQL, `m.body ILIKE $5 ESCAPE '\'`) || !strings.Contains(guestSQL, `m.body ILIKE $6 ESCAPE '\'`) {
+		t.Fatalf("expected escaped ILIKE clauses:\n%s", guestSQL)
+	}
+	if guestArgs[2] != false {
+		t.Fatalf("expected isManager=false for guest, got %v", guestArgs[2])
+	}
+	if guestArgs[5] != `%50\%\_done%` {
+		t.Fatalf("expected escaped LIKE arg, got %v", guestArgs[5])
+	}
+
+	// Member: allowed workspace channels + accessible projects, with private channel guard.
+	memSQL, _ := buildChannelMessageSearchQuery(wsID, userID, nil, false, auth.RoleMember, []uuid.UUID{projA}, tokens, 10, 5)
+	if !strings.Contains(memSQL, "c.project_id IS NULL OR c.project_id = ANY($4)") {
+		t.Fatalf("expected member workspace+project channel filter:\n%s", memSQL)
+	}
+	if !strings.Contains(memSQL, "c.is_private = FALSE") || !strings.Contains(memSQL, "LIMIT $7 OFFSET $8") {
+		t.Fatalf("expected private channel guard and pagination:\n%s", memSQL)
+	}
+
+	// Owner: isManager=true sees all channels.
+	_, ownerArgs := buildChannelMessageSearchQuery(wsID, userID, nil, true, auth.RoleOwner, nil, tokens, 20, 0)
+	if ownerArgs[2] != true {
+		t.Fatalf("expected isManager=true for owner, got %v", ownerArgs[2])
+	}
+}
+
 func TestBuildIssueSearchQuery_MultiWordCJKAndEscaping(t *testing.T) {
 	wsID := uuid.New()
 	projA := uuid.New()
