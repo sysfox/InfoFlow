@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type stubHookRow struct {
@@ -87,6 +88,58 @@ func TestCanNotifyUserForProject(t *testing.T) {
 		h := NewHandler(nil, nil)
 		if h.canNotifyIssueRecipient(ctx, wsID, projID, userID) {
 			t.Fatal("expected false when handler db is nil")
+		}
+	})
+}
+
+type stubWatcherExecer struct {
+	called  bool
+	lastSQL string
+	args    []any
+	err     error
+}
+
+func (e *stubWatcherExecer) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	e.called = true
+	e.lastSQL = sql
+	e.args = append([]any(nil), args...)
+	return pgconn.CommandTag{}, e.err
+}
+
+func TestAddIssueWatcher(t *testing.T) {
+	ctx := context.Background()
+	issueID := uuid.New()
+	userID := uuid.New()
+
+	t.Run("inserts watcher with ON CONFLICT DO NOTHING", func(t *testing.T) {
+		ex := &stubWatcherExecer{}
+		if err := addIssueWatcher(ctx, ex, issueID, userID); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !ex.called {
+			t.Fatal("expected Exec to be called")
+		}
+		if !strings.Contains(ex.lastSQL, "INSERT INTO issue_watchers") || !strings.Contains(ex.lastSQL, "ON CONFLICT (issue_id, user_id) DO NOTHING") {
+			t.Fatalf("unexpected SQL: %s", ex.lastSQL)
+		}
+		if len(ex.args) != 2 || ex.args[0] != issueID || ex.args[1] != userID {
+			t.Fatalf("unexpected args: %v", ex.args)
+		}
+	})
+
+	t.Run("skips nil execer or nil ids", func(t *testing.T) {
+		if err := addIssueWatcher(ctx, nil, issueID, userID); err != nil {
+			t.Fatalf("expected nil error for nil execer, got %v", err)
+		}
+		ex := &stubWatcherExecer{}
+		if err := addIssueWatcher(ctx, ex, uuid.Nil, userID); err != nil {
+			t.Fatalf("expected nil error for nil issueID, got %v", err)
+		}
+		if err := addIssueWatcher(ctx, ex, issueID, uuid.Nil); err != nil {
+			t.Fatalf("expected nil error for nil userID, got %v", err)
+		}
+		if ex.called {
+			t.Fatal("expected Exec not to be called for nil ids")
 		}
 	})
 }

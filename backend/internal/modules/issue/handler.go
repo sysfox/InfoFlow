@@ -539,6 +539,11 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if err := addIssueWatcher(ctx, tx, issueID, principal.UserID); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
 	if err := insertActivity(ctx, tx, issueID, &principal.UserID, "issue.created", "", nil, map[string]any{
 		"identifier": identifier,
 		"title":      title,

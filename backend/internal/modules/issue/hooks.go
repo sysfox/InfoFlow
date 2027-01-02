@@ -12,7 +12,22 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/modules/automation"
 	"github.com/infoflow/infoflow/backend/internal/modules/inbox"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+const insertIssueWatcherSQL = `INSERT INTO issue_watchers (issue_id, user_id) VALUES ($1, $2) ON CONFLICT (issue_id, user_id) DO NOTHING`
+
+type issueWatcherExecer interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
+func addIssueWatcher(ctx context.Context, ex issueWatcherExecer, issueID, userID uuid.UUID) error {
+	if ex == nil || issueID == uuid.Nil || userID == uuid.Nil {
+		return nil
+	}
+	_, err := ex.Exec(ctx, insertIssueWatcherSQL, issueID, userID)
+	return err
+}
 
 type recipientRowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
