@@ -3,6 +3,7 @@ package attachment
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/db"
+	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/storage"
 )
 
@@ -201,5 +203,44 @@ func TestUploadChecksWorkspaceBeforeBufferingMultipart(t *testing.T) {
 	}
 	if rec.Code == http.StatusCreated || rec.Code == http.StatusOK {
 		t.Fatalf("expected error response without active workspace membership, got %d", rec.Code)
+	}
+}
+
+func TestValidateBindingFormFields(t *testing.T) {
+	makeMultipartReq := func(fields map[string]string) *http.Request {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		for k, v := range fields {
+			_ = mw.WriteField(k, v)
+		}
+		fw, _ := mw.CreateFormFile("file", "log.txt")
+		_, _ = fw.Write([]byte("ok"))
+		_ = mw.Close()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/ws/attachments", &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		if err := req.ParseMultipartForm(1 << 20); err != nil {
+			t.Fatalf("ParseMultipartForm: %v", err)
+		}
+		return req
+	}
+
+	okReq := makeMultipartReq(map[string]string{
+		"project_id": uuid.NewString(),
+		"issue_id":   uuid.NewString(),
+	})
+	if err := validateBindingFormFields(okReq); err != nil {
+		t.Fatalf("expected valid binding fields to pass, got %v", err)
+	}
+
+	for _, bad := range []map[string]string{
+		{"entity_type": "issue", "entity_id": uuid.NewString()},
+		{"issueId": uuid.NewString()},
+		{"pageId": uuid.NewString()},
+	} {
+		err := validateBindingFormFields(makeMultipartReq(bad))
+		var apiErr *httpx.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != "INVALID_FIELD" {
+			t.Fatalf("expected 400 INVALID_FIELD for %v, got %v", bad, err)
+		}
 	}
 }

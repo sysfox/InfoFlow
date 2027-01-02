@@ -111,6 +111,27 @@ func parseOptionalUUIDForm(r *http.Request, field string) (*uuid.UUID, error) {
 	return &u, nil
 }
 
+var allowedUploadFormFields = map[string]bool{
+	"project_id": true,
+	"issue_id":   true,
+	"page_id":    true,
+}
+
+func validateBindingFormFields(r *http.Request) error {
+	if r == nil || r.MultipartForm == nil {
+		return nil
+	}
+	for field := range r.MultipartForm.Value {
+		if !allowedUploadFormFields[field] {
+			return httpx.BadRequest(
+				"INVALID_FIELD",
+				fmt.Sprintf("unsupported binding field %q; use project_id, issue_id, or page_id", field),
+			)
+		}
+	}
+	return nil
+}
+
 func sanitizeFilename(name string) string {
 	// Normalize Windows and POSIX separators before taking base name.
 	name = strings.ReplaceAll(name, "\\", "/")
@@ -250,6 +271,11 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.MultipartForm != nil {
 		defer r.MultipartForm.RemoveAll()
+	}
+
+	if err := validateBindingFormFields(r); err != nil {
+		httpx.WriteError(w, err)
+		return
 	}
 
 	reqProjectID, err := parseOptionalUUIDForm(r, "project_id")
