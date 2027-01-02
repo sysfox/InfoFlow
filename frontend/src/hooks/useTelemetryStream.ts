@@ -115,6 +115,12 @@ export function useTelemetryStream(options: UseTelemetryStreamOptions): Telemetr
   const rafRef = useRef<number | null>(null);
 
   useEffect(() => {
+    pendingNodesRef.current = {};
+    pendingPrintersRef.current = {};
+    pendingSeriesRef.current = {};
+    setLiveNodes({});
+    setLivePrinters({});
+    setLiveSeries({});
     if (!wsId || !enabled) {
       setStatus("idle");
       return;
