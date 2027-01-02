@@ -819,6 +819,12 @@ impl LegacyTcpClient {
     }
 
     pub async fn jog(&self, axis_char: char, distance_mm: f32, feedrate_mm_per_min: f32) -> Result<()> {
+        if !distance_mm.is_finite() || !feedrate_mm_per_min.is_finite() || feedrate_mm_per_min <= 0.0
+        {
+            return Err(PrinterError::Protocol(format!(
+                "invalid jog parameters: distance={distance_mm}, feedrate={feedrate_mm_per_min}"
+            )));
+        }
         self.send_command("~G91").await?;
         self.send_command(&format!(
             "~G1 {axis_char}{distance_mm:.3} F{feedrate_mm_per_min:.0}"
@@ -837,32 +843,41 @@ impl LegacyTcpClient {
             .as_mut()
             .ok_or_else(|| PrinterError::Connection("TCP 8899 session not connected".into()))?;
 
-        let start_cmd = format!("~M28 {} {path}\r\n", data.len());
-        let start_resp = Self::send_on_stream(stream, &start_cmd, self.timeout).await?;
-        let start_text = String::from_utf8_lossy(&start_resp);
-        if start_text.to_ascii_lowercase().contains("error") {
-            return Err(PrinterError::Rejected(format!("M28 rejected: {start_text}")));
-        }
-
-        for (idx, chunk) in data.chunks(CHUNK_SIZE).enumerate() {
-            let pkt = build_upload_packet(idx as u32, chunk)?;
-            stream.write_all(&pkt).await?;
-            stream.flush().await?;
-            let ack = Self::read_until_ok(stream, self.timeout).await?;
-            let ack_text = String::from_utf8_lossy(&ack);
-            if ack_text.to_ascii_lowercase().contains("error") {
-                return Err(PrinterError::Protocol(format!(
-                    "chunk {idx} rejected: {ack_text}"
-                )));
+        let result: Result<()> = async {
+            let start_cmd = format!("~M28 {} {path}\r\n", data.len());
+            let start_resp = Self::send_on_stream(stream, &start_cmd, self.timeout).await?;
+            let start_text = String::from_utf8_lossy(&start_resp);
+            if start_text.to_ascii_lowercase().contains("error") {
+                return Err(PrinterError::Rejected(format!("M28 rejected: {start_text}")));
             }
-        }
 
-        let end_resp = Self::send_on_stream(stream, "~M29\r\n", self.timeout).await?;
-        let end_text = String::from_utf8_lossy(&end_resp);
-        if end_text.to_ascii_lowercase().contains("error") {
-            return Err(PrinterError::Rejected(format!("M29 rejected: {end_text}")));
+            for (idx, chunk) in data.chunks(CHUNK_SIZE).enumerate() {
+                let pkt = build_upload_packet(idx as u32, chunk)?;
+                stream.write_all(&pkt).await?;
+                stream.flush().await?;
+                let ack = Self::read_until_ok(stream, self.timeout).await?;
+                let ack_text = String::from_utf8_lossy(&ack);
+                if ack_text.to_ascii_lowercase().contains("error") {
+                    return Err(PrinterError::Protocol(format!(
+                        "chunk {idx} rejected: {ack_text}"
+                    )));
+                }
+            }
+
+            let end_resp = Self::send_on_stream(stream, "~M29\r\n", self.timeout).await?;
+            let end_text = String::from_utf8_lossy(&end_resp);
+            if end_text.to_ascii_lowercase().contains("error") {
+                return Err(PrinterError::Rejected(format!("M29 rejected: {end_text}")));
+            }
+            Ok(())
         }
-        Ok(())
+        .await;
+        if result.is_err() {
+            // Drop the TCP stream on any upload error/timeout so subsequent commands
+            // don't read stale acks from an out-of-sync M28/M29 transfer.
+            *guard = None;
+        }
+        result
     }
 }
 
