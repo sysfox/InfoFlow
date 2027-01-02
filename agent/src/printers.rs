@@ -106,6 +106,7 @@ struct LivePrinterTask {
 }
 
 const PRINTER_LIVE_MIN_INTERVAL: Duration = Duration::from_millis(200);
+const BAMBU_LIVE_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(45);
 const FF_LIVE_BASE_INTERVAL: Duration = Duration::from_millis(250);
 const FF_LIVE_MAX_INTERVAL: Duration = Duration::from_secs(5);
 const FF_LIVE_RPC_TIMEOUT: Duration = Duration::from_secs(2);
@@ -312,8 +313,26 @@ impl PrinterHub {
                     reported_offline = false;
 
                     let mut rx = bl.mqtt().subscribe_state();
-                    // Emit current state immediately if populated.
+                    let mut conn_rx = bl.mqtt().subscribe_conn_state();
+                    // Mark initial connection state as seen before entering the select loop.
+                    let _ = conn_rx.borrow_and_update();
+                    // Emit current state immediately if populated, then watch both state updates
+                    // and connection loss so power-off / TLS drop emits "offline" and reconnects.
                     loop {
+                        if !bl.mqtt().is_connected() {
+                            if !reported_offline {
+                                reported_offline = true;
+                                self.emit_printer_status(
+                                    &target.printer_id,
+                                    false,
+                                    "offline",
+                                    None,
+                                    vec![],
+                                )
+                                .await;
+                            }
+                            break;
+                        }
                         let state = bl.mqtt().current_state().await;
                         let has_data = state.print.gcode_state.is_some()
                             || state.print.nozzle_temper.is_some()
@@ -345,11 +364,34 @@ impl PrinterHub {
                             .await;
                         }
 
-                        if rx.changed().await.is_err() {
+                        let disconnected = tokio::select! {
+                            res = rx.changed() => res.is_err(),
+                            conn_res = conn_rx.changed() => {
+                                match conn_res {
+                                    Ok(()) => !matches!(*conn_rx.borrow_and_update(), Some(Ok(()))),
+                                    Err(_) => true,
+                                }
+                            }
+                            _ = tokio::time::sleep(BAMBU_LIVE_HEARTBEAT_TIMEOUT) => {
+                                !bl.mqtt().is_connected()
+                            }
+                        };
+                        if disconnected {
+                            if !reported_offline {
+                                reported_offline = true;
+                                self.emit_printer_status(
+                                    &target.printer_id,
+                                    false,
+                                    "offline",
+                                    None,
+                                    vec![],
+                                )
+                                .await;
+                            }
                             break;
                         }
                     }
-                    // Watch channel dropped (session replaced/disconnected); pause briefly before re-subscribing.
+                    // Disconnected or session replaced; pause briefly before reconnecting.
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
                 UnifiedPrinter::FlashForge(ff) => {

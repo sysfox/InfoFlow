@@ -307,6 +307,10 @@ impl BambuMqttClient {
         self.state_rx.clone()
     }
 
+    pub fn subscribe_conn_state(&self) -> watch::Receiver<Option<std::result::Result<(), String>>> {
+        self.conn_state.subscribe()
+    }
+
     pub fn is_connected(&self) -> bool {
         matches!(*self.conn_state.borrow(), Some(Ok(())))
     }
@@ -888,5 +892,37 @@ impl BambuMqttClient {
             bed_type,
         );
         self.publish_project_file_checked(seq, payload).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn subscribe_conn_state_tracks_connect_error_and_disconnect() {
+        let cfg = BambuMqttConfig::lan(
+            "192.168.1.50".parse().unwrap(),
+            "01S000000000001",
+            "12345678",
+        );
+        let client = BambuMqttClient::new(cfg);
+        let mut conn_rx = client.subscribe_conn_state();
+        assert!(!client.is_connected());
+        assert!(conn_rx.borrow_and_update().is_none());
+
+        let _ = client.conn_state.send(Some(Ok(())));
+        conn_rx.changed().await.unwrap();
+        assert!(client.is_connected());
+        assert!(matches!(*conn_rx.borrow_and_update(), Some(Ok(()))));
+
+        let _ = client.conn_state.send(Some(Err("drop".into())));
+        conn_rx.changed().await.unwrap();
+        assert!(!client.is_connected());
+        assert!(matches!(*conn_rx.borrow_and_update(), Some(Err(_))));
+
+        client.disconnect().await.unwrap();
+        conn_rx.changed().await.unwrap();
+        assert!(conn_rx.borrow_and_update().is_none());
     }
 }
