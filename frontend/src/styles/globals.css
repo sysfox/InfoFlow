@@ -229,11 +229,11 @@ dialog.if-modal[open]:not([data-closing]) {
 }
 
 .if-scroll-fade-x {
-  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 20px), transparent 100%);
-  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 20px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 32px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 32px), transparent 100%);
 }
 
-@media (min-width: 768px) {
+@media (min-width: 1024px) {
   .if-scroll-fade-x {
     -webkit-mask-image: none;
     mask-image: none;
