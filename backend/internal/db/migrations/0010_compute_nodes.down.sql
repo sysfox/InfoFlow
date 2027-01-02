@@ -9,6 +9,11 @@ ALTER TABLE node_metrics
     DROP COLUMN IF EXISTS gpu_mem_percent,
     DROP COLUMN IF EXISTS gpu_percent;
 
+-- Compute-agent / Windows releases cannot exist in the pre-0010 schema and may share a
+-- (version, os, arch) tuple with a gateway release; drop them so restoring the narrower
+-- UNIQUE (version, os, arch) cannot fail with 23505.
+DELETE FROM node_releases WHERE agent_kind <> 'gateway' OR os <> 'linux';
+
 DROP INDEX IF EXISTS idx_node_releases_latest;
 
 ALTER TABLE node_releases
