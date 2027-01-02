@@ -235,6 +235,53 @@ describe("PageCommentsPanel", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Failed to load");
   });
+
+  it("gates delete button to comment author or workspace admin", async () => {
+    const comments: PageComment[] = [
+      {
+        id: "c-own",
+        page_id: "p-1",
+        parent_id: null,
+        author_id: "u-me",
+        author: { id: "u-me", name: "Me" },
+        anchor_text: "",
+        body: "My own comment",
+        is_resolved: false,
+        resolved_by: null,
+        resolved_at: null,
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-01T00:00:00Z",
+      },
+      {
+        id: "c-other",
+        page_id: "p-1",
+        parent_id: null,
+        author_id: "u-other",
+        author: { id: "u-other", name: "Other" },
+        anchor_text: "",
+        body: "Other user comment",
+        is_resolved: false,
+        resolved_by: null,
+        resolved_at: null,
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-01T00:00:00Z",
+      },
+    ];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => okJson(comments));
+
+    const { rerender } = render(
+      wrap(<PageCommentsPanel workspaceId="ws-1" pageId="p-1" currentUserId="u-me" canAdmin={false} />)
+    );
+    expect(await screen.findByText("My own comment")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Delete" })).toHaveLength(1);
+
+    rerender(
+      wrap(<PageCommentsPanel workspaceId="ws-1" pageId="p-1" currentUserId="u-me" canAdmin={true} />)
+    );
+    expect(await screen.findByText("Other user comment")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Delete" })).toHaveLength(2);
+  });
 });
 
 describe("PageReactionsBar", () => {

@@ -4,6 +4,8 @@ import { useTranslation } from "react-i18next";
 import { Check, MessageSquare, RotateCcw, Trash2 } from "lucide-react";
 import { formatRelativeTime } from "../../i18n/format";
 import { Avatar, Badge, Button, Input, Spinner, cn } from "../../components/ui";
+import { authQueryKeys } from "../../hooks/useAuth";
+import type { User, Workspace } from "../../types/api";
 import {
   createPageComment,
   deletePageComment,
@@ -18,6 +20,8 @@ export interface PageCommentsPanelProps {
   workspaceId: string;
   pageId: string;
   canWrite?: boolean;
+  canAdmin?: boolean;
+  currentUserId?: string;
   defaultAnchorText?: string;
   className?: string;
 }
@@ -26,12 +30,24 @@ export function PageCommentsPanel({
   workspaceId,
   pageId,
   canWrite = true,
+  canAdmin,
+  currentUserId,
   defaultAnchorText = "",
   className,
 }: PageCommentsPanelProps) {
   const t = usePageExtT();
   const { t: tCommon } = useTranslation("common");
   const queryClient = useQueryClient();
+
+  const cachedUser = queryClient.getQueryData<User>(authQueryKeys.me);
+  const cachedWorkspace = queryClient.getQueryData<Workspace>(["workspace", workspaceId]);
+  const effectiveUserId = currentUserId ?? cachedUser?.id ?? null;
+  const effectiveCanAdmin =
+    canAdmin ?? (cachedWorkspace?.role === "owner" || cachedWorkspace?.role === "admin");
+
+  const canDeleteComment = (comment: PageComment) =>
+    canWrite &&
+    (effectiveCanAdmin || (effectiveUserId !== null && comment.author_id === effectiveUserId));
 
   const [body, setBody] = useState("");
   const [replyTo, setReplyTo] = useState<string | null>(null);
@@ -227,15 +243,17 @@ export function PageCommentsPanel({
                         </>
                       )}
                     </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-6 w-6 ml-auto"
-                      aria-label={t("comments.delete")}
-                      onClick={() => deleteMutation.mutate(comment.id)}
-                    >
-                      <Trash2 className="h-3 w-3 text-danger-primary" />
-                    </Button>
+                    {canDeleteComment(comment) && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-6 w-6 ml-auto"
+                        aria-label={t("comments.delete")}
+                        onClick={() => deleteMutation.mutate(comment.id)}
+                      >
+                        <Trash2 className="h-3 w-3 text-danger-primary" />
+                      </Button>
+                    )}
                   </div>
                 )}
 
