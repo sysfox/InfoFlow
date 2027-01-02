@@ -36,6 +36,7 @@ import {
   Badge,
   Button,
   Drawer,
+  ImageLightbox,
   Modal,
   Skeleton,
   SkeletonText,
@@ -165,6 +166,7 @@ function AttachmentImagePreview({
   attachment: AttachmentSummary;
 }) {
   const { t } = useTranslation("issues");
+  const [zoomOpen, setZoomOpen] = useState(false);
   const signQuery = useQuery({
     queryKey: ["attachment-sign", wsId, attachment.id],
     queryFn: () => signAttachmentUrl(wsId, attachment.id),
@@ -185,23 +187,34 @@ function AttachmentImagePreview({
   }
 
   return (
-    <a
-      href={signQuery.data.url}
-      target="_blank"
-      rel="noreferrer"
-      className="group/img relative block overflow-hidden rounded-md border border-subtle bg-layer-1"
-      title={t("drawer.openAttachment", { filename: attachment.filename })}
-    >
-      <img
-        src={signQuery.data.url}
-        alt={attachment.filename}
-        className="max-h-40 w-full object-contain bg-canvas transition-transform group-hover/img:scale-[1.01]"
-        loading="lazy"
-      />
-      <span className="absolute right-1.5 top-1.5 inline-flex h-6 w-6 items-center justify-center rounded bg-surface-1/90 border border-subtle text-icon-secondary opacity-0 group-hover/img:opacity-100 transition-opacity">
-        <ExternalLink className="h-3 w-3" />
-      </span>
-    </a>
+    <>
+      <div className="group/img relative block overflow-hidden rounded-md border border-subtle bg-layer-1">
+        <img
+          src={signQuery.data.url}
+          alt={attachment.filename}
+          onClick={() => setZoomOpen(true)}
+          className="max-h-40 w-full cursor-zoom-in object-contain bg-canvas transition-transform group-hover/img:scale-[1.01]"
+          loading="lazy"
+        />
+        <a
+          href={signQuery.data.url}
+          target="_blank"
+          rel="noreferrer"
+          title={t("drawer.openAttachment", { filename: attachment.filename })}
+          aria-label={t("drawer.openAttachment", { filename: attachment.filename })}
+          className="absolute right-1.5 top-1.5 inline-flex h-6 w-6 items-center justify-center rounded bg-surface-1/90 border border-subtle text-icon-secondary opacity-0 group-hover/img:opacity-100 transition-opacity"
+        >
+          <ExternalLink className="h-3 w-3" />
+        </a>
+      </div>
+      {zoomOpen && (
+        <ImageLightbox
+          src={signQuery.data.url}
+          alt={attachment.filename}
+          onClose={() => setZoomOpen(false)}
+        />
+      )}
+    </>
   );
 }
 
