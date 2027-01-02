@@ -111,11 +111,14 @@ func TestBuildIssueSearchQuery_MultiWordCJKAndEscaping(t *testing.T) {
 	q := `多维筛选 100%_val\x`
 	tokens := tokenizeQuery(q)
 
-	sql, args := buildIssueSearchQuery(wsID, nil, false, []uuid.UUID{projA}, q, tokens, maxResultsPerType)
+	sql, args := buildIssueSearchQuery(wsID, nil, false, []uuid.UUID{projA}, q, tokens, maxResultsPerType, 40)
 
 	// Preserves project ACL
 	if !strings.Contains(sql, "i.project_id = ANY($2)") {
 		t.Fatalf("expected project ACL filter in SQL:\n%s", sql)
+	}
+	if !strings.Contains(sql, "LIMIT $7 OFFSET $8") {
+		t.Fatalf("expected LIMIT/OFFSET pagination in SQL:\n%s", sql)
 	}
 	// Multi-word AND semantics across parameterized ILIKE terms
 	if !strings.Contains(sql, "AND (i.identifier ILIKE $6") {
@@ -131,15 +134,23 @@ func TestBuildIssueSearchQuery_MultiWordCJKAndEscaping(t *testing.T) {
 	if !strings.Contains(sql, "CASE WHEN (i.title ILIKE $5 ESCAPE '\\' AND i.title ILIKE $6 ESCAPE '\\') THEN 0 ELSE 1 END") {
 		t.Fatalf("expected all-tokens-in-title rank boost in SQL:\n%s", sql)
 	}
-	// Args: wsID, allowedSlice, q, fullPat, tok1Pat, tok2Pat, limit
-	if len(args) != 7 {
-		t.Fatalf("args len = %d, want 7 (%#v)", len(args), args)
+	// Args: wsID, allowedSlice, q, fullPat, tok1Pat, tok2Pat, limit, offset
+	if len(args) != 8 {
+		t.Fatalf("args len = %d, want 8 (%#v)", len(args), args)
+	}
+	if args[6] != maxResultsPerType || args[7] != 40 {
+		t.Fatalf("unexpected limit/offset args: %#v", args[6:])
 	}
 	if args[4] != "%多维筛选%" {
 		t.Fatalf("token 1 pattern = %q, want %q", args[4], "%多维筛选%")
 	}
 	if args[5] != `%100\%\_val\\x%` {
 		t.Fatalf("token 2 escaped pattern = %q, want %q", args[5], `%100\%\_val\\x%`)
+	}
+
+	cntSQL, cntArgs := buildIssueCountQuery(wsID, nil, false, []uuid.UUID{projA}, q, tokens)
+	if !strings.Contains(cntSQL, "SELECT COUNT(*) FROM issues i") || len(cntArgs) != 6 {
+		t.Fatalf("unexpected count query: %s (%#v)", cntSQL, cntArgs)
 	}
 }
 
@@ -149,21 +160,29 @@ func TestBuildPageSearchQuery_GuestACLAndTitleRanking(t *testing.T) {
 	q := "设计 系统"
 	tokens := tokenizeQuery(q)
 
-	guestSQL, guestArgs := buildPageSearchQuery(wsID, nil, false, auth.RoleGuest, []uuid.UUID{projA}, q, tokens, maxResultsPerType)
+	guestSQL, guestArgs := buildPageSearchQuery(wsID, nil, false, auth.RoleGuest, []uuid.UUID{projA}, q, tokens, maxResultsPerType, 20)
 	if strings.Contains(guestSQL, "pg.project_id IS NULL") {
 		t.Fatalf("guest query must not expose workspace-level pages:\n%s", guestSQL)
 	}
 	if !strings.Contains(guestSQL, "pg.project_id = ANY($2)") {
 		t.Fatalf("guest query must filter to allowed projects:\n%s", guestSQL)
 	}
+	if !strings.Contains(guestSQL, "LIMIT $7 OFFSET $8") {
+		t.Fatalf("expected LIMIT/OFFSET pagination in page SQL:\n%s", guestSQL)
+	}
 	if !strings.Contains(guestSQL, "CASE WHEN (pg.title ILIKE $5 ESCAPE '\\' AND pg.title ILIKE $6 ESCAPE '\\') THEN 0 ELSE 1 END") {
 		t.Fatalf("expected all-tokens-in-title ranking in page SQL:\n%s", guestSQL)
 	}
-	if len(guestArgs) != 7 {
-		t.Fatalf("guestArgs len = %d, want 7", len(guestArgs))
+	if len(guestArgs) != 8 || guestArgs[7] != 20 {
+		t.Fatalf("guestArgs len = %d (%#v), want 8 with offset 20", len(guestArgs), guestArgs)
 	}
 
-	memberSQL, _ := buildPageSearchQuery(wsID, nil, false, auth.RoleMember, []uuid.UUID{projA}, q, tokens, maxResultsPerType)
+	cntSQL, cntArgs := buildPageCountQuery(wsID, nil, false, auth.RoleGuest, []uuid.UUID{projA}, q, tokens)
+	if !strings.Contains(cntSQL, "SELECT COUNT(*) FROM pages pg") || strings.Contains(cntSQL, "pg.project_id IS NULL") || len(cntArgs) != 6 {
+		t.Fatalf("unexpected guest page count query: %s (%#v)", cntSQL, cntArgs)
+	}
+
+	memberSQL, _ := buildPageSearchQuery(wsID, nil, false, auth.RoleMember, []uuid.UUID{projA}, q, tokens, maxResultsPerType, 0)
 	if !strings.Contains(memberSQL, "pg.project_id IS NULL OR pg.project_id = ANY($2)") {
 		t.Fatalf("member query should include workspace pages and allowed project pages:\n%s", memberSQL)
 	}
