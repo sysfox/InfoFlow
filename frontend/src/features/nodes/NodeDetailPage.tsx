@@ -90,19 +90,24 @@ export function NodeDetailPage() {
   const isGuest = role === "guest";
   const canManage = role === "owner" || role === "admin";
   const isSystemAdmin = Boolean(user?.is_system_admin);
+  // Keep latest SSE connection status in a ref so nodeQuery can be declared before
+  // useTelemetryStream and the SSE stream waits until nodeQuery hydrates (preventing
+  // HTTP/1.1 connection-slot contention on direct URL reloads).
+  const telemetryConnectedRef = useRef(false);
+  const nodeQuery = useQuery({
+    queryKey: ["node", wsId, nodeId],
+    queryFn: () => nodesApi.getNode(wsId, nodeId),
+    enabled: Boolean(wsId && nodeId) && workspaceQuery.isSuccess && !isGuest,
+    refetchInterval: (q) => (q.state.error ? false : telemetryConnectedRef.current ? 30_000 : 3000),
+  });
   const telemetry = useTelemetryStream({
     wsId,
     scope: "nodes,compute",
     nodeId,
     trackSeries: true,
-    enabled: Boolean(wsId && nodeId) && !workspaceQuery.isLoading && !isGuest,
+    enabled: Boolean(wsId && nodeId) && workspaceQuery.isSuccess && !isGuest && nodeQuery.isSuccess,
   });
-  const nodeQuery = useQuery({
-    queryKey: ["node", wsId, nodeId],
-    queryFn: () => nodesApi.getNode(wsId, nodeId),
-    enabled: Boolean(wsId && nodeId) && !workspaceQuery.isLoading && !isGuest,
-    refetchInterval: (q) => (q.state.error ? false : telemetry.connected ? 30_000 : 3000),
-  });
+  telemetryConnectedRef.current = telemetry.connected;
 
   const isComputeNode = nodeQuery.data?.node_kind === "compute";
   const tab: DetailTab =
@@ -120,8 +125,9 @@ export function NodeDetailPage() {
     queryFn: () => nodesApi.getMetrics(wsId, nodeId, range === "60s" ? "15m" : range),
     enabled:
       Boolean(wsId && nodeId && tab === "overview" && range !== "60s") &&
-      !workspaceQuery.isLoading &&
-      !isGuest,
+      workspaceQuery.isSuccess &&
+      !isGuest &&
+      nodeQuery.isSuccess,
     refetchInterval: (q) => (q.state.error || range === "60s" ? false : telemetry.connected ? 30_000 : 10000),
   });
 
