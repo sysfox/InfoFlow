@@ -14,6 +14,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/modules/inbox"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -128,6 +129,18 @@ func clampRunes(s string, maxRunes int) string {
 	return b.String()
 }
 
+// truncateUTF8Bytes cuts s to at most max bytes without splitting a multi-byte rune.
+func truncateUTF8Bytes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 // renderTemplateString performs a single-pass non-recursive placeholder substitution.
 func renderTemplateString(tmpl, dateStr, authorStr, titleStr string) string {
 	replacer := strings.NewReplacer(
@@ -171,7 +184,11 @@ func (h *Handler) ListTemplates(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		args = append(args, projID)
-		clauses = append(clauses, "project_id = $"+strconv.Itoa(len(args)))
+		if access.WorkspaceRole != auth.RoleGuest {
+			clauses = append(clauses, "(project_id = $"+strconv.Itoa(len(args))+" OR (project_id IS NULL AND is_global = TRUE))")
+		} else {
+			clauses = append(clauses, "project_id = $"+strconv.Itoa(len(args)))
+		}
 	} else {
 		allowedMap, allProjects, wsRole, aclErr := auth.AccessibleProjectIDs(ctx, h.db, wsID, principal.UserID)
 		if aclErr != nil {
@@ -585,9 +602,7 @@ func (h *Handler) InstantiateTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	content := renderTemplateString(tmpl.ContentTemplate, dateStr, authorStr, title)
-	if len(content) > maxContentBytes {
-		content = content[:maxContentBytes]
-	}
+	content = truncateUTF8Bytes(content, maxContentBytes)
 
 	pageID := id.New()
 	var created InstantiatedPage
@@ -607,6 +622,20 @@ func (h *Handler) InstantiateTemplate(w http.ResponseWriter, r *http.Request) {
 
 	if syncErr := SyncLinksFromMarkdownForUser(ctx, h.db, wsID, pageID, principal.UserID, content); syncErr != nil {
 		slog.Warn("failed to sync page links after template instantiate", "page_id", pageID, "err", syncErr)
+	}
+
+	if strings.TrimSpace(content) != "" {
+		if _, mentionErr := inbox.ResolveAndNotifyMentions(ctx, h.db, h.broker, inbox.MentionInput{
+			WorkspaceID: wsID,
+			ProjectID:   created.ProjectID,
+			ActorID:     &principal.UserID,
+			Text:        content,
+			EntityType:  inbox.EntityPage,
+			EntityID:    &pageID,
+			Title:       "Mentioned in page: " + created.Title,
+		}); mentionErr != nil {
+			slog.Warn("page mention notify failed on template instantiate", "page_id", pageID, "err", mentionErr)
+		}
 	}
 
 	h.publishEvent(ctx, "page.created", wsID, created.ProjectID, &pageID)
