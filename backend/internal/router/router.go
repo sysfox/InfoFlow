@@ -171,7 +171,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			PublicURL:      cfg.PublicURL,
 			AllowedOrigins: cfg.CORSOrigins,
 			RequireHTTPS:   cfg.CookieSecure,
-		})
+		}).WithStorage(deps.Storage)
 	}
 	if deps.OTA != nil {
 		nodeH.WithOTA(deps.OTA)

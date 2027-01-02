@@ -279,6 +279,8 @@ func runServe() {
 	if err := storageMgr.Reload(ctx); err != nil {
 		slog.Warn("failed to load initial storage settings from database; falling back to local mode", "err", err)
 	}
+	backupSvc.WithStorage(storageMgr)
+	reporter.WithStorage(storageMgr)
 	backupSvc.WithExternalObjectCounter(func(cctx context.Context) int64 {
 		usage, _ := storageMgr.UsageSummary(cctx)
 		var total int64
@@ -297,6 +299,7 @@ func runServe() {
 		AllowedOrigins: cfg.CORSOrigins,
 		RequireHTTPS:   cfg.CookieSecure,
 	})
+	nodeH.WithStorage(storageMgr)
 	otaSvc := ota.NewService(dbMgr, nodeH, ota.Options{
 		DefaultBaseURL:    cfg.UpdateBaseURL,
 		AllowInsecureHTTP: cfg.UpdateAllowInsecureHTTP,
