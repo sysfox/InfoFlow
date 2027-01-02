@@ -885,13 +885,16 @@ pub async fn serve_local_gui(rt: Arc<ComputeRuntime>, preferred_port: u16) -> Re
     Ok(port)
 }
 
+const HEADER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 async fn handle_connection(rt: Arc<ComputeRuntime>, mut stream: TcpStream) -> Result<(), String> {
     let mut buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 4096];
+    let header_deadline = tokio::time::Instant::now() + HEADER_READ_TIMEOUT;
     let header_end = loop {
-        let n = stream
-            .read(&mut tmp)
+        let n = tokio::time::timeout_at(header_deadline, stream.read(&mut tmp))
             .await
+            .map_err(|_| "header read timeout".to_string())?
             .map_err(|e| format!("read error: {}", e))?;
         if n == 0 {
             return Ok(());
