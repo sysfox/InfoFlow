@@ -80,3 +80,91 @@ func TestSearchRejectsInvalidWorkspaceUUID(t *testing.T) {
 		t.Fatalf("expected INVALID_ID error code, got %s", rec.Body.String())
 	}
 }
+
+func TestTokenizeQuery(t *testing.T) {
+	if got := tokenizeQuery("   \t\n "); got != nil {
+		t.Fatalf("blank query tokens = %#v, want nil", got)
+	}
+
+	// Multi-word CJK + ASCII deduplication (case-insensitive)
+	got := tokenizeQuery("多维筛选   中文检索  API api  性能")
+	want := []string{"多维筛选", "中文检索", "API", "性能"}
+	if len(got) != len(want) {
+		t.Fatalf("tokens len = %d (%v), want %d (%v)", len(got), got, len(want), want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("token[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+
+	// Adversarial long query is capped at maxSearchTokens
+	many := tokenizeQuery("t1 t2 t3 t4 t5 t6 t7 t8 t9 t10 t11")
+	if len(many) != maxSearchTokens {
+		t.Fatalf("capped tokens len = %d, want %d", len(many), maxSearchTokens)
+	}
+}
+
+func TestBuildIssueSearchQuery_MultiWordCJKAndEscaping(t *testing.T) {
+	wsID := uuid.New()
+	projA := uuid.New()
+	q := `多维筛选 100%_val\x`
+	tokens := tokenizeQuery(q)
+
+	sql, args := buildIssueSearchQuery(wsID, nil, false, []uuid.UUID{projA}, q, tokens, maxResultsPerType)
+
+	// Preserves project ACL
+	if !strings.Contains(sql, "i.project_id = ANY($2)") {
+		t.Fatalf("expected project ACL filter in SQL:\n%s", sql)
+	}
+	// Multi-word AND semantics across parameterized ILIKE terms
+	if !strings.Contains(sql, "AND (i.identifier ILIKE $6") {
+		t.Fatalf("expected second token AND condition in SQL:\n%s", sql)
+	}
+	// Identifier + title-first ranking
+	if !strings.Contains(sql, "CASE WHEN i.identifier ILIKE $4 ESCAPE '\\' THEN 0 ELSE 1 END") {
+		t.Fatalf("expected identifier rank boost in SQL:\n%s", sql)
+	}
+	if !strings.Contains(sql, "CASE WHEN i.title ILIKE $4 ESCAPE '\\' THEN 0 ELSE 1 END") {
+		t.Fatalf("expected title phrase rank boost in SQL:\n%s", sql)
+	}
+	if !strings.Contains(sql, "CASE WHEN (i.title ILIKE $5 ESCAPE '\\' AND i.title ILIKE $6 ESCAPE '\\') THEN 0 ELSE 1 END") {
+		t.Fatalf("expected all-tokens-in-title rank boost in SQL:\n%s", sql)
+	}
+	// Args: wsID, allowedSlice, q, fullPat, tok1Pat, tok2Pat, limit
+	if len(args) != 7 {
+		t.Fatalf("args len = %d, want 7 (%#v)", len(args), args)
+	}
+	if args[4] != "%多维筛选%" {
+		t.Fatalf("token 1 pattern = %q, want %q", args[4], "%多维筛选%")
+	}
+	if args[5] != `%100\%\_val\\x%` {
+		t.Fatalf("token 2 escaped pattern = %q, want %q", args[5], `%100\%\_val\\x%`)
+	}
+}
+
+func TestBuildPageSearchQuery_GuestACLAndTitleRanking(t *testing.T) {
+	wsID := uuid.New()
+	projA := uuid.New()
+	q := "设计 系统"
+	tokens := tokenizeQuery(q)
+
+	guestSQL, guestArgs := buildPageSearchQuery(wsID, nil, false, auth.RoleGuest, []uuid.UUID{projA}, q, tokens, maxResultsPerType)
+	if strings.Contains(guestSQL, "pg.project_id IS NULL") {
+		t.Fatalf("guest query must not expose workspace-level pages:\n%s", guestSQL)
+	}
+	if !strings.Contains(guestSQL, "pg.project_id = ANY($2)") {
+		t.Fatalf("guest query must filter to allowed projects:\n%s", guestSQL)
+	}
+	if !strings.Contains(guestSQL, "CASE WHEN (pg.title ILIKE $5 ESCAPE '\\' AND pg.title ILIKE $6 ESCAPE '\\') THEN 0 ELSE 1 END") {
+		t.Fatalf("expected all-tokens-in-title ranking in page SQL:\n%s", guestSQL)
+	}
+	if len(guestArgs) != 7 {
+		t.Fatalf("guestArgs len = %d, want 7", len(guestArgs))
+	}
+
+	memberSQL, _ := buildPageSearchQuery(wsID, nil, false, auth.RoleMember, []uuid.UUID{projA}, q, tokens, maxResultsPerType)
+	if !strings.Contains(memberSQL, "pg.project_id IS NULL OR pg.project_id = ANY($2)") {
+		t.Fatalf("member query should include workspace pages and allowed project pages:\n%s", memberSQL)
+	}
+}

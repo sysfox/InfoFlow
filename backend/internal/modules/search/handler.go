@@ -1,19 +1,23 @@
 package search
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/jackc/pgx/v5"
-	"github.com/infoflow/infoflow/backend/internal/db"
 )
 
-const maxResultsPerType = 20
+const (
+	maxResultsPerType = 20
+	maxSearchTokens   = 8
+)
 
 type Handler struct {
 	db *db.Manager
@@ -55,6 +59,178 @@ type Response struct {
 func escapeLike(s string) string {
 	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return r.Replace(s)
+}
+
+// tokenizeQuery splits a search query into deduplicated whitespace-delimited
+// tokens capped at maxSearchTokens so multi-word CJK/ASCII queries match with
+// AND semantics without unbounded SQL expansion.
+func tokenizeQuery(q string) []string {
+	fields := strings.Fields(q)
+	if len(fields) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(fields))
+	tokens := make([]string, 0, min(len(fields), maxSearchTokens))
+	for _, f := range fields {
+		key := strings.ToLower(f)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		tokens = append(tokens, f)
+		if len(tokens) >= maxSearchTokens {
+			break
+		}
+	}
+	return tokens
+}
+
+func likePattern(term string) string {
+	return "%" + escapeLike(term) + "%"
+}
+
+func buildIssueSearchQuery(
+	wsID uuid.UUID,
+	filterProjID *uuid.UUID,
+	allProjects bool,
+	allowedSlice []uuid.UUID,
+	q string,
+	tokens []string,
+	limit int,
+) (string, []any) {
+	args := []any{wsID}
+	scope := "i.workspace_id = $1"
+	switch {
+	case filterProjID != nil:
+		args = append(args, *filterProjID)
+		scope += fmt.Sprintf(" AND i.project_id = $%d", len(args))
+	case allProjects:
+		// workspace-scoped across all projects
+	default:
+		args = append(args, allowedSlice)
+		scope += fmt.Sprintf(" AND i.project_id = ANY($%d)", len(args))
+	}
+
+	args = append(args, q)
+	qIdx := len(args)
+
+	args = append(args, likePattern(q))
+	fullPatIdx := len(args)
+
+	tokenMatchParts := make([]string, 0, len(tokens))
+	tokenTitleParts := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		args = append(args, likePattern(tok))
+		pIdx := len(args)
+		tokenMatchParts = append(tokenMatchParts, fmt.Sprintf(
+			`(i.identifier ILIKE $%d ESCAPE '\' OR i.title ILIKE $%d ESCAPE '\' OR i.description ILIKE $%d ESCAPE '\')`,
+			pIdx, pIdx, pIdx,
+		))
+		tokenTitleParts = append(tokenTitleParts, fmt.Sprintf(`i.title ILIKE $%d ESCAPE '\'`, pIdx))
+	}
+
+	args = append(args, limit)
+	limitIdx := len(args)
+
+	matchClause := fmt.Sprintf(`i.search_vec @@ plainto_tsquery('simple', $%d)`, qIdx)
+	if len(tokenMatchParts) > 0 {
+		matchClause = fmt.Sprintf("(%s OR (%s))", matchClause, strings.Join(tokenMatchParts, " AND "))
+	}
+
+	allTitleRank := fmt.Sprintf(`CASE WHEN i.title ILIKE $%d ESCAPE '\' THEN 0 ELSE 1 END`, fullPatIdx)
+	if len(tokenTitleParts) > 1 {
+		allTitleRank = fmt.Sprintf("CASE WHEN (%s) THEN 0 ELSE 1 END", strings.Join(tokenTitleParts, " AND "))
+	}
+
+	sql := fmt.Sprintf(`
+		SELECT i.id, i.project_id, p.identifier, i.sequence_id, i.identifier, i.title,
+		       i.priority, s.id, s.name, s.color, s.state_group, i.updated_at
+		FROM issues i
+		JOIN projects p ON p.id = i.project_id
+		JOIN states s ON s.id = i.state_id
+		WHERE %s
+		  AND %s
+		ORDER BY
+		    (CASE WHEN i.identifier ILIKE $%d ESCAPE '\' THEN 0 ELSE 1 END),
+		    (CASE WHEN i.title ILIKE $%d ESCAPE '\' THEN 0 ELSE 1 END),
+		    (%s),
+		    ts_rank(i.search_vec, plainto_tsquery('simple', $%d)) DESC,
+		    i.updated_at DESC
+		LIMIT $%d
+	`, scope, matchClause, fullPatIdx, fullPatIdx, allTitleRank, qIdx, limitIdx)
+	return sql, args
+}
+
+func buildPageSearchQuery(
+	wsID uuid.UUID,
+	filterProjID *uuid.UUID,
+	allProjects bool,
+	wsRole string,
+	allowedSlice []uuid.UUID,
+	q string,
+	tokens []string,
+	limit int,
+) (string, []any) {
+	args := []any{wsID}
+	scope := "pg.workspace_id = $1"
+	switch {
+	case filterProjID != nil:
+		args = append(args, *filterProjID)
+		scope += fmt.Sprintf(" AND pg.project_id = $%d", len(args))
+	case allProjects:
+		// workspace-scoped across all pages
+	case wsRole == auth.RoleGuest:
+		args = append(args, allowedSlice)
+		scope += fmt.Sprintf(" AND pg.project_id = ANY($%d)", len(args))
+	default:
+		args = append(args, allowedSlice)
+		scope += fmt.Sprintf(" AND (pg.project_id IS NULL OR pg.project_id = ANY($%d))", len(args))
+	}
+
+	args = append(args, q)
+	qIdx := len(args)
+
+	args = append(args, likePattern(q))
+	fullPatIdx := len(args)
+
+	tokenMatchParts := make([]string, 0, len(tokens))
+	tokenTitleParts := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		args = append(args, likePattern(tok))
+		pIdx := len(args)
+		tokenMatchParts = append(tokenMatchParts, fmt.Sprintf(
+			`(pg.title ILIKE $%d ESCAPE '\' OR pg.content ILIKE $%d ESCAPE '\')`,
+			pIdx, pIdx,
+		))
+		tokenTitleParts = append(tokenTitleParts, fmt.Sprintf(`pg.title ILIKE $%d ESCAPE '\'`, pIdx))
+	}
+
+	args = append(args, limit)
+	limitIdx := len(args)
+
+	matchClause := fmt.Sprintf(`pg.search_vec @@ plainto_tsquery('simple', $%d)`, qIdx)
+	if len(tokenMatchParts) > 0 {
+		matchClause = fmt.Sprintf("(%s OR (%s))", matchClause, strings.Join(tokenMatchParts, " AND "))
+	}
+
+	allTitleRank := fmt.Sprintf(`CASE WHEN pg.title ILIKE $%d ESCAPE '\' THEN 0 ELSE 1 END`, fullPatIdx)
+	if len(tokenTitleParts) > 1 {
+		allTitleRank = fmt.Sprintf("CASE WHEN (%s) THEN 0 ELSE 1 END", strings.Join(tokenTitleParts, " AND "))
+	}
+
+	sql := fmt.Sprintf(`
+		SELECT pg.id, pg.project_id, pg.title, pg.content, pg.is_locked, pg.updated_at
+		FROM pages pg
+		WHERE %s
+		  AND %s
+		ORDER BY
+		    (CASE WHEN pg.title ILIKE $%d ESCAPE '\' THEN 0 ELSE 1 END),
+		    (%s),
+		    ts_rank(pg.search_vec, plainto_tsquery('simple', $%d)) DESC,
+		    pg.updated_at DESC
+		LIMIT $%d
+	`, scope, matchClause, fullPatIdx, allTitleRank, qIdx, limitIdx)
+	return sql, args
 }
 
 func makeSnippet(content string, maxRunes int) string {
@@ -106,7 +282,7 @@ func (h *Handler) Search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pattern := "%" + escapeLike(q) + "%"
+	tokens := tokenizeQuery(q)
 	allowedSlice := make([]uuid.UUID, 0, len(allowedIDs))
 	for pid := range allowedIDs {
 		allowedSlice = append(allowedSlice, pid)
@@ -114,67 +290,9 @@ func (h *Handler) Search(w http.ResponseWriter, r *http.Request) {
 
 	// Search issues within accessible projects.
 	var issueRows pgx.Rows
-	switch {
-	case filterProjID != nil:
-		issueRows, err = h.db.Query(r.Context(), `
-			SELECT i.id, i.project_id, p.identifier, i.sequence_id, i.identifier, i.title,
-			       i.priority, s.id, s.name, s.color, s.state_group, i.updated_at
-			FROM issues i
-			JOIN projects p ON p.id = i.project_id
-			JOIN states s ON s.id = i.state_id
-			WHERE i.workspace_id = $1 AND i.project_id = $2
-			  AND (
-			      i.search_vec @@ plainto_tsquery('simple', $3)
-			      OR i.identifier ILIKE $4 ESCAPE '\'
-			      OR i.title ILIKE $4 ESCAPE '\'
-			      OR i.description ILIKE $4 ESCAPE '\'
-			  )
-			ORDER BY
-			    (CASE WHEN i.identifier ILIKE $4 ESCAPE '\' THEN 0 ELSE 1 END),
-			    ts_rank(i.search_vec, plainto_tsquery('simple', $3)) DESC,
-			    i.updated_at DESC
-			LIMIT $5
-		`, wsID, *filterProjID, q, pattern, maxResultsPerType)
-	case allProjects:
-		issueRows, err = h.db.Query(r.Context(), `
-			SELECT i.id, i.project_id, p.identifier, i.sequence_id, i.identifier, i.title,
-			       i.priority, s.id, s.name, s.color, s.state_group, i.updated_at
-			FROM issues i
-			JOIN projects p ON p.id = i.project_id
-			JOIN states s ON s.id = i.state_id
-			WHERE i.workspace_id = $1
-			  AND (
-			      i.search_vec @@ plainto_tsquery('simple', $2)
-			      OR i.identifier ILIKE $3 ESCAPE '\'
-			      OR i.title ILIKE $3 ESCAPE '\'
-			      OR i.description ILIKE $3 ESCAPE '\'
-			  )
-			ORDER BY
-			    (CASE WHEN i.identifier ILIKE $3 ESCAPE '\' THEN 0 ELSE 1 END),
-			    ts_rank(i.search_vec, plainto_tsquery('simple', $2)) DESC,
-			    i.updated_at DESC
-			LIMIT $4
-		`, wsID, q, pattern, maxResultsPerType)
-	case len(allowedSlice) > 0:
-		issueRows, err = h.db.Query(r.Context(), `
-			SELECT i.id, i.project_id, p.identifier, i.sequence_id, i.identifier, i.title,
-			       i.priority, s.id, s.name, s.color, s.state_group, i.updated_at
-			FROM issues i
-			JOIN projects p ON p.id = i.project_id
-			JOIN states s ON s.id = i.state_id
-			WHERE i.workspace_id = $1 AND i.project_id = ANY($2)
-			  AND (
-			      i.search_vec @@ plainto_tsquery('simple', $3)
-			      OR i.identifier ILIKE $4 ESCAPE '\'
-			      OR i.title ILIKE $4 ESCAPE '\'
-			      OR i.description ILIKE $4 ESCAPE '\'
-			  )
-			ORDER BY
-			    (CASE WHEN i.identifier ILIKE $4 ESCAPE '\' THEN 0 ELSE 1 END),
-			    ts_rank(i.search_vec, plainto_tsquery('simple', $3)) DESC,
-			    i.updated_at DESC
-			LIMIT $5
-		`, wsID, allowedSlice, q, pattern, maxResultsPerType)
+	if filterProjID != nil || allProjects || len(allowedSlice) > 0 {
+		sql, args := buildIssueSearchQuery(wsID, filterProjID, allProjects, allowedSlice, q, tokens, maxResultsPerType)
+		issueRows, err = h.db.Query(r.Context(), sql, args...)
 	}
 	if err != nil {
 		httpx.WriteError(w, err)
@@ -203,73 +321,9 @@ func (h *Handler) Search(w http.ResponseWriter, r *http.Request) {
 
 	// Search pages respecting project ACL and hiding workspace pages from guests.
 	var pageRows pgx.Rows
-	switch {
-	case filterProjID != nil:
-		pageRows, err = h.db.Query(r.Context(), `
-			SELECT pg.id, pg.project_id, pg.title, pg.content, pg.is_locked, pg.updated_at
-			FROM pages pg
-			WHERE pg.workspace_id = $1 AND pg.project_id = $2
-			  AND (
-			      pg.search_vec @@ plainto_tsquery('simple', $3)
-			      OR pg.title ILIKE $4 ESCAPE '\'
-			      OR pg.content ILIKE $4 ESCAPE '\'
-			  )
-			ORDER BY
-			    (CASE WHEN pg.title ILIKE $4 ESCAPE '\' THEN 0 ELSE 1 END),
-			    ts_rank(pg.search_vec, plainto_tsquery('simple', $3)) DESC,
-			    pg.updated_at DESC
-			LIMIT $5
-		`, wsID, *filterProjID, q, pattern, maxResultsPerType)
-	case allProjects:
-		pageRows, err = h.db.Query(r.Context(), `
-			SELECT pg.id, pg.project_id, pg.title, pg.content, pg.is_locked, pg.updated_at
-			FROM pages pg
-			WHERE pg.workspace_id = $1
-			  AND (
-			      pg.search_vec @@ plainto_tsquery('simple', $2)
-			      OR pg.title ILIKE $3 ESCAPE '\'
-			      OR pg.content ILIKE $3 ESCAPE '\'
-			  )
-			ORDER BY
-			    (CASE WHEN pg.title ILIKE $3 ESCAPE '\' THEN 0 ELSE 1 END),
-			    ts_rank(pg.search_vec, plainto_tsquery('simple', $2)) DESC,
-			    pg.updated_at DESC
-			LIMIT $4
-		`, wsID, q, pattern, maxResultsPerType)
-	case wsRole == auth.RoleGuest:
-		if len(allowedSlice) > 0 {
-			pageRows, err = h.db.Query(r.Context(), `
-				SELECT pg.id, pg.project_id, pg.title, pg.content, pg.is_locked, pg.updated_at
-				FROM pages pg
-				WHERE pg.workspace_id = $1 AND pg.project_id = ANY($2)
-				  AND (
-				      pg.search_vec @@ plainto_tsquery('simple', $3)
-				      OR pg.title ILIKE $4 ESCAPE '\'
-				      OR pg.content ILIKE $4 ESCAPE '\'
-				  )
-				ORDER BY
-				    (CASE WHEN pg.title ILIKE $4 ESCAPE '\' THEN 0 ELSE 1 END),
-				    ts_rank(pg.search_vec, plainto_tsquery('simple', $3)) DESC,
-				    pg.updated_at DESC
-				LIMIT $5
-			`, wsID, allowedSlice, q, pattern, maxResultsPerType)
-		}
-	default:
-		pageRows, err = h.db.Query(r.Context(), `
-			SELECT pg.id, pg.project_id, pg.title, pg.content, pg.is_locked, pg.updated_at
-			FROM pages pg
-			WHERE pg.workspace_id = $1 AND (pg.project_id IS NULL OR pg.project_id = ANY($2))
-			  AND (
-			      pg.search_vec @@ plainto_tsquery('simple', $3)
-			      OR pg.title ILIKE $4 ESCAPE '\'
-			      OR pg.content ILIKE $4 ESCAPE '\'
-			  )
-			ORDER BY
-			    (CASE WHEN pg.title ILIKE $4 ESCAPE '\' THEN 0 ELSE 1 END),
-			    ts_rank(pg.search_vec, plainto_tsquery('simple', $3)) DESC,
-			    pg.updated_at DESC
-			LIMIT $5
-		`, wsID, allowedSlice, q, pattern, maxResultsPerType)
+	if filterProjID != nil || allProjects || wsRole != auth.RoleGuest || len(allowedSlice) > 0 {
+		sql, args := buildPageSearchQuery(wsID, filterProjID, allProjects, wsRole, allowedSlice, q, tokens, maxResultsPerType)
+		pageRows, err = h.db.Query(r.Context(), sql, args...)
 	}
 	if err != nil {
 		httpx.WriteError(w, err)
