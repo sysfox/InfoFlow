@@ -268,3 +268,127 @@ func TestCreateRejectsOverlongTitle(t *testing.T) {
 		t.Fatalf("expected error code VALIDATION_ERROR, got %q", resp.Error.Code)
 	}
 }
+
+func TestParseCSVFilter(t *testing.T) {
+	cases := []struct {
+		name    string
+		raw     string
+		allowed map[string]bool
+		want    []string
+		wantErr bool
+	}{
+		{name: "empty", raw: "   ", allowed: validPriorities, want: nil},
+		{name: "single priority", raw: "urgent", allowed: validPriorities, want: []string{"urgent"}},
+		{name: "multi priority with spaces and dupes", raw: " urgent , high , urgent ", allowed: validPriorities, want: []string{"urgent", "high"}},
+		{name: "trailing comma ignored", raw: "high,low,", allowed: validPriorities, want: []string{"high", "low"}},
+		{name: "multi state_group", raw: "backlog,started,completed", allowed: validStateGroups, want: []string{"backlog", "started", "completed"}},
+		{name: "invalid element rejected", raw: "urgent,blocker", allowed: validPriorities, wantErr: true},
+		{name: "invalid state_group rejected", raw: "started,archived", allowed: validStateGroups, wantErr: true},
+		{name: "commas only rejected", raw: " , , ", allowed: validPriorities, wantErr: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseCSVFilter(tc.raw, tc.allowed, "INVALID_TEST", "bad value")
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %q, got nil (values=%v)", tc.raw, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for %q: %v", tc.raw, err)
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("parseCSVFilter(%q) = %v, want %v", tc.raw, got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("parseCSVFilter(%q)[%d] = %q, want %q", tc.raw, i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestParseBoolQueryFilter(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"true", true},
+		{"TRUE", true},
+		{"1", true},
+		{"false", false},
+		{"False", false},
+		{"0", false},
+	} {
+		got, err := parseBoolQueryFilter(tc.raw, "overdue")
+		if err != nil || got != tc.want {
+			t.Fatalf("parseBoolQueryFilter(%q) = (%v, %v), want (%v, nil)", tc.raw, got, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"yes", "no", "maybe", "2"} {
+		if _, err := parseBoolQueryFilter(bad, "overdue"); err == nil {
+			t.Fatalf("expected error for %q, got nil", bad)
+		}
+	}
+}
+
+func TestListValidatesMultiValueAndDueDateFilters(t *testing.T) {
+	origAccess := getProjectAccessFn
+	t.Cleanup(func() { getProjectAccessFn = origAccess })
+
+	wsID := uuid.New()
+	projID := uuid.New()
+	getProjectAccessFn = func(_ context.Context, _ *db.Manager, _, _, _ uuid.UUID) (auth.ProjectAccess, error) {
+		return auth.ProjectAccess{
+			WorkspaceRole: auth.RoleMember,
+			ProjectRole:   auth.ProjectRoleMember,
+			CanRead:       true,
+			CanWrite:      true,
+		}, nil
+	}
+
+	h := NewHandler(nil, nil)
+	r := chi.NewRouter()
+	r.Get("/workspaces/{wsId}/projects/{projId}/issues", h.List)
+
+	cases := []struct {
+		name     string
+		query    string
+		wantCode string
+	}{
+		{name: "bad element in multi priority", query: "priority=urgent,bogus", wantCode: "INVALID_PRIORITY"},
+		{name: "bad element in multi state_group", query: "state_group=started,unknown", wantCode: "INVALID_STATE_GROUP"},
+		{name: "bad due_before date", query: "due_before=2027-99-99", wantCode: "INVALID_DATE"},
+		{name: "bad due_after date", query: "due_after=not-a-date", wantCode: "INVALID_DATE"},
+		{name: "bad overdue bool", query: "overdue=maybe", wantCode: "INVALID_FILTER"},
+		{name: "bad missing_due bool", query: "missing_due=yes", wantCode: "INVALID_FILTER"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			url := "/workspaces/" + wsID.String() + "/projects/" + projID.String() + "/issues?" + tc.query
+			req := httptest.NewRequest(http.MethodGet, url, nil)
+			req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{UserID: uuid.New(), AuthKind: auth.AuthCookie}))
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400 for %q, got %d: %s", tc.query, rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode response failed: %v", err)
+			}
+			if resp.Error.Code != tc.wantCode {
+				t.Fatalf("expected error code %q, got %q", tc.wantCode, resp.Error.Code)
+			}
+		})
+	}
+}

@@ -60,6 +60,52 @@ var validPriorities = map[string]bool{
 	"none":   true,
 }
 
+var validStateGroups = map[string]bool{
+	"backlog":   true,
+	"unstarted": true,
+	"started":   true,
+	"completed": true,
+	"cancelled": true,
+}
+
+func parseCSVFilter(raw string, allowed map[string]bool, code, msg string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, part := range parts {
+		v := strings.TrimSpace(part)
+		if v == "" {
+			continue
+		}
+		if !allowed[v] {
+			return nil, httpx.BadRequest(code, msg)
+		}
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	if len(out) == 0 {
+		return nil, httpx.BadRequest(code, msg)
+	}
+	return out, nil
+}
+
+func parseBoolQueryFilter(raw, param string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "1":
+		return true, nil
+	case "false", "0":
+		return false, nil
+	default:
+		return false, httpx.BadRequest("INVALID_FILTER", "invalid "+param+" value (expected true or false)")
+	}
+}
+
 type Handler struct {
 	db            *db.Manager
 	redis         *redisx.Client
@@ -200,11 +246,76 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if raw := strings.TrimSpace(q.Get("priority")); raw != "" {
-		if !validPriorities[raw] {
-			httpx.WriteError(w, httpx.BadRequest("INVALID_PRIORITY", "invalid priority value"))
+		priorities, parseErr := parseCSVFilter(raw, validPriorities, "INVALID_PRIORITY", "invalid priority value")
+		if parseErr != nil {
+			httpx.WriteError(w, parseErr)
 			return
 		}
-		clauses = append(clauses, "i.priority = "+addArg(raw))
+		if len(priorities) == 1 {
+			clauses = append(clauses, "i.priority = "+addArg(priorities[0]))
+		} else {
+			clauses = append(clauses, "i.priority = ANY("+addArg(priorities)+")")
+		}
+	}
+
+	if raw := strings.TrimSpace(q.Get("state_group")); raw != "" {
+		groups, parseErr := parseCSVFilter(raw, validStateGroups, "INVALID_STATE_GROUP", "invalid state_group value")
+		if parseErr != nil {
+			httpx.WriteError(w, parseErr)
+			return
+		}
+		if len(groups) == 1 {
+			p := addArg(groups[0])
+			clauses = append(clauses, fmt.Sprintf("EXISTS (SELECT 1 FROM states sf WHERE sf.id = i.state_id AND sf.state_group = %s)", p))
+		} else {
+			p := addArg(groups)
+			clauses = append(clauses, fmt.Sprintf("EXISTS (SELECT 1 FROM states sf WHERE sf.id = i.state_id AND sf.state_group = ANY(%s))", p))
+		}
+	}
+
+	if raw := strings.TrimSpace(q.Get("due_before")); raw != "" {
+		d, parseErr := time.Parse(dateLayout, raw)
+		if parseErr != nil {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_DATE", "invalid due_before date (expected YYYY-MM-DD)"))
+			return
+		}
+		clauses = append(clauses, "i.due_date <= "+addArg(d))
+	}
+
+	if raw := strings.TrimSpace(q.Get("due_after")); raw != "" {
+		d, parseErr := time.Parse(dateLayout, raw)
+		if parseErr != nil {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_DATE", "invalid due_after date (expected YYYY-MM-DD)"))
+			return
+		}
+		clauses = append(clauses, "i.due_date >= "+addArg(d))
+	}
+
+	if raw := strings.TrimSpace(q.Get("overdue")); raw != "" {
+		overdue, parseErr := parseBoolQueryFilter(raw, "overdue")
+		if parseErr != nil {
+			httpx.WriteError(w, parseErr)
+			return
+		}
+		if overdue {
+			today := time.Now().UTC().Format(dateLayout)
+			pToday := addArg(today)
+			clauses = append(clauses, fmt.Sprintf(
+				"i.due_date IS NOT NULL AND i.due_date < %s AND EXISTS (SELECT 1 FROM states so WHERE so.id = i.state_id AND so.state_group NOT IN ('completed', 'cancelled'))",
+				pToday,
+			))
+		}
+	}
+
+	if raw := strings.TrimSpace(q.Get("missing_due")); raw != "" {
+		missingDue, parseErr := parseBoolQueryFilter(raw, "missing_due")
+		if parseErr != nil {
+			httpx.WriteError(w, parseErr)
+			return
+		}
+		if missingDue {
+			clauses = append(clauses, "i.due_date IS NULL")
+		}
 	}
 
 	if raw := strings.TrimSpace(q.Get("assignee_id")); raw != "" {
