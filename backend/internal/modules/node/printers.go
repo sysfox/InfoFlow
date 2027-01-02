@@ -257,7 +257,25 @@ func validatePrinterPort(port int) error {
 
 func validatePrinterFilename(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
-	if s == "" || strings.ContainsRune(s, 0) || strings.Contains(s, "..") {
+	if s == "" || strings.Contains(s, "..") || strings.ContainsRune(s, '\\') {
+		return "", httpx.BadRequest("INVALID_FILENAME", "invalid filename")
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return "", httpx.BadRequest("INVALID_FILENAME", "invalid filename")
+		}
+	}
+	return s, nil
+}
+
+// validatePrinterBaseName is like validatePrinterFilename but additionally forbids any path
+// separator or leading slash (used for timelapse downloads that must stay under /timelapse).
+func validatePrinterBaseName(raw string) (string, error) {
+	s, err := validatePrinterFilename(raw)
+	if err != nil {
+		return "", err
+	}
+	if strings.Contains(s, "/") {
 		return "", httpx.BadRequest("INVALID_FILENAME", "invalid filename")
 	}
 	return s, nil
@@ -1730,7 +1748,7 @@ func (h *Handler) DownloadPrinterTimelapse(w http.ResponseWriter, r *http.Reques
 		httpx.WriteError(w, err)
 		return
 	}
-	filename, err := validatePrinterFilename(r.URL.Query().Get("filename"))
+	filename, err := validatePrinterBaseName(r.URL.Query().Get("filename"))
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

@@ -1025,7 +1025,7 @@ impl PrinterHub {
 
     async fn rpc_fetch_thumbnail(&self, p: Value) -> Result<Value, String> {
         let target = parse_target(&p)?;
-        let filename = req_str(&p, "filename")?;
+        let filename = validate_printer_remote_path(&req_str(&p, "filename")?)?;
         let plate_idx = parse_plate_idx(&p)?;
         let session = self.get_or_create_session(&target).await?;
         if matches!(&session.printer, UnifiedPrinter::FlashForge(ff) if ff.http().is_none()) {
@@ -1052,7 +1052,7 @@ impl PrinterHub {
 
     async fn rpc_start_print(&self, p: Value) -> Result<Value, String> {
         let target = parse_target(&p)?;
-        let filename = req_str(&p, "filename")?;
+        let filename = validate_printer_remote_path(&req_str(&p, "filename")?)?;
         let options = parse_print_options(p.get("options"))?;
         let session = self.get_or_create_session(&target).await?;
 
@@ -1133,7 +1133,7 @@ impl PrinterHub {
 
     async fn rpc_delete_file(&self, p: Value) -> Result<Value, String> {
         let target = parse_target(&p)?;
-        let path = req_str(&p, "path")?;
+        let path = validate_printer_remote_path(&req_str(&p, "path")?)?;
         let session = self.get_or_create_session(&target).await?;
         match &session.printer {
             UnifiedPrinter::BambuLab(bl) => {
@@ -1337,7 +1337,7 @@ impl PrinterHub {
         let session = self.get_or_create_session(&target).await?;
         let bytes = match &session.printer {
             UnifiedPrinter::BambuLab(bl) => bl
-                .download_timelapse(&filename)
+                .download_timelapse(&safe_name)
                 .await
                 .map_err(|e| e.to_string())?,
             UnifiedPrinter::FlashForge(_) => {
@@ -3052,6 +3052,22 @@ fn parse_hms_ecode_string(raw: &str) -> Result<(u64, u64), String> {
     Ok((attr, code))
 }
 
+/// Validate a printer-side remote file path: no control chars (CRLF/NUL injection), no
+/// backslashes, no `..` segments, non-empty. Leading `/` is allowed (printer storage root).
+fn validate_printer_remote_path(raw: &str) -> Result<String, String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err("path must not be empty".into());
+    }
+    if s.chars().any(|c| c.is_control()) {
+        return Err("path contains forbidden control characters".into());
+    }
+    if s.contains('\\') || s.split('/').any(|seg| seg == "..") {
+        return Err("path traversal rejected".into());
+    }
+    Ok(s.to_string())
+}
+
 fn sanitize_filename(raw: &str) -> String {
     let base = raw
         .replace('\\', "/")
@@ -3134,6 +3150,18 @@ mod tests {
         assert_eq!(sanitize_filename("../../evil/benchy.3mf"), "benchy.3mf");
         assert_eq!(sanitize_filename("C:\\tmp\\a.gcode"), "a.gcode");
         assert_eq!(sanitize_filename(".."), "file.bin");
+    }
+
+    #[test]
+    fn validates_printer_remote_paths() {
+        assert_eq!(validate_printer_remote_path(" /cache/a.3mf ").unwrap(), "/cache/a.3mf");
+        assert_eq!(validate_printer_remote_path("benchy.gx").unwrap(), "benchy.gx");
+        assert!(validate_printer_remote_path("").is_err());
+        assert!(validate_printer_remote_path("../etc/passwd").is_err());
+        assert!(validate_printer_remote_path("/timelapse/../x").is_err());
+        assert!(validate_printer_remote_path("a\r\nDELE /b").is_err());
+        assert!(validate_printer_remote_path("a\0b").is_err());
+        assert!(validate_printer_remote_path("a\\b").is_err());
     }
 
     #[test]

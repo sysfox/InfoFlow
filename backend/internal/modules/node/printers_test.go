@@ -90,6 +90,23 @@ func TestPrinterValidationHelpers(t *testing.T) {
 	if _, err := validatePrinterFilename("../etc/passwd"); err == nil {
 		t.Fatal("expected traversal filename rejection")
 	}
+	for _, bad := range []string{"a.gx\r\nDELE /b", "a.gx\n~M104 S300", "a\x00b", "a\rb", "a\\b", "a\x7fb", "  "} {
+		if _, err := validatePrinterFilename(bad); err == nil {
+			t.Fatalf("expected filename %q to be rejected", bad)
+		}
+	}
+	if got, err := validatePrinterFilename(" /cache/a.3mf "); err != nil || got != "/cache/a.3mf" {
+		t.Fatalf("expected absolute printer path to stay valid, got %q %v", got, err)
+	}
+	if _, err := validatePrinterBaseName("/etc/passwd"); err == nil {
+		t.Fatal("expected leading slash rejection for timelapse base name")
+	}
+	if _, err := validatePrinterBaseName("sub/video.mp4"); err == nil {
+		t.Fatal("expected path separator rejection for timelapse base name")
+	}
+	if got, err := validatePrinterBaseName("video_01.mp4"); err != nil || got != "video_01.mp4" {
+		t.Fatalf("expected plain timelapse name valid, got %q %v", got, err)
+	}
 	if err := validatePrinterCommandParams("set_nozzle_temp", map[string]any{"temp_c": 450.0}); err == nil {
 		t.Fatal("expected nozzle temp upper bound rejection")
 	}

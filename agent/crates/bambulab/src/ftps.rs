@@ -34,6 +34,30 @@ pub fn parse_pasv_addr(resp: &str) -> Result<SocketAddr> {
     Ok(SocketAddr::new(ip, port))
 }
 
+/// Reject CR/LF/NUL and other control characters that could inject FTP control-channel commands.
+pub fn ensure_no_control_chars(s: &str) -> Result<()> {
+    if s.chars().any(|c| c.is_control()) {
+        return Err(PrinterError::Ftp(
+            "FTPS argument contains forbidden control characters".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a remote FTP path argument: no control chars, no backslashes, no `..` segments.
+pub fn validate_remote_path(path: &str) -> Result<()> {
+    ensure_no_control_chars(path)?;
+    if path.contains('\\') || path.split('/').any(|seg| seg == "..") {
+        return Err(PrinterError::Ftp("FTPS path traversal rejected".into()));
+    }
+    Ok(())
+}
+
+/// Return only the FTP verb of a command so secrets (`PASS <code>`) never reach logs or errors.
+fn redacted_cmd_verb(cmd: &str) -> &str {
+    cmd.split_whitespace().next().unwrap_or("")
+}
+
 /// Async Implicit FTPS client for Bambu Lab printers (port `990` + passive ports `50000-50100`).
 ///
 /// Shares a single `Arc<rustls::ClientConfig>` (with session memory cache enabled) between
@@ -115,20 +139,24 @@ impl BambuFtpsClient {
         cmd: &str,
         timeout: Duration,
     ) -> Result<(u16, String)> {
+        // Reject control characters so callers cannot smuggle extra FTP commands (CRLF injection).
+        ensure_no_control_chars(cmd)?;
+        // Only the verb is ever surfaced in errors/logs; arguments (e.g. `PASS <access_code>`) are redacted.
+        let verb = redacted_cmd_verb(cmd);
         tokio::time::timeout(timeout, async {
             reader
                 .get_mut()
                 .write_all(format!("{cmd}\r\n").as_bytes())
                 .await
-                .map_err(|e| PrinterError::Ftp(format!("FTPS write {cmd}: {e}")))?;
+                .map_err(|e| PrinterError::Ftp(format!("FTPS write {verb}: {e}")))?;
             reader
                 .get_mut()
                 .flush()
                 .await
-                .map_err(|e| PrinterError::Ftp(format!("FTPS flush {cmd}: {e}")))
+                .map_err(|e| PrinterError::Ftp(format!("FTPS flush {verb}: {e}")))
         })
         .await
-        .map_err(|_| PrinterError::Timeout(format!("FTPS write {cmd}")))??;
+        .map_err(|_| PrinterError::Timeout(format!("FTPS write {verb}")))??;
         Self::read_reply(reader, timeout).await
     }
 
@@ -144,14 +172,14 @@ impl BambuFtpsClient {
             return Err(PrinterError::Auth(format!("FTPS USER failed {code}: {msg}")));
         }
         if code == 331 {
-            let (code, msg) = Self::send_cmd(
+            let (code, _msg) = Self::send_cmd(
                 &mut reader,
                 &format!("PASS {}", self.access_code),
                 self.timeout,
             )
             .await?;
             if code != 230 {
-                return Err(PrinterError::Auth(format!("FTPS PASS failed {code}: {msg}")));
+                return Err(PrinterError::Auth(format!("FTPS PASS failed {code}")));
             }
         }
         let _ = Self::send_cmd(&mut reader, "PBSZ 0", self.timeout).await?;
@@ -187,6 +215,7 @@ impl BambuFtpsClient {
     }
 
     pub async fn list_dir(&self, path: &str) -> Result<Vec<FileEntry>> {
+        validate_remote_path(path)?;
         let mut ctrl = self.open_control().await?;
         let tcp = self.open_pasv_tcp(&mut ctrl).await?;
         let (code, msg) = Self::send_cmd(&mut ctrl, &format!("LIST {path}"), self.timeout).await?;
@@ -231,6 +260,7 @@ impl BambuFtpsClient {
     }
 
     pub async fn upload_file(&self, remote_path: &str, bytes: &[u8]) -> Result<()> {
+        validate_remote_path(remote_path)?;
         let mut ctrl = self.open_control().await?;
         let tcp = self.open_pasv_tcp(&mut ctrl).await?;
         let (code, msg) =
@@ -260,6 +290,7 @@ impl BambuFtpsClient {
     }
 
     pub async fn download_file(&self, remote_path: &str) -> Result<Vec<u8>> {
+        validate_remote_path(remote_path)?;
         let mut ctrl = self.open_control().await?;
         let tcp = self.open_pasv_tcp(&mut ctrl).await?;
         let (code, msg) =
@@ -281,6 +312,7 @@ impl BambuFtpsClient {
     }
 
     pub async fn delete_file(&self, remote_path: &str) -> Result<()> {
+        validate_remote_path(remote_path)?;
         let mut ctrl = self.open_control().await?;
         let (code, msg) =
             Self::send_cmd(&mut ctrl, &format!("DELE {remote_path}"), self.timeout).await?;
@@ -299,6 +331,7 @@ impl BambuFtpsClient {
     }
 
     pub async fn mkdir(&self, remote_path: &str) -> Result<()> {
+        validate_remote_path(remote_path)?;
         let mut ctrl = self.open_control().await?;
         let (code, msg) =
             Self::send_cmd(&mut ctrl, &format!("MKD {remote_path}"), self.timeout).await?;
@@ -313,6 +346,25 @@ impl BambuFtpsClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_crlf_and_traversal_in_ftp_arguments() {
+        assert!(ensure_no_control_chars("RETR /a.3mf").is_ok());
+        assert!(ensure_no_control_chars("RETR /a\r\nDELE /b").is_err());
+        assert!(ensure_no_control_chars("RETR /a\nDELE /b").is_err());
+        assert!(ensure_no_control_chars("RETR /a\0").is_err());
+        assert!(validate_remote_path("/timelapse/video.mp4").is_ok());
+        assert!(validate_remote_path("/timelapse/../etc/passwd").is_err());
+        assert!(validate_remote_path("..\\secret").is_err());
+        assert!(validate_remote_path("/a\r\nDELE /b").is_err());
+    }
+
+    #[test]
+    fn redacts_pass_argument_from_cmd_verb() {
+        assert_eq!(redacted_cmd_verb("PASS 12345678"), "PASS");
+        assert_eq!(redacted_cmd_verb("TYPE I"), "TYPE");
+        assert!(!redacted_cmd_verb("PASS 12345678").contains("12345678"));
+    }
 
     #[test]
     fn parses_pasv_tuple() {

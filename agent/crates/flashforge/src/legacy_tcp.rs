@@ -441,6 +441,7 @@ impl LegacyTcpClient {
 
     pub async fn send_command_bytes(&self, cmd: &str) -> Result<Vec<u8>> {
         let trimmed = cmd.trim();
+        ensure_safe_tcp_arg(trimmed)?;
         let formatted = if trimmed.starts_with('~') {
             format!("{trimmed}\r\n")
         } else {
@@ -626,6 +627,7 @@ impl LegacyTcpClient {
     /// firmware `v5.2.1` where files reside under `/data/<name>` and `/user/<name>` returns
     /// `File not exists`). Bare filenames without a path prefix default to `0:/user/<name>`.
     pub async fn fetch_thumbnail(&self, filename: &str) -> Result<Vec<u8>> {
+        ensure_safe_tcp_path(filename)?;
         let path = normalize_m662_path(filename);
         let payload = format!("~M662 {path}\r\n");
         let mut guard = self.stream.lock().await;
@@ -762,6 +764,7 @@ impl LegacyTcpClient {
     }
 
     pub async fn start_print(&self, filename: &str) -> Result<()> {
+        ensure_safe_tcp_path(filename)?;
         let path = normalize_user_path(filename);
         self.send_command(&format!("~M23 {path}")).await?;
         Ok(())
@@ -827,6 +830,7 @@ impl LegacyTcpClient {
 
     /// Upload a file using `~M28`, 4096-byte `0x5a5aa5a5`-framed CRC32 chunks, and `~M29`.
     pub async fn upload_file(&self, filename: &str, data: &[u8]) -> Result<()> {
+        ensure_safe_tcp_path(filename)?;
         let path = normalize_user_path(filename);
         let mut guard = self.stream.lock().await;
         let stream = guard
@@ -903,6 +907,29 @@ fn m661_binary_frame_complete(out: &[u8]) -> Result<Option<bool>> {
         cursor += path_len;
     }
     Ok(Some(true))
+}
+
+/// Reject CR/LF/NUL and other control characters that could inject extra G/M-code lines
+/// into the TCP 8899 control session.
+pub fn ensure_safe_tcp_arg(s: &str) -> Result<()> {
+    if s.chars().any(|c| c.is_control()) {
+        return Err(PrinterError::Protocol(
+            "TCP 8899 command contains forbidden control characters".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a file path embedded in `~M23`/`~M28`/`~M662`: no control chars, no `..` segments,
+/// no backslashes, and not empty.
+pub fn ensure_safe_tcp_path(path: &str) -> Result<()> {
+    ensure_safe_tcp_arg(path)?;
+    if path.trim().is_empty() || path.contains('\\') || path.split('/').any(|seg| seg == "..") {
+        return Err(PrinterError::Protocol(
+            "TCP 8899 file path rejected (empty, backslash, or traversal)".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn normalize_user_path(filename: &str) -> String {
@@ -1033,6 +1060,19 @@ mod tests {
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].name, "benchy.gx");
         assert_eq!(files[1].path, "0:/user/vase.gcode");
+    }
+
+    #[test]
+    fn rejects_gcode_injection_via_control_chars_and_traversal() {
+        assert!(ensure_safe_tcp_arg("~M23 0:/user/a.gx").is_ok());
+        assert!(ensure_safe_tcp_arg("~M23 a.gx\r\n~M104 S300").is_err());
+        assert!(ensure_safe_tcp_arg("~M23 a.gx\n~G28").is_err());
+        assert!(ensure_safe_tcp_arg("~M23 a\0").is_err());
+        assert!(ensure_safe_tcp_path("/data/benchy.gx").is_ok());
+        assert!(ensure_safe_tcp_path("benchy.gx").is_ok());
+        assert!(ensure_safe_tcp_path("../../etc/passwd").is_err());
+        assert!(ensure_safe_tcp_path("a.gx\r\n~M104 S300").is_err());
+        assert!(ensure_safe_tcp_path("").is_err());
     }
 
     #[test]
