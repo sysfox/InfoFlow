@@ -121,8 +121,13 @@ export function SlicerPreviewOverlay(props: SlicerPreviewOverlayProps) {
           </div>
         )}
 
-        {slice.stats.warnings.length > 0 && (
+        {(slice.stats.filamentWeightG <= 0.01 || slice.stats.warnings.length > 0) && (
           <div className="border-t border-subtle pt-2 space-y-0.5">
+            {slice.stats.filamentWeightG <= 0.01 && (
+              <p role="alert" className="text-10 text-warning-primary">
+                {t("preview.zeroWeightWarning")}
+              </p>
+            )}
             {slice.stats.warnings.map((w, i) => (
               <p key={i} className="text-10 text-warning-primary">{w}</p>
             ))}

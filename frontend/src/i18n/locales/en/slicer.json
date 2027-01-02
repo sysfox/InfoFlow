@@ -225,6 +225,7 @@
     "play": "Play",
     "pause": "Pause",
     "toggleStats": "Toggle slice summary",
+    "zeroWeightWarning": "Estimated filament is 0.0 g. Check if the model is non-manifold, open, or too small.",
     "colorMode": {
       "line_type": "Line Type",
       "filament": "Filament",

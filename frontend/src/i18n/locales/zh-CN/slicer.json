@@ -225,6 +225,7 @@
     "play": "播放",
     "pause": "暂停",
     "toggleStats": "展开或收起切片统计",
+    "zeroWeightWarning": "预估耗材为 0.0 g，请检查模型是否存在非流形、破面或尺寸过小。",
     "colorMode": {
       "line_type": "线型",
       "filament": "耗材",

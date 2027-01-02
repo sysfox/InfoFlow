@@ -122,7 +122,7 @@ export function ProjectSettingsPage() {
       }}
       projects={projectsQuery.data ?? []}
     >
-      {!project.access.can_admin && (
+      {!project.access.can_admin && !(activeTab === "alert-routes" && project.access.can_write) && (
         <SettingsNotice variant="warning" title={t("settings:common.readOnlyTitle")}>
           {t("settings:project.readOnlyDescription", { name: project.name, role: roleLabel })}
         </SettingsNotice>
