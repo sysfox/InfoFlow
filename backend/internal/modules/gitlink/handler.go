@@ -18,7 +18,10 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/modules/automation"
+	"github.com/infoflow/infoflow/backend/internal/modules/inbox"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
+	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -113,11 +116,17 @@ var (
 type Handler struct {
 	db             *db.Manager
 	broker         *realtime.Broker
+	redis          *redisx.Client
 	signingSecret  string
 	publicURL      string
 	webhookLimiter *webhookRateLimiter
 	limiterOnce    sync.Once
 	lookupWebhook  func(ctx context.Context, tokenHash string) (webhookIntegrationRecord, error)
+}
+
+func (h *Handler) WithRedis(rdb *redisx.Client) *Handler {
+	h.redis = rdb
+	return h
 }
 
 func NewHandler(db *db.Manager, broker *realtime.Broker, signingSecret, publicURL string) *Handler {
@@ -949,11 +958,51 @@ func (h *Handler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 					`, id.New(), info.id, oldVal, newVal)
 					transitionedIssues[info.id] = struct{}{}
 					transitioned++
+					if h.redis != nil {
+						h.redis.Del(r.Context(), "if:cache:proj:"+projID.String()+":meta")
+					}
 					h.broker.Publish(r.Context(), realtime.Event{
 						Type:        "issue.updated",
 						WorkspaceID: wsID,
 						ProjectID:   &projID,
 						EntityID:    &info.id,
+					})
+					var title string
+					var assigneeID, reporterID *uuid.UUID
+					if qErr := h.db.QueryRow(r.Context(), `
+						SELECT title, assignee_id, reporter_id FROM issues WHERE id = $1 AND workspace_id = $2
+					`, info.id, wsID).Scan(&title, &assigneeID, &reporterID); qErr == nil {
+						notified := make(map[uuid.UUID]struct{})
+						for _, uid := range []*uuid.UUID{assigneeID, reporterID} {
+							if uid == nil {
+								continue
+							}
+							if _, dup := notified[*uid]; dup {
+								continue
+							}
+							notified[*uid] = struct{}{}
+							_, _ = inbox.Notify(r.Context(), h.db, h.broker, inbox.NotifyInput{
+								WorkspaceID: wsID,
+								ProjectID:   &projID,
+								UserID:      *uid,
+								Kind:        inbox.KindStateChanged,
+								EntityType:  inbox.EntityIssue,
+								EntityID:    &info.id,
+								Title:       "State changed on " + ident + ": " + title,
+							})
+						}
+					}
+					_ = automation.Dispatch(r.Context(), h.db, h.broker, automation.Event{
+						WorkspaceID: wsID,
+						ProjectID:   &projID,
+						IssueID:     &info.id,
+						Trigger:     "issue.updated",
+						Data: map[string]any{
+							"identifier":        ident,
+							"state_id":          autoTransitionStateID.String(),
+							"previous_state_id": info.stateID.String(),
+							"source":            "gitlink",
+						},
 					})
 				}
 			}
