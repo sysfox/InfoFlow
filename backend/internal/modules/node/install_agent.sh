@@ -51,7 +51,7 @@ Usage:
 
 Options:
   --master <URL>       Master InfoFlow URL (e.g. https://infoflow.example.com)
-  --auth-code <CODE>   Authorization code issued by Master (or set INFOFLOW_AUTH_CODE)
+  --auth-code <CODE>   [Deprecated] Prefer INFOFLOW_AUTH_CODE env var to avoid exposing secrets on CLI
   --name <NAME>        Display name for this node (defaults to hostname)
   --config <PATH>      Config file path (default: /etc/infoflow-agent/config.toml)
   --binary <PATH>      Use a local pre-downloaded agent binary instead of fetching
@@ -64,6 +64,9 @@ Options:
   --status             Show current agent installation & daemon status
   --uninstall          Stop service, remove binary and config
   --help, -h           Show this help message
+
+Environment:
+  INFOFLOW_AUTH_CODE   Authorization code issued by Master (recommended; never pass on CLI)
 EOF
 }
 
@@ -92,7 +95,7 @@ validate_config_path() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --master)       require_arg "$1" "$#" "${2:-}"; MASTER_URL="$2"; shift 2 ;;
-    --auth-code)    require_arg "$1" "$#" "${2:-}"; AUTH_CODE="$2"; shift 2 ;;
+    --auth-code)    require_arg "$1" "$#" "${2:-}"; warn "Option --auth-code is deprecated and exposes secrets in shell history/ps; prefer INFOFLOW_AUTH_CODE=<CODE>."; AUTH_CODE="$2"; shift 2 ;;
     --name)         require_arg "$1" "$#" "${2:-}"; NODE_NAME="$2"; shift 2 ;;
     --config)       require_arg "$1" "$#" "${2:-}"; CONFIG_PATH="$2"; CONFIG_DIR="$(dirname "$CONFIG_PATH")"; shift 2 ;;
     --binary)       require_arg "$1" "$#" "${2:-}"; LOCAL_BINARY="$2"; shift 2 ;;
@@ -419,7 +422,7 @@ MASTER_URL="${MASTER_URL%/}"
 
 if [[ -z "$AUTH_CODE" ]]; then
   if [[ "$ASSUME_YES" -eq 1 ]]; then
-    fail "Authorization code is required (--auth-code <CODE>). Generate one in InfoFlow -> Nodes -> Auth Codes."
+    fail "Authorization code is required (set INFOFLOW_AUTH_CODE=<CODE>). Generate one in InfoFlow -> Nodes -> Auth Codes."
   fi
   AUTH_CODE="$(prompt_var "Master Authorization Code (required, starts with ifac_): " "" 1)"
 fi
