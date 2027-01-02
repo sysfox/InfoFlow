@@ -93,7 +93,34 @@ type HTTPErrorProvider interface {
 	HTTPStatusError() (status int, code, message string)
 }
 
+const MaxErrorBodyDrainBytes int64 = 64 << 10
+
+// DrainBodyForEarlyError drains up to MaxErrorBodyDrainBytes from r.Body so
+// keep-alive HTTP clients receive early 403/429 JSON envelopes instead of a TCP RST.
+func DrainBodyForEarlyError(r *http.Request) {
+	if r == nil || r.Body == nil || r.Body == http.NoBody {
+		return
+	}
+	_, _ = io.CopyN(io.Discard, r.Body, MaxErrorBodyDrainBytes)
+}
+
+// WriteErrorForRequest writes an HTTP error while draining small request bodies on early
+// 403/429 responses and quietly ignoring client disconnects (context.Canceled).
+func WriteErrorForRequest(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, context.Canceled) || (r != nil && errors.Is(r.Context().Err(), context.Canceled)) {
+		return
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && (apiErr.Status == http.StatusForbidden || apiErr.Status == http.StatusTooManyRequests) {
+		DrainBodyForEarlyError(r)
+	}
+	WriteError(w, err)
+}
+
 func WriteError(w http.ResponseWriter, err error) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
 		if apiErr.Status == http.StatusTooManyRequests && w.Header().Get("Retry-After") == "" {
@@ -549,6 +576,7 @@ func RateLimitMiddleware(limiter RateLimiter, limitPerMin int64) func(http.Handl
 					Message:    "global rate limit exceeded",
 					HTTPStatus: sysaudit.IntPtr(http.StatusTooManyRequests),
 				})
+				DrainBodyForEarlyError(r)
 				WriteError(w, TooManyRequestsWithRetryAfter("global rate limit exceeded, please retry shortly", 60))
 				return
 			}

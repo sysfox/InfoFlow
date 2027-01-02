@@ -196,7 +196,7 @@ type changePasswordRequest struct {
 // default General (GEN) project with 5 seeded workflow states, and issues a session.
 func (h *Handler) Setup(w http.ResponseWriter, r *http.Request) {
 	if err := h.checkRateLimit(r, "setup"); err != nil {
-		httpx.WriteError(w, err)
+		httpx.WriteErrorForRequest(w, r, err)
 		return
 	}
 
@@ -394,7 +394,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.checkRateLimit(r, "register"); err != nil {
-		httpx.WriteError(w, err)
+		httpx.WriteErrorForRequest(w, r, err)
 		return
 	}
 
@@ -517,7 +517,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 // Login authenticates an existing user by email and password and issues a session.
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	if err := h.checkIPRateLimit(r, "login_ip"); err != nil {
-		httpx.WriteError(w, err)
+		httpx.WriteErrorForRequest(w, r, err)
 		return
 	}
 
@@ -534,7 +534,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.checkRateLimitKey(r, "login:"+httpx.ClientIP(r)+":"+hashRateLimitToken(email)); err != nil {
-		httpx.WriteError(w, err)
+		httpx.WriteErrorForRequest(w, r, err)
 		return
 	}
 
@@ -787,11 +787,11 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.checkRateLimit(r, "change_password"); err != nil {
-		httpx.WriteError(w, err)
+		httpx.WriteErrorForRequest(w, r, err)
 		return
 	}
 	if err := h.checkRateLimitKey(r, "change_password_user:"+p.UserID.String()); err != nil {
-		httpx.WriteError(w, err)
+		httpx.WriteErrorForRequest(w, r, err)
 		return
 	}
 

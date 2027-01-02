@@ -1,9 +1,11 @@
 package httpx
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -292,6 +294,51 @@ func TestWriteErrorSetsRetryAfterOn429(t *testing.T) {
 	WriteError(recDefault, TooManyRequests("slow down"))
 	if got := recDefault.Header().Get("Retry-After"); got != "60" {
 		t.Fatalf("expected default Retry-After=60, got %q", got)
+	}
+}
+
+func TestWriteErrorForRequestDrainsEarly403And429(t *testing.T) {
+	payload := []byte(`{"email":"alice@example.com","password":"secret"}`)
+	for _, tc := range []struct {
+		name string
+		err  *APIError
+		want int
+	}{
+		{"forbidden", Forbidden("SESSION_REQUIRED", "session required"), http.StatusForbidden},
+		{"rate_limited", TooManyRequestsWithRetryAfter("slow down", 30), http.StatusTooManyRequests},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/tokens", bytes.NewReader(payload))
+			rec := httptest.NewRecorder()
+			WriteErrorForRequest(rec, req, tc.err)
+			if rec.Code != tc.want {
+				t.Fatalf("expected %d, got %d", tc.want, rec.Code)
+			}
+			rem, _ := io.ReadAll(req.Body)
+			if len(rem) != 0 {
+				t.Fatalf("expected request body to be drained, %d bytes left", len(rem))
+			}
+			if tc.want == http.StatusTooManyRequests && rec.Header().Get("Retry-After") != "30" {
+				t.Fatalf("expected Retry-After=30, got %q", rec.Header().Get("Retry-After"))
+			}
+		})
+	}
+}
+
+func TestWriteErrorForRequestIgnoresContextCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/1/events", nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	WriteErrorForRequest(rec, req, context.Canceled)
+	if rec.Body.Len() != 0 {
+		t.Fatalf("expected empty body on context.Canceled, got %q", rec.Body.String())
+	}
+
+	rec2 := httptest.NewRecorder()
+	WriteError(rec2, context.Canceled)
+	if rec2.Body.Len() != 0 {
+		t.Fatalf("expected empty body on WriteError(context.Canceled), got %q", rec2.Body.String())
 	}
 }
 

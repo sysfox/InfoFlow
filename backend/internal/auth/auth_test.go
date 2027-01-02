@@ -476,3 +476,37 @@ func TestAuthenticatorReturns503OnTransientDBError(t *testing.T) {
 		t.Fatalf("expected 401 for missing session, got %d", missingRec.Code)
 	}
 }
+
+func TestRequireAuthContextCanceledReturnsQuietly(t *testing.T) {
+	baseCtx := context.Background()
+	uid := uuid.New()
+	fdb := &fakeSessionDB{sessions: make(map[string]fakeSessionRow)}
+	store := &SessionStore{db: fdb, ttl: time.Hour}
+	raw, _, err := store.Create(baseCtx, uid, "sse@example.com", "SSE User")
+	if err != nil {
+		t.Fatalf("Create session: %v", err)
+	}
+
+	authenticator := NewAuthenticator(store, nil, nil)
+	nextCalled := false
+	protected := authenticator.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		nextCalled = true
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	fdb.queryErr = context.Canceled
+	canceledCtx, cancel := context.WithCancel(baseCtx)
+	cancel()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/ws/events", nil).WithContext(canceledCtx)
+	req.AddCookie(&http.Cookie{Name: CookieName, Value: raw})
+	rec := httptest.NewRecorder()
+	protected.ServeHTTP(rec, req)
+
+	if nextCalled {
+		t.Fatal("expected next handler not to be called when session lookup was canceled")
+	}
+	if rec.Body.Len() != 0 {
+		t.Fatalf("expected empty body (no 503/500 error JSON) on context.Canceled, got %q", rec.Body.String())
+	}
+}

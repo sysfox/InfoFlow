@@ -399,6 +399,10 @@ func (a *Authenticator) WithCookieSecure(secure bool) *Authenticator {
 	return a
 }
 
+func isClientCanceled(ctx context.Context, err error) bool {
+	return errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled))
+}
+
 func (a *Authenticator) resolve(r *http.Request) (Principal, bool, error) {
 	// 1. Authorization: Bearer <token>
 	if authz := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(strings.ToLower(authz), "bearer ") {
@@ -416,6 +420,9 @@ func (a *Authenticator) resolve(r *http.Request) (Principal, bool, error) {
 		hash := HashToken(raw)
 		data, err := a.sessions.Get(r.Context(), hash)
 		if err != nil {
+			if isClientCanceled(r.Context(), err) {
+				return Principal{}, false, context.Canceled
+			}
 			if errors.Is(err, ErrSessionNotFound) || errors.Is(err, pgx.ErrNoRows) {
 				return Principal{}, false, httpx.Unauthorized("invalid or expired session")
 			}
@@ -439,6 +446,9 @@ func (a *Authenticator) resolve(r *http.Request) (Principal, bool, error) {
 	hash := HashToken(cookie.Value)
 	data, err := a.sessions.Get(r.Context(), hash)
 	if err != nil {
+		if isClientCanceled(r.Context(), err) {
+			return Principal{}, true, context.Canceled
+		}
 		if errors.Is(err, ErrSessionNotFound) || errors.Is(err, pgx.ErrNoRows) {
 			return Principal{}, true, httpx.Unauthorized("invalid or expired session")
 		}
@@ -466,6 +476,9 @@ func (a *Authenticator) resolvePAT(ctx context.Context, raw string) (Principal, 
 		WHERE t.token_hash = $1
 	`, hash).Scan(&p.UserID, &p.Email, &p.Name, &isActive, &expiresAt)
 	if err != nil {
+		if isClientCanceled(ctx, err) {
+			return Principal{}, context.Canceled
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Principal{}, httpx.Unauthorized("invalid API token")
 		}
@@ -526,12 +539,12 @@ func (a *Authenticator) RequireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, usedCookie, err := a.resolve(r)
 		if err != nil {
-			httpx.WriteError(w, err)
+			httpx.WriteErrorForRequest(w, r, err)
 			return
 		}
 		if usedCookie {
 			if err := a.validateCookieCSRF(r); err != nil {
-				httpx.WriteError(w, err)
+				httpx.WriteErrorForRequest(w, r, err)
 				return
 			}
 		}
@@ -544,7 +557,7 @@ func RequireSessionOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, ok := PrincipalFromContext(r.Context())
 		if !ok {
-			httpx.WriteError(w, httpx.Unauthorized("authentication required"))
+			httpx.WriteErrorForRequest(w, r, httpx.Unauthorized("authentication required"))
 			return
 		}
 		if p.AuthKind != AuthCookie {
@@ -564,7 +577,7 @@ func RequireSessionOnly(next http.Handler) http.Handler {
 				ActorName:   p.Name,
 				HTTPStatus:  sysaudit.IntPtr(http.StatusForbidden),
 			})
-			httpx.WriteError(w, httpx.Forbidden("SESSION_REQUIRED", "this action requires an interactive session, not an API token"))
+			httpx.WriteErrorForRequest(w, r, httpx.Forbidden("SESSION_REQUIRED", "this action requires an interactive session, not an API token"))
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -578,7 +591,7 @@ func (a *Authenticator) OptionalAuth(next http.Handler) http.Handler {
 		if p, usedCookie, err := a.resolve(r); err == nil {
 			if usedCookie {
 				if csrfErr := a.validateCookieCSRF(r); csrfErr != nil {
-					httpx.WriteError(w, csrfErr)
+					httpx.WriteErrorForRequest(w, r, csrfErr)
 					return
 				}
 			}
