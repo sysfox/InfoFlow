@@ -189,8 +189,14 @@ func TestBuildIssueSearchQuery_MultiWordCJKAndEscaping(t *testing.T) {
 	}
 
 	cntSQL, cntArgs := buildIssueCountQuery(wsID, nil, false, []uuid.UUID{projA}, q, tokens)
-	if !strings.Contains(cntSQL, "SELECT COUNT(*) FROM issues i") || len(cntArgs) != 6 {
+	if !strings.Contains(cntSQL, "SELECT COUNT(*) FROM issues i") || len(cntArgs) != 5 {
 		t.Fatalf("unexpected count query: %s (%#v)", cntSQL, cntArgs)
+	}
+	for i := 1; i <= len(cntArgs); i++ {
+		ph := "$" + string(rune('0'+i))
+		if !strings.Contains(cntSQL, ph) {
+			t.Fatalf("unreferenced SQL parameter %s in issue count query: %s", ph, cntSQL)
+		}
 	}
 }
 
@@ -218,8 +224,14 @@ func TestBuildPageSearchQuery_GuestACLAndTitleRanking(t *testing.T) {
 	}
 
 	cntSQL, cntArgs := buildPageCountQuery(wsID, nil, false, auth.RoleGuest, []uuid.UUID{projA}, q, tokens)
-	if !strings.Contains(cntSQL, "SELECT COUNT(*) FROM pages pg") || strings.Contains(cntSQL, "pg.project_id IS NULL") || len(cntArgs) != 6 {
+	if !strings.Contains(cntSQL, "SELECT COUNT(*) FROM pages pg") || strings.Contains(cntSQL, "pg.project_id IS NULL") || len(cntArgs) != 5 {
 		t.Fatalf("unexpected guest page count query: %s (%#v)", cntSQL, cntArgs)
+	}
+	for i := 1; i <= len(cntArgs); i++ {
+		ph := "$" + string(rune('0'+i))
+		if !strings.Contains(cntSQL, ph) {
+			t.Fatalf("unreferenced SQL parameter %s in page count query: %s", ph, cntSQL)
+		}
 	}
 
 	memberSQL, _ := buildPageSearchQuery(wsID, nil, false, auth.RoleMember, []uuid.UUID{projA}, q, tokens, maxResultsPerType, 0)

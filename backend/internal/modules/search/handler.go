@@ -115,6 +115,7 @@ func buildIssueSearchArgs(
 	allowedSlice []uuid.UUID,
 	q string,
 	tokens []string,
+	includeRankArgs bool,
 ) (scope, matchClause, allTitleRank string, qIdx, fullPatIdx int, args []any) {
 	args = []any{wsID}
 	scope = "i.workspace_id = $1"
@@ -132,8 +133,10 @@ func buildIssueSearchArgs(
 	args = append(args, q)
 	qIdx = len(args)
 
-	args = append(args, likePattern(q))
-	fullPatIdx = len(args)
+	if includeRankArgs {
+		args = append(args, likePattern(q))
+		fullPatIdx = len(args)
+	}
 
 	tokenMatchParts := make([]string, 0, len(tokens))
 	tokenTitleParts := make([]string, 0, len(tokens))
@@ -169,7 +172,7 @@ func buildIssueSearchQuery(
 	limit, offset int,
 ) (string, []any) {
 	scope, matchClause, allTitleRank, qIdx, fullPatIdx, args := buildIssueSearchArgs(
-		wsID, filterProjID, allProjects, allowedSlice, q, tokens,
+		wsID, filterProjID, allProjects, allowedSlice, q, tokens, true,
 	)
 	args = append(args, limit, offset)
 	limitIdx := len(args) - 1
@@ -203,7 +206,7 @@ func buildIssueCountQuery(
 	tokens []string,
 ) (string, []any) {
 	scope, matchClause, _, _, _, args := buildIssueSearchArgs(
-		wsID, filterProjID, allProjects, allowedSlice, q, tokens,
+		wsID, filterProjID, allProjects, allowedSlice, q, tokens, false,
 	)
 	return fmt.Sprintf(`SELECT COUNT(*) FROM issues i WHERE %s AND %s`, scope, matchClause), args
 }
@@ -216,6 +219,7 @@ func buildPageSearchArgs(
 	allowedSlice []uuid.UUID,
 	q string,
 	tokens []string,
+	includeRankArgs bool,
 ) (scope, matchClause, allTitleRank string, qIdx, fullPatIdx int, args []any) {
 	args = []any{wsID}
 	scope = "pg.workspace_id = $1"
@@ -236,8 +240,10 @@ func buildPageSearchArgs(
 	args = append(args, q)
 	qIdx = len(args)
 
-	args = append(args, likePattern(q))
-	fullPatIdx = len(args)
+	if includeRankArgs {
+		args = append(args, likePattern(q))
+		fullPatIdx = len(args)
+	}
 
 	tokenMatchParts := make([]string, 0, len(tokens))
 	tokenTitleParts := make([]string, 0, len(tokens))
@@ -274,7 +280,7 @@ func buildPageSearchQuery(
 	limit, offset int,
 ) (string, []any) {
 	scope, matchClause, allTitleRank, qIdx, fullPatIdx, args := buildPageSearchArgs(
-		wsID, filterProjID, allProjects, wsRole, allowedSlice, q, tokens,
+		wsID, filterProjID, allProjects, wsRole, allowedSlice, q, tokens, true,
 	)
 	args = append(args, limit, offset)
 	limitIdx := len(args) - 1
@@ -305,7 +311,7 @@ func buildPageCountQuery(
 	tokens []string,
 ) (string, []any) {
 	scope, matchClause, _, _, _, args := buildPageSearchArgs(
-		wsID, filterProjID, allProjects, wsRole, allowedSlice, q, tokens,
+		wsID, filterProjID, allProjects, wsRole, allowedSlice, q, tokens, false,
 	)
 	return fmt.Sprintf(`SELECT COUNT(*) FROM pages pg WHERE %s AND %s`, scope, matchClause), args
 }
