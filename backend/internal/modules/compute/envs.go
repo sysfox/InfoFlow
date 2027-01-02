@@ -1011,8 +1011,15 @@ func (h *Handler) GetNodeEnvPackages(w http.ResponseWriter, r *http.Request) {
 			rpcPayload["bundle_id"] = bundleID.String()
 			rpcPayload["bundle_sha256"] = sha
 			rpcPayload["bundle_filename"] = filename
-			if wsSub := strings.TrimSpace(r.URL.Query().Get("working_subdir")); wsSub != "" && len(wsSub) <= 256 && !strings.Contains(wsSub, "..") {
-				rpcPayload["working_subdir"] = wsSub
+			if rawSub := strings.TrimSpace(r.URL.Query().Get("working_subdir")); rawSub != "" {
+				wsSub, subErr := validateSafeRelSubdir(rawSub)
+				if subErr != nil {
+					httpx.WriteError(w, subErr)
+					return
+				}
+				if wsSub != "" {
+					rpcPayload["working_subdir"] = wsSub
+				}
 			}
 		}
 	}
