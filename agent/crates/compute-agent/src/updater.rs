@@ -527,6 +527,20 @@ pub async fn perform_update_with_options(
         send_status(out_tx_opt, &cmd, "up_to_date", Some("already up to date".into())).await;
         return Ok(());
     }
+    if !is_semver_newer(&target_version, AGENT_VERSION) {
+        return fail_update(
+            out_tx_opt,
+            state_opt,
+            &cmd,
+            None,
+            source,
+            format!(
+                "refusing downgrade or invalid target version '{}' (current '{}')",
+                target_version, AGENT_VERSION
+            ),
+        )
+        .await;
+    }
     if cmd.sha256.trim().len() != 64 {
         return fail_update(
             out_tx_opt,
@@ -535,6 +549,23 @@ pub async fn perform_update_with_options(
             None,
             source,
             "invalid SHA-256 digest".into(),
+        )
+        .await;
+    }
+    let sig_trimmed = cmd.signature.trim();
+    if !sig_trimmed.is_empty()
+        && !(sig_trimmed.len() >= 64
+            && sig_trimmed
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '-' | '_')))
+    {
+        return fail_update(
+            out_tx_opt,
+            state_opt,
+            &cmd,
+            None,
+            source,
+            "malformed update signature format".into(),
         )
         .await;
     }
@@ -634,11 +665,14 @@ pub async fn perform_update_with_options(
         };
     let progress_total = expected_size.or(content_len);
 
-    let mut out_file = match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staged_path)
+    let mut staged_opts = fs::OpenOptions::new();
+    staged_opts.write(true).create_new(true);
+    #[cfg(unix)]
     {
+        use std::os::unix::fs::OpenOptionsExt;
+        staged_opts.mode(0o700).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut out_file = match staged_opts.open(&staged_path) {
         Ok(f) => f,
         Err(e) => {
             return fail_update(
@@ -1037,7 +1071,10 @@ async fn perform_swap_and_restart(
         tokio::spawn(async move {
             let _hold = guard;
             tokio::time::sleep(Duration::from_millis(450)).await;
-            restart_compute_agent(&exe_owned, &cfg_owned);
+            let _ = tokio::task::spawn_blocking(move || {
+                restart_compute_agent(&exe_owned, &cfg_owned);
+            })
+            .await;
         });
         Ok(())
     }
@@ -1143,9 +1180,14 @@ pub async fn apply_local_binary_bytes(
     let sha_hex = hex::encode(hasher.finalize());
 
     let write_res = (|| -> Result<(), String> {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o700).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut f = opts
             .open(&staged_path)
             .map_err(|e| format!("failed to create staged binary: {}", e))?;
         f.write_all(data)
@@ -1372,8 +1414,14 @@ fn pid_is_running(pid: u32) -> bool {
         }
     }
     #[cfg(unix)]
-    unsafe {
-        libc::kill(pid as i32, 0) == 0
+    {
+        let Ok(raw_pid) = i32::try_from(pid) else {
+            return false;
+        };
+        if raw_pid <= 0 {
+            return false;
+        }
+        unsafe { libc::kill(raw_pid, 0) == 0 }
     }
 }
 
@@ -1400,6 +1448,15 @@ fn restart_compute_agent(exe_path: &Path, config_path: &Path) {
         .args(["run", "--config", &config_path.to_string_lossy()])
         .exec();
     error!("exec failed: {}", err);
+    for suffix in ["bak", "old"] {
+        let backup = PathBuf::from(format!("{}.{}", exe_path.display(), suffix));
+        if backup.exists() {
+            if let Ok(()) = fs::rename(&backup, exe_path) {
+                error!(backup = %backup.display(), "restored backup binary after exec failure");
+                break;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
