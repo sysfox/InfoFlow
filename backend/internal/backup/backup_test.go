@@ -5,11 +5,14 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/infoflow/infoflow/backend/internal/storage"
 )
 
 func createTestArchive(t *testing.T, archivePath string, tamper bool) {
@@ -264,5 +267,45 @@ func TestExternalObjectCounterInSummary(t *testing.T) {
 	sum := svc.Summary()
 	if sum.ExternalS3Count != 42 || !strings.Contains(sum.ExternalS3Notice, "42") {
 		t.Fatalf("expected ExternalS3Count=42 with notice, got %+v", sum)
+	}
+}
+
+type stubBackupStorage struct {
+	storage.Service
+	providers []storage.UsageProvider
+}
+
+func (s *stubBackupStorage) RegisterUsageProvider(p storage.UsageProvider) {
+	s.providers = append(s.providers, p)
+}
+
+func TestWithStorageRegistersProviderAndLocalOpenVerify(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "local-ok.tar.gz")
+	createTestArchive(t, archive, false)
+
+	svc, err := NewService(nil, Options{BackupDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubBackupStorage{}
+	svc.WithStorage(stub)
+	if len(stub.providers) != 1 || stub.providers[0].Name() != "backups" {
+		t.Fatalf("expected backups usage provider to be registered, got %+v", stub.providers)
+	}
+
+	rc, name, size, _, err := svc.OpenBackup(context.Background(), "local-ok.tar.gz")
+	if err != nil {
+		t.Fatalf("OpenBackup failed: %v", err)
+	}
+	data, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if name != "local-ok.tar.gz" || size <= 0 || int64(len(data)) != size {
+		t.Fatalf("unexpected OpenBackup result: name=%q size=%d read=%d", name, size, len(data))
+	}
+
+	res, err := svc.VerifyBackup(context.Background(), "local-ok.tar.gz")
+	if err != nil || !res.Valid {
+		t.Fatalf("VerifyBackup failed: res=%+v err=%v", res, err)
 	}
 }

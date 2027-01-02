@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -96,6 +97,9 @@ type Record struct {
 	StartedAt       time.Time        `json:"started_at"`
 	CompletedAt     *time.Time       `json:"completed_at,omitempty"`
 	OnDisk          bool             `json:"on_disk"`
+	StorageBackend  string           `json:"storage_backend,omitempty"`
+	StorageBucket   string           `json:"storage_bucket,omitempty"`
+	StorageKey      string           `json:"storage_key,omitempty"`
 }
 
 // CreateOptions overrides defaults for an individual backup run.
@@ -153,6 +157,7 @@ type Summary struct {
 type Service struct {
 	db              *db.Manager
 	opts            Options
+	storage         storage.Service
 	externalCounter func(context.Context) int64
 
 	opMu sync.Mutex
@@ -169,6 +174,34 @@ type Service struct {
 // stored externally (e.g. S3/COS) that are excluded from local backup archives.
 func (s *Service) WithExternalObjectCounter(fn func(context.Context) int64) *Service {
 	s.externalCounter = fn
+	return s
+}
+
+type backupUsageProvider struct {
+	db *db.Manager
+}
+
+func (p backupUsageProvider) Name() string { return "backups" }
+
+func (p backupUsageProvider) CountS3Objects(ctx context.Context, bucket string) (int64, error) {
+	if p.db == nil || p.db.ActivePool() == nil {
+		return 0, nil
+	}
+	var count int64
+	err := p.db.QueryRow(ctx, `
+		SELECT COUNT(*) FROM backup_records
+		WHERE storage_backend = 's3' AND ($1 = '' OR storage_bucket = $1)
+	`, bucket).Scan(&count)
+	return count, err
+}
+
+// WithStorage attaches the unified object storage service so new backups are uploaded
+// to COS/S3 when enabled, while preserving local disk fallback and reads for existing backups.
+func (s *Service) WithStorage(svc storage.Service) *Service {
+	s.storage = svc
+	if svc != nil {
+		svc.RegisterUsageProvider(backupUsageProvider{db: s.db})
+	}
 	return s
 }
 
@@ -255,7 +288,8 @@ func (s *Service) CreateBackup(ctx context.Context, createOpts CreateOptions) (*
 		TableCounts:    map[string]int64{},
 		Note:           strings.TrimSpace(createOpts.Note),
 		StartedAt:      now,
-		OnDisk:         true,
+		OnDisk:         false,
+		StorageBackend: storage.BackendLocal,
 	}
 
 	fail := func(err error) (*Record, error) {
@@ -446,17 +480,54 @@ func (s *Service) CreateBackup(ctx context.Context, createOpts CreateOptions) (*
 		return fail(fmt.Errorf("close temp backup file: %w", err))
 	}
 
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		return fail(fmt.Errorf("finalize backup file: %w", err))
-	}
-
-	info, err := os.Stat(finalPath)
+	info, err := os.Stat(tmpPath)
 	if err != nil {
 		return fail(fmt.Errorf("stat backup file: %w", err))
 	}
-	archiveSum, err := fileSHA256(finalPath)
+	archiveSum, err := fileSHA256(tmpPath)
 	if err != nil {
 		return fail(fmt.Errorf("checksum backup file: %w", err))
+	}
+
+	uploadedToS3 := false
+	if s.storage != nil && s.storage.IsWriteS3() {
+		key, buildErr := s.storage.BuildKey(storage.KeySpec{
+			Domain:    storage.DomainBackups,
+			CreatedAt: now,
+			ObjectID:  strings.TrimSuffix(filename, ".tar.gz"),
+			Ext:       ".tar.gz",
+		})
+		if buildErr != nil {
+			slog.Warn("failed to build COS key for backup; falling back to local disk", "filename", filename, "err", buildErr)
+		} else if f, openErr := os.Open(tmpPath); openErr != nil {
+			slog.Warn("failed to open temp backup for COS upload; falling back to local disk", "filename", filename, "err", openErr)
+		} else {
+			ref, _, putErr := s.storage.PutObject(ctx, key, f, storage.PutOptions{
+				ContentType:        "application/gzip",
+				ContentDisposition: storage.BuildContentDisposition("attachment", filename),
+			})
+			_ = f.Close()
+			if putErr != nil {
+				slog.Warn("failed to upload backup to COS; falling back to local disk", "filename", filename, "key", key, "err", putErr)
+			} else {
+				_ = os.Remove(tmpPath)
+				rec.StorageBackend = storage.BackendS3
+				rec.StorageBucket = ref.Bucket
+				rec.StorageKey = ref.Key
+				rec.OnDisk = false
+				uploadedToS3 = true
+			}
+		}
+	}
+
+	if !uploadedToS3 {
+		if err := os.Rename(tmpPath, finalPath); err != nil {
+			return fail(fmt.Errorf("finalize backup file: %w", err))
+		}
+		rec.StorageBackend = storage.BackendLocal
+		rec.StorageBucket = ""
+		rec.StorageKey = ""
+		rec.OnDisk = true
 	}
 
 	done := s.nowFn().UTC()
@@ -479,6 +550,7 @@ func (s *Service) CreateBackup(ctx context.Context, createOpts CreateOptions) (*
 		"filename", rec.Filename,
 		"trigger", rec.TriggerType,
 		"size_bytes", rec.SizeBytes,
+		"storage_backend", rec.StorageBackend,
 		"tables", len(manifest.Tables),
 		"uploads", rec.UploadCount,
 	)
@@ -502,12 +574,17 @@ func (s *Service) persistRecord(ctx context.Context, rec *Record) {
 	countsJSON, _ := json.Marshal(rec.TableCounts)
 	persistCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	backend := rec.StorageBackend
+	if backend == "" {
+		backend = storage.BackendLocal
+	}
 	_, err := s.db.Exec(persistCtx, `
 		INSERT INTO backup_records (
 			id, filename, trigger_type, status, size_bytes, checksum_sha256,
 			schema_version, db_node, include_uploads, upload_count,
-			table_counts, note, error_message, started_at, completed_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+			table_counts, note, error_message, started_at, completed_at,
+			storage_backend, storage_bucket, storage_key
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
 		ON CONFLICT (id) DO UPDATE SET
 			status = EXCLUDED.status,
 			size_bytes = EXCLUDED.size_bytes,
@@ -516,10 +593,14 @@ func (s *Service) persistRecord(ctx context.Context, rec *Record) {
 			upload_count = EXCLUDED.upload_count,
 			table_counts = EXCLUDED.table_counts,
 			error_message = EXCLUDED.error_message,
-			completed_at = EXCLUDED.completed_at
+			completed_at = EXCLUDED.completed_at,
+			storage_backend = EXCLUDED.storage_backend,
+			storage_bucket = EXCLUDED.storage_bucket,
+			storage_key = EXCLUDED.storage_key
 	`, rec.ID, rec.Filename, rec.TriggerType, rec.Status, rec.SizeBytes, rec.ChecksumSHA256,
 		rec.SchemaVersion, rec.DBNode, rec.IncludeUploads, rec.UploadCount,
-		countsJSON, rec.Note, rec.ErrorMessage, rec.StartedAt, rec.CompletedAt)
+		countsJSON, rec.Note, rec.ErrorMessage, rec.StartedAt, rec.CompletedAt,
+		backend, rec.StorageBucket, rec.StorageKey)
 	if err != nil {
 		// Expected during read-only failover survival mode; archive on disk is still valid.
 		slog.Warn("failed to persist backup_records metadata (archive kept on disk)", "filename", rec.Filename, "err", err)
@@ -895,7 +976,8 @@ func (s *Service) ListBackups(ctx context.Context) ([]Record, error) {
 		rows, err := s.db.Query(ctx, `
 			SELECT id, filename, trigger_type, status, size_bytes, checksum_sha256,
 			       schema_version, db_node, include_uploads, upload_count,
-			       table_counts, note, error_message, started_at, completed_at
+			       table_counts, note, error_message, started_at, completed_at,
+			       storage_backend, storage_bucket, storage_key
 			FROM backup_records
 			ORDER BY started_at DESC
 			LIMIT 200
@@ -911,8 +993,12 @@ func (s *Service) ListBackups(ctx context.Context) ([]Record, error) {
 					&r.ID, &r.Filename, &r.TriggerType, &r.Status, &r.SizeBytes, &r.ChecksumSHA256,
 					&r.SchemaVersion, &r.DBNode, &r.IncludeUploads, &r.UploadCount,
 					&countsRaw, &r.Note, &r.ErrorMessage, &r.StartedAt, &r.CompletedAt,
+					&r.StorageBackend, &r.StorageBucket, &r.StorageKey,
 				); scanErr != nil {
 					return nil, fmt.Errorf("scan backup_records row: %w", scanErr)
+				}
+				if r.StorageBackend == "" {
+					r.StorageBackend = storage.BackendLocal
 				}
 				if len(countsRaw) > 0 {
 					if unmarshalErr := json.Unmarshal(countsRaw, &r.TableCounts); unmarshalErr != nil {
@@ -952,14 +1038,15 @@ func (s *Service) ListBackups(ctx context.Context) ([]Record, error) {
 		} else {
 			t := info.ModTime().UTC()
 			byName[e.Name()] = Record{
-				Filename:    e.Name(),
-				TriggerType: inferTriggerFromFilename(e.Name()),
-				Status:      StatusCompleted,
-				SizeBytes:   info.Size(),
-				TableCounts: map[string]int64{},
-				StartedAt:   t,
-				CompletedAt: &t,
-				OnDisk:      true,
+				Filename:       e.Name(),
+				TriggerType:    inferTriggerFromFilename(e.Name()),
+				Status:         StatusCompleted,
+				SizeBytes:      info.Size(),
+				TableCounts:    map[string]int64{},
+				StartedAt:      t,
+				CompletedAt:    &t,
+				OnDisk:         true,
+				StorageBackend: storage.BackendLocal,
 			}
 		}
 	}
@@ -974,24 +1061,33 @@ func (s *Service) ListBackups(ctx context.Context) ([]Record, error) {
 	return list, nil
 }
 
+func (s *Service) findBackupRecord(ctx context.Context, idOrFilename string) (*Record, error) {
+	key := strings.TrimSpace(idOrFilename)
+	if key == "" {
+		return nil, errors.New("backup identifier is required")
+	}
+	list, err := s.ListBackups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		if list[i].Filename == key || (list[i].ID != uuid.Nil && list[i].ID.String() == key) {
+			cp := list[i]
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
 // ResolveBackupPath safely resolves a backup ID or filename inside BackupDir.
 func (s *Service) ResolveBackupPath(ctx context.Context, idOrFilename string) (string, *Record, error) {
 	key := strings.TrimSpace(idOrFilename)
 	if key == "" {
 		return "", nil, errors.New("backup identifier is required")
 	}
-
-	list, err := s.ListBackups(ctx)
+	matched, err := s.findBackupRecord(ctx, key)
 	if err != nil {
 		return "", nil, err
-	}
-	var matched *Record
-	for i := range list {
-		if list[i].Filename == key || (list[i].ID != uuid.Nil && list[i].ID.String() == key) {
-			cp := list[i]
-			matched = &cp
-			break
-		}
 	}
 
 	filename := key
@@ -1018,9 +1114,125 @@ func (s *Service) ResolveBackupPath(ctx context.Context, idOrFilename string) (s
 	return full, matched, nil
 }
 
-// DeleteBackup removes a backup archive from disk and its record from backup_records.
+// OpenBackup opens a backup archive stream from COS/S3 or local disk.
+func (s *Service) OpenBackup(ctx context.Context, idOrFilename string) (io.ReadCloser, string, int64, *Record, error) {
+	rec, err := s.findBackupRecord(ctx, idOrFilename)
+	if err != nil {
+		return nil, "", 0, nil, err
+	}
+	if rec != nil && rec.StorageBackend == storage.BackendS3 && rec.StorageKey != "" {
+		if s.storage == nil {
+			return nil, "", 0, rec, storage.ErrNotConfigured
+		}
+		ref := storage.ObjectRef{
+			Backend: storage.BackendS3,
+			Bucket:  rec.StorageBucket,
+			Key:     rec.StorageKey,
+		}
+		rc, openErr := s.storage.OpenObject(ctx, ref)
+		if openErr != nil {
+			return nil, "", 0, rec, openErr
+		}
+		size := rec.SizeBytes
+		if size <= 0 {
+			if head, hErr := s.storage.HeadObject(ctx, ref); hErr == nil && head.SizeBytes > 0 {
+				size = head.SizeBytes
+			}
+		}
+		return rc, rec.Filename, size, rec, nil
+	}
+
+	full, matched, err := s.ResolveBackupPath(ctx, idOrFilename)
+	if err != nil {
+		return nil, "", 0, matched, err
+	}
+	f, err := os.Open(full)
+	if err != nil {
+		return nil, "", 0, matched, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, "", 0, matched, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, "", 0, matched, fmt.Errorf("backup path is not a regular archive file: %s", filepath.Base(full))
+	}
+	return f, filepath.Base(full), info.Size(), matched, nil
+}
+
+// VerifyBackup validates a backup archive stored either in COS/S3 or on local disk.
+func (s *Service) VerifyBackup(ctx context.Context, idOrFilename string) (*VerifyResult, error) {
+	rec, err := s.findBackupRecord(ctx, idOrFilename)
+	if err != nil {
+		return nil, err
+	}
+	if rec != nil && rec.StorageBackend == storage.BackendS3 && rec.StorageKey != "" {
+		if s.storage == nil {
+			return nil, storage.ErrNotConfigured
+		}
+		rc, openErr := s.storage.OpenObject(ctx, storage.ObjectRef{
+			Backend: storage.BackendS3,
+			Bucket:  rec.StorageBucket,
+			Key:     rec.StorageKey,
+		})
+		if openErr != nil {
+			return nil, openErr
+		}
+		defer rc.Close()
+
+		tmp, tmpErr := os.CreateTemp("", "infoflow-backup-verify-*.tar.gz")
+		if tmpErr != nil {
+			return nil, tmpErr
+		}
+		tmpPath := tmp.Name()
+		defer func() { _ = os.Remove(tmpPath) }()
+		if _, copyErr := io.Copy(tmp, io.LimitReader(rc, maxArchiveExpandedBytes+1)); copyErr != nil {
+			_ = tmp.Close()
+			return nil, copyErr
+		}
+		if closeErr := tmp.Close(); closeErr != nil {
+			return nil, closeErr
+		}
+		res, verifyErr := VerifyArchive(tmpPath)
+		if res != nil {
+			res.ArchivePath = rec.StorageKey
+		}
+		return res, verifyErr
+	}
+
+	full, _, err := s.ResolveBackupPath(ctx, idOrFilename)
+	if err != nil {
+		return nil, err
+	}
+	return VerifyArchive(full)
+}
+
+// DeleteBackup removes a backup archive from COS/S3 or disk and its record from backup_records.
 func (s *Service) DeleteBackup(ctx context.Context, idOrFilename string) error {
-	full, rec, err := s.ResolveBackupPath(ctx, idOrFilename)
+	rec, err := s.findBackupRecord(ctx, idOrFilename)
+	if err != nil {
+		return err
+	}
+	if rec != nil && rec.StorageBackend == storage.BackendS3 && rec.StorageKey != "" {
+		if s.storage == nil {
+			return storage.ErrNotConfigured
+		}
+		err := s.storage.DeleteObject(ctx, storage.ObjectRef{
+			Backend: storage.BackendS3,
+			Bucket:  rec.StorageBucket,
+			Key:     rec.StorageKey,
+		})
+		if err != nil && !errors.Is(err, storage.ErrObjectNotFound) && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if s.db != nil {
+			_, _ = s.db.Exec(ctx, "DELETE FROM backup_records WHERE id = $1", rec.ID)
+		}
+		return nil
+	}
+	full, matched, err := s.ResolveBackupPath(ctx, idOrFilename)
 	if err != nil {
 		return err
 	}
@@ -1028,8 +1240,8 @@ func (s *Service) DeleteBackup(ctx context.Context, idOrFilename string) error {
 		return err
 	}
 	if s.db != nil {
-		if rec != nil && rec.ID != uuid.Nil {
-			_, _ = s.db.Exec(ctx, "DELETE FROM backup_records WHERE id = $1", rec.ID)
+		if matched != nil && matched.ID != uuid.Nil {
+			_, _ = s.db.Exec(ctx, "DELETE FROM backup_records WHERE id = $1", matched.ID)
 		} else {
 			_, _ = s.db.Exec(ctx, "DELETE FROM backup_records WHERE filename = $1", filepath.Base(full))
 		}
@@ -1037,46 +1249,94 @@ func (s *Service) DeleteBackup(ctx context.Context, idOrFilename string) error {
 	return nil
 }
 
-// Prune enforces RetentionCount and RetentionDays, always keeping the newest backup archive.
+// Prune enforces RetentionCount and RetentionDays across local and COS/S3 backups,
+// always keeping the single newest backup archive.
 func (s *Service) Prune() ([]string, error) {
-	entries, err := os.ReadDir(s.opts.BackupDir)
-	if err != nil {
-		return nil, err
-	}
-	type diskBackup struct {
+	type archiveCandidate struct {
+		id      uuid.UUID
 		name    string
 		modTime time.Time
+		backend string
+		bucket  string
+		key     string
 	}
-	var files []diskBackup
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".tar.gz") {
-			continue
+	var all []archiveCandidate
+
+	if entries, err := os.ReadDir(s.opts.BackupDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".tar.gz") {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			all = append(all, archiveCandidate{
+				name:    e.Name(),
+				modTime: info.ModTime().UTC(),
+				backend: storage.BackendLocal,
+			})
 		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		files = append(files, diskBackup{name: e.Name(), modTime: info.ModTime().UTC()})
 	}
-	if len(files) <= 1 {
+
+	if s.db != nil && s.db.ActivePool() != nil && s.storage != nil {
+		qctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		rows, err := s.db.Query(qctx, `
+			SELECT id, filename, started_at, storage_bucket, storage_key
+			FROM backup_records
+			WHERE storage_backend = 's3' AND status = 'completed' AND storage_key <> ''
+			ORDER BY started_at DESC
+		`)
+		if err == nil {
+			for rows.Next() {
+				var c archiveCandidate
+				c.backend = storage.BackendS3
+				if scanErr := rows.Scan(&c.id, &c.name, &c.modTime, &c.bucket, &c.key); scanErr == nil {
+					c.modTime = c.modTime.UTC()
+					all = append(all, c)
+				}
+			}
+			rows.Close()
+		}
+		cancel()
+	}
+
+	if len(all) <= 1 {
 		return nil, nil
 	}
 
 	// Sort newest first.
-	sort.Slice(files, func(i, j int) bool {
-		return files[i].modTime.After(files[j].modTime)
+	sort.Slice(all, func(i, j int) bool {
+		return all[i].modTime.After(all[j].modTime)
 	})
 
 	cutoff := s.nowFn().UTC().AddDate(0, 0, -s.opts.RetentionDays)
 	var deleted []string
-	for i, f := range files {
+	for i, f := range all {
 		if i == 0 {
 			// Never delete the single newest backup.
 			continue
 		}
 		overCount := s.opts.RetentionCount > 0 && i >= s.opts.RetentionCount
 		expired := s.opts.RetentionDays > 0 && f.modTime.Before(cutoff)
-		if overCount || expired {
+		if !overCount && !expired {
+			continue
+		}
+		if f.backend == storage.BackendS3 {
+			dctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			err := s.storage.DeleteObject(dctx, storage.ObjectRef{
+				Backend: storage.BackendS3,
+				Bucket:  f.bucket,
+				Key:     f.key,
+			})
+			if err == nil || errors.Is(err, storage.ErrObjectNotFound) || errors.Is(err, os.ErrNotExist) {
+				if s.db != nil {
+					_, _ = s.db.Exec(dctx, "DELETE FROM backup_records WHERE id = $1", f.id)
+				}
+				deleted = append(deleted, f.name)
+			}
+			cancel()
+		} else {
 			if err := os.Remove(filepath.Join(s.opts.BackupDir, f.name)); err == nil {
 				deleted = append(deleted, f.name)
 			}
@@ -1110,6 +1370,21 @@ func (s *Service) Summary() Summary {
 				sum.TotalSizeBytes += info.Size()
 			}
 		}
+	}
+
+	if s.db != nil && s.db.ActivePool() != nil {
+		qctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		var s3Count int64
+		var s3Bytes int64
+		if err := s.db.QueryRow(qctx, `
+			SELECT COUNT(*), COALESCE(SUM(size_bytes), 0)
+			FROM backup_records
+			WHERE storage_backend = 's3' AND status = 'completed'
+		`).Scan(&s3Count, &s3Bytes); err == nil {
+			sum.TotalArchives += int(s3Count)
+			sum.TotalSizeBytes += s3Bytes
+		}
+		cancel()
 	}
 
 	if extCount := s.countExternalObjects(context.Background()); extCount > 0 {

@@ -9,7 +9,6 @@ import (
 	"mime"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -292,14 +291,9 @@ func (h *Handler) VerifyBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	backupID := chi.URLParam(r, "backupId")
-	full, _, err := h.backup.ResolveBackupPath(r.Context(), backupID)
+	res, err := h.backup.VerifyBackup(r.Context(), backupID)
 	if err != nil {
 		httpx.WriteError(w, httpx.BadRequest("INVALID_BACKUP", err.Error()))
-		return
-	}
-	res, err := backup.VerifyArchive(full)
-	if err != nil {
-		httpx.WriteError(w, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, res)
@@ -312,36 +306,31 @@ func (h *Handler) DownloadBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	backupID := chi.URLParam(r, "backupId")
-	full, _, err := h.backup.ResolveBackupPath(r.Context(), backupID)
+	rc, name, sizeBytes, _, err := h.backup.OpenBackup(r.Context(), backupID)
 	if err != nil {
+		if errors.Is(err, storage.ErrObjectNotFound) || errors.Is(err, os.ErrNotExist) {
+			httpx.WriteError(w, httpx.NotFound("backup file not found"))
+			return
+		}
+		if errors.Is(err, storage.ErrNotConfigured) || errors.Is(err, storage.ErrBucketMismatch) {
+			httpx.WriteError(w, err)
+			return
+		}
 		httpx.WriteError(w, httpx.NotFound(err.Error()))
 		return
 	}
-	f, err := os.Open(full)
-	if err != nil {
-		httpx.WriteError(w, httpx.NotFound("backup file not found"))
-		return
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	if !info.Mode().IsRegular() {
-		httpx.WriteError(w, httpx.NotFound("backup file not found"))
-		return
-	}
-	name := filepath.Base(full)
+	defer rc.Close()
 	cd := mime.FormatMediaType("attachment", map[string]string{"filename": name})
 	if cd == "" {
 		cd = "attachment"
 	}
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", cd)
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", info.Size()))
+	if sizeBytes > 0 {
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", sizeBytes))
+	}
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, f)
+	_, _ = io.Copy(w, rc)
 }
 
 // DeleteBackup removes a backup archive and its database record.
