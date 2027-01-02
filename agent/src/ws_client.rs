@@ -710,6 +710,19 @@ pub async fn handle_rpc(
                     tokio::spawn(async move {
                         tokio::time::sleep(Duration::from_millis(500)).await;
                         let _ = std::fs::remove_file(&cp);
+                        #[cfg(unix)]
+                        if std::env::var_os("INVOCATION_ID").is_some() {
+                            // Disable and stop the systemd unit so `Restart=always` does not loop every 5s.
+                            let _ = tokio::task::spawn_blocking(|| {
+                                let _ = Command::new("systemctl")
+                                    .args(["disable", "infoflow-agent"])
+                                    .status();
+                                let _ = Command::new("systemctl")
+                                    .args(["stop", "infoflow-agent"])
+                                    .status();
+                            })
+                            .await;
+                        }
                         std::process::exit(0);
                     });
                     RpcResponse::success(json!({ "status": "uninstalling" }))
