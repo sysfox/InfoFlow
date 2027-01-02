@@ -390,16 +390,28 @@ export function KanbanView({
   onCreateIssueInState,
   onMoveIssue,
 }: KanbanViewProps) {
+  const { i18n } = useTranslation("issues");
+  const isZh = (i18n.language ?? "").toLowerCase().startsWith("zh");
+  const [hideSubtasks, setHideSubtasks] = useState(false);
+
   const sortedStates = useMemo(() => sortStatesByPosition(states), [states]);
   const stateMap = useMemo(() => new Map(sortedStates.map((s) => [s.id, s])), [sortedStates]);
-  const issueMap = useMemo(() => new Map(issues.map((i) => [i.id, i])), [issues]);
+  const subtaskCount = useMemo(
+    () => issues.reduce((acc, issue) => acc + (issue.parent_id ? 1 : 0), 0),
+    [issues]
+  );
+  const visibleIssues = useMemo(
+    () => (hideSubtasks ? issues.filter((issue) => !issue.parent_id) : issues),
+    [issues, hideSubtasks]
+  );
+  const issueMap = useMemo(() => new Map(visibleIssues.map((i) => [i.id, i])), [visibleIssues]);
 
   const serverColumns = useMemo(() => {
     const map: Record<string, string[]> = {};
     for (const s of sortedStates) {
       map[s.id] = [];
     }
-    for (const issue of issues) {
+    for (const issue of visibleIssues) {
       if (!map[issue.state_id]) {
         map[issue.state_id] = [];
       }
@@ -416,7 +428,7 @@ export function KanbanView({
       });
     }
     return map;
-  }, [sortedStates, issues, issueMap]);
+  }, [sortedStates, visibleIssues, issueMap]);
 
   const [activeId, setActiveId] = useState<string | null>(null);
   const [overStateId, setOverStateId] = useState<string | null>(null);
@@ -589,25 +601,56 @@ export function KanbanView({
       onDragEnd={handleDragEnd}
       onDragCancel={handleDragCancel}
     >
-      <div className="flex h-full w-full items-start gap-3 overflow-x-auto overflow-y-hidden overscroll-x-contain snap-x snap-mandatory scroll-pl-3 sm:scroll-pl-0 sm:snap-none p-3 sm:p-4 scrollbar-sm">
-        {sortedStates.map((state) => {
-          const colIssues = (columns[state.id] ?? [])
-            .map((id) => issueMap.get(id))
-            .filter((item): item is IssueItem => Boolean(item));
+      <div className="flex h-full w-full flex-col overflow-hidden">
+        {subtaskCount > 0 && (
+          <div className="flex flex-wrap items-center justify-end gap-2 px-3 pt-2.5 sm:px-4 shrink-0">
+            <button
+              type="button"
+              aria-pressed={hideSubtasks}
+              onClick={() => setHideSubtasks((prev) => !prev)}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-12 font-medium transition-colors whitespace-nowrap",
+                hideSubtasks
+                  ? "border-accent-strong bg-accent-subtle text-accent-primary"
+                  : "border-subtle bg-layer-1 text-secondary hover:border-strong hover:text-primary"
+              )}
+            >
+              <GitBranch className="h-3.5 w-3.5 shrink-0" />
+              <span>{isZh ? "隐藏子任务" : "Hide subtasks"}</span>
+              <span
+                className={cn(
+                  "inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-10 tabular-nums",
+                  hideSubtasks
+                    ? "bg-accent-primary/15 text-accent-primary"
+                    : "bg-layer-2 text-tertiary"
+                )}
+              >
+                {subtaskCount}
+              </span>
+            </button>
+          </div>
+        )}
 
-          return (
-            <KanbanColumn
-              key={state.id}
-              state={state}
-              issues={colIssues}
-              selectedIssueId={selectedIssueId}
-              canWrite={canWrite}
-              isOverActive={Boolean(activeId && overStateId === state.id)}
-              onSelectIssue={onSelectIssue}
-              onCreateIssueInState={onCreateIssueInState}
-            />
-          );
-        })}
+        <div className="flex flex-1 min-h-0 w-full items-start gap-3 overflow-x-auto overflow-y-hidden overscroll-x-contain snap-x snap-mandatory scroll-pl-3 sm:scroll-pl-0 sm:snap-none p-3 sm:p-4 scrollbar-sm">
+          {sortedStates.map((state) => {
+            const colIssues = (columns[state.id] ?? [])
+              .map((id) => issueMap.get(id))
+              .filter((item): item is IssueItem => Boolean(item));
+
+            return (
+              <KanbanColumn
+                key={state.id}
+                state={state}
+                issues={colIssues}
+                selectedIssueId={selectedIssueId}
+                canWrite={canWrite}
+                isOverActive={Boolean(activeId && overStateId === state.id)}
+                onSelectIssue={onSelectIssue}
+                onCreateIssueInState={onCreateIssueInState}
+              />
+            );
+          })}
+        </div>
       </div>
 
       <DragOverlay dropAnimation={{ duration: 160, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }}>
