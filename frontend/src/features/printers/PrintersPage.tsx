@@ -30,7 +30,7 @@ function isValidHubTab(value: string | null): value is HubTab {
 }
 
 export function PrintersPage() {
-  const { t } = useTranslation(["printers", "common"]);
+  const { t } = useTranslation(["printers", "nodes", "common"]);
   const { wsId = "" } = useParams<{ wsId: string }>();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -126,6 +126,9 @@ export function PrintersPage() {
     onError: (e: Error) => setDiscError(e.message),
   });
 
+  const selectedPairNode = nodes.find((n) => n.id === (pairNodeId || onlineNodes[0]?.id || nodes[0]?.id));
+  const isSelectedPairNodeOnline = selectedPairNode?.status === "online";
+
   const pairMutation = useMutation({
     mutationFn: () =>
       printersApi.create(wsId, {
@@ -138,7 +141,7 @@ export function PrintersPage() {
         port: pairPort ? Number(pairPort) : undefined,
         tcp_port: pairTcpPort ? Number(pairTcpPort) : undefined,
         access_code: pairCode || undefined,
-        verify: pairVerify,
+        verify: isSelectedPairNodeOnline && pairVerify,
         note: pairNote.trim() || undefined,
       }),
     onSuccess: () => {
@@ -158,7 +161,10 @@ export function PrintersPage() {
     model?: string;
     accessCode?: string;
   }) {
-    setPairNodeId(opts.nodeId || onlineNodes[0]?.id || nodes[0]?.id || "");
+    const nextNodeId = opts.nodeId || onlineNodes[0]?.id || nodes[0]?.id || "";
+    const nextNode = nodes.find((n) => n.id === nextNodeId);
+    setPairNodeId(nextNodeId);
+    setPairVerify(nextNode?.status === "online");
     setPairBrand(opts.brand);
     setPairIp(opts.ip || "");
     setPairSerial(opts.serial || "");
@@ -618,11 +624,16 @@ export function PrintersPage() {
               <select
                 className="w-full h-9 rounded-md border border-subtle bg-layer-1 px-2 text-13 text-primary"
                 value={pairNodeId}
-                onChange={(e) => setPairNodeId(e.target.value)}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setPairNodeId(nextId);
+                  const nextNode = nodes.find((n) => n.id === nextId);
+                  setPairVerify(nextNode?.status === "online");
+                }}
               >
                 {nodes.map((n) => (
                   <option key={n.id} value={n.id}>
-                    {n.name} ({n.status})
+                    {n.name} ({t(`nodes:fleet.statuses.${n.status}` as "nodes:fleet.statuses.offline", { defaultValue: n.status })})
                   </option>
                 ))}
               </select>
@@ -705,12 +716,18 @@ export function PrintersPage() {
             onChange={(e) => setPairNote(e.target.value)}
           />
 
-          <label className="flex items-center gap-2 text-12 text-secondary">
+          <label
+            className={cn(
+              "flex items-center gap-2 text-12 text-secondary",
+              !isSelectedPairNodeOnline && "opacity-60 cursor-not-allowed"
+            )}
+          >
             <input
               type="checkbox"
-              checked={pairVerify}
+              checked={isSelectedPairNodeOnline && pairVerify}
+              disabled={!isSelectedPairNodeOnline}
               onChange={(e) => setPairVerify(e.target.checked)}
-              className="rounded border-subtle"
+              className="rounded border-subtle disabled:cursor-not-allowed"
             />
             <span>{t("printers:pair.verifyToggle")}</span>
           </label>
