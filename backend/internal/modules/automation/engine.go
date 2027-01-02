@@ -211,6 +211,19 @@ func executeAction(ctx context.Context, mgr *db.Manager, broker *realtime.Broker
 		if tag.RowsAffected() == 0 {
 			return "", errors.New("issue not found")
 		}
+		if ev.Data == nil {
+			ev.Data = map[string]any{}
+		}
+		if assignee != nil {
+			ev.Data["assignee_id"] = assignee.String()
+		} else {
+			ev.Data["assignee_id"] = ""
+		}
+		newVal, _ := json.Marshal(ev.Data["assignee_id"])
+		_, _ = mgr.Exec(ctx, `
+			INSERT INTO issue_activities (id, issue_id, actor_id, action, field, new_value)
+			VALUES ($1, $2, NULL, 'updated', 'assignee_id', $3::jsonb)
+		`, id.New(), *ev.IssueID, newVal)
 		if broker != nil {
 			broker.Publish(ctx, realtime.Event{
 				Type:        "issue.updated",
@@ -248,6 +261,15 @@ func executeAction(ctx context.Context, mgr *db.Manager, broker *realtime.Broker
 		`, stateID, *ev.IssueID, ev.WorkspaceID); err != nil {
 			return "", err
 		}
+		if ev.Data == nil {
+			ev.Data = map[string]any{}
+		}
+		ev.Data["state_id"] = stateID.String()
+		newVal, _ := json.Marshal(stateID.String())
+		_, _ = mgr.Exec(ctx, `
+			INSERT INTO issue_activities (id, issue_id, actor_id, action, field, new_value)
+			VALUES ($1, $2, NULL, 'state_changed', 'state_id', $3::jsonb)
+		`, id.New(), *ev.IssueID, newVal)
 		if broker != nil {
 			broker.Publish(ctx, realtime.Event{
 				Type:        "issue.updated",
@@ -276,6 +298,15 @@ func executeAction(ctx context.Context, mgr *db.Manager, broker *realtime.Broker
 		if tag.RowsAffected() == 0 {
 			return "", errors.New("issue not found")
 		}
+		if ev.Data == nil {
+			ev.Data = map[string]any{}
+		}
+		ev.Data["priority"] = priority
+		newVal, _ := json.Marshal(priority)
+		_, _ = mgr.Exec(ctx, `
+			INSERT INTO issue_activities (id, issue_id, actor_id, action, field, new_value)
+			VALUES ($1, $2, NULL, 'updated', 'priority', $3::jsonb)
+		`, id.New(), *ev.IssueID, newVal)
 		if broker != nil {
 			broker.Publish(ctx, realtime.Event{
 				Type:        "issue.updated",
@@ -313,6 +344,14 @@ func executeAction(ctx context.Context, mgr *db.Manager, broker *realtime.Broker
 		`, *ev.IssueID, labelID); err != nil {
 			return "", err
 		}
+		if ev.Data == nil {
+			ev.Data = map[string]any{}
+		}
+		newVal, _ := json.Marshal(labelID.String())
+		_, _ = mgr.Exec(ctx, `
+			INSERT INTO issue_activities (id, issue_id, actor_id, action, field, new_value)
+			VALUES ($1, $2, NULL, 'updated', 'label_id', $3::jsonb)
+		`, id.New(), *ev.IssueID, newVal)
 		if broker != nil {
 			broker.Publish(ctx, realtime.Event{
 				Type:        "issue.updated",
@@ -457,6 +496,9 @@ func recordLog(ctx context.Context, mgr *db.Manager, ruleID, wsID uuid.UUID, iss
 func Dispatch(ctx context.Context, mgr *db.Manager, broker *realtime.Broker, ev Event) error {
 	if mgr == nil || ev.WorkspaceID == uuid.Nil || ev.Trigger == "" {
 		return nil
+	}
+	if ev.Data == nil {
+		ev.Data = make(map[string]any)
 	}
 	rows, err := mgr.Query(ctx, `
 		SELECT id, workspace_id, project_id, name, description, trigger_event, conditions, actions, is_enabled
