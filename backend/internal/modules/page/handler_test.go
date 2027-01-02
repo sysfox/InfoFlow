@@ -97,3 +97,35 @@ func TestDeleteStoredKeysRemovesAttachmentFiles(t *testing.T) {
 		t.Fatal("expected attachment object to be deleted from storage")
 	}
 }
+
+func TestReplaceWikiLinksInMarkdown(t *testing.T) {
+	// Standard link + aliased link updated; similar longer title left untouched.
+	in := "See [[Old Title]] and [[Old Title|custom alias]] but not [[Old Title Extra]]."
+	got, changed := replaceWikiLinksInMarkdown(in, "Old Title", "New Title")
+	want := "See [[New Title]] and [[New Title|custom alias]] but not [[Old Title Extra]]."
+	if !changed || got != want {
+		t.Fatalf("got=(%q, %v), want=(%q, true)", got, changed, want)
+	}
+
+	// Literal replacement safely handles regex metacharacters.
+	metaIn := "Ref [[C++ (v2.0)]] and [[C++ (v2.0)|docs]]."
+	metaGot, metaChanged := replaceWikiLinksInMarkdown(metaIn, "C++ (v2.0)", "C++ v3")
+	metaWant := "Ref [[C++ v3]] and [[C++ v3|docs]]."
+	if !metaChanged || metaGot != metaWant {
+		t.Fatalf("meta got=(%q, %v), want=(%q, true)", metaGot, metaChanged, metaWant)
+	}
+
+	// No-op cases
+	if out, ch := replaceWikiLinksInMarkdown(in, "Old Title", "Old Title"); ch || out != in {
+		t.Fatalf("expected no-op for identical title, got (%q, %v)", out, ch)
+	}
+	if out, ch := replaceWikiLinksInMarkdown("plain text", "Old Title", "New Title"); ch || out != "plain text" {
+		t.Fatalf("expected no-op when link absent, got (%q, %v)", out, ch)
+	}
+}
+
+func TestEscapeLikePattern(t *testing.T) {
+	if got := escapeLikePattern(`100%_a\b`); got != `100\%\_a\\b` {
+		t.Fatalf("escapeLikePattern = %q, want %q", got, `100\%\_a\\b`)
+	}
+}

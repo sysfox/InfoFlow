@@ -466,6 +466,79 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, p)
 }
 
+const maxWikiLinkRenamePages = 500
+
+func escapeLikePattern(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+// replaceWikiLinksInMarkdown updates exact [[oldTitle]] and [[oldTitle|alias]] references
+// to newTitle using literal string replacement (no regex, zero ReDoS risk).
+func replaceWikiLinksInMarkdown(content, oldTitle, newTitle string) (string, bool) {
+	if oldTitle == "" || newTitle == "" || oldTitle == newTitle || !strings.Contains(content, "[["+oldTitle) {
+		return content, false
+	}
+	repl := strings.NewReplacer(
+		"[["+oldTitle+"]]", "[["+newTitle+"]]",
+		"[["+oldTitle+"|", "[["+newTitle+"|",
+	)
+	updated := repl.Replace(content)
+	return updated, updated != content
+}
+
+func renameWikiLinksInWorkspace(ctx context.Context, tx pgx.Tx, wsID, renamedPageID uuid.UUID, oldTitle, newTitle string) ([]uuid.UUID, error) {
+	if oldTitle == "" || newTitle == "" || oldTitle == newTitle {
+		return nil, nil
+	}
+	pattern := "%[[" + escapeLikePattern(oldTitle) + "%"
+	rows, err := tx.Query(ctx, `
+		SELECT id, content
+		FROM pages
+		WHERE workspace_id = $1
+		  AND id <> $2
+		  AND content LIKE $3 ESCAPE '\'
+		ORDER BY updated_at DESC
+		LIMIT $4
+		FOR UPDATE
+	`, wsID, renamedPageID, pattern, maxWikiLinkRenamePages)
+	if err != nil {
+		return nil, err
+	}
+	type candidate struct {
+		id      uuid.UUID
+		content string
+	}
+	var updates []candidate
+	for rows.Next() {
+		var c candidate
+		if scanErr := rows.Scan(&c.id, &c.content); scanErr != nil {
+			rows.Close()
+			return nil, scanErr
+		}
+		if next, changed := replaceWikiLinksInMarkdown(c.content, oldTitle, newTitle); changed {
+			updates = append(updates, candidate{id: c.id, content: next})
+		}
+	}
+	rowsErr := rows.Err()
+	rows.Close()
+	if rowsErr != nil {
+		return nil, rowsErr
+	}
+
+	updatedIDs := make([]uuid.UUID, 0, len(updates))
+	for _, u := range updates {
+		if _, err := tx.Exec(ctx, `
+			UPDATE pages
+			SET content = $1, updated_at = NOW()
+			WHERE id = $2 AND workspace_id = $3
+		`, u.content, u.id, wsID); err != nil {
+			return nil, err
+		}
+		updatedIDs = append(updatedIDs, u.id)
+	}
+	return updatedIDs, nil
+}
+
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
 	if err != nil {
@@ -579,6 +652,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	oldTitle := curTitle
 	if req.Title != nil {
 		title := strings.TrimSpace(*req.Title)
 		if title == "" || len(title) > 300 {
@@ -616,6 +690,15 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var renamedLinkPageIDs []uuid.UUID
+	if curTitle != oldTitle {
+		renamedLinkPageIDs, err = renameWikiLinksInWorkspace(ctx, tx, wsID, pageID, oldTitle, curTitle)
+		if err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -632,6 +715,14 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		ProjectID:   updated.ProjectID,
 		EntityID:    &pageID,
 	})
+	for _, refID := range renamedLinkPageIDs {
+		idCopy := refID
+		h.broker.Publish(ctx, realtime.Event{
+			Type:        "page.updated",
+			WorkspaceID: wsID,
+			EntityID:    &idCopy,
+		})
+	}
 	if req.Content != nil {
 		if err := pageext.SyncLinksFromMarkdownForUser(ctx, h.db, wsID, pageID, principal.UserID, curContent); err != nil {
 			slog.Warn("page backlink sync failed on update", "page_id", pageID, "err", err)
