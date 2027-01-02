@@ -968,6 +968,10 @@ func (h *Handler) UpdateMessage(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to update messages"))
 		return
 	}
+	if ch.IsArchived {
+		httpx.WriteError(w, httpx.Forbidden("CHANNEL_ARCHIVED", "cannot modify messages in an archived channel"))
+		return
+	}
 
 	var existingAuthor *uuid.UUID
 	var existingBody string
@@ -1060,6 +1064,10 @@ func (h *Handler) DeleteMessage(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to delete messages"))
 		return
 	}
+	if ch.IsArchived {
+		httpx.WriteError(w, httpx.Forbidden("CHANNEL_ARCHIVED", "cannot delete messages in an archived channel"))
+		return
+	}
 
 	var existingAuthor *uuid.UUID
 	err = h.db.QueryRow(r.Context(), `
@@ -1120,6 +1128,10 @@ func (h *Handler) SetPin(w http.ResponseWriter, r *http.Request) {
 	}
 	if !acc.canWrite {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to pin messages"))
+		return
+	}
+	if ch.IsArchived {
+		httpx.WriteError(w, httpx.Forbidden("CHANNEL_ARCHIVED", "cannot pin messages in an archived channel"))
 		return
 	}
 
@@ -1183,6 +1195,10 @@ func (h *Handler) ToggleMessageReaction(w http.ResponseWriter, r *http.Request) 
 	}
 	if !acc.canWrite {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to react to messages"))
+		return
+	}
+	if ch.IsArchived {
+		httpx.WriteError(w, httpx.Forbidden("CHANNEL_ARCHIVED", "cannot react to messages in an archived channel"))
 		return
 	}
 
@@ -1285,6 +1301,10 @@ func (h *Handler) RemoveMessageReaction(w http.ResponseWriter, r *http.Request) 
 	}
 	if !acc.canWrite {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to modify reactions"))
+		return
+	}
+	if ch.IsArchived {
+		httpx.WriteError(w, httpx.Forbidden("CHANNEL_ARCHIVED", "cannot modify reactions in an archived channel"))
 		return
 	}
 	var exists bool
