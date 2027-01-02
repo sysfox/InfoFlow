@@ -6,6 +6,43 @@ InfoFlow 的所有重要变更均记录于此文件。
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-02
+
+### Security
+- **跨栈 SSRF 与本地能力门控加固**：
+  - **C-1**：打印机云代理（Bambu / FlashForge）与 `camera_stream_url` 增加官方域名白名单、禁重定向、保留/IMDS/CGNAT/NAT64 IP 拦截，并在 Rust 网关新增默认关闭的本地能力开关 `allow_printer_control`（既有节点需显式设置 `allow_printer_control = true` 或 `--allow-printer-control` 重新注册）。
+  - **H-4 / M-1 / M-16**：OTA 与监控探针双端（Go/Rust）禁用重定向并在建连期钉选 IP 拦截保留地址；`resolvePublicURL` 仅信任 `TrustedProxies` 且安装命令改用 `INFOFLOW_AUTH_CODE` 环境变量；切片器 `browser_direct` 严格限制为无路径前缀的回环源并强制携带 `X-Requested-With: InfoFlow`。
+- **认证、PAT Scope、多租户隔离与会话安全**：
+  - **H-1**：全量 HTTP 路由与 MCP 工具挂载 PAT 细粒度 `scopes`（`/nodes`、`/printers`、`/slicer`、`/compute`、`/admin` 需显式对应域 scope）。
+  - **H-2**：`slicer`、`entitylink`、`pageext`、`mcp` 四处统一补齐 `compute_node_members` 成员级 ACL。
+  - **H-3 / M-2 / M-3 / M-4 / M-5**：告警 Webhook HMAC 密钥按工作区域分离并禁重定向；SSE 心跳重验 `api_tokens` 吊销状态与算力 ACL；禁用用户事务内清理会话并防 Redis 并发复活；`OptionalAuth` 与登录/注册/初始化/匿名邀请接收强制 Origin/CSRF 与 JSON `Content-Type` 校验，并限制超大密码输入 DoS。
+  - **H-5 / H-6 / H-7 / M-7 ~ M-10 / L-4 / L-5**：收紧 Wiki 重命名（仅限可写未锁定页并透传真实 `ProjectID`）、锁定页公开分享与附件权限、`inbox` `PATCH` 可见性与 Guest 通知过滤、自动化 Webhook 脱敏、Guest 禁看工作量/关注者邮箱/项目内部成员邮箱、共享视图与跨项目关联删除权限、`guest ↔ member` 角色对账及 OKR 私有链接脱敏。
+- **边缘节点、安装脚本、伴侣与部署加固**：
+  - **H-8 / H-9 / M-12 / M-20**：`install-compute.sh` 禁止 root 写入用户 `~/.config/autostart` 符号链接并校验 PID 身份；`install-agent.sh` 保护自定义 `--config`、校验非符号链接、拒绝 `--auth-code` 命令行明文；`install-compute.ps1` 检查 `icacls` 退出码并按路径过滤进程；全部安装器与子进程剥离 `INFOFLOW_AUTH_CODE`；`orca-worker` 默认强制认证 Token、禁止 `*` CORS 并拦截 `..` 文件名逃逸。
+  - **H-10 / H-12 / H-13 / M-13 / M-19**：Bambu FTPS 拦截 CRLF/路径穿越、脱敏 `PASS` 错误并流式落盘至 `0o600` 临时文件（限容量与 TTL）；FlashForge TCP 8899 拦截控制字符；`.3mf` 与 MJPEG 流限制解压/缓冲内存，修复 chunked 解码溢出；`compute-agent` `dispatch_job` 原子校验 `paused` 与并发上限、`clamp_bundle_max_bytes` 钳制本地上限、`process_tree.rs` 持有 Win32 进程句柄防 PID 复用误杀、托管 OrcaSlicer 强制 SHA-256 校验、更新器防降级与 `O_NOFOLLOW` 暂存并修复 `gc.rs` 缓存清理与 `local_gui.rs` 读头超时。
+  - **M-6 / M-14 / M-15 / M-17 / M-18 / L-1 / L-10**：备份归档流式处理并拦截非普通文件/符号链接；Nginx 与内嵌 WebUI 补齐 SPA CSP、透传上游 `X-Forwarded-Proto`、Compose 默认绑定 `127.0.0.1`；管理端下载改用 `buildAuthHeaders()`；前端统一 URL 安全校验与 `.3mf` 解压 256 MiB 上限；管理端用户变更补写 `sysaudit`；CI PR 路径过滤补全。
+
+### Added
+- **Channels 团队即时沟通全面升级**：
+  - 支持 `@mention` 与管理员 `@all` 自动补全、高亮及 ACL 隔离的收件箱通知。
+  - 新增幂等 1v1 私聊（DM）API（严格双人 ACL）与侧栏 DM 分区/发起选择器。
+  - 支持图片/文件上传、`Ctrl+V` 粘贴截图、拖拽上传及消息图片灯箱预览。
+  - 支持频道内消息搜索、`Ctrl+K` 全局检索 ACL 过滤的频道消息，以及消息一键转任务。
+- **高效协作与导航增强**：
+  - 新增全站可复用 `ImageLightbox`（接入 Wiki、任务附件、频道）；`新建任务` 支持 Bug 模板、粘贴截图与默认关注；任务抽屉将附件前置。
+  - Wiki 新增折叠 TOC 大纲与 `.md` 导出；时间线新增「未排期任务」折叠抽屉；新增全局快捷键帮助弹窗（`?`）与 `c` / `j` / `k` 导航。
+  - `关联实体` 与 `自动化` 动作改为搜索下拉与选项选择器（告别手填 UUID）；`汇报` 支持 Markdown 复制/导出；邀请页补充邀请人/项目/角色/到期时间与隐私说明及密码显隐切换。
+  - 侧栏 `3D 切片` 归入 `基础设施`、统一项目菜单顺序、无硬件时概览页展示任务 KPI、侧栏 `收件箱` 角标与顶栏铃铛实时同步、暗色主按钮提升至 WCAG AA 对比度。
+- **运维监控与数据一致性**：`Prometheus` 注入 `RuntimeFunc`；HTTP `p99` 延迟统计剔除 SSE 长连接；新增 `/admin/migrations` 路由与 `/admin/logs` 加载骨架屏；`auth.ProjectAccess.IsArchived` 并在 14 个项目子模块统一拦截归档项目写操作。
+
+### Fixed
+- **数据库、并发环与业务逻辑**：`BusinessTables` 补登 `slicer_presets`/`slicer_workers`（防恢复/备库同步级联清空配置）；`0010` 回滚前清理冲突发布记录；`issue`/`page`/`issuerelation` 引入事务 advisory lock 与 `CYCLE` 防并发成环；`myissues` 批量删单清理附件/拦截归档/失效缓存；`cycles/rollover` 路由去重；5 个列表接口将 ACL 下推至 SQL `LIMIT/OFFSET` 前；模板 UTF-8 安全截断与全局模板展示；`alertroute` 落库后再扣冷却并允许绑定算力节点；`intake`/`automation`/`gitlink` 补齐钩子与缓存失效；`channel` 归档只读保护；支持连字符项目标识符（`FE-CORE-42`）；修复 `search` `COUNT(*)` 漏引用参数（`42P18`）与频道检索 `uuid = text` 类型推导错误。
+- **前端体验与边界修复**：修复 Channels 权限 UI、Guest 守卫、手机端单栏布局、消息正序与 Markdown 渲染；修复 Guest 项目成员邮箱泄露并增加私有项目 Admin 可见性提示；修复 Guest 假按钮/路由守卫与看板卡片点击；修复 Member `nodes` 403 报错并补充节点/打印机空态引导；修复 `创建迭代`/`创建模块` 弹窗转圈滞留、`汇报` 卡死骨架、白板 URL/重复按钮、切片 `0.0 g` 警告、告警路由只读标签、打印机媒体失败内联错误、切换工作区遥测残留及全站默认状态/优先级/通知汉化与原始 Markdown 剥离。
+- **边缘协议稳定性**：Bambu 6000 端口相机出错后重置流、实时遥测断线即推 `offline` 并自动重连；FlashForge TCP 8899 上传出错重置流并校验 `jog` 有限数；`uninstall` 优雅禁用并停止 systemd 单元。
+
+### Tests
+- 对齐 `CreateIssueModal` 与 `NodesPage` RBAC 单测、`ws_protocol_integration` 回环探针 SSRF 拦截断言，并补充覆盖全部安全与逻辑修复的 Go/Rust/Vitest 单元测试。
+
 ## [0.6.1] - 2026-12-30
 
 ### Added
