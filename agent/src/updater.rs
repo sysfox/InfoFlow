@@ -289,12 +289,38 @@ pub async fn perform_update(
         .await;
         return Ok(());
     }
-    if cmd.sha256.trim().len() != 64 {
+    if !is_semver_newer(target_version, AGENT_VERSION) {
+        return fail_update(
+            out_tx,
+            &cmd,
+            None,
+            format!(
+                "refusing non-upgrade update version '{}' (current '{}')",
+                target_version, AGENT_VERSION
+            ),
+        )
+        .await;
+    }
+    if cmd.sha256.trim().len() != 64 || !cmd.sha256.trim().chars().all(|c| c.is_ascii_hexdigit()) {
         return fail_update(
             out_tx,
             &cmd,
             None,
             "missing or invalid SHA-256 digest in update command".into(),
+        )
+        .await;
+    }
+    // Validate optional signature format (full cryptographic verification requires a pinned
+    // asymmetric public key distributed with the agent; backend currently signs with server HMAC).
+    let sig_trimmed = cmd.signature.trim();
+    if !sig_trimmed.is_empty()
+        && (sig_trimmed.len() != 64 || !sig_trimmed.chars().all(|c| c.is_ascii_hexdigit()))
+    {
+        return fail_update(
+            out_tx,
+            &cmd,
+            None,
+            "malformed release signature digest in update command".into(),
         )
         .await;
     }
@@ -587,7 +613,12 @@ pub async fn perform_update(
     // Allow WS frame to flush
     tokio::time::sleep(Duration::from_millis(400)).await;
 
-    restart_agent_process(&current_exe, config_path);
+    let exe_for_restart = current_exe.clone();
+    let cfg_for_restart = config_path.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        restart_agent_process(&exe_for_restart, &cfg_for_restart);
+    })
+    .await;
     Ok(())
 }
 
@@ -596,7 +627,9 @@ pub fn restart_agent_process(
     #[cfg_attr(not(unix), allow(unused_variables))] config_path: &Path,
 ) {
     // If managed by systemd, let systemd perform clean restart.
-    if std::path::Path::new("/run/systemd/system").exists() {
+    if std::env::var_os("INVOCATION_ID").is_some()
+        && std::path::Path::new("/run/systemd/system").exists()
+    {
         if let Ok(st) = Command::new("systemctl")
             .args(["is-active", "--quiet", "infoflow-agent"])
             .status()
@@ -628,6 +661,14 @@ pub fn restart_agent_process(
             .args(["run", "--config", &config_path.to_string_lossy()])
             .exec();
         error!("exec failed: {}", err);
+        let backup_path = PathBuf::from(format!("{}.bak", exe_path.display()));
+        if backup_path.exists() {
+            if let Err(restore_err) = fs::rename(&backup_path, exe_path) {
+                error!(error = %restore_err, "failed to restore backup binary after exec failure");
+            } else {
+                error!("restored backup binary after exec failure");
+            }
+        }
     }
 }
 
@@ -793,5 +834,47 @@ mod tests {
         assert_eq!(env.msg_type, "update_status");
         let payload = env.payload.expect("expected payload");
         assert_eq!(payload["stage"], "failed");
+    }
+
+    #[tokio::test]
+    async fn test_perform_update_rejects_downgrade_and_malformed_signature() {
+        let cfg = AgentConfig {
+            master_url: "https://panel.example.com".into(),
+            node_id: "node-1".into(),
+            node_token: "ifnd_tok".into(),
+            telemetry_interval_sec: 2,
+            auto_update: true,
+            auto_update_check_sec: 3600,
+            allow_remote_exec: true,
+            allow_terminal: true,
+            allow_file_manage: true,
+            allow_printer_control: false,
+        };
+        let (tx, _rx) = mpsc::channel(8);
+        let downgrade = UpdateCommandPayload {
+            release_id: "rel-old".into(),
+            version: "0.0.1".into(),
+            download_url: "https://panel.example.com/api/v1/agent/releases/rel-old/download".into(),
+            sha256: "a".repeat(64),
+            signature: String::new(),
+            size_bytes: 100,
+        };
+        assert!(perform_update(&cfg, Path::new("/tmp/config.toml"), downgrade, &tx)
+            .await
+            .unwrap_err()
+            .contains("non-upgrade"));
+
+        let bad_sig = UpdateCommandPayload {
+            release_id: "rel-sig".into(),
+            version: "9.9.9".into(),
+            download_url: "https://panel.example.com/api/v1/agent/releases/rel-sig/download".into(),
+            sha256: "a".repeat(64),
+            signature: "not-a-hex-digest".into(),
+            size_bytes: 100,
+        };
+        assert!(perform_update(&cfg, Path::new("/tmp/config.toml"), bad_sig, &tx)
+            .await
+            .unwrap_err()
+            .contains("signature"));
     }
 }
