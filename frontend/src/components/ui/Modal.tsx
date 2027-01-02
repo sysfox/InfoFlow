@@ -95,6 +95,12 @@ export function Modal({
       if (!dialog.open) {
         dialog.showModal();
       }
+      const focusTarget = dialog.querySelector<HTMLElement>(
+        "[data-autofocus], input:not([type='hidden']):not(:disabled), textarea:not(:disabled), select:not(:disabled)"
+      );
+      if (focusTarget) {
+        focusTarget.focus();
+      }
     } else if (dialog.open) {
       animatedClose();
     }
@@ -143,9 +149,18 @@ export function Modal({
   return (
     <dialog
       ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
       {...({ closedby: dismissOnBackdrop ? "any" : "closerequest" } as Record<string, string>)}
       aria-labelledby={title ? titleId : undefined}
       aria-describedby={description ? descId : undefined}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && !e.nativeEvent.isComposing && !e.defaultPrevented) {
+          e.preventDefault();
+          e.stopPropagation();
+          requestClose();
+        }
+      }}
       onCancel={(e) => {
         e.preventDefault();
         requestClose();
