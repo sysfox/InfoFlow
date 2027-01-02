@@ -563,6 +563,21 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(req.Password) > maxPasswordLen {
+		_ = auth.VerifyPassword(dummyPasswordHash, "oversized-password-rejected")
+		sysaudit.RecordFromRequest(r, sysaudit.Event{
+			Level:      sysaudit.LevelSecurity,
+			Category:   sysaudit.CategoryAuth,
+			Action:     "auth.login.failed",
+			Outcome:    sysaudit.OutcomeFailure,
+			Message:    "login failed: invalid credentials",
+			ActorEmail: email,
+			HTTPStatus: sysaudit.IntPtr(http.StatusUnauthorized),
+		})
+		httpx.WriteError(w, httpx.Unauthorized("invalid email or password"))
+		return
+	}
+
 	if err := h.checkRateLimitKey(r, "login:"+httpx.ClientIP(r)+":"+hashRateLimitToken(email)); err != nil {
 		httpx.WriteErrorForRequest(w, r, err)
 		return
@@ -834,6 +849,10 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.CurrentPassword == "" {
 		httpx.WriteError(w, httpx.BadRequest("VALIDATION_ERROR", "current_password is required"))
+		return
+	}
+	if len(req.CurrentPassword) > maxPasswordLen {
+		httpx.WriteError(w, httpx.Unauthorized("current password is incorrect"))
 		return
 	}
 	if err := validatePassword(req.NewPassword); err != nil {
