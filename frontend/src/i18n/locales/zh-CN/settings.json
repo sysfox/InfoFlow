@@ -169,7 +169,13 @@
     "searchPlaceholder": "搜索姓名或邮箱...",
     "allRoles": "全部角色",
     "noMatches": "没有匹配的成员",
-    "resetPassword": "重置密码"
+    "resetPassword": "重置密码",
+    "handoffLoading": "正在检查未完成任务...",
+    "handoffCount": "当前名下有 {{count}} 个未完成任务",
+    "handoffNoIssues": "名下暂无未完成任务。",
+    "handoffReassignLabel": "移除前转交给（可选）",
+    "handoffLeaveUnchanged": "保持原负责人不变",
+    "handoffAndRemoved": "已转交 {{count}} 个任务并移除 {{name}}。"
   },
   "wsInvites": {
     "adminsOnlyDescription": "仅工作区所有者或管理员可以查看和管理邀请链接。",

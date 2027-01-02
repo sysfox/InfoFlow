@@ -169,7 +169,13 @@
     "searchPlaceholder": "Search name or email...",
     "allRoles": "All roles",
     "noMatches": "No matching members",
-    "resetPassword": "Reset password"
+    "resetPassword": "Reset password",
+    "handoffLoading": "Checking assigned open issues...",
+    "handoffCount": "{{count}} open assigned issue(s)",
+    "handoffNoIssues": "No open assigned issues.",
+    "handoffReassignLabel": "Reassign open issues to (optional)",
+    "handoffLeaveUnchanged": "Keep current assignee",
+    "handoffAndRemoved": "Reassigned {{count}} issue(s) and removed {{name}}."
   },
   "wsInvites": {
     "adminsOnlyDescription": "Only workspace Owners or Admins can view and manage invite links.",

@@ -19,6 +19,18 @@ import {
 } from "../constants";
 import { ResetPasswordModal } from "./ResetPasswordModal";
 
+interface HandoffPreviewResponse {
+  open_issue_count: number;
+  issues: Array<{
+    id: string;
+    identifier: string;
+    title: string;
+    project_name: string;
+    state_name: string;
+    priority: string;
+  }>;
+}
+
 const ALL_ROLES: WorkspaceRole[] = ["owner", "admin", "member", "guest"];
 
 export function MembersSection({ workspace }: { workspace: Workspace }) {
@@ -38,8 +50,21 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
   const [feedbackError, setFeedbackError] = useState("");
   const [feedbackSuccess, setFeedbackSuccess] = useState("");
   const [targetMember, setTargetMember] = useState<WorkspaceMemberRow | null>(null);
+  const [handoffTargetId, setHandoffTargetId] = useState("");
   const [removeError, setRemoveError] = useState("");
   const [resetTarget, setResetTarget] = useState<WorkspaceMemberRow | null>(null);
+
+  const isRemovingOther = Boolean(targetMember && targetMember.user_id !== user?.id && isManager);
+
+  const handoffPreviewQuery = useQuery({
+    queryKey: ["member-handoff-preview", workspace.id, targetMember?.user_id],
+    queryFn: () =>
+      api.getData<HandoffPreviewResponse>(
+        `/api/v1/workspaces/${workspace.id}/members/${targetMember!.user_id}/handoff-preview`
+      ),
+    enabled: isRemovingOther,
+    retry: false,
+  });
 
   const membersQuery = useQuery({
     queryKey: ["workspace-members", workspace.id],
@@ -86,11 +111,28 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
   });
 
   const removeMutation = useMutation({
-    mutationFn: (member: WorkspaceMemberRow) =>
-      api.delete(`/api/v1/workspaces/${workspace.id}/members/${member.user_id}`),
-    onSuccess: async (_data, member) => {
+    mutationFn: async ({
+      member,
+      reassignTo,
+    }: {
+      member: WorkspaceMemberRow;
+      reassignTo: string;
+    }) => {
+      let reassignedCount = 0;
+      if (reassignTo && member.user_id !== user?.id) {
+        const res = await api.postData<{ reassigned_count: number }>(
+          `/api/v1/workspaces/${workspace.id}/members/${member.user_id}/handoff`,
+          { target_user_id: reassignTo }
+        );
+        reassignedCount = res?.reassigned_count ?? 0;
+      }
+      await api.delete(`/api/v1/workspaces/${workspace.id}/members/${member.user_id}`);
+      return { reassignedCount };
+    },
+    onSuccess: async (result, { member }) => {
       const isSelf = member.user_id === user?.id;
       setTargetMember(null);
+      setHandoffTargetId("");
       setRemoveError("");
       setFeedbackError("");
       if (isSelf) {
@@ -100,10 +142,18 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
         navigate("/", { replace: true });
         return;
       }
-      setFeedbackSuccess(t("settings:wsMembers.removedMember", { name: member.name }));
+      setFeedbackSuccess(
+        result.reassignedCount > 0
+          ? t("settings:wsMembers.handoffAndRemoved", {
+              count: result.reassignedCount,
+              name: member.name,
+            })
+          : t("settings:wsMembers.removedMember", { name: member.name })
+      );
       void queryClient.invalidateQueries({ queryKey: ["workspace-members", workspace.id] });
       void queryClient.invalidateQueries({ queryKey: ["project-members", workspace.id] });
       void queryClient.invalidateQueries({ queryKey: ["projects", workspace.id] });
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
     },
     onError: (err) => {
       if (err instanceof ApiError && err.code === "LAST_OWNER") {
@@ -291,6 +341,7 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
                               size="sm"
                               onClick={() => {
                                 setRemoveError("");
+                                setHandoffTargetId("");
                                 setTargetMember(member);
                               }}
                               className="text-danger-primary hover:bg-danger-subtle hover:text-danger-primary"
@@ -343,9 +394,14 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
 
       <ConfirmDeleteModal
         open={Boolean(targetMember)}
-        onClose={() => setTargetMember(null)}
+        onClose={() => {
+          setTargetMember(null);
+          setHandoffTargetId("");
+        }}
         onConfirm={() => {
-          if (targetMember) removeMutation.mutate(targetMember);
+          if (targetMember) {
+            removeMutation.mutate({ member: targetMember, reassignTo: handoffTargetId });
+          }
         }}
         title={
           targetMember?.user_id === user?.id
@@ -371,11 +427,50 @@ export function MembersSection({ workspace }: { workspace: Workspace }) {
               {t("settings:wsMembers.leaveModalDescAfter")}
             </>
           ) : (
-            <>
-              {t("settings:wsMembers.removeModalDescBefore")}
-              <strong className="text-primary">{targetMember?.name}</strong>
-              {t("settings:wsMembers.removeModalDescMid", { email: targetMember?.email ?? "" })}
-            </>
+            <div className="space-y-3">
+              <p>
+                {t("settings:wsMembers.removeModalDescBefore")}
+                <strong className="text-primary">{targetMember?.name}</strong>
+                {t("settings:wsMembers.removeModalDescMid", { email: targetMember?.email ?? "" })}
+              </p>
+              {handoffPreviewQuery.isLoading ? (
+                <div className="flex items-center gap-2 text-12 text-tertiary">
+                  <Spinner size="xs" />
+                  <span>{t("settings:wsMembers.handoffLoading")}</span>
+                </div>
+              ) : handoffPreviewQuery.data && handoffPreviewQuery.data.open_issue_count > 0 ? (
+                <div className="rounded-md border border-subtle bg-layer-1 p-3 space-y-2 text-12">
+                  <p className="font-medium text-primary">
+                    {t("settings:wsMembers.handoffCount", {
+                      count: handoffPreviewQuery.data.open_issue_count,
+                    })}
+                  </p>
+                  <label className="block space-y-1">
+                    <span className="text-secondary">
+                      {t("settings:wsMembers.handoffReassignLabel")}
+                    </span>
+                    <select
+                      value={handoffTargetId}
+                      onChange={(e) => setHandoffTargetId(e.target.value)}
+                      className="h-8 w-full rounded-md border border-subtle bg-surface-1 px-2 text-12 text-primary outline-none focus:border-accent-strong"
+                    >
+                      <option value="">{t("settings:wsMembers.handoffLeaveUnchanged")}</option>
+                      {members
+                        .filter((m) => m.user_id !== targetMember?.user_id)
+                        .map((m) => (
+                          <option key={m.user_id} value={m.user_id}>
+                            {m.name} ({m.email})
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                </div>
+              ) : handoffPreviewQuery.data ? (
+                <p className="text-12 text-tertiary">
+                  {t("settings:wsMembers.handoffNoIssues")}
+                </p>
+              ) : null}
+            </div>
           )
         }
         confirmText={
