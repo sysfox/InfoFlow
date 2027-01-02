@@ -30,6 +30,7 @@ struct EnrollRequest {
     allow_remote_exec: bool,
     allow_terminal: bool,
     allow_file_manage: bool,
+    allow_printer_control: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,6 +80,7 @@ pub struct EnrollOptions {
     pub name: Option<String>,
     pub config_path: PathBuf,
     pub data_root: Option<PathBuf>,
+    pub allow_printer_control: bool,
 }
 
 pub async fn run_enroll(opts: EnrollOptions) -> Result<ComputeAgentConfig, String> {
@@ -96,6 +98,9 @@ pub async fn run_enroll(opts: EnrollOptions) -> Result<ComputeAgentConfig, Strin
     let mut cfg = ComputeAgentConfig::load_or_default(&opts.config_path)?;
     if let Some(root) = opts.data_root {
         cfg.data_root = root.to_string_lossy().into_owned();
+    }
+    if opts.allow_printer_control {
+        cfg.allow_printer_control = true;
     }
     cfg.normalize();
 
@@ -129,6 +134,7 @@ pub async fn run_enroll(opts: EnrollOptions) -> Result<ComputeAgentConfig, Strin
         allow_remote_exec: false,
         allow_terminal: false,
         allow_file_manage: false,
+        allow_printer_control: cfg.allow_printer_control,
     };
 
     let client = reqwest::Client::builder()

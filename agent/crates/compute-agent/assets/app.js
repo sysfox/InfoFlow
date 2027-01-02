@@ -71,6 +71,8 @@
       'policy.allowRemoteEnvDesc': '关闭后主控无法切换环境只读状态或创建/删除 Conda 环境。',
       'policy.allowSlicerTitle': '允许作为 OrcaSlicer 切片引擎',
       'policy.allowSlicerDesc': '关闭后主控无法将 3D 切片任务分派到本机。',
+      'policy.allowPrinterControlTitle': '允许控制局域网 3D 打印机',
+      'policy.allowPrinterControlDesc': '默认关闭。开启后主控可通过本机转发打印机指令与摄像头流。',
       'policy.orcaBin': 'OrcaSlicer 路径（留空自动检测）',
       'policy.installSlicer': '自动安装 OrcaSlicer',
       'policy.slicerReady': '已就绪',
@@ -154,6 +156,8 @@
       'policy.allowRemoteEnvDesc': 'When off, Master cannot toggle env read-only or create/delete Conda envs.',
       'policy.allowSlicerTitle': 'Allow as OrcaSlicer Engine',
       'policy.allowSlicerDesc': 'When off, Master cannot dispatch 3D slicing jobs to this host.',
+      'policy.allowPrinterControlTitle': 'Allow LAN 3D Printer Control',
+      'policy.allowPrinterControlDesc': 'Off by default. When on, Master can relay printer commands and camera streams via this host.',
       'policy.orcaBin': 'OrcaSlicer Path (auto-detect if blank)',
       'policy.installSlicer': 'Install OrcaSlicer',
       'policy.slicerReady': 'Ready',
@@ -1265,6 +1269,8 @@
       qs('#cfg-max-bundle').value = c.max_bundle_mb || 1024;
       qs('#cfg-auto-update').checked = !!c.auto_update;
       qs('#cfg-allow-slicer').checked = c.allow_slicer !== false;
+      const allowPrinterEl = qs('#cfg-allow-printer-control');
+      if (allowPrinterEl) allowPrinterEl.checked = c.allow_printer_control === true;
       const allowRemoteEnvEl = qs('#cfg-allow-remote-env');
       if (allowRemoteEnvEl) allowRemoteEnvEl.checked = c.allow_remote_env_manage !== false;
       qs('#cfg-orca-bin').value = c.orca_slicer_bin || '';
@@ -1341,6 +1347,7 @@
           max_bundle_mb: Number(qs('#cfg-max-bundle').value),
           auto_update: au,
           allow_slicer: qs('#cfg-allow-slicer').checked,
+          allow_printer_control: qs('#cfg-allow-printer-control') ? qs('#cfg-allow-printer-control').checked : false,
           allow_remote_env_manage: qs('#cfg-allow-remote-env') ? qs('#cfg-allow-remote-env').checked : true,
           orca_slicer_bin: qs('#cfg-orca-bin').value.trim(),
           shared_data_dirs: collectSharedDirsMap(),

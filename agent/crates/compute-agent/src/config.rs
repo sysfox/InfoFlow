@@ -108,6 +108,8 @@ pub struct ComputeAgentConfig {
     #[serde(default = "default_true")]
     pub allow_slicer: bool,
     #[serde(default)]
+    pub allow_printer_control: bool,
+    #[serde(default)]
     pub orca_slicer_bin: String,
     #[serde(default = "default_true")]
     pub allow_remote_env_manage: bool,
@@ -169,6 +171,7 @@ impl Default for ComputeAgentConfig {
             max_bundle_mb: DEFAULT_MAX_BUNDLE_MB,
             paused: false,
             allow_slicer: true,
+            allow_printer_control: false,
             orca_slicer_bin: String::new(),
             allow_remote_env_manage: true,
             env_read_only_overrides: HashMap::new(),
@@ -339,6 +342,7 @@ impl ComputeAgentConfig {
             default_timeout_sec: self.default_timeout_sec,
             max_bundle_mb: self.max_bundle_mb,
             allow_slicer: self.allow_slicer,
+            allow_printer_control: self.allow_printer_control,
             orca_slicer_bin: self.orca_slicer_bin.clone(),
             allow_remote_env_manage: self.allow_remote_env_manage,
             env_read_only_overrides: self.env_read_only_overrides.clone(),
@@ -388,12 +392,15 @@ mod tests {
         assert_eq!(cfg.global_max_concurrency, 1);
         assert_eq!(cfg.gc_retention_days, 30);
         assert_eq!(cfg.gc_disk_high_watermark_pct, 85);
+        assert!(!cfg.allow_printer_control);
+        assert!(!cfg.to_report().allow_printer_control);
         assert!(cfg.ensure_gui_token().unwrap());
         assert_eq!(cfg.gui_token.len(), 64);
 
         cfg.master_url = "https://panel.example.com/".into();
         cfg.node_id = "n-1".into();
         cfg.node_token = "ifnd_tok".into();
+        cfg.allow_printer_control = true;
         cfg.env_name_overrides
             .insert("conda:shared:mujoco-gpu".into(), "MuJoCo 5090".into());
         cfg.normalize();
@@ -403,6 +410,8 @@ mod tests {
         assert_eq!(loaded.master_url, "https://panel.example.com");
         assert_eq!(loaded.ws_url().unwrap(), "wss://panel.example.com/api/v1/agent/ws");
         assert_eq!(loaded.gui_token, cfg.gui_token);
+        assert!(loaded.allow_printer_control);
+        assert!(loaded.to_report().allow_printer_control);
         assert_eq!(
             loaded
                 .env_name_overrides

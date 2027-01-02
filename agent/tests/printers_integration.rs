@@ -74,8 +74,10 @@ async fn flashforge_pair_status_commands_upload_and_thumbnail() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let http_port = listener.local_addr().unwrap().port();
 
+    let server_detail_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let server_detail_hits_c = server_detail_hits.clone();
     let server = tokio::spawn(async move {
-        for _ in 0..10 {
+        loop {
             let Ok((mut sock, _)) = listener.accept().await else {
                 break;
             };
@@ -85,6 +87,7 @@ async fn flashforge_pair_status_commands_upload_and_thumbnail() {
                 write_json_response(&mut sock, json!({ "code": 0, "product": { "nozzleCnt": 1 } }))
                     .await;
             } else if first.starts_with("POST /detail ") {
+                server_detail_hits_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 write_json_response(
                     &mut sock,
                     json!({
@@ -230,7 +233,9 @@ async fn flashforge_pair_status_commands_upload_and_thumbnail() {
     assert_eq!(thumb.payload.unwrap()["content_type"], "image/png");
 
     hub.close_all().await;
-    let _ = server.await;
+    server.abort();
+    // 1x during pair + 1x during status(include_raw=true) — NOT 2x during status.
+    assert_eq!(server_detail_hits.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

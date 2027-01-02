@@ -1,5 +1,7 @@
 pub use bambulab;
 pub use flashforge;
+#[cfg(feature = "hub")]
+pub mod hub;
 pub use printer_core::{
     self, Axis, Brand, CalibrationRequest, CameraClient, CameraFrame, ConnectionMode,
     DiscoveredPrinter, ExtrusionCalibrationProfile, FanStatus, FanTarget, FilamentSlot, FileEntry,

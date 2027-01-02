@@ -577,6 +577,7 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                     "max_bundle_mb": cfg.max_bundle_mb,
                     "auto_update": cfg.auto_update,
                     "allow_slicer": cfg.allow_slicer,
+                    "allow_printer_control": cfg.allow_printer_control,
                     "orca_slicer_bin": cfg.orca_slicer_bin,
                     "allow_remote_env_manage": cfg.allow_remote_env_manage,
                     "env_read_only_overrides": cfg.env_read_only_overrides,
@@ -597,6 +598,7 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                 max_bundle_mb: Option<i64>,
                 auto_update: Option<bool>,
                 allow_slicer: Option<bool>,
+                allow_printer_control: Option<bool>,
                 orca_slicer_bin: Option<String>,
                 allow_remote_env_manage: Option<bool>,
                 shared_data_dirs: Option<HashMap<String, Vec<SharedDataDir>>>,
@@ -605,6 +607,7 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                 return LocalHttpResponse::json(400, json!({ "error": "invalid JSON" }));
             };
             let mut orca_changed = false;
+            let mut printer_ctl_disabled = false;
             let save_res = {
                 let mut g = rt.cfg.write().await;
                 if let Some(dr) = b.data_root {
@@ -633,6 +636,13 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                 if let Some(al) = b.allow_slicer {
                     g.allow_slicer = al;
                 }
+                if let Some(ap) = b.allow_printer_control {
+                    if g.allow_printer_control && !ap {
+                        printer_ctl_disabled = true;
+                    }
+                    g.allow_printer_control = ap;
+                    *rt.local_allow_printer_control.write().await = ap;
+                }
                 if let Some(ob) = b.orca_slicer_bin {
                     let next = ob.trim().to_string();
                     if next != g.orca_slicer_bin {
@@ -654,6 +664,9 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                     rt.push_config_report().await;
                     if orca_changed {
                         rt.push_capabilities().await;
+                    }
+                    if printer_ctl_disabled {
+                        rt.notify_config_changed();
                     }
                     LocalHttpResponse::json(200, json!({ "ok": true }))
                 }
@@ -715,10 +728,12 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                 name: b.name,
                 config_path: rt.config_path.clone(),
                 data_root: None,
+                allow_printer_control: false,
             })
             .await
             {
                 Ok(new_cfg) => {
+                    *rt.local_allow_printer_control.write().await = new_cfg.allow_printer_control;
                     *rt.cfg.write().await = new_cfg.clone();
                     rt.notify_config_changed();
                     LocalHttpResponse::json(
@@ -763,6 +778,7 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                 name: b.name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
                 config_path: rt.config_path.clone(),
                 data_root,
+                allow_printer_control: false,
             })
             .await
             {
@@ -803,6 +819,7 @@ pub async fn route_request(rt: Arc<ComputeRuntime>, req: LocalHttpRequest) -> Lo
                 autostart_registered = true;
             }
 
+            *rt.local_allow_printer_control.write().await = new_cfg.allow_printer_control;
             *rt.cfg.write().await = new_cfg.clone();
             rt.notify_config_changed();
 

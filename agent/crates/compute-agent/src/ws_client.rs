@@ -6,9 +6,10 @@ use crate::gc::{self, GcPolicy};
 use crate::telemetry::{self, ComputeTelemetryCollector};
 use crate::updater;
 use agent_common::protocol::{
-    clamp_telemetry_interval_ms, Envelope, RpcRequest, RpcResponse, TelemetryControlPayload,
-    UpdateCommandPayload,
+    clamp_telemetry_interval_ms, CameraClosePayload, CameraOpenPayload, Envelope, RpcRequest,
+    RpcResponse, TelemetryControlPayload, UpdateCommandPayload,
 };
+use printer_kit::hub::PrinterHub;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
@@ -116,10 +117,12 @@ pub struct ComputeRuntime {
     pub update_state: Arc<RwLock<updater::LocalUpdateState>>,
     pub slicer_install: Arc<RwLock<crate::slicer::SlicerInstallState>>,
     pub conda_ops: conda_ops::CondaOpManager,
+    pub local_allow_printer_control: Arc<RwLock<bool>>,
 }
 
 impl ComputeRuntime {
     pub fn new(cfg: ComputeAgentConfig, config_path: PathBuf) -> Self {
+        let local_allow_printer_control = Arc::new(RwLock::new(cfg.allow_printer_control));
         let envs = Arc::new(RwLock::new(crate::env_probe::detect_environments_with_config(
             Some(&cfg.data_root_path()),
             &cfg.env_read_only_overrides,
@@ -139,7 +142,14 @@ impl ComputeRuntime {
             update_state: Arc::new(RwLock::new(updater::LocalUpdateState::default())),
             slicer_install: Arc::new(RwLock::new(crate::slicer::SlicerInstallState::default())),
             conda_ops: conda_ops::CondaOpManager::new(),
+            local_allow_printer_control,
         }
+    }
+
+    /// Effective local capability ceiling for 3D printer control.
+    /// Remote sync messages may only restrict further, never enable above this value.
+    pub async fn effective_allow_printer_control(&self) -> bool {
+        *self.local_allow_printer_control.read().await && self.cfg.read().await.allow_printer_control
     }
 
     pub fn notify_config_changed(&self) {
@@ -305,6 +315,8 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
     let (mut ws_write, mut ws_read) = ws_stream.split();
     let (out_tx, mut out_rx) = mpsc::channel::<Envelope>(256);
     *rt.out_tx.write().await = Some(out_tx.clone());
+    let printer_hub = Arc::new(PrinterHub::new(out_tx.clone()));
+    let remote_allow_printer_control = Arc::new(std::sync::atomic::AtomicBool::new(true));
 
     let mut writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval(WS_PING_INTERVAL);
@@ -537,6 +549,13 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
                                     sec.clamp(1, 3600).saturating_mul(1000),
                                 ));
                             }
+                            if let Some(ap) = p.get("allow_printer_control").and_then(|v| v.as_bool()) {
+                                // Remote welcome may only restrict, never elevate above local ceiling.
+                                remote_allow_printer_control.store(ap, std::sync::atomic::Ordering::Release);
+                                if !ap {
+                                    printer_hub.stop_active_streams().await;
+                                }
+                            }
                         }
                     }
                     "telemetry_control" => {
@@ -544,6 +563,15 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
                             if let Ok(ctrl) = serde_json::from_value::<TelemetryControlPayload>(p) {
                                 if let Some(ms) = ctrl.telemetry_interval_ms.filter(|&v| v > 0) {
                                     let _ = interval_tx.send(clamp_telemetry_interval_ms(ms));
+                                }
+                                if let Some(raw_targets) = ctrl.printer_live_targets {
+                                    let allowed = rt.effective_allow_printer_control().await
+                                        && remote_allow_printer_control.load(std::sync::atomic::Ordering::Acquire);
+                                    if allowed {
+                                        printer_hub.set_live_targets_json(raw_targets).await;
+                                    } else {
+                                        printer_hub.set_live_targets_json(Vec::new()).await;
+                                    }
                                 }
                             }
                         }
@@ -603,8 +631,19 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
                         let req_id = env.id.clone().unwrap_or_default();
                         let tx = out_tx.clone();
                         let rt_c = rt.clone();
+                        let p_hub = printer_hub.clone();
+                        let remote_ap = remote_allow_printer_control.clone();
                         tokio::spawn(async move {
                             let resp = match env.payload.and_then(|v| serde_json::from_value::<RpcRequest>(v).ok()) {
+                                Some(rpc) if rpc.op.starts_with("printer_") => {
+                                    let allowed = rt_c.effective_allow_printer_control().await
+                                        && remote_ap.load(std::sync::atomic::Ordering::Acquire);
+                                    if !allowed {
+                                        RpcResponse::err("printer control disabled on this node")
+                                    } else {
+                                        p_hub.handle_rpc(&rpc.op, rpc.payload).await
+                                    }
+                                }
                                 Some(rpc) => handle_rpc(rt_c, rpc).await,
                                 None => RpcResponse::err("invalid RPC request"),
                             };
@@ -616,6 +655,40 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
                                 })
                                 .await;
                         });
+                    }
+                    "camera_open" => {
+                        let allowed = rt.effective_allow_printer_control().await
+                            && remote_allow_printer_control.load(std::sync::atomic::Ordering::Acquire);
+                        if let Some(p) = env.payload {
+                            if let Ok(open_req) = serde_json::from_value::<CameraOpenPayload>(p) {
+                                if !allowed {
+                                    let _ = out_tx.try_send(Envelope {
+                                        msg_type: "camera_exit".to_string(),
+                                        id: None,
+                                        payload: Some(json!({
+                                            "session_id": open_req.session_id,
+                                            "reason": "printer control disabled on this node"
+                                        })),
+                                    });
+                                } else if let Err(e) = printer_hub.open_camera_stream(open_req.clone()).await {
+                                    let _ = out_tx.try_send(Envelope {
+                                        msg_type: "camera_exit".to_string(),
+                                        id: None,
+                                        payload: Some(json!({
+                                            "session_id": open_req.session_id,
+                                            "reason": e
+                                        })),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    "camera_close" => {
+                        if let Some(p) = env.payload {
+                            if let Ok(cl) = serde_json::from_value::<CameraClosePayload>(p) {
+                                printer_hub.close_camera_stream(&cl.session_id).await;
+                            }
+                        }
                     }
                     "update" => {
                         if let Some(p) = env.payload {
@@ -644,6 +717,7 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
                     }
                     "config_sync" => {
                         if let Some(p) = env.payload {
+                            let mut stop_printers = false;
                             let changed = {
                                 let mut g = rt.cfg.write().await;
                                 let mut dirty = false;
@@ -654,6 +728,14 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
                                         dirty = true;
                                     }
                                 }
+                                // Local ceiling rule: remote config_sync may only restrict printer control,
+                                // never enable above the local config ceiling (and never persists over local config).
+                                if let Some(ap) = p.get("allow_printer_control").and_then(|v| v.as_bool()) {
+                                    remote_allow_printer_control.store(ap, std::sync::atomic::Ordering::Release);
+                                    if !ap {
+                                        stop_printers = true;
+                                    }
+                                }
                                 if dirty {
                                     g.normalize();
                                     if let Err(e) = g.save_atomic(&rt.config_path) {
@@ -662,6 +744,9 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
                                 }
                                 dirty
                             };
+                            if stop_printers {
+                                printer_hub.stop_active_streams().await;
+                            }
                             if changed {
                                 rt.push_config_report().await;
                             }
@@ -688,6 +773,8 @@ async fn connect_and_serve(rt: Arc<ComputeRuntime>, cfg: &ComputeAgentConfig) ->
     tel_task.abort();
     gc_task.abort();
     update_task.abort();
+    printer_hub.close_all().await;
+    drop(printer_hub);
     let _ = tokio::task::spawn_blocking(move || gpu_sampler_cleanup.stop()).await;
     drop(out_tx);
     let _ = tokio::time::timeout(Duration::from_secs(2), &mut writer).await;
@@ -1832,5 +1919,25 @@ mod tests {
         // Non-positive config clamps to at least 1 MiB.
         assert_eq!(clamp_bundle_max_bytes(10 * 1024 * 1024, 0), 1024 * 1024);
         assert_eq!(clamp_bundle_max_bytes(0, -5), 1024 * 1024);
+    }
+
+    #[tokio::test]
+    async fn printer_control_capability_defaults_false_and_enforces_local_ceiling() {
+        let root = std::env::temp_dir().join(format!("infoflow-printer-cap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let cfg = ComputeAgentConfig::default();
+        assert!(!cfg.allow_printer_control);
+        let rt = Arc::new(ComputeRuntime::new(cfg, root.join("config.toml")));
+        assert!(!rt.effective_allow_printer_control().await);
+
+        // Even if config.toml field were flipped without updating local ceiling, ceiling holds.
+        rt.cfg.write().await.allow_printer_control = true;
+        assert!(!rt.effective_allow_printer_control().await);
+
+        // When local ceiling is explicitly enabled, effective becomes true.
+        *rt.local_allow_printer_control.write().await = true;
+        assert!(rt.effective_allow_printer_control().await);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

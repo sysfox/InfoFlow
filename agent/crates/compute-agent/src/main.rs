@@ -39,6 +39,8 @@ enum Commands {
         config: Option<PathBuf>,
         #[arg(long)]
         data_root: Option<PathBuf>,
+        #[arg(long)]
+        allow_printer_control: bool,
     },
     /// Run the compute agent daemon with loopback local Web GUI and optional tray
     Run {
@@ -123,7 +125,7 @@ async fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
     maybe_attach_parent_console(&raw_args);
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    printer_kit::bambulab::tls::install_ring_provider();
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
@@ -156,6 +158,7 @@ async fn main() {
             name,
             config,
             data_root,
+            allow_printer_control,
         } => {
             let cfg_path = config.unwrap_or_else(default_config_path);
             match run_enroll(EnrollOptions {
@@ -164,6 +167,7 @@ async fn main() {
                 name,
                 config_path: cfg_path.clone(),
                 data_root,
+                allow_printer_control,
             })
             .await
             {
@@ -263,6 +267,7 @@ async fn main() {
                     println!("gui_port: {}", cfg.gui_port);
                     println!("paused: {}", cfg.paused);
                     println!("global_max_concurrency: {}", cfg.global_max_concurrency);
+                    println!("allow_printer_control: {}", cfg.allow_printer_control);
                 }
                 Err(e) => {
                     eprintln!("not enrolled: {}", e);

@@ -183,6 +183,8 @@ pub struct ComputeConfigReport {
     pub max_bundle_mb: i64,
     #[serde(default = "default_true")]
     pub allow_slicer: bool,
+    #[serde(default)]
+    pub allow_printer_control: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub orca_slicer_bin: String,
     #[serde(default = "default_true")]
