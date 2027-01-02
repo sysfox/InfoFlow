@@ -232,7 +232,12 @@ func TestHandlerRejectsInvalidUUIDParams(t *testing.T) {
 		{"RemoveIssue bad projId", http.MethodDelete, "/workspaces/" + valid + "/projects/bad/cycles/" + valid + "/issues/" + valid},
 		{"RemoveIssue bad cycleId", http.MethodDelete, "/workspaces/" + valid + "/projects/" + valid + "/cycles/bad/issues/" + valid},
 		{"RemoveIssue bad issueId", http.MethodDelete, "/workspaces/" + valid + "/projects/" + valid + "/cycles/" + valid + "/issues/bad"},
+		{"Rollover bad wsId", http.MethodPost, "/workspaces/bad/projects/" + valid + "/cycles/" + valid + "/rollover"},
+		{"Rollover bad projId", http.MethodPost, "/workspaces/" + valid + "/projects/bad/cycles/" + valid + "/rollover"},
+		{"Rollover bad cycleId", http.MethodPost, "/workspaces/" + valid + "/projects/" + valid + "/cycles/bad/rollover"},
 	}
+
+	r.Post("/workspaces/{wsId}/projects/{projId}/cycles/{cycleId}/rollover", h.Rollover)
 
 	principal := auth.Principal{UserID: uuid.New(), AuthKind: auth.AuthCookie}
 	for _, tc := range cases {
@@ -248,5 +253,65 @@ func TestHandlerRejectsInvalidUUIDParams(t *testing.T) {
 				t.Fatalf("expected INVALID_ID error code, got %s", rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestParseRolloverTarget(t *testing.T) {
+	sourceID := uuid.New()
+	targetID := uuid.New()
+
+	t.Run("valid distinct target", func(t *testing.T) {
+		got, err := parseRolloverTarget(sourceID, " "+targetID.String()+" ")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != targetID {
+			t.Fatalf("got %s, want %s", got, targetID)
+		}
+	})
+
+	t.Run("missing or blank target", func(t *testing.T) {
+		for _, raw := range []string{"", "   "} {
+			_, err := parseRolloverTarget(sourceID, raw)
+			var apiErr *httpx.APIError
+			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != "INVALID_TARGET_CYCLE" {
+				t.Fatalf("parseRolloverTarget(%q) err = %v, want 400 INVALID_TARGET_CYCLE", raw, err)
+			}
+		}
+	})
+
+	t.Run("malformed UUID", func(t *testing.T) {
+		_, err := parseRolloverTarget(sourceID, "not-a-uuid")
+		var apiErr *httpx.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != "INVALID_TARGET_CYCLE" {
+			t.Fatalf("err = %v, want 400 INVALID_TARGET_CYCLE", err)
+		}
+	})
+
+	t.Run("self rollover rejected", func(t *testing.T) {
+		_, err := parseRolloverTarget(sourceID, sourceID.String())
+		var apiErr *httpx.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != "INVALID_ROLLOVER" {
+			t.Fatalf("err = %v, want 400 INVALID_ROLLOVER", err)
+		}
+	})
+}
+
+func TestCycleRolloverSQLInvariants(t *testing.T) {
+	sql := cycleRolloverSQL
+	checks := []struct {
+		desc string
+		want string
+	}{
+		{"deletes from cycle_issues by source cycle", "DELETE FROM cycle_issues ci"},
+		{"scopes issues to project", "i.project_id = $3"},
+		{"excludes completed and cancelled states", "s.state_group NOT IN ('completed', 'cancelled')"},
+		{"inserts into target cycle idempotently", "ON CONFLICT (cycle_id, issue_id) DO NOTHING"},
+		{"returns moved count", "SELECT COUNT(*) FROM moved"},
+	}
+	for _, c := range checks {
+		if !strings.Contains(sql, c.want) {
+			t.Errorf("cycleRolloverSQL missing %s (%q)", c.desc, c.want)
+		}
 	}
 }

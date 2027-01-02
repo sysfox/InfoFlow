@@ -627,3 +627,158 @@ func (h *Handler) RemoveIssue(w http.ResponseWriter, r *http.Request) {
 	})
 	httpx.WriteJSON(w, http.StatusOK, updated)
 }
+
+type rolloverRequest struct {
+	TargetCycleID string `json:"target_cycle_id"`
+}
+
+type rolloverResponse struct {
+	MovedCount    int64     `json:"moved_count"`
+	TargetCycleID uuid.UUID `json:"target_cycle_id"`
+}
+
+const cycleRolloverSQL = `
+	WITH moved AS (
+		DELETE FROM cycle_issues ci
+		USING issues i, states s
+		WHERE ci.cycle_id = $1
+		  AND ci.issue_id = i.id
+		  AND i.project_id = $3
+		  AND i.state_id = s.id
+		  AND s.state_group NOT IN ('completed', 'cancelled')
+		RETURNING ci.issue_id
+	),
+	inserted AS (
+		INSERT INTO cycle_issues (cycle_id, issue_id)
+		SELECT $2, issue_id FROM moved
+		ON CONFLICT (cycle_id, issue_id) DO NOTHING
+		RETURNING issue_id
+	)
+	SELECT COUNT(*) FROM moved
+`
+
+func parseRolloverTarget(sourceCycleID uuid.UUID, rawTarget string) (uuid.UUID, error) {
+	trimmed := strings.TrimSpace(rawTarget)
+	if trimmed == "" {
+		return uuid.Nil, httpx.BadRequest("INVALID_TARGET_CYCLE", "target_cycle_id is required")
+	}
+	targetID, err := uuid.Parse(trimmed)
+	if err != nil {
+		return uuid.Nil, httpx.BadRequest("INVALID_TARGET_CYCLE", "target_cycle_id must be a valid UUID")
+	}
+	if targetID == sourceCycleID {
+		return uuid.Nil, httpx.BadRequest("INVALID_ROLLOVER", "target_cycle_id must differ from source cycle")
+	}
+	return targetID, nil
+}
+
+// Rollover atomically moves all incomplete issues (state_group NOT IN ('completed', 'cancelled'))
+// from cycleId into target_cycle_id within the same non-archived project.
+func (h *Handler) Rollover(w http.ResponseWriter, r *http.Request) {
+	wsID, err := httpx.ParseUUIDParam(r, "wsId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	projID, err := httpx.ParseUUIDParam(r, "projId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	cycleID, err := httpx.ParseUUIDParam(r, "cycleId")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	principal := auth.MustPrincipal(r.Context())
+	access, err := auth.GetProjectAccess(r.Context(), h.db, wsID, projID, principal.UserID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if !access.CanWrite {
+		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to rollover cycles"))
+		return
+	}
+
+	var req rolloverRequest
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	targetCycleID, err := parseRolloverTarget(cycleID, req.TargetCycleID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	ctx := r.Context()
+	tx, err := h.db.Begin(ctx)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var isArchived bool
+	if err := tx.QueryRow(ctx, `
+		SELECT is_archived FROM projects WHERE id = $1 AND workspace_id = $2
+	`, projID, wsID).Scan(&isArchived); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, httpx.NotFound("project not found"))
+			return
+		}
+		httpx.WriteError(w, err)
+		return
+	}
+	if isArchived {
+		httpx.WriteError(w, httpx.Conflict("PROJECT_ARCHIVED", "cannot rollover cycles in an archived project"))
+		return
+	}
+
+	var sourceExists bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM cycles WHERE id = $1 AND project_id = $2)
+	`, cycleID, projID).Scan(&sourceExists); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if !sourceExists {
+		httpx.WriteError(w, httpx.NotFound("source cycle not found"))
+		return
+	}
+
+	var targetExists bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM cycles WHERE id = $1 AND project_id = $2)
+	`, targetCycleID, projID).Scan(&targetExists); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if !targetExists {
+		httpx.WriteError(w, httpx.NotFound("target cycle not found in project"))
+		return
+	}
+
+	var movedCount int64
+	if err := tx.QueryRow(ctx, cycleRolloverSQL, cycleID, targetCycleID, projID).Scan(&movedCount); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
+	h.broker.Publish(ctx, realtime.Event{
+		Type:        "cycle.rolled_over",
+		WorkspaceID: wsID,
+		ProjectID:   &projID,
+		EntityID:    &cycleID,
+	})
+	httpx.WriteJSON(w, http.StatusOK, rolloverResponse{
+		MovedCount:    movedCount,
+		TargetCycleID: targetCycleID,
+	})
+}
