@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Activity, Cpu, Download, Trash2 } from "lucide-react";
 import { Badge, Button, ConfirmDeleteModal, Input, Modal } from "../../components/ui";
 import { slicerApi } from "./api";
+import { resolveBrowserDirectOrigin } from "./engine/workerProvider";
 import type { ComputeSlicerNodeDTO, SlicerWorkerDTO } from "./engine/types";
 
 interface SlicerWorkerModalProps {
@@ -67,10 +68,10 @@ export function SlicerWorkerModal(props: SlicerWorkerModalProps) {
     setFeedback("");
     try {
       if (w.mode === "browser_direct") {
-        const headers: Record<string, string> = {};
+        const headers: Record<string, string> = { "X-Requested-With": "InfoFlow" };
         const tok = props.directTokens.get(w.id);
         if (tok) headers.Authorization = `Bearer ${tok}`;
-        const resp = await fetch(`${w.endpoint_url.replace(/\/+$/, "")}/health`, { headers });
+        const resp = await fetch(`${resolveBrowserDirectOrigin(w.endpoint_url)}/health`, { headers });
         const json = (await resp.json()) as { ok?: boolean; version?: string };
         setFeedback(
           json.ok
