@@ -63,6 +63,7 @@ import {
   SlashMarkdownEditor,
 } from "../page-ext";
 import { AiAssistActions } from "../ai-assist";
+import { isSafeHttpUrl, isSafeRelativePath, resolveSafeUrl } from "../../lib/safeUrl";
 
 const ATTACHMENT_IMG_PATH_RE = /^\/api\/v1\/workspaces\/([^/?#]+)\/attachments\/([^/?#]+)$/;
 
@@ -105,9 +106,16 @@ function parseAttachmentImageSrc(src?: string): { wsId: string; attachmentId: st
   }
 }
 
-function PageMarkdownImage({ src, alt, ...props }: ImgHTMLAttributes<HTMLImageElement>) {
+function PageMarkdownImage({
+  src,
+  alt,
+  wsId,
+  ...props
+}: ImgHTMLAttributes<HTMLImageElement> & { wsId?: string }) {
   const { t } = useTranslation("pages");
-  const attRef = useMemo(() => parseAttachmentImageSrc(src), [src]);
+  const parsedRef = useMemo(() => parseAttachmentImageSrc(src), [src]);
+  const crossWorkspace = Boolean(parsedRef && parsedRef.wsId !== wsId);
+  const attRef = crossWorkspace ? null : parsedRef;
   const retriedRef = useRef(false);
 
   const signQuery = useQuery({
@@ -116,7 +124,8 @@ function PageMarkdownImage({ src, alt, ...props }: ImgHTMLAttributes<HTMLImageEl
       const signed = await api.postData<SignedAttachmentURL>(
         `/api/v1/workspaces/${encodeURIComponent(attRef!.wsId)}/attachments/${encodeURIComponent(attRef!.attachmentId)}/sign`
       );
-      const resolved = /^https?:\/\//i.test(signed.url) ? signed.url : buildApiUrl(signed.url);
+      const resolved = resolveSafeUrl(signed.url, buildApiUrl);
+      if (!resolved) throw new Error("Unsafe signed attachment URL");
       return { ...signed, url: resolved };
     },
     enabled: Boolean(attRef),
@@ -127,6 +136,15 @@ function PageMarkdownImage({ src, alt, ...props }: ImgHTMLAttributes<HTMLImageEl
   useEffect(() => {
     retriedRef.current = false;
   }, [src]);
+
+  if (crossWorkspace || (!attRef && src && !isSafeHttpUrl(src) && !isSafeRelativePath(src))) {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-lg border border-subtle bg-layer-1 px-3 py-2 my-2 text-12 text-tertiary">
+        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+        <span>{alt || t("image.loadFailed")}</span>
+      </span>
+    );
+  }
 
   if (attRef) {
     if (signQuery.isLoading) {
@@ -173,14 +191,22 @@ function PageMarkdownImage({ src, alt, ...props }: ImgHTMLAttributes<HTMLImageEl
   );
 }
 
-const MARKDOWN_COMPONENTS: Components = {
-  img: ({ src, alt, ...props }) => <PageMarkdownImage {...props} src={src} alt={alt} />,
-  a: ({ href, children, ...props }) => (
-    <a {...props} href={href} target="_blank" rel="noopener noreferrer">
-      {children}
-    </a>
-  ),
-};
+function createMarkdownComponents(wsId?: string): Components {
+  return {
+    img: ({ src, alt, ...props }) => <PageMarkdownImage {...props} wsId={wsId} src={src} alt={alt} />,
+    a: ({ href, children, ...props }) => {
+      const safe =
+        Boolean(href) &&
+        (isSafeHttpUrl(href) || /^mailto:[^\s\\]+$/i.test(href!) || isSafeRelativePath(href) || href!.startsWith("#"));
+      if (!safe) return <span>{children}</span>;
+      return (
+        <a {...props} href={href} target="_blank" rel="noopener noreferrer">
+          {children}
+        </a>
+      );
+    },
+  };
+}
 
 interface PageBaseline {
   id: string;
@@ -281,6 +307,7 @@ export function PagesPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
+  const markdownComponents = useMemo(() => createMarkdownComponents(wsId), [wsId]);
 
   const isProjectMode = Boolean(projId);
   const scopeKey = projId ?? "workspace";
@@ -1351,7 +1378,7 @@ export function PagesPage() {
                     <article className="if-prose max-w-none">
                       <ReactMarkdown
                         remarkPlugins={[remarkGfm]}
-                        components={MARKDOWN_COMPONENTS}
+                        components={markdownComponents}
                       >
                         {draftContent}
                       </ReactMarkdown>

@@ -11,6 +11,7 @@ import { PrinterCameraPanel } from "./PrinterCameraPanel";
 import { RangeSlider, ToggleChip, ToggleSwitch } from "./PrinterControls";
 import type { HmsDecodedAlert, ManagedPrinter, PrinterCameraInfo, PrinterStatus } from "./types";
 import { Badge, Button, cn, ConfirmDeleteModal, Input } from "../../components/ui";
+import { isSafeHttpUrl } from "../../lib/safeUrl";
 
 interface PrinterOverviewTabProps {
   wsId: string;
@@ -575,7 +576,7 @@ export function PrinterOverviewTab({
                   <div key={`${e.code}-${i}`} className="rounded-lg border border-warning-subtle bg-warning-subtle/20 p-2 text-12">
                     <span className="font-code font-medium text-primary">{e.code}</span>
                     {e.message && <p className="text-secondary mt-0.5">{e.message}</p>}
-                    {e.url && (
+                    {e.url && isSafeHttpUrl(e.url) && (
                       <a href={e.url} target="_blank" rel="noreferrer" className="text-accent-primary hover:underline text-11">
                         {e.url}
                       </a>

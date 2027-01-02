@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { buildApiUrl } from "../../api/client";
+import { isSafeHttpUrl, isSafeRelativePath } from "../../lib/safeUrl";
 import { cn } from "./cn";
 
 export type AvatarSize = "xs" | "sm" | "md" | "lg";
@@ -48,10 +49,10 @@ function resolveAvatarSrc(src?: string | null): string | null {
   if (!src) return null;
   const trimmed = src.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith("/")) {
+  if (isSafeRelativePath(trimmed)) {
     return buildApiUrl(trimmed);
   }
-  if (/^https?:\/\//i.test(trimmed)) {
+  if (isSafeHttpUrl(trimmed)) {
     return trimmed;
   }
   return null;

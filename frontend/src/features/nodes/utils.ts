@@ -1,5 +1,6 @@
 import i18n from "../../i18n";
 import { buildApiUrl, getApiBaseUrl } from "../../api/client";
+import { isSafeHttpUrl, isSafeRelativePath } from "../../lib/safeUrl";
 import { getActiveLocale } from "../../i18n/format";
 import type { NodeRelease, NodeUpdateStatus } from "../../types/api";
 
@@ -118,8 +119,8 @@ export function resolveReleaseDownloadUrl(res: {
   download_url: string;
   download_path?: string;
 }): string {
-  if (res.download_path && res.download_path.startsWith("/")) {
-    return buildApiUrl(res.download_path);
+  if (isSafeRelativePath(res.download_path)) {
+    return buildApiUrl(res.download_path!);
   }
   try {
     const baseOrigin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
@@ -130,10 +131,11 @@ export function resolveReleaseDownloadUrl(res: {
   } catch {
     // fall through to raw download_url
   }
-  return res.download_url;
+  return isSafeHttpUrl(res.download_url) ? res.download_url : "";
 }
 
 export function triggerSignedDownload(url: string): void {
+  if (!isSafeHttpUrl(url) && !isSafeRelativePath(url)) return;
   const link = document.createElement("a");
   link.href = url;
   link.rel = "noopener";

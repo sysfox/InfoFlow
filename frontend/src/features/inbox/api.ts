@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { api } from "../../api/client";
+import { isSafeRelativePath } from "../../lib/safeUrl";
 import type {
   InboxListResult,
   InboxQueryParams,
@@ -71,8 +72,7 @@ export function deleteNotification(wsId: string, notifId: string) {
 }
 
 export function isSafeInternalUrl(url?: string | null): boolean {
-  if (!url) return false;
-  return url.startsWith("/") && !url.startsWith("//");
+  return isSafeRelativePath(url);
 }
 
 const ZH_CN_NOTIFICATION_PREFIXES: ReadonlyArray<[string, string]> = [

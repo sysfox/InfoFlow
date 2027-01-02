@@ -1,4 +1,5 @@
 import { api, buildApiUrl } from "../../api/client";
+import { resolveSafeUrl } from "../../lib/safeUrl";
 import type {
   Attachment,
   CreateIssuePayload,
@@ -144,10 +145,8 @@ export async function signAttachmentUrl(wsId: string, attachmentId: string) {
   const res = await api.postData<SignedAttachmentResponse>(
     `/api/v1/workspaces/${wsId}/attachments/${attachmentId}/sign`
   );
-  const fullUrl =
-    res.url.startsWith("http://") || res.url.startsWith("https://")
-      ? res.url
-      : buildApiUrl(res.url);
+  const fullUrl = resolveSafeUrl(res.url, buildApiUrl);
+  if (!fullUrl) throw new Error("Unsafe signed attachment URL");
   return { ...res, url: fullUrl };
 }
 

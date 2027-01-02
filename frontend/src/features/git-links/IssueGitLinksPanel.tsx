@@ -10,17 +10,9 @@ import {
   useGitLinksT,
 } from "./api";
 import type { GitLinkKind } from "./types";
+import { isSafeHttpUrl } from "../../lib/safeUrl";
 
 const KINDS: GitLinkKind[] = ["pr", "mr", "commit", "branch"];
-
-function isSafeHttpUrl(raw: string): boolean {
-  try {
-    const u = new URL(raw);
-    return u.protocol === "https:" || u.protocol === "http:";
-  } catch {
-    return false;
-  }
-}
 
 export interface IssueGitLinksPanelProps {
   workspaceId: string;
