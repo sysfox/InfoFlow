@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -17,6 +18,8 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
+	"github.com/infoflow/infoflow/backend/internal/modules/automation"
+	"github.com/infoflow/infoflow/backend/internal/modules/inbox"
 	"github.com/infoflow/infoflow/backend/internal/modules/issue"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
@@ -751,6 +754,10 @@ func (h *Handler) Accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.redis != nil {
+		h.redis.Del(ctx, "if:cache:proj:"+projID.String()+":meta")
+	}
+
 	h.broker.Publish(ctx, realtime.Event{
 		Type:        "issue.created",
 		WorkspaceID: wsID,
@@ -763,6 +770,54 @@ func (h *Handler) Accept(w http.ResponseWriter, r *http.Request) {
 		ProjectID:   &projID,
 		EntityID:    &intakeID,
 	})
+
+	if req.AssigneeID != nil && *req.AssigneeID != principal.UserID {
+		if _, nErr := inbox.Notify(ctx, h.db, h.broker, inbox.NotifyInput{
+			WorkspaceID: wsID,
+			ProjectID:   &projID,
+			UserID:      *req.AssigneeID,
+			ActorID:     &principal.UserID,
+			Kind:        inbox.KindAssigned,
+			EntityType:  inbox.EntityIssue,
+			EntityID:    &issueID,
+			Title:       fmt.Sprintf("Assigned to %s: %s", identifier, title),
+		}); nErr != nil {
+			slog.Warn("intake accept assignee notify failed", "issue_id", issueID, "err", nErr)
+		}
+	}
+	if strings.TrimSpace(desc) != "" {
+		if _, mErr := inbox.ResolveAndNotifyMentions(ctx, h.db, h.broker, inbox.MentionInput{
+			WorkspaceID: wsID,
+			ProjectID:   &projID,
+			ActorID:     &principal.UserID,
+			Text:        desc,
+			EntityType:  inbox.EntityIssue,
+			EntityID:    &issueID,
+			Title:       fmt.Sprintf("Mentioned in %s: %s", identifier, title),
+		}); mErr != nil {
+			slog.Warn("intake accept mention notify failed", "issue_id", issueID, "err", mErr)
+		}
+	}
+	evData := map[string]any{
+		"identifier":  identifier,
+		"title":       title,
+		"description": desc,
+		"priority":    priority,
+		"state_id":    stateID.String(),
+		"source":      "intake",
+	}
+	if req.AssigneeID != nil {
+		evData["assignee_id"] = req.AssigneeID.String()
+	}
+	if dErr := automation.Dispatch(ctx, h.db, h.broker, automation.Event{
+		WorkspaceID: wsID,
+		ProjectID:   &projID,
+		IssueID:     &issueID,
+		Trigger:     "issue.created",
+		Data:        evData,
+	}); dErr != nil {
+		slog.Warn("intake accept automation dispatch failed", "issue_id", issueID, "err", dErr)
+	}
 
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"intake":     updated,
