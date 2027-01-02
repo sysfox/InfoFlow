@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -28,14 +28,37 @@ export function InviteAcceptPage() {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
+  const acceptedRef = useRef(false);
+
   const previewQuery = useQuery({
     queryKey: ["invite-preview", token],
     queryFn: () => api.getData<InvitePreview>(`/api/v1/invites/${encodeURIComponent(token || "")}`),
-    enabled: Boolean(token),
+    enabled: Boolean(token) && !acceptedRef.current,
     retry: false,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
   });
 
   const invite = previewQuery.data;
+
+  const formatInviteActionError = (err: unknown, fallbackKey: "invite.acceptFailed" | "invite.signupAcceptFailed") => {
+    if (err instanceof ApiError && (err.status === 429 || err.code === "RATE_LIMITED")) {
+      return t("invite.rateLimitedError");
+    }
+    return err instanceof ApiError ? err.message : t(fallbackKey);
+  };
+
+  const getRoleLabel = (role: string) => {
+    switch (role) {
+      case "owner":
+      case "admin":
+      case "member":
+      case "guest":
+        return t(`invite.roles.${role}`);
+      default:
+        return role;
+    }
+  };
 
   const handleAcceptAuthenticated = async () => {
     if (!token) return;
@@ -46,10 +69,12 @@ export function InviteAcceptPage() {
         `/api/v1/invites/${encodeURIComponent(token)}/accept`,
         {}
       );
+      acceptedRef.current = true;
+      queryClient.removeQueries({ queryKey: ["invite-preview", token] });
       await queryClient.invalidateQueries({ queryKey: ["workspaces"] });
       navigate(res?.workspace_id ? `/w/${res.workspace_id}` : "/", { replace: true });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : t("invite.acceptFailed"));
+      setError(formatInviteActionError(err, "invite.acceptFailed"));
     } finally {
       setSubmitting(false);
     }
@@ -93,10 +118,12 @@ export function InviteAcceptPage() {
         });
         await queryClient.invalidateQueries({ queryKey: authQueryKeys.me });
       }
+      acceptedRef.current = true;
+      queryClient.removeQueries({ queryKey: ["invite-preview", token] });
       await queryClient.invalidateQueries({ queryKey: ["workspaces"] });
       navigate(res?.workspace_id ? `/w/${res.workspace_id}` : "/", { replace: true });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : t("invite.signupAcceptFailed"));
+      setError(formatInviteActionError(err, "invite.signupAcceptFailed"));
     } finally {
       setSubmitting(false);
     }
@@ -117,15 +144,54 @@ export function InviteAcceptPage() {
   }
 
   if (previewQuery.isError || !invite) {
+    const err = previewQuery.error;
+    const isRateLimited =
+      err instanceof ApiError && (err.status === 429 || err.code === "RATE_LIMITED");
+    const msgLower = err instanceof ApiError ? err.message.toLowerCase() : "";
+    const codeUpper = err instanceof ApiError ? err.code.toUpperCase() : "";
+    const isRevoked = codeUpper === "INVITE_REVOKED" || msgLower.includes("revoked");
+    const isExpired = codeUpper === "INVITE_EXPIRED" || msgLower.includes("expired");
+    const isExhausted =
+      err instanceof ApiError &&
+      (codeUpper === "INVITE_EXHAUSTED" ||
+        msgLower.includes("exhausted") ||
+        msgLower.includes("max uses") ||
+        err.status === 410);
+    const isInvalid =
+      codeUpper === "NOT_FOUND" ||
+      codeUpper === "INVALID_INVITE" ||
+      (err instanceof ApiError && err.status === 404);
+
+    let title = t("invite.unavailableTitle");
+    if (isRateLimited) title = t("invite.rateLimitedTitle");
+    else if (isRevoked) title = t("invite.revokedTitle");
+    else if (isExpired) title = t("invite.expiredTitle");
+    else if (isExhausted) title = t("invite.exhaustedTitle");
+    else if (isInvalid) title = t("invite.invalidTitle");
+
     return (
       <AuthLayout
-        title={t("invite.unavailableTitle")}
+        title={title}
         footer={
           <Link to="/login" className="text-link-primary font-medium hover:underline">
             {t("invite.goToSignIn")}
           </Link>
         }
-      />
+      >
+        {isRateLimited && (
+          <div className="space-y-4">
+            <p className="text-13 text-secondary">{t("invite.rateLimitedMessage")}</p>
+            <Button
+              variant="secondary"
+              size="lg"
+              onClick={() => void previewQuery.refetch()}
+              className="w-full"
+            >
+              {t("invite.retry")}
+            </Button>
+          </div>
+        )}
+      </AuthLayout>
     );
   }
 
@@ -135,11 +201,11 @@ export function InviteAcceptPage() {
       footer={
         !isAuthenticated ? (
           <span>
-            {t("invite.alreadyHave")}{" "}
+            {t("invite.alreadyHave")}
             <Link
               to="/login"
               state={{ from: `/invite/${token}` }}
-              className="text-link-primary font-medium hover:underline"
+              className="ml-1 text-link-primary font-medium hover:underline"
             >
               {t("invite.signInFirst")}
             </Link>
@@ -153,7 +219,7 @@ export function InviteAcceptPage() {
           <p className="text-11 text-tertiary font-code">/{invite.workspace_slug}</p>
         </div>
         <Badge variant="accent" size="md">
-          {invite.role}
+          {getRoleLabel(invite.role)}
         </Badge>
       </div>
 

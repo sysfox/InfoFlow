@@ -111,7 +111,7 @@ describe("InviteAcceptPage", () => {
       </QueryClientProvider>
     );
 
-    expect(await screen.findByText("Invitation unavailable")).toBeInTheDocument();
+    expect(await screen.findByText("Invitation expired")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Go to sign in" })).toHaveAttribute("href", "/login");
   });
 
@@ -162,7 +162,7 @@ describe("InviteAcceptPage", () => {
 
     expect(await screen.findByText("Join Core Engineering")).toBeInTheDocument();
     expect(screen.getByText("/core-eng")).toBeInTheDocument();
-    expect(screen.getByText("member")).toBeInTheDocument();
+    expect(screen.getByText("Member")).toBeInTheDocument();
     expect(screen.getByText("c***@example.com")).toBeInTheDocument();
     expect(screen.getByText("alice@example.com")).toBeInTheDocument();
 

@@ -35,7 +35,10 @@ export function LoginPage() {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  const from = getSafeRedirectPath((location.state as { from?: unknown } | null)?.from);
+  const searchParams = new URLSearchParams(location.search);
+  const rawFrom =
+    (location.state as { from?: unknown } | null)?.from ?? searchParams.get("redirect");
+  const from = getSafeRedirectPath(rawFrom);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -46,7 +49,11 @@ export function LoginPage() {
       completedRef.current = true;
       navigate(from, { replace: true });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : t("login.invalidCredentials"));
+      if (err instanceof ApiError && (err.status === 429 || err.code === "RATE_LIMITED")) {
+        setError(t("login.rateLimited"));
+      } else {
+        setError(err instanceof ApiError ? err.message : t("login.invalidCredentials"));
+      }
     } finally {
       setSubmitting(false);
     }
