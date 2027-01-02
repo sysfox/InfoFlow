@@ -934,6 +934,7 @@ func (h *Handler) CreateMessage(w http.ResponseWriter, r *http.Request) {
 		ProjectID:   ch.ProjectID,
 		EntityID:    &channelID,
 	})
+	h.notifyChannelMentions(r.Context(), ch, msgID, principal.UserID, acc.wsRole, body, "")
 	httpx.WriteJSON(w, http.StatusCreated, msg)
 }
 
@@ -975,6 +976,7 @@ func (h *Handler) UpdateMessage(w http.ResponseWriter, r *http.Request) {
 
 	var existingAuthor *uuid.UUID
 	var existingBody string
+	var prevBody string
 	var existingAtts []byte
 	err = h.db.QueryRow(r.Context(), `
 		SELECT author_id, body, attachments FROM channel_messages WHERE id = $1 AND channel_id = $2
@@ -987,6 +989,7 @@ func (h *Handler) UpdateMessage(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	prevBody = existingBody
 	isAuthor := existingAuthor != nil && *existingAuthor == principal.UserID
 	if !isAuthor && !acc.canAdmin {
 		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "only the author or channel admin can edit this message"))
@@ -1035,6 +1038,9 @@ func (h *Handler) UpdateMessage(w http.ResponseWriter, r *http.Request) {
 		ProjectID:   ch.ProjectID,
 		EntityID:    &channelID,
 	})
+	if req.Body != nil {
+		h.notifyChannelMentions(r.Context(), ch, messageID, principal.UserID, acc.wsRole, existingBody, prevBody)
+	}
 	httpx.WriteJSON(w, http.StatusOK, msg)
 }
 
