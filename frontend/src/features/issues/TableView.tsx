@@ -99,19 +99,28 @@ export function TableView({
           return (pa - pb) * dir || a.sequence_id - b.sequence_id;
         }
         case "assignee": {
-          const na = a.assignee?.name ?? "\uffff";
-          const nb = b.assignee?.name ?? "\uffff";
-          return na.localeCompare(nb) * dir;
+          const na = a.assignee?.name?.trim() || "";
+          const nb = b.assignee?.name?.trim() || "";
+          if (!na && !nb) return a.sequence_id - b.sequence_id;
+          if (!na) return 1;
+          if (!nb) return -1;
+          return na.localeCompare(nb) * dir || a.sequence_id - b.sequence_id;
         }
         case "due_date": {
-          const da = a.due_date ?? "9999-99-99";
-          const db = b.due_date ?? "9999-99-99";
-          return da.localeCompare(db) * dir;
+          const da = a.due_date?.trim() || "";
+          const db = b.due_date?.trim() || "";
+          if (!da && !db) return a.sequence_id - b.sequence_id;
+          if (!da) return 1;
+          if (!db) return -1;
+          return da.localeCompare(db) * dir || a.sequence_id - b.sequence_id;
         }
         case "estimate": {
-          const ea = a.estimate ?? Number.POSITIVE_INFINITY;
-          const eb = b.estimate ?? Number.POSITIVE_INFINITY;
-          return (ea - eb) * dir;
+          const ea = a.estimate;
+          const eb = b.estimate;
+          if (ea == null && eb == null) return a.sequence_id - b.sequence_id;
+          if (ea == null) return 1;
+          if (eb == null) return -1;
+          return (ea - eb) * dir || a.sequence_id - b.sequence_id;
         }
         default:
           return 0;
