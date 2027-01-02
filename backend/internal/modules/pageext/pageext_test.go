@@ -128,7 +128,8 @@ func TestPublicPageViewJSONFields(t *testing.T) {
 }
 
 func TestExtractMarkdownRefs(t *testing.T) {
-	targetID := uuid.New()
+	// Deterministic UUID whose second segment contains letters so it cannot flake against issueIdentRe.
+	targetID := uuid.MustParse("01a2b3c4-d5e6-4f7a-8b9c-0d1e2f3a4b5c")
 	cjkTitle := strings.Repeat("文", 150) // 450 UTF-8 bytes, 150 runes (<= maxTitleRunes)
 	md := strings.Join([]string{
 		"See [[" + targetID.String() + "|Alias]] and [[Design Doc#Section]].",
