@@ -237,6 +237,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.Unauthorized("authentication required"))
 		return
 	}
+	if !auth.HasScope(p, auth.ScopeRead) && !auth.HasScope(p, auth.ScopeCompute) {
+		httpx.WriteError(w, httpx.Forbidden("INSUFFICIENT_SCOPE", "API token does not have a scope that grants MCP access"))
+		return
+	}
 
 	defer func() { _ = r.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxMCPRequestBytes+1))

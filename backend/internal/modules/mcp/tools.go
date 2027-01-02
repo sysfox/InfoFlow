@@ -609,6 +609,9 @@ func (h *Handler) auditMCPDenied(ctx context.Context, wsID uuid.UUID, nodeID *uu
 }
 
 func (h *Handler) callTool(ctx context.Context, p auth.Principal, sourceIP, toolName string, rawArgs json.RawMessage) (any, error) {
+	if err := requireToolScope(p, toolName); err != nil {
+		return nil, err
+	}
 	if res, handled, err := h.dispatchCollabTool(ctx, p, toolName, rawArgs); handled {
 		return res, err
 	}

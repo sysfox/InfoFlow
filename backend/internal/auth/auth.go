@@ -549,6 +549,10 @@ func (a *Authenticator) RequireAuth(next http.Handler) http.Handler {
 				return
 			}
 		}
+		if !PATAllowsRequest(p, r.Method, r.URL.Path) {
+			httpx.WriteErrorForRequest(w, r, httpx.Forbidden("INSUFFICIENT_SCOPE", "API token does not have the scope required for this request"))
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(ContextWithPrincipal(r.Context(), p)))
 	})
 }
@@ -595,6 +599,10 @@ func (a *Authenticator) OptionalAuth(next http.Handler) http.Handler {
 					httpx.WriteErrorForRequest(w, r, csrfErr)
 					return
 				}
+			}
+			if !PATAllowsRequest(p, r.Method, r.URL.Path) {
+				httpx.WriteErrorForRequest(w, r, httpx.Forbidden("INSUFFICIENT_SCOPE", "API token does not have the scope required for this request"))
+				return
 			}
 			r = r.WithContext(ContextWithPrincipal(r.Context(), p))
 		}

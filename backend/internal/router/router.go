@@ -589,7 +589,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 
 			// Admin Ops (strictly restricted to instance owners; mutations require interactive session)
 			pr.Route("/admin", func(adm chi.Router) {
-				adm.Use(auth.RequireSystemOwner(pool))
+				adm.Use(auth.RequireScope(auth.ScopeAdmin), auth.RequireSystemOwner(pool))
 				adm.Get("/overview", adminH.Overview)
 				adm.Get("/migrations", adminH.Migrations)
 				adm.Get("/db/status", adminH.DBStatus)
