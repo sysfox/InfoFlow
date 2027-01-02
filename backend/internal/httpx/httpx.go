@@ -79,14 +79,23 @@ func SetNoStore(w http.ResponseWriter) {
 	w.Header().Set("Pragma", "no-cache")
 }
 
-func WriteJSON(w http.ResponseWriter, status int, data any) {
+const jsonAPICSP = "default-src 'none'; frame-ancestors 'none'"
+
+func setJSONHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if w.Header().Get("Content-Security-Policy") == "" {
+		w.Header().Set("Content-Security-Policy", jsonAPICSP)
+	}
+}
+
+func WriteJSON(w http.ResponseWriter, status int, data any) {
+	setJSONHeaders(w)
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 }
 
 func WriteList(w http.ResponseWriter, status int, data any, total int64, limit, offset int) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	setJSONHeaders(w)
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"data": data,
@@ -136,7 +145,7 @@ func WriteError(w http.ResponseWriter, err error) {
 			}
 			w.Header().Set("Retry-After", strconv.Itoa(secs))
 		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		setJSONHeaders(w)
 		w.WriteHeader(apiErr.Status)
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": apiErr})
 		return
@@ -144,7 +153,7 @@ func WriteError(w http.ResponseWriter, err error) {
 	var prov HTTPErrorProvider
 	if errors.As(err, &prov) {
 		status, code, msg := prov.HTTPStatusError()
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		setJSONHeaders(w)
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"error": &APIError{Status: status, Code: code, Message: msg},
@@ -152,7 +161,7 @@ func WriteError(w http.ResponseWriter, err error) {
 		return
 	}
 	slog.Error("unhandled server error", "err", err)
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	setJSONHeaders(w)
 	w.WriteHeader(http.StatusInternalServerError)
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"error": map[string]any{

@@ -362,6 +362,38 @@ func TestSetNoStore(t *testing.T) {
 	}
 }
 
+func TestJSONResponsesSetRestrictiveCSPAndHTMLUntouched(t *testing.T) {
+	const wantCSP = "default-src 'none'; frame-ancestors 'none'"
+
+	for _, tc := range []struct {
+		name string
+		fn   func(http.ResponseWriter)
+	}{
+		{"WriteJSON", func(w http.ResponseWriter) { WriteJSON(w, http.StatusOK, map[string]any{"ok": true}) }},
+		{"WriteList", func(w http.ResponseWriter) { WriteList(w, http.StatusOK, []string{}, 0, 50, 0) }},
+		{"WriteError", func(w http.ResponseWriter) { WriteError(w, BadRequest("BAD", "bad")) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			tc.fn(rec)
+			if got := rec.Header().Get("Content-Security-Policy"); got != wantCSP {
+				t.Fatalf("expected CSP=%q, got %q", wantCSP, got)
+			}
+		})
+	}
+
+	// Non-API HTML response through SecurityHeadersMiddleware must NOT get JSON CSP.
+	htmlHandler := SecurityHeadersMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<!doctype html><html></html>"))
+	}))
+	recHTML := httptest.NewRecorder()
+	htmlHandler.ServeHTTP(recHTML, httptest.NewRequest(http.MethodGet, "/", nil))
+	if got := recHTML.Header().Get("Content-Security-Policy"); got != "" {
+		t.Fatalf("expected HTML response CSP to remain empty, got %q", got)
+	}
+}
+
 func containsHeaderToken(headerList, target string) bool {
 	for start := 0; start < len(headerList); {
 		end := start
