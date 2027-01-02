@@ -936,6 +936,11 @@ func (h *Handler) UpdateMember(w http.ResponseWriter, r *http.Request) {
 	}
 	member.AvatarURL = storage.ResolveAvatarURL(r.Context(), h.svc, h.signingSecret, member.UserID, avBackend, avBucket, avKey, avCT)
 
+	if err := reconcileProjectRoles(r.Context(), tx, wsID, targetUserID, currentRole, newRole); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+
 	if err := tx.Commit(r.Context()); err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -1576,6 +1581,16 @@ func (h *Handler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var prevRole string
+	if err := tx.QueryRow(r.Context(), `
+		SELECT role FROM workspace_members
+		WHERE workspace_id = $1 AND user_id = $2
+		FOR UPDATE
+	`, wsID, user.ID).Scan(&prevRole); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		httpx.WriteError(w, err)
+		return
+	}
+
 	var effectiveRole string
 	err = tx.QueryRow(r.Context(), `
 		INSERT INTO workspace_members (workspace_id, user_id, role)
@@ -1596,7 +1611,7 @@ func (h *Handler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 
 	if len(projectIDs) > 0 {
 		projRole := auth.ProjectRoleMember
-		if invRole == auth.RoleGuest {
+		if effectiveRole == auth.RoleGuest {
 			projRole = auth.ProjectRoleViewer
 		}
 		if _, err := tx.Exec(r.Context(), `
@@ -1609,6 +1624,10 @@ func (h *Handler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, err)
 			return
 		}
+	}
+	if err := reconcileProjectRoles(r.Context(), tx, wsID, user.ID, prevRole, effectiveRole); err != nil {
+		httpx.WriteError(w, err)
+		return
 	}
 
 	if err := tx.Commit(r.Context()); err != nil {
@@ -1661,6 +1680,33 @@ func (h *Handler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 type ownerReassignTx interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// reconcileProjectRoles keeps project_members consistent with guest/member workspace role transitions:
+// guest -> non-guest upgrades stale read-only viewer rows to member, and
+// non-guest -> guest downgrades any stale member/admin project roles to viewer.
+func reconcileProjectRoles(ctx context.Context, tx ownerReassignTx, wsID, userID uuid.UUID, oldRole, newRole string) error {
+	switch {
+	case oldRole == auth.RoleGuest && newRole != auth.RoleGuest && newRole != "":
+		_, err := tx.Exec(ctx, `
+			UPDATE project_members pm
+			SET role = $3
+			FROM projects p
+			WHERE pm.project_id = p.id AND p.workspace_id = $1
+			  AND pm.user_id = $2 AND pm.role = $4
+		`, wsID, userID, auth.ProjectRoleMember, auth.ProjectRoleViewer)
+		return err
+	case oldRole != auth.RoleGuest && oldRole != "" && newRole == auth.RoleGuest:
+		_, err := tx.Exec(ctx, `
+			UPDATE project_members pm
+			SET role = $3
+			FROM projects p
+			WHERE pm.project_id = p.id AND p.workspace_id = $1
+			  AND pm.user_id = $2 AND pm.role <> $3
+		`, wsID, userID, auth.ProjectRoleViewer)
+		return err
+	}
+	return nil
 }
 
 // lockRemainingOwners locks all owner rows for wsID in deterministic order (earliest owner first)
