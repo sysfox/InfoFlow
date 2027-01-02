@@ -3,6 +3,7 @@
   "loading": "加载中",
   "loadingApp": "正在加载 InfoFlow",
   "serviceUnavailable": "服务暂时不可用",
+  "guestRestricted": "访客无权访问此功能。",
   "actions": {
     "save": "保存",
     "saving": "保存中...",

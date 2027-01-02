@@ -13,6 +13,7 @@ import {
   Select,
   SkeletonRow,
 } from "../../components/ui";
+import { api } from "../../api/client";
 import { formatRelativeTime } from "../../i18n/format";
 import {
   automationKeys,
@@ -95,10 +96,18 @@ export function AutomationsPage() {
     { type: "set_priority", paramKey: "priority", paramValue: "high" },
   ]);
 
+  const workspaceQuery = useQuery({
+    queryKey: ["workspace", wsId],
+    queryFn: () => api.getData<{ role?: string }>(`/api/v1/workspaces/${encodeURIComponent(wsId!)}`),
+    enabled: Boolean(wsId),
+    staleTime: 60_000,
+  });
+  const isGuest = workspaceQuery.data?.role === "guest";
+
   const rulesQuery = useQuery({
     queryKey: automationKeys.list(wsId ?? ""),
     queryFn: () => fetchAutomations(wsId!),
-    enabled: Boolean(wsId),
+    enabled: Boolean(wsId) && !isGuest,
   });
 
   const logsQuery = useQuery({
@@ -110,6 +119,17 @@ export function AutomationsPage() {
   const invalidate = () => {
     if (wsId) void queryClient.invalidateQueries({ queryKey: automationKeys.all(wsId) });
   };
+
+  if (isGuest) {
+    return (
+      <div className="p-5 lg:p-6 max-w-7xl mx-auto">
+        <EmptyState
+          icon={<Zap className="h-5 w-5" />}
+          title={tCommon("guestRestricted")}
+        />
+      </div>
+    );
+  }
 
   const createMut = useMutation({
     mutationFn: () =>

@@ -3,6 +3,7 @@
   "loading": "Loading",
   "loadingApp": "Loading InfoFlow",
   "serviceUnavailable": "Service temporarily unavailable",
+  "guestRestricted": "Guests do not have access to this feature.",
   "actions": {
     "save": "Save",
     "saving": "Saving...",

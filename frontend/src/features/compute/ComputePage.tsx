@@ -3,6 +3,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Cpu, History, ListOrdered, Lock, Plus, RefreshCw, Square } from "lucide-react";
+import { api } from "../../api/client";
 import { Badge, Button, cn, EmptyState, Skeleton, SkeletonCard, SkeletonRow } from "../../components/ui";
 import { formatTimeAgo } from "../nodes/utils";
 import { useTelemetryStream } from "../../hooks/useTelemetryStream";
@@ -62,7 +63,16 @@ export function ComputePage() {
   const { wsId } = useParams<{ wsId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const { t } = useTranslation("compute");
+  const { t: tCommon } = useTranslation("common");
   const queryClient = useQueryClient();
+
+  const workspaceQuery = useQuery({
+    queryKey: ["workspace", wsId],
+    queryFn: () => api.getData<{ role?: string }>(`/api/v1/workspaces/${encodeURIComponent(wsId!)}`),
+    enabled: Boolean(wsId),
+    staleTime: 60_000,
+  });
+  const isGuest = workspaceQuery.data?.role === "guest";
 
   const tabParam = searchParams.get("tab") === "jobs" ? "jobs" : "queue";
   const jobParam = searchParams.get("job");
@@ -76,7 +86,7 @@ export function ComputePage() {
   const [submitPrefill, setSubmitPrefill] = useState<SubmitJobPrefill | null>(null);
   const [settingsNodeId, setSettingsNodeId] = useState<string | null>(null);
 
-  const telemetry = useTelemetryStream({ wsId, scope: "compute", enabled: Boolean(wsId) });
+  const telemetry = useTelemetryStream({ wsId, scope: "compute", enabled: Boolean(wsId) && !isGuest });
 
   const nodesQuery = useQuery({
     queryKey: ["compute-nodes", wsId],
@@ -84,7 +94,7 @@ export function ComputePage() {
       const res = await computeApi.listNodes(wsId!);
       return res.data ?? [];
     },
-    enabled: Boolean(wsId),
+    enabled: Boolean(wsId) && !isGuest,
     refetchInterval: telemetry.connected ? 30_000 : 10_000,
   });
 
@@ -115,7 +125,7 @@ export function ComputePage() {
       const res = await computeApi.getNodeQueue(wsId!, selectedNodeId);
       return res.data ?? [];
     },
-    enabled: Boolean(wsId && selectedNodeId && tabParam === "queue"),
+    enabled: Boolean(wsId && selectedNodeId && tabParam === "queue") && !isGuest,
     refetchInterval: 5_000,
   });
 
@@ -130,7 +140,7 @@ export function ComputePage() {
       });
       return res.data ?? [];
     },
-    enabled: Boolean(wsId && tabParam === "jobs"),
+    enabled: Boolean(wsId && tabParam === "jobs") && !isGuest,
     refetchInterval: 8_000,
   });
 
@@ -159,17 +169,50 @@ export function ComputePage() {
     setSearchParams(params, { replace: true });
   };
 
+  if (isGuest) {
+    return (
+      <div className="p-5 lg:p-6 max-w-7xl mx-auto">
+        <EmptyState
+          icon={<Cpu className="h-5 w-5" />}
+          title={tCommon("guestRestricted")}
+        />
+      </div>
+    );
+  }
+
   const openJobDrawer = (jobId: string) => {
     const params = new URLSearchParams(searchParams);
     params.set("job", jobId);
     setSearchParams(params, { replace: true });
   };
 
+  if (isGuest) {
+    return (
+      <div className="p-5 lg:p-6 max-w-7xl mx-auto">
+        <EmptyState
+          icon={<Cpu className="h-5 w-5" />}
+          title={tCommon("guestRestricted")}
+        />
+      </div>
+    );
+  }
+
   const closeJobDrawer = () => {
     const params = new URLSearchParams(searchParams);
     params.delete("job");
     setSearchParams(params, { replace: true });
   };
+
+  if (isGuest) {
+    return (
+      <div className="p-5 lg:p-6 max-w-7xl mx-auto">
+        <EmptyState
+          icon={<Cpu className="h-5 w-5" />}
+          title={tCommon("guestRestricted")}
+        />
+      </div>
+    );
+  }
 
   const handleRerun = (job: JobDTO) => {
     closeJobDrawer();

@@ -14,6 +14,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { api } from "../../api/client";
 import { formatRelativeTime } from "../../i18n/format";
 import {
   Badge,
@@ -80,6 +81,17 @@ export function IntakePage() {
   const [formPriority, setFormPriority] = useState<IntakePriority>("medium");
   const [createdTokenUrl, setCreatedTokenUrl] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const projectQuery = useQuery({
+    queryKey: ["project", wsId, projId],
+    queryFn: () =>
+      api.getData<{ access?: { can_write?: boolean } }>(
+        `/api/v1/workspaces/${wsId}/projects/${projId}`
+      ),
+    enabled: Boolean(wsId && projId),
+    staleTime: 30_000,
+  });
+  const canWrite = projectQuery.data?.access?.can_write ?? false;
 
   const listQuery = useQuery({
     queryKey: intakeKeys.list(wsId ?? "", projId ?? "", status),
@@ -222,18 +234,20 @@ export function IntakePage() {
           <Inbox className="h-5 w-5 text-icon-secondary" />
           <h1 className="text-18 font-semibold text-primary">{t("title")}</h1>
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant="secondary" size="sm" onClick={() => setFormsOpen(true)}>
-            <FileText className="h-3.5 w-3.5" />
-            <span>{t("manageForms")}</span>
-          </Button>
-          {!showEmptyCreateCta && (
-            <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
-              <Plus className="h-3.5 w-3.5" />
-              <span>{t("newIntake")}</span>
+        {canWrite && (
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={() => setFormsOpen(true)}>
+              <FileText className="h-3.5 w-3.5" />
+              <span>{t("manageForms")}</span>
             </Button>
-          )}
-        </div>
+            {!showEmptyCreateCta && (
+              <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+                <Plus className="h-3.5 w-3.5" />
+                <span>{t("newIntake")}</span>
+              </Button>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-1 border-b border-subtle pb-2.5" role="tablist">
@@ -286,7 +300,7 @@ export function IntakePage() {
           icon={<Inbox className="h-5 w-5" />}
           title={t("empty")}
           action={
-            status === "pending" ? (
+            canWrite && status === "pending" ? (
               <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
                 <Plus className="h-3.5 w-3.5" />
                 <span>{t("newIntake")}</span>

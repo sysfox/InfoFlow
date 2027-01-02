@@ -240,11 +240,13 @@ function SortableIssueCard({
     transition,
   };
 
+  const { "aria-disabled": _ariaDisabled, ...cardAttributes } = attributes;
+
   return (
     <div
       ref={setNodeRef}
       style={style}
-      {...attributes}
+      {...cardAttributes}
       {...listeners}
       role="button"
       tabIndex={0}

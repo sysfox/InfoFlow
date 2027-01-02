@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import i18n from "../../i18n";
+import { api } from "../../api/client";
 import * as intakeApi from "./api";
 import { IntakePage } from "./IntakePage";
 import { IntakePublicFormPage } from "./IntakePublicFormPage";
@@ -102,6 +103,7 @@ describe("IntakePage", () => {
 
   it("surfaces forms query error in forms modal", async () => {
     const user = userEvent.setup();
+    vi.spyOn(api, "getData").mockResolvedValue({ access: { can_write: true } });
     vi.spyOn(intakeApi, "fetchIntakeItems").mockResolvedValue([]);
     vi.spyOn(intakeApi, "fetchIntakeForms").mockRejectedValue(new Error("fail"));
 
@@ -115,7 +117,7 @@ describe("IntakePage", () => {
       </QueryClientProvider>
     );
 
-    await user.click(screen.getByRole("button", { name: "Forms" }));
+    await user.click(await screen.findByRole("button", { name: "Forms" }));
     const dialog = await screen.findByRole("dialog", { name: "Intake forms" });
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("Failed to load intake queue");
     expect(within(dialog).getByLabelText("Form name")).toBeInTheDocument();
@@ -125,6 +127,7 @@ describe("IntakePage", () => {
   });
 
   it("shows only one primary create CTA when pending queue is empty", async () => {
+    vi.spyOn(api, "getData").mockResolvedValue({ access: { can_write: true } });
     vi.spyOn(intakeApi, "fetchIntakeItems").mockResolvedValue([]);
 
     render(
@@ -138,7 +141,7 @@ describe("IntakePage", () => {
     );
 
     expect(await screen.findByText("No intake items")).toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "New item" })).toHaveLength(1);
+    expect(await screen.findAllByRole("button", { name: "New item" })).toHaveLength(1);
   });
 
   it("shows load error when intake list fails", async () => {

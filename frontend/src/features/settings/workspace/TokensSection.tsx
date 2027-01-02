@@ -44,6 +44,14 @@ export function TokensSection({ workspaceId }: { workspaceId?: string } = {}) {
   const { t } = useTranslation("settings");
   const queryClient = useQueryClient();
 
+  const workspaceQuery = useQuery({
+    queryKey: ["workspace", workspaceId],
+    queryFn: () => api.getData<{ role?: string }>(`/api/v1/workspaces/${encodeURIComponent(workspaceId!)}`),
+    enabled: Boolean(workspaceId),
+    staleTime: 60_000,
+  });
+  const isGuest = workspaceQuery.data?.role === "guest";
+
   useEffect(() => {
     if (typeof window !== "undefined" && window.location.hash === "#mcp-guide") {
       window.document.getElementById("mcp-guide")?.scrollIntoView?.({ block: "start" });
@@ -290,7 +298,7 @@ export function TokensSection({ workspaceId }: { workspaceId?: string } = {}) {
         )}
       </SettingsCard>
 
-      <McpGuideCard workspaceId={workspaceId} />
+      {!isGuest && <McpGuideCard workspaceId={workspaceId} />}
 
       <Modal
         open={createOpen}

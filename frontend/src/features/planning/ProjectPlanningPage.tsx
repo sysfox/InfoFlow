@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { useParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Activity, Flag, Target, TrendingUp } from "lucide-react";
+import { api } from "../../api/client";
 import { cn } from "../../components/ui";
 import { MilestonesPanel } from "./MilestonesPanel";
 import { OkrPanel } from "./OkrPanel";
@@ -14,6 +16,17 @@ export function ProjectPlanningPage() {
   const { wsId, projId } = useParams<{ wsId: string; projId: string }>();
   const { t } = useTranslation("planning");
   const [tab, setTab] = useState<PlanningTab>("milestones");
+
+  const projectQuery = useQuery({
+    queryKey: ["project", wsId, projId],
+    queryFn: () =>
+      api.getData<{ access?: { can_write?: boolean } }>(
+        `/api/v1/workspaces/${wsId}/projects/${projId}`
+      ),
+    enabled: Boolean(wsId && projId),
+    staleTime: 30_000,
+  });
+  const canWrite = projectQuery.data?.access?.can_write ?? false;
 
   if (!wsId || !projId) return null;
 
@@ -50,10 +63,10 @@ export function ProjectPlanningPage() {
         })}
       </div>
 
-      {tab === "milestones" && <MilestonesPanel workspaceId={wsId} projectId={projId} />}
-      {tab === "okr" && <OkrPanel workspaceId={wsId} projectId={projId} />}
-      {tab === "updates" && <ProjectUpdatesPanel workspaceId={wsId} projectId={projId} />}
-      {tab === "hill" && <HillChartPanel workspaceId={wsId} projectId={projId} />}
+      {tab === "milestones" && <MilestonesPanel workspaceId={wsId} projectId={projId} canWrite={canWrite} />}
+      {tab === "okr" && <OkrPanel workspaceId={wsId} projectId={projId} canWrite={canWrite} />}
+      {tab === "updates" && <ProjectUpdatesPanel workspaceId={wsId} projectId={projId} canWrite={canWrite} />}
+      {tab === "hill" && <HillChartPanel workspaceId={wsId} projectId={projId} canWrite={canWrite} />}
     </div>
   );
 }

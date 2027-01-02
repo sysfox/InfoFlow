@@ -73,6 +73,17 @@ export function InsightsPage() {
   const [selectedCycleId, setSelectedCycleId] = useState("");
   const [rolloverOpen, setRolloverOpen] = useState(false);
 
+  const { data: projectDetail } = useQuery({
+    queryKey: ["project", wsId, projId],
+    queryFn: () =>
+      api.getData<{ access?: { can_write?: boolean } }>(
+        `/api/v1/workspaces/${wsId}/projects/${projId}`
+      ),
+    enabled: Boolean(wsId && projId),
+    staleTime: 30_000,
+  });
+  const canWrite = projectDetail?.access?.can_write ?? false;
+
   const { data: insights, isLoading, isError, refetch } = useQuery({
     queryKey: insightsKeys.project(wsId, projId),
     queryFn: () => fetchProjectInsights(wsId, projId),
@@ -118,7 +129,7 @@ export function InsightsPage() {
                 </option>
               ))}
             </select>
-            {cycles.length > 1 && (
+            {canWrite && cycles.length > 1 && (
               <Button size="sm" variant="secondary" onClick={() => setRolloverOpen(true)}>
                 <ArrowRightLeft className="h-3.5 w-3.5" />
                 {t("rollover.button")}
@@ -186,6 +197,7 @@ export function InsightsPage() {
                 workspaceId={wsId}
                 projectId={projId}
                 cycleId={activeCycleId}
+                canWrite={canWrite}
               />
             )}
             <VelocityCard workspaceId={wsId} projectId={projId} />
