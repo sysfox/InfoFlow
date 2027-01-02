@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -181,6 +182,8 @@ var (
 	linkLocalV4Prefix = netip.MustParsePrefix("169.254.0.0/16")
 	linkLocalV6Prefix = netip.MustParsePrefix("fe80::/10")
 	awsIMDSV6Addr     = netip.MustParseAddr("fd00:ec2::254")
+
+	resolveMonitorHostFn = resolveAndValidateWebhookHost
 )
 
 func isBlockedIMDSHost(rawHost string) bool {
@@ -189,19 +192,21 @@ func isBlockedIMDSHost(rawHost string) bool {
 	if host == "" {
 		return false
 	}
-	if host == "metadata.google.internal" {
+	if host == "metadata.google.internal" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return true
 	}
 	// Strip IPv6 zone ID (e.g. fe80::1%eth0) before parsing.
 	if i := strings.IndexByte(host, '%'); i >= 0 {
 		host = host[:i]
 	}
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return false
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		return linkLocalV4Prefix.Contains(addr) || linkLocalV6Prefix.Contains(addr) || addr == awsIMDSV6Addr || isBlockedWebhookAddr(addr)
 	}
-	addr = addr.Unmap()
-	return linkLocalV4Prefix.Contains(addr) || linkLocalV6Prefix.Contains(addr) || addr == awsIMDSV6Addr
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, err := resolveMonitorHostFn(ctx, host)
+	return err != nil
 }
 
 func validateMonitorTarget(monitorType, target string) error {
@@ -211,16 +216,20 @@ func validateMonitorTarget(monitorType, target string) error {
 			return httpx.BadRequest("INVALID_TARGET", "http monitor target must start with http:// or https://")
 		}
 		if isBlockedIMDSHost(u.Hostname()) {
-			return httpx.BadRequest("INVALID_TARGET", "link-local metadata endpoints are not allowed as monitor targets")
+			return httpx.BadRequest("INVALID_TARGET", "private, loopback, or metadata endpoints are not allowed as monitor targets")
 		}
 		return nil
 	}
-	host := target
-	if h, _, err := net.SplitHostPort(target); err == nil {
-		host = h
+	host, portStr, err := net.SplitHostPort(target)
+	if err != nil || strings.TrimSpace(host) == "" {
+		return httpx.BadRequest("INVALID_TARGET", "tcp monitor target must be in host:port format")
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return httpx.BadRequest("INVALID_TARGET", "tcp monitor target port must be between 1 and 65535")
 	}
 	if isBlockedIMDSHost(host) {
-		return httpx.BadRequest("INVALID_TARGET", "link-local metadata endpoints are not allowed as monitor targets")
+		return httpx.BadRequest("INVALID_TARGET", "private, loopback, or metadata endpoints are not allowed as monitor targets")
 	}
 	return nil
 }

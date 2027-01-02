@@ -59,6 +59,7 @@ func TestEvaluateNodeUpdateDecision(t *testing.T) {
 }
 
 func TestEnsureLatestReleasesSyncedAlwaysChecksRemote(t *testing.T) {
+	defer ota.EnableLoopbackForTesting()()
 	var hits atomic.Int32
 	var failCheck atomic.Bool
 
@@ -724,6 +725,7 @@ func TestTriggerNodeUpdateComputeExplicitReleaseSkipsSync(t *testing.T) {
 }
 
 func TestEnsureLatestReleasesSyncedForTargetsComputePlatforms(t *testing.T) {
+	defer ota.EnableLoopbackForTesting()()
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/agent-manifest.json" {

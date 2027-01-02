@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 
 	"github.com/google/uuid"
@@ -52,6 +53,19 @@ func TestValidateRemoteAndAssetURLs(t *testing.T) {
 	}
 	if err := ValidateRemoteURL("https://10.0.0.1/agent-manifest.json", false); err == nil {
 		t.Fatal("expected private IP to be rejected")
+	}
+	for _, bad := range []string{
+		"http://127.0.0.1/agent-manifest.json",
+		"http://localhost/agent-manifest.json",
+		"http://10.0.0.1/agent-manifest.json",
+		"http://100.100.100.200/latest/meta-data/",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://[64:ff9b::a9fe:a9fe]/agent-manifest.json",
+		"http://metadata.google.internal/agent-manifest.json",
+	} {
+		if err := ValidateRemoteURL(bad, true); err == nil {
+			t.Fatalf("expected %q to be rejected even when allowInsecureHTTP=true", bad)
+		}
 	}
 	if err := ValidateRemoteURL("https://user:pass@example.com/agent-manifest.json", false); err == nil {
 		t.Fatal("expected embedded credentials to be rejected")
@@ -118,6 +132,8 @@ func sha256Hex(b []byte) string {
 }
 
 func TestCheckAndSyncAgentsFlow(t *testing.T) {
+	allowLoopbackForTests = true
+	t.Cleanup(func() { allowLoopbackForTests = false })
 	amd64Data := []byte("fake-static-amd64-agent-binary")
 	arm64Data := []byte("fake-static-arm64-agent-binary")
 	tamper := false
@@ -258,6 +274,8 @@ func TestCheckAndSyncAgentsFlow(t *testing.T) {
 }
 
 func TestFetchAgentManifestSendsNoCacheHeaders(t *testing.T) {
+	allowLoopbackForTests = true
+	t.Cleanup(func() { allowLoopbackForTests = false })
 	var gotCacheControl, gotPragma string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotCacheControl = r.Header.Get("Cache-Control")
@@ -281,6 +299,39 @@ func TestFetchAgentManifestSendsNoCacheHeaders(t *testing.T) {
 	}
 }
 
+func TestSafeHTTPClientBlocksRedirectsAndRebinding(t *testing.T) {
+	allowLoopbackForTests = true
+	t.Cleanup(func() { allowLoopbackForTests = false })
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer src.Close()
+
+	client := newSafeHTTPClient(5e9, src.URL, true)
+	resp, err := client.Get(src.URL)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("expected 302 without following redirect, got %d", resp.StatusCode)
+	}
+
+	origLookup := lookupOTANetIP
+	t.Cleanup(func() { lookupOTANetIP = origLookup })
+	lookupOTANetIP = func(_ context.Context, _ string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+	}
+	if _, err := resolveAndValidateOTAHost(context.Background(), "evil.example.com"); err == nil {
+		t.Fatal("expected DNS resolution to 169.254.169.254 to be blocked")
+	}
+}
+
 func TestPublicURLContextRoundTrip(t *testing.T) {
 	if got := PublicURLFromContext(context.Background()); got != "" {
 		t.Fatalf("expected empty public URL, got %q", got)
@@ -292,6 +343,7 @@ func TestPublicURLContextRoundTrip(t *testing.T) {
 }
 
 func TestAgentManifestParsesComputeAssets(t *testing.T) {
+	defer EnableLoopbackForTesting()()
 	rawManifest := `{
 		"version": "0.4.0",
 		"tag": "v0.4.0",

@@ -1,11 +1,13 @@
 package ota
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -56,21 +58,134 @@ func isGitHubReleaseHost(host string) bool {
 	}
 }
 
-func isBlockedLiteralIP(host string) bool {
-	addr, err := netip.ParseAddr(strings.Trim(host, "[]"))
-	if err != nil {
-		return false
+var (
+	blockedOTAPrefixes = func() []netip.Prefix {
+		cidrs := []string{
+			// IPv4 non-global / special-purpose ranges
+			"0.0.0.0/8",
+			"10.0.0.0/8",
+			"100.64.0.0/10",
+			"127.0.0.0/8",
+			"169.254.0.0/16",
+			"172.16.0.0/12",
+			"192.0.0.0/24",
+			"192.0.2.0/24",
+			"192.88.99.0/24",
+			"192.168.0.0/16",
+			"198.18.0.0/15",
+			"198.51.100.0/24",
+			"203.0.113.0/24",
+			"224.0.0.0/4",
+			"240.0.0.0/4",
+			// IPv6 non-global / tunneling / NAT64 / special-purpose ranges
+			"::/96",
+			"::ffff:0:0/96",
+			"::ffff:0:0:0/96",
+			"64:ff9b::/96",
+			"64:ff9b:1::/48",
+			"100::/64",
+			"2001::/32",
+			"2001:2::/48",
+			"2001:10::/28",
+			"2001:20::/28",
+			"2001:db8::/32",
+			"2002::/16",
+			"fc00::/7",
+			"fe80::/10",
+			"fec0::/10",
+			"ff00::/8",
+		}
+		out := make([]netip.Prefix, 0, len(cidrs))
+		for _, c := range cidrs {
+			out = append(out, netip.MustParsePrefix(c))
+		}
+		return out
+	}()
+
+	// allowLoopbackForTests is strictly for unit tests running httptest.NewServer.
+	allowLoopbackForTests = false
+
+	lookupOTANetIP = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	}
+)
+
+// EnableLoopbackForTesting permits loopback hosts strictly inside unit tests that run
+// httptest.NewServer. Calling it outside `go test` panics.
+func EnableLoopbackForTesting() func() {
+	if flag.Lookup("test.v") == nil {
+		panic("ota.EnableLoopbackForTesting may only be called under go test")
+	}
+	prev := allowLoopbackForTests
+	allowLoopbackForTests = true
+	return func() { allowLoopbackForTests = prev }
+}
+
+func isBlockedOTAAddr(addr netip.Addr) bool {
+	if !addr.IsValid() || addr.Zone() != "" {
+		return true
 	}
 	addr = addr.Unmap()
-	return addr.IsLoopback() ||
-		addr.IsPrivate() ||
-		addr.IsLinkLocalUnicast() ||
-		addr.IsLinkLocalMulticast() ||
-		addr.IsMulticast() ||
-		addr.IsUnspecified()
+	if allowLoopbackForTests && addr.IsLoopback() {
+		return false
+	}
+	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() || addr.IsInterfaceLocalMulticast() ||
+		addr.IsMulticast() || addr.IsUnspecified() || !addr.IsGlobalUnicast() {
+		return true
+	}
+	for _, p := range blockedOTAPrefixes {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func isBlockedHostname(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "metadata.google.internal" {
+		return true
+	}
+	if !allowLoopbackForTests && (h == "localhost" || strings.HasSuffix(h, ".localhost")) {
+		return true
+	}
+	return false
+}
+
+func resolveAndValidateOTAHost(ctx context.Context, host string) ([]netip.Addr, error) {
+	h := strings.Trim(strings.TrimSpace(host), "[]")
+	if h == "" {
+		return nil, errors.New("missing host in update URL")
+	}
+	if isBlockedHostname(h) {
+		return nil, fmt.Errorf("refusing blocked update host %q", h)
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		if isBlockedOTAAddr(addr) {
+			return nil, fmt.Errorf("refusing private/reserved IP %q in update URL", h)
+		}
+		return []netip.Addr{addr.Unmap()}, nil
+	}
+	addrs, err := lookupOTANetIP(ctx, h)
+	if err != nil || len(addrs) == 0 {
+		if err == nil {
+			err = errors.New("no IP addresses resolved")
+		}
+		return nil, fmt.Errorf("resolve update host %q: %w", h, err)
+	}
+	safe := make([]netip.Addr, 0, len(addrs))
+	for _, a := range addrs {
+		if isBlockedOTAAddr(a) {
+			return nil, fmt.Errorf("refusing update host %q resolving to blocked IP %s", h, a)
+		}
+		safe = append(safe, a.Unmap())
+	}
+	return safe, nil
 }
 
 // ValidateRemoteURL ensures an update source URL is safe to fetch.
+// Private, loopback, link-local, IMDS, CGNAT, and NAT64 targets are rejected even when allowInsecureHTTP is true.
 func ValidateRemoteURL(rawURL string, allowInsecureHTTP bool) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
@@ -92,15 +207,12 @@ func ValidateRemoteURL(rawURL string, allowInsecureHTTP bool) error {
 	if host == "" {
 		return errors.New("missing host in update URL")
 	}
-	if !allowInsecureHTTP {
-		if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-			return errors.New("refusing loopback update host")
-		}
-		if isBlockedLiteralIP(host) {
-			return fmt.Errorf("refusing private/loopback IP %q in update URL", host)
-		}
-		if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()) {
-			return fmt.Errorf("refusing private/loopback IP %q in update URL", host)
+	if isBlockedHostname(host) {
+		return fmt.Errorf("refusing blocked update host %q", host)
+	}
+	if addr, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+		if isBlockedOTAAddr(addr) {
+			return fmt.Errorf("refusing private/reserved IP %q in update URL", host)
 		}
 	}
 	return nil
@@ -150,14 +262,40 @@ func effectivePort(u *url.URL) string {
 	return ""
 }
 
-func newSafeHTTPClient(timeout time.Duration, baseURL string, allowInsecureHTTP bool) *http.Client {
-	return &http.Client{
-		Timeout: timeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxRedirects {
-				return fmt.Errorf("stopped after %d redirects", maxRedirects)
+func newSafeHTTPClient(timeout time.Duration, _ string, _ bool) *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: -1,
+	}
+	transport := &http.Transport{
+		DisableKeepAlives:     true,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: timeout,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
 			}
-			return ValidateAssetDownloadURL(req.URL.String(), baseURL, allowInsecureHTTP)
+			safeAddrs, err := resolveAndValidateOTAHost(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			var lastErr error
+			for _, a := range safeAddrs {
+				conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(a.String(), port))
+				if dErr == nil {
+					return conn, nil
+				}
+				lastErr = dErr
+			}
+			return nil, lastErr
+		},
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
 		},
 	}
 }
