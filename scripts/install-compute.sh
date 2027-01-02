@@ -170,19 +170,42 @@ has_systemd() {
   has_systemd_system || has_systemd_user
 }
 
+is_daemon_pid() {
+  local pid="$1"
+  [[ -n "$pid" && "$pid" =~ ^[0-9]+$ ]] || return 1
+  (( 10#$pid > 1 )) || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  local comm_trunc="${SERVICE_NAME:0:15}"
+  if [[ -r "/proc/${pid}/comm" ]]; then
+    local comm
+    comm="$(cat "/proc/${pid}/comm" 2>/dev/null || true)"
+    [[ "$comm" == "$SERVICE_NAME" || "$comm" == "$comm_trunc" ]] || return 1
+  elif [[ -L "/proc/${pid}/exe" ]]; then
+    local exe
+    exe="$(readlink "/proc/${pid}/exe" 2>/dev/null || true)"
+    exe="${exe% (deleted)}"
+    [[ "$(basename "$exe")" == "$SERVICE_NAME" ]] || return 1
+  else
+    return 1
+  fi
+  return 0
+}
+
 stop_daemon() {
   if has_systemd_system && [[ -f "$SERVICE_FILE" ]]; then
     systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
   elif has_systemd_user && [[ -f "$SERVICE_FILE" ]]; then
     systemctl --user stop "$SERVICE_NAME" >/dev/null 2>&1 || true
   fi
-  if [[ -f "$PID_FILE" ]]; then
+  if [[ -f "$PID_FILE" && ! -L "$PID_FILE" ]]; then
     local old_pid
     old_pid="$(cat "$PID_FILE" 2>/dev/null || true)"
-    if [[ -n "$old_pid" && "$old_pid" =~ ^[0-9]+$ ]] && kill -0 "$old_pid" 2>/dev/null; then
+    if is_daemon_pid "$old_pid"; then
       kill "$old_pid" 2>/dev/null || true
       sleep 1
-      kill -9 "$old_pid" 2>/dev/null || true
+      if is_daemon_pid "$old_pid"; then
+        kill -9 "$old_pid" 2>/dev/null || true
+      fi
     fi
     rm -f "$PID_FILE"
   fi
@@ -225,6 +248,7 @@ EOF
 
 start_daemon() {
   validate_config_path "$CONFIG_PATH"
+  unset INFOFLOW_AUTH_CODE AUTH_CODE
   if has_systemd_system; then
     cat > "$SERVICE_FILE" <<EOF
 [Unit]
@@ -312,10 +336,10 @@ do_status() {
     systemctl status "$SERVICE_NAME" --no-pager || true
   elif has_systemd_user && [[ -f "$SERVICE_FILE" ]]; then
     systemctl --user status "$SERVICE_NAME" --no-pager || true
-  elif [[ -f "$PID_FILE" ]]; then
+  elif [[ -f "$PID_FILE" && ! -L "$PID_FILE" ]]; then
     local pid
     pid="$(cat "$PID_FILE" 2>/dev/null || true)"
-    if [[ -n "$pid" && "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+    if is_daemon_pid "$pid"; then
       ok "Background daemon running (PID ${pid})"
     else
       warn "Stale PID file (${pid}); daemon not running."
@@ -608,7 +632,7 @@ info "Binding compute node '${NODE_NAME}' to ${MASTER_URL}..."
   umask 077
   INFOFLOW_AUTH_CODE="$AUTH_CODE" "$INSTALL_BIN" "${ENROLL_ARGS[@]}"
 ) || fail "Enrollment with master failed. Verify your authorization code is valid, unexpired, and unused."
-unset AUTH_CODE
+unset AUTH_CODE INFOFLOW_AUTH_CODE
 
 if [[ "$IS_CUSTOM_CONFIG" -eq 0 || "$PREEXISTED_CONFIG" -eq 0 ]]; then
   if [[ -f "$CONFIG_PATH" && ! -L "$CONFIG_PATH" ]]; then

@@ -179,6 +179,7 @@ stop_daemon() {
 
 start_daemon() {
   validate_config_path "$CONFIG_PATH"
+  unset INFOFLOW_AUTH_CODE AUTH_CODE
   if has_systemd; then
     cat > "$SERVICE_FILE" <<EOF
 [Unit]
