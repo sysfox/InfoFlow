@@ -275,5 +275,40 @@
       "warn": "Warnings",
       "error": "Errors"
     }
+  },
+  "backups": {
+    "title": "Backups",
+    "create": "Create backup",
+    "verify": "Verify",
+    "download": "Download",
+    "delete": "Delete backup",
+    "emptyTitle": "No backup archives yet",
+    "loadError": "Failed to load backups",
+    "createError": "Failed to create backup",
+    "verifyError": "Failed to verify backup",
+    "downloadError": "Failed to download backup",
+    "deleteError": "Failed to delete backup",
+    "verifyValid": "Archive verified: {{filename}}",
+    "verifyInvalid": "Verification failed: {{filename}}",
+    "table": {
+      "filename": "Archive",
+      "status": "Status",
+      "size": "Size",
+      "trigger": "Trigger",
+      "createdAt": "Created",
+      "actions": "Actions"
+    },
+    "createModal": {
+      "title": "Create backup",
+      "noteLabel": "Note",
+      "notePlaceholder": "Optional note (e.g. before upgrade)",
+      "includeUploads": "Include uploaded attachments",
+      "submit": "Start backup"
+    },
+    "deleteModal": {
+      "title": "Delete backup",
+      "description": "Permanently delete \"{{filename}}\"?",
+      "confirm": "Delete backup"
+    }
   }
 }

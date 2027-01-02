@@ -180,6 +180,7 @@
       "admin": "System Admin"
     },
     "systemOverview": "System overview",
+    "systemBackups": "Backups",
     "systemLogs": "System logs",
     "systemReports": "Periodic reports",
     "breadcrumb": "Breadcrumb",

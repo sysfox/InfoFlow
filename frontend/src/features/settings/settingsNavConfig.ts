@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Activity, BarChart3, ScrollText, type LucideIcon } from "lucide-react";
+import { Activity, Archive, BarChart3, ScrollText, type LucideIcon } from "lucide-react";
 
 export type WorkspaceSettingsTab =
   | "general"
@@ -121,6 +121,13 @@ export const SYSTEM_SETTINGS_EXTENSIONS: readonly SystemSettingsExtension[] = [
     icon: Activity,
     to: (wsId) => `/w/${encodeURIComponent(wsId)}/admin/overview`,
     isActive: (pathname) => /\/admin\/overview(?:\/|$)/.test(pathname),
+  },
+  {
+    id: "system-backups",
+    labelKey: "common:nav.systemBackups",
+    icon: Archive,
+    to: (wsId) => `/w/${encodeURIComponent(wsId)}/admin/backups`,
+    isActive: (pathname) => /\/admin\/backups(?:\/|$)/.test(pathname),
   },
   {
     id: "system-logs",

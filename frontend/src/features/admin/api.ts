@@ -1,6 +1,8 @@
-import { api } from "../../api/client";
+import { api, ApiError, buildApiUrl, getBearerToken } from "../../api/client";
 import type {
   AdminOverview,
+  BackupRecord,
+  BackupVerifyResult,
   ReportListFilter,
   ReportPayload,
   ReportPeriodType,
@@ -70,5 +72,55 @@ export const adminApi = {
 
   updateReportSchedule(patch: Partial<ReportScheduleSettings>) {
     return api.patchData<ReportScheduleSettings>("/api/v1/admin/reports/schedule", patch);
+  },
+
+  listBackups() {
+    return api.getData<BackupRecord[]>("/api/v1/admin/backups");
+  },
+
+  createBackup(payload: { note?: string; include_uploads?: boolean }) {
+    return api.postData<BackupRecord>("/api/v1/admin/backups", payload);
+  },
+
+  verifyBackup(backupId: string) {
+    return api.postData<BackupVerifyResult>(
+      `/api/v1/admin/backups/${encodeURIComponent(backupId)}/verify`,
+      {}
+    );
+  },
+
+  async downloadBackup(backupId: string, filename: string): Promise<void> {
+    const token = getBearerToken();
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(
+      buildApiUrl(`/api/v1/admin/backups/${encodeURIComponent(backupId)}/download`),
+      { credentials: "include", headers }
+    );
+    if (!res.ok) {
+      let message = `Download failed (${res.status})`;
+      let code = "HTTP_ERROR";
+      try {
+        const json = await res.json();
+        if (json?.error?.message) message = json.error.message;
+        if (json?.error?.code) code = json.error.code;
+      } catch {
+        // non-JSON error body
+      }
+      throw new ApiError(res.status, { code, message });
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
+
+  deleteBackup(backupId: string) {
+    return api.delete(`/api/v1/admin/backups/${encodeURIComponent(backupId)}`);
   },
 };

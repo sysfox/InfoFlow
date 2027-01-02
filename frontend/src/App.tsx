@@ -72,6 +72,9 @@ const AutomationsPage = lazy(() =>
 const SystemOverviewPage = lazy(() =>
   import("./features/admin/SystemOverviewPage").then((m) => ({ default: m.SystemOverviewPage }))
 );
+const SystemBackupsPage = lazy(() =>
+  import("./features/admin/SystemBackupsPage").then((m) => ({ default: m.SystemBackupsPage }))
+);
 const SystemLogsPage = lazy(() =>
   import("./features/admin/SystemLogsPage").then((m) => ({ default: m.SystemLogsPage }))
 );
@@ -406,6 +409,14 @@ export function App() {
           element={
             <Suspense fallback={<PageSkeleton variant="default" />}>
               <SystemOverviewPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="admin/backups"
+          element={
+            <Suspense fallback={<PageSkeleton variant="default" />}>
+              <SystemBackupsPage />
             </Suspense>
           }
         />

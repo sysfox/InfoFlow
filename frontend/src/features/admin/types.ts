@@ -302,3 +302,33 @@ export interface AdminOverview {
   logs: ReportPayload["logs"];
   entities: ReportPayload["entities"];
 }
+
+export interface BackupRecord {
+  id: string;
+  filename: string;
+  trigger_type: string;
+  status: string;
+  size_bytes: number;
+  checksum_sha256: string;
+  schema_version: string;
+  db_node: string;
+  include_uploads: boolean;
+  upload_count: number;
+  external_s3_count?: number;
+  table_counts: Record<string, number>;
+  note?: string;
+  error_message?: string;
+  started_at: string;
+  completed_at?: string | null;
+  on_disk: boolean;
+}
+
+export interface BackupVerifyResult {
+  archive_path: string;
+  valid: boolean;
+  schema_version?: string;
+  tables_checked: number;
+  uploads_checked: number;
+  archive_sha256: string;
+  errors?: string[];
+}

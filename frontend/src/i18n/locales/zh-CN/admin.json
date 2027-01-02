@@ -275,5 +275,40 @@
       "warn": "警告",
       "error": "错误"
     }
+  },
+  "backups": {
+    "title": "备份管理",
+    "create": "创建备份",
+    "verify": "校验",
+    "download": "下载",
+    "delete": "删除备份",
+    "emptyTitle": "暂无备份归档",
+    "loadError": "加载备份列表失败",
+    "createError": "创建备份失败",
+    "verifyError": "校验备份失败",
+    "downloadError": "下载备份失败",
+    "deleteError": "删除备份失败",
+    "verifyValid": "归档校验通过：{{filename}}",
+    "verifyInvalid": "归档校验失败：{{filename}}",
+    "table": {
+      "filename": "归档文件",
+      "status": "状态",
+      "size": "大小",
+      "trigger": "触发方式",
+      "createdAt": "创建时间",
+      "actions": "操作"
+    },
+    "createModal": {
+      "title": "创建备份",
+      "noteLabel": "备注",
+      "notePlaceholder": "可选备注（例如升级前备份）",
+      "includeUploads": "包含上传附件",
+      "submit": "开始备份"
+    },
+    "deleteModal": {
+      "title": "删除备份",
+      "description": "确认永久删除「{{filename}}」？",
+      "confirm": "确认删除"
+    }
   }
 }
