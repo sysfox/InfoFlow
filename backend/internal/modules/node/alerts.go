@@ -584,8 +584,13 @@ func (h *Handler) CreateAlertRule(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.CooldownSec <= 0 {
-		req.CooldownSec = 300
+	if req.DurationSec < 0 || req.DurationSec > 86400 {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_DURATION", "duration_sec must be between 0 and 86400"))
+		return
+	}
+	if req.CooldownSec < 0 || req.CooldownSec > 86400 {
+		httpx.WriteError(w, httpx.BadRequest("INVALID_COOLDOWN", "cooldown_sec must be between 0 and 86400"))
+		return
 	}
 	enabled := true
 	if req.Enabled != nil {
