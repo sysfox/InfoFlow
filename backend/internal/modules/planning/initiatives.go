@@ -208,6 +208,13 @@ func (h *Handler) ListInitiatives(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Guests only see initiatives that contain at least one project they can access; apply that
+	// in SQL so the LIMIT counts only visible rows.
+	guestOnly := wsRole == auth.RoleGuest
+	accessibleIDs := make([]uuid.UUID, 0, len(accessible))
+	for pid := range accessible {
+		accessibleIDs = append(accessibleIDs, pid)
+	}
 	rows, err := h.db.Query(r.Context(), `
 		SELECT id, workspace_id, name, description, color, status, lead_id,
 		       TO_CHAR(start_date, 'YYYY-MM-DD'),
@@ -215,9 +222,13 @@ func (h *Handler) ListInitiatives(w http.ResponseWriter, r *http.Request) {
 		       position, created_by, created_at, updated_at
 		FROM initiatives
 		WHERE workspace_id = $1 AND ($2 = '' OR status = $2)
+		  AND ($3::bool = FALSE OR EXISTS (
+		        SELECT 1 FROM initiative_projects ip
+		        WHERE ip.initiative_id = initiatives.id AND ip.project_id = ANY($4::uuid[])
+		  ))
 		ORDER BY position ASC, created_at DESC
 		LIMIT 500
-	`, wsID, statusFilter)
+	`, wsID, statusFilter, guestOnly, accessibleIDs)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

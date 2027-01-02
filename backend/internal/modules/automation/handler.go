@@ -442,6 +442,10 @@ func (h *Handler) ListRules(w http.ResponseWriter, r *http.Request) {
 		projFilter = &pid
 	}
 
+	accessibleIDs := make([]uuid.UUID, 0, len(accessible))
+	for pid := range accessible {
+		accessibleIDs = append(accessibleIDs, pid)
+	}
 	limit, _ := httpx.ParsePagination(r, maxListRules, maxListRules)
 	rows, err := h.db.Query(r.Context(), `
 		SELECT id, workspace_id, project_id, name, description, trigger_event,
@@ -449,9 +453,13 @@ func (h *Handler) ListRules(w http.ResponseWriter, r *http.Request) {
 		FROM automation_rules
 		WHERE workspace_id = $1
 		  AND ($2::uuid IS NULL OR project_id = $2)
+		  AND (
+		        (project_id IS NULL AND $4::bool = FALSE)
+		        OR (project_id IS NOT NULL AND ($5::bool OR project_id = ANY($6::uuid[])))
+		  )
 		ORDER BY created_at DESC
 		LIMIT $3
-	`, wsID, projFilter, limit)
+	`, wsID, projFilter, limit, wsRole == auth.RoleGuest, allProjects, accessibleIDs)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

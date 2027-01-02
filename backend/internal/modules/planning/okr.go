@@ -388,6 +388,10 @@ func (h *Handler) ListObjectives(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	accessibleIDs := make([]uuid.UUID, 0, len(accessible))
+	for pid := range accessible {
+		accessibleIDs = append(accessibleIDs, pid)
+	}
 	rows, err := h.db.Query(r.Context(), `
 		SELECT id, workspace_id, project_id, initiative_id, title, description,
 		       owner_id, period, status, progress::float8, created_by, created_at, updated_at
@@ -397,9 +401,13 @@ func (h *Handler) ListObjectives(w http.ResponseWriter, r *http.Request) {
 		  AND ($3::uuid IS NULL OR initiative_id = $3::uuid)
 		  AND ($4 = '' OR period = $4)
 		  AND ($5 = '' OR status = $5)
+		  AND (
+		        (project_id IS NULL AND $6::bool = FALSE)
+		        OR (project_id IS NOT NULL AND ($7::bool OR project_id = ANY($8::uuid[])))
+		  )
 		ORDER BY created_at DESC
 		LIMIT 500
-	`, wsID, projFilter, initFilter, periodFilter, statusFilter)
+	`, wsID, projFilter, initFilter, periodFilter, statusFilter, wsRole == auth.RoleGuest, allProjects, accessibleIDs)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

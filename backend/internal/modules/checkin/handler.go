@@ -205,6 +205,10 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 
 	limit, offset := httpx.ParsePagination(r, maxCheckinsListCap, maxCheckinsListCap)
 	guestOnlyProjects := wsRole == auth.RoleGuest
+	accessibleIDs := make([]uuid.UUID, 0, len(accessible))
+	for pid := range accessible {
+		accessibleIDs = append(accessibleIDs, pid)
+	}
 
 	rows, err := h.db.Query(r.Context(), `
 		SELECT c.id, c.workspace_id, c.project_id, c.title, c.prompt, c.schedule_cron,
@@ -215,9 +219,10 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		WHERE c.workspace_id = $1
 		  AND ($2::uuid IS NULL OR c.project_id = $2)
 		  AND ($3::bool = FALSE OR c.project_id IS NOT NULL)
+		  AND ($4::bool OR c.project_id IS NULL OR c.project_id = ANY($5::uuid[]))
 		ORDER BY c.is_enabled DESC, c.created_at DESC
-		LIMIT $4 OFFSET $5
-	`, wsID, projFilter, guestOnlyProjects, limit, offset)
+		LIMIT $6 OFFSET $7
+	`, wsID, projFilter, guestOnlyProjects, allProjects, accessibleIDs, limit, offset)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -234,15 +239,6 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		); scanErr != nil {
 			httpx.WriteError(w, scanErr)
 			return
-		}
-		if ci.ProjectID == nil {
-			if wsRole == auth.RoleGuest {
-				continue
-			}
-		} else if !allProjects {
-			if _, ok := accessible[*ci.ProjectID]; !ok {
-				continue
-			}
 		}
 		if ci.ParticipantIDs == nil {
 			ci.ParticipantIDs = []uuid.UUID{}
