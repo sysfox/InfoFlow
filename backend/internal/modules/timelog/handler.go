@@ -903,9 +903,13 @@ func (h *Handler) WorkspaceWorkload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal := auth.MustPrincipal(r.Context())
-	accessible, allProjects, _, err := auth.AccessibleProjectIDs(r.Context(), h.db, wsID, principal.UserID)
+	accessible, allProjects, wsRole, err := auth.AccessibleProjectIDs(r.Context(), h.db, wsID, principal.UserID)
 	if err != nil {
 		httpx.WriteError(w, err)
+		return
+	}
+	if wsRole == auth.RoleGuest {
+		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "guests cannot view workspace workload"))
 		return
 	}
 

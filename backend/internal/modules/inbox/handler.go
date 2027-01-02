@@ -471,14 +471,23 @@ func (h *Handler) ensureIssueInProject(ctx context.Context, wsID, projID, issueI
 	return nil
 }
 
-func (h *Handler) fetchWatchStatus(ctx context.Context, issueID, userID uuid.UUID) (WatchStatus, error) {
+func (h *Handler) fetchWatchStatus(ctx context.Context, wsID, projID, issueID, userID uuid.UUID, viewerRole string) (WatchStatus, error) {
+	// Only active workspace members who currently hold read access to the project are listed.
 	rows, err := h.db.Query(ctx, `
 		SELECT u.id, u.name, u.email, u.avatar_color, iw.created_at
 		FROM issue_watchers iw
 		JOIN users u ON u.id = iw.user_id
+		JOIN workspace_members wm ON wm.user_id = u.id AND wm.workspace_id = $2
+		JOIN projects p ON p.id = $3 AND p.workspace_id = $2
+		LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = u.id
 		WHERE iw.issue_id = $1 AND u.is_active = TRUE
+		  AND (
+			wm.role IN ('owner', 'admin')
+			OR (wm.role = 'member' AND (p.is_private = FALSE OR pm.user_id IS NOT NULL))
+			OR (wm.role = 'guest' AND pm.user_id IS NOT NULL)
+		  )
 		ORDER BY iw.created_at ASC
-	`, issueID)
+	`, issueID, wsID, projID)
 	if err != nil {
 		return WatchStatus{}, err
 	}
@@ -493,6 +502,9 @@ func (h *Handler) fetchWatchStatus(ctx context.Context, issueID, userID uuid.UUI
 		}
 		if wu.ID == userID {
 			isWatching = true
+		}
+		if viewerRole == auth.RoleGuest {
+			wu.Email = ""
 		}
 		watchers = append(watchers, wu)
 	}
@@ -525,7 +537,8 @@ func (h *Handler) GetWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal := auth.MustPrincipal(r.Context())
-	if _, err := auth.GetProjectAccess(r.Context(), h.db, wsID, projID, principal.UserID); err != nil {
+	access, err := auth.GetProjectAccess(r.Context(), h.db, wsID, projID, principal.UserID)
+	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -534,7 +547,7 @@ func (h *Handler) GetWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	status, err := h.fetchWatchStatus(r.Context(), issueID, principal.UserID)
+	status, err := h.fetchWatchStatus(r.Context(), wsID, projID, issueID, principal.UserID, access.WorkspaceRole)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -559,7 +572,8 @@ func (h *Handler) Watch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal := auth.MustPrincipal(r.Context())
-	if _, err := auth.GetProjectAccess(r.Context(), h.db, wsID, projID, principal.UserID); err != nil {
+	access, err := auth.GetProjectAccess(r.Context(), h.db, wsID, projID, principal.UserID)
+	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -578,7 +592,7 @@ func (h *Handler) Watch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	status, err := h.fetchWatchStatus(ctx, issueID, principal.UserID)
+	status, err := h.fetchWatchStatus(ctx, wsID, projID, issueID, principal.UserID, access.WorkspaceRole)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -603,7 +617,8 @@ func (h *Handler) Unwatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal := auth.MustPrincipal(r.Context())
-	if _, err := auth.GetProjectAccess(r.Context(), h.db, wsID, projID, principal.UserID); err != nil {
+	access, err := auth.GetProjectAccess(r.Context(), h.db, wsID, projID, principal.UserID)
+	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -621,7 +636,7 @@ func (h *Handler) Unwatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	status, err := h.fetchWatchStatus(ctx, issueID, principal.UserID)
+	status, err := h.fetchWatchStatus(ctx, wsID, projID, issueID, principal.UserID, access.WorkspaceRole)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
