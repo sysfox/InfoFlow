@@ -137,17 +137,25 @@ impl CameraClient for Port6000CameraClient {
         let stream = guard.as_mut().expect("connected");
 
         let mut header = [0u8; FRAME_HEADER_LEN];
-        stream.read_exact(&mut header).await?;
+        if let Err(e) = stream.read_exact(&mut header).await {
+            *guard = None;
+            return Err(e.into());
+        }
         let payload_len = parse_frame_header(&header);
         if payload_len == 0 || payload_len > 16 * 1024 * 1024 {
+            *guard = None;
             return Err(PrinterError::Protocol(format!(
                 "invalid camera frame size: {payload_len}"
             )));
         }
 
         let mut jpeg_bytes = vec![0u8; payload_len];
-        stream.read_exact(&mut jpeg_bytes).await?;
+        if let Err(e) = stream.read_exact(&mut jpeg_bytes).await {
+            *guard = None;
+            return Err(e.into());
+        }
         if !jpeg_bytes.starts_with(&[0xFF, 0xD8]) {
+            *guard = None;
             return Err(PrinterError::Protocol(
                 "camera frame missing JPEG SOI marker".into(),
             ));
