@@ -46,6 +46,7 @@ import {
   Button,
   Drawer,
   EmptyState,
+  ImageLightbox,
   Input,
   Modal,
   Skeleton,
@@ -117,6 +118,7 @@ function PageMarkdownImage({
   const crossWorkspace = Boolean(parsedRef && parsedRef.wsId !== wsId);
   const attRef = crossWorkspace ? null : parsedRef;
   const retriedRef = useRef(false);
+  const [zoomOpen, setZoomOpen] = useState(false);
 
   const signQuery = useQuery({
     queryKey: ["attachment-sign", attRef?.wsId, attRef?.attachmentId],
@@ -164,30 +166,46 @@ function PageMarkdownImage({
       );
     }
     return (
-      <img
-        {...props}
-        src={signQuery.data.url}
-        alt={alt || ""}
-        loading="lazy"
-        onError={() => {
-          if (!retriedRef.current) {
-            retriedRef.current = true;
-            void signQuery.refetch();
-          }
-        }}
-        className="max-w-full rounded-lg border border-subtle my-2"
-      />
+      <>
+        <img
+          {...props}
+          src={signQuery.data.url}
+          alt={alt || ""}
+          loading="lazy"
+          onClick={() => setZoomOpen(true)}
+          onError={() => {
+            if (!retriedRef.current) {
+              retriedRef.current = true;
+              void signQuery.refetch();
+            }
+          }}
+          className="max-w-full cursor-zoom-in rounded-lg border border-subtle my-2"
+        />
+        {zoomOpen && (
+          <ImageLightbox
+            src={signQuery.data.url}
+            alt={alt || ""}
+            onClose={() => setZoomOpen(false)}
+          />
+        )}
+      </>
     );
   }
 
   return (
-    <img
-      {...props}
-      src={src}
-      alt={alt || ""}
-      loading="lazy"
-      className="max-w-full rounded-lg border border-subtle my-2"
-    />
+    <>
+      <img
+        {...props}
+        src={src}
+        alt={alt || ""}
+        loading="lazy"
+        onClick={() => src && setZoomOpen(true)}
+        className="max-w-full cursor-zoom-in rounded-lg border border-subtle my-2"
+      />
+      {zoomOpen && src && (
+        <ImageLightbox src={src} alt={alt || ""} onClose={() => setZoomOpen(false)} />
+      )}
+    </>
   );
 }
 

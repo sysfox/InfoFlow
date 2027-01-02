@@ -31,3 +31,4 @@ export { Avatar, type AvatarProps, type AvatarSize } from "./Avatar";
 export { EmptyState, type EmptyStateProps } from "./EmptyState";
 export { Spinner, type SpinnerProps, type SpinnerTone } from "./Spinner";
 export { ProjectIcon, ProjectLogo } from "./ProjectIcon";
+export { ImageLightbox, type ImageLightboxProps } from "./ImageLightbox";
