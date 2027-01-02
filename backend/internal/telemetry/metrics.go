@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -107,13 +108,17 @@ func (w *metricsResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return hj.Hijack()
 }
 
-// Middleware records HTTP metrics for every request, skipping /healthz noise.
+// Middleware records HTTP metrics for every request, skipping /healthz noise
+// and long-lived Server-Sent Events (SSE) streams so they do not skew latency percentiles.
 func (c *HTTPCollector) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		mw := &metricsResponseWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(mw, r)
 		if r.URL.Path == "/healthz" {
+			return
+		}
+		if strings.Contains(strings.ToLower(mw.Header().Get("Content-Type")), "text/event-stream") {
 			return
 		}
 		route := "unmatched"

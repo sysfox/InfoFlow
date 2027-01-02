@@ -86,6 +86,38 @@ func TestHTTPCollectorMiddlewareAndPercentiles(t *testing.T) {
 	}
 }
 
+func TestHTTPCollectorSkipsSSEStreams(t *testing.T) {
+	col := NewHTTPCollector(20 * time.Millisecond)
+	r := chi.NewRouter()
+	r.Use(col.Middleware)
+	r.Get("/api/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		time.Sleep(40 * time.Millisecond)
+	})
+	r.Get("/api/ping", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+	})
+
+	for _, p := range []string{"/api/events", "/api/ping"} {
+		req := httptest.NewRequest(http.MethodGet, p, nil)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+	}
+
+	snap := col.Snapshot(false)
+	if snap.TotalRequests != 1 {
+		t.Fatalf("expected SSE stream to be excluded from total requests, got %d", snap.TotalRequests)
+	}
+	if snap.SlowRequests != 0 {
+		t.Fatalf("expected SSE stream to be excluded from slow requests, got %d", snap.SlowRequests)
+	}
+	if snap.LatencyP99MS >= 20 {
+		t.Fatalf("expected SSE stream not to skew P99 (<20ms), got %.2f", snap.LatencyP99MS)
+	}
+}
+
 func TestReportMarkdownAndWebhookSignature(t *testing.T) {
 	secret := "super-secret"
 	var gotSig string
