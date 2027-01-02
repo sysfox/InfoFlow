@@ -47,11 +47,10 @@ usage() {
 InfoFlow Sub-Node Agent Installer (Linux)
 
 Usage:
-  install-agent.sh [options]
+  INFOFLOW_AUTH_CODE=<CODE> install-agent.sh [options]
 
 Options:
   --master <URL>       Master InfoFlow URL (e.g. https://infoflow.example.com)
-  --auth-code <CODE>   [Deprecated] Prefer INFOFLOW_AUTH_CODE env var to avoid exposing secrets on CLI
   --name <NAME>        Display name for this node (defaults to hostname)
   --config <PATH>      Config file path (default: /etc/infoflow-agent/config.toml)
   --binary <PATH>      Use a local pre-downloaded agent binary instead of fetching
@@ -62,11 +61,11 @@ Options:
   --yes, -y            Non-interactive mode (use defaults without prompting)
   --upgrade            Download latest binary and restart agent (keeps existing binding)
   --status             Show current agent installation & daemon status
-  --uninstall          Stop service, remove binary and config
+  --uninstall          Stop service, remove binary and default config
   --help, -h           Show this help message
 
 Environment:
-  INFOFLOW_AUTH_CODE   Authorization code issued by Master (recommended; never pass on CLI)
+  INFOFLOW_AUTH_CODE   Authorization code issued by Master (never pass on CLI)
 EOF
 }
 
@@ -95,7 +94,8 @@ validate_config_path() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --master)       require_arg "$1" "$#" "${2:-}"; MASTER_URL="$2"; shift 2 ;;
-    --auth-code)    require_arg "$1" "$#" "${2:-}"; warn "Option --auth-code is deprecated and exposes secrets in shell history/ps; prefer INFOFLOW_AUTH_CODE=<CODE>."; AUTH_CODE="$2"; shift 2 ;;
+    --auth-code)    fail "Do not pass --auth-code on the command line (it leaks via process arguments). Set INFOFLOW_AUTH_CODE in the environment instead." ;;
+    --auth-code=*)  fail "Do not pass --auth-code on the command line (it leaks via process arguments). Set INFOFLOW_AUTH_CODE in the environment instead." ;;
     --name)         require_arg "$1" "$#" "${2:-}"; NODE_NAME="$2"; shift 2 ;;
     --config)       require_arg "$1" "$#" "${2:-}"; CONFIG_PATH="$2"; CONFIG_DIR="$(dirname "$CONFIG_PATH")"; shift 2 ;;
     --binary)       require_arg "$1" "$#" "${2:-}"; LOCAL_BINARY="$2"; shift 2 ;;
@@ -113,6 +113,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 validate_config_path "$CONFIG_PATH"
+
+IS_CUSTOM_CONFIG=0
+if [[ "$CONFIG_DIR" != "$DEFAULT_CONFIG_DIR" || "$CONFIG_PATH" != "${DEFAULT_CONFIG_DIR}/config.toml" ]]; then
+  IS_CUSTOM_CONFIG=1
+fi
 
 require_root() {
   if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
@@ -134,17 +139,39 @@ has_systemd() {
   [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1
 }
 
+is_daemon_pid() {
+  local pid="$1"
+  [[ -n "$pid" && "$pid" =~ ^[0-9]+$ ]] || return 1
+  (( 10#$pid > 1 )) || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  if [[ -r "/proc/${pid}/comm" ]]; then
+    local comm
+    comm="$(cat "/proc/${pid}/comm" 2>/dev/null || true)"
+    [[ "$comm" == "$SERVICE_NAME" ]] || return 1
+  elif [[ -L "/proc/${pid}/exe" ]]; then
+    local exe
+    exe="$(readlink "/proc/${pid}/exe" 2>/dev/null || true)"
+    exe="${exe% (deleted)}"
+    [[ "$(basename "$exe")" == "$SERVICE_NAME" ]] || return 1
+  else
+    return 1
+  fi
+  return 0
+}
+
 stop_daemon() {
   if has_systemd && [[ -f "$SERVICE_FILE" ]]; then
     systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
   fi
-  if [[ -f "$PID_FILE" ]]; then
+  if [[ -f "$PID_FILE" && ! -L "$PID_FILE" ]]; then
     local old_pid
     old_pid="$(cat "$PID_FILE" 2>/dev/null || true)"
-    if [[ -n "$old_pid" ]] && kill -0 "$old_pid" 2>/dev/null; then
+    if is_daemon_pid "$old_pid"; then
       kill "$old_pid" 2>/dev/null || true
       sleep 1
-      kill -9 "$old_pid" 2>/dev/null || true
+      if is_daemon_pid "$old_pid"; then
+        kill -9 "$old_pid" 2>/dev/null || true
+      fi
     fi
     rm -f "$PID_FILE"
   fi
@@ -207,10 +234,10 @@ do_status() {
   fi
   if has_systemd && [[ -f "$SERVICE_FILE" ]]; then
     systemctl status "$SERVICE_NAME" --no-pager || true
-  elif [[ -f "$PID_FILE" ]]; then
+  elif [[ -f "$PID_FILE" && ! -L "$PID_FILE" ]]; then
     local pid
     pid="$(cat "$PID_FILE" 2>/dev/null || true)"
-    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+    if is_daemon_pid "$pid"; then
       ok "Background daemon running (PID ${pid})"
     else
       warn "Stale PID file (${pid}); daemon not running."
@@ -230,17 +257,19 @@ do_uninstall() {
     systemctl daemon-reload >/dev/null 2>&1 || true
   fi
   rm -f "$INSTALL_BIN" "${INSTALL_BIN}.bak" "$PID_FILE"
-  rm -f "$CONFIG_PATH"
-  if [[ "$CONFIG_DIR" == "$DEFAULT_CONFIG_DIR" && -d "$CONFIG_DIR" ]]; then
-    rmdir "$CONFIG_DIR" 2>/dev/null || true
-  elif [[ -d "$CONFIG_DIR" ]]; then
-    case "$CONFIG_DIR" in
-      /|/etc|/tmp|/var|/var/tmp|/root|/home|/opt|/usr|/usr/local|/usr/local/etc)
-        ;;
-      *)
-        rmdir "$CONFIG_DIR" 2>/dev/null || true
-        ;;
-    esac
+  if [[ "$IS_CUSTOM_CONFIG" -eq 0 ]]; then
+    rm -f "$CONFIG_PATH"
+    if [[ -d "$CONFIG_DIR" && ! -L "$CONFIG_DIR" ]]; then
+      case "$CONFIG_DIR" in
+        /|/etc|/tmp|/var|/var/tmp|/root|/home|/opt|/usr|/usr/local|/usr/local/etc)
+          ;;
+        *)
+          rmdir "$CONFIG_DIR" 2>/dev/null || true
+          ;;
+      esac
+    fi
+  else
+    info "Preserving custom config path: ${CONFIG_PATH}"
   fi
   ok "InfoFlow agent completely uninstalled."
 }
@@ -306,7 +335,7 @@ download_binary() {
   local meta_url="${master}/api/v1/agent/releases/latest?os=linux&arch=${arch}"
   info "Querying latest release from ${meta_url}..."
   local resp
-  resp="$(curl --proto "$curl_proto" --proto-redir "$curl_proto" -fsSL "$meta_url")" || fail "Failed to fetch release metadata from ${meta_url}"
+  resp="$(curl --proto "$curl_proto" -fsS "$meta_url")" || fail "Failed to fetch release metadata from ${meta_url}"
 
   local dl_url expected_sha version
   dl_url="$(json_get "$resp" "data.download_url")"
@@ -457,10 +486,17 @@ else
   download_binary "$MASTER_URL" "$ARCH" "$INSTALL_BIN"
 fi
 
+PREEXISTED_CONFIG=0
+if [[ -e "$CONFIG_PATH" || -L "$CONFIG_PATH" ]]; then
+  PREEXISTED_CONFIG=1
+fi
+
 if [[ ! -d "$CONFIG_DIR" ]]; then
   mkdir -p "$CONFIG_DIR"
-  chmod 0700 "$CONFIG_DIR"
-elif [[ "$CONFIG_DIR" == "$DEFAULT_CONFIG_DIR" ]]; then
+  if [[ "$IS_CUSTOM_CONFIG" -eq 0 ]]; then
+    chmod 0700 "$CONFIG_DIR"
+  fi
+elif [[ "$IS_CUSTOM_CONFIG" -eq 0 && ! -L "$CONFIG_DIR" ]]; then
   chmod 0700 "$CONFIG_DIR"
 fi
 
@@ -476,8 +512,17 @@ ENROLL_ARGS=(
 [[ "$AUTO_UPDATE" -eq 0 ]] && ENROLL_ARGS+=(--no-auto-update)
 
 info "Binding node '${NODE_NAME}' to ${MASTER_URL}..."
-INFOFLOW_AUTH_CODE="$AUTH_CODE" "$INSTALL_BIN" "${ENROLL_ARGS[@]}" || fail "Enrollment with master failed. Verify your authorization code is valid, unexpired, and unused."
-chmod 0600 "$CONFIG_PATH"
+(
+  umask 077
+  INFOFLOW_AUTH_CODE="$AUTH_CODE" "$INSTALL_BIN" "${ENROLL_ARGS[@]}"
+) || fail "Enrollment with master failed. Verify your authorization code is valid, unexpired, and unused."
+unset AUTH_CODE INFOFLOW_AUTH_CODE
+
+if [[ "$IS_CUSTOM_CONFIG" -eq 0 || "$PREEXISTED_CONFIG" -eq 0 ]]; then
+  if [[ -f "$CONFIG_PATH" && ! -L "$CONFIG_PATH" ]]; then
+    chmod 0600 "$CONFIG_PATH"
+  fi
+fi
 ok "Node bound and config saved securely (mode 0600) at ${CONFIG_PATH}."
 
 start_daemon
