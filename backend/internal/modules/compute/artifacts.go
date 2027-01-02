@@ -1116,6 +1116,13 @@ func (h *Handler) ServeSignedArtifactDownload(w http.ResponseWriter, r *http.Req
 		httpx.WriteError(w, err)
 		return
 	}
+	if access, accErr := h.authorizeJobNodePtr(r.Context(), wsID, job, tok.UserID, false); accErr != nil {
+		httpx.WriteError(w, accErr)
+		return
+	} else if !access.AllowMCP {
+		httpx.WriteError(w, httpx.Forbidden("MCP_DISABLED", "MCP access is disabled for this compute node binding"))
+		return
+	}
 	if err := h.ensureArtifactsAvailable(job); err != nil {
 		httpx.WriteError(w, err)
 		return

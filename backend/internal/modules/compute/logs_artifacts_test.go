@@ -529,7 +529,7 @@ func TestSignAndServeSignedArtifactDownload(t *testing.T) {
 		return false, nil
 	}
 	loadBindingFn = func(_ context.Context, _ *db.Manager, ws, n uuid.UUID) (WorkspaceBindingDTO, error) {
-		return WorkspaceBindingDTO{ID: uuid.New(), NodeID: n, WorkspaceID: ws, Enabled: true}, nil
+		return WorkspaceBindingDTO{ID: uuid.New(), NodeID: n, WorkspaceID: ws, Enabled: true, AllowMCP: true}, nil
 	}
 	isMemberAuthorizedFn = func(_ context.Context, _ *db.Manager, ws, n, u uuid.UUID) (bool, error) {
 		return ws == wsID && n == nodeID && u == userID, nil

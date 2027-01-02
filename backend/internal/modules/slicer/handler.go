@@ -706,6 +706,10 @@ func (h *Handler) CheckWorkerHealth(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	if !rec.dto.Enabled {
+		httpx.WriteError(w, httpx.Conflict("WORKER_DISABLED", "slicer worker is disabled"))
+		return
+	}
 	res, err := h.probeWorkerHealth(r.Context(), rec)
 	if err != nil {
 		httpx.WriteError(w, err)
@@ -830,9 +834,8 @@ func (h *Handler) relaySliceRequest(w http.ResponseWriter, r *http.Request, rec 
 	}
 	defer resp.Body.Close()
 
-	if ct := resp.Header.Get("Content-Type"); ct != "" {
-		w.Header().Set("Content-Type", ct)
-	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if cd := resp.Header.Get("Content-Disposition"); cd != "" {
 		w.Header().Set("Content-Disposition", cd)
 	}
