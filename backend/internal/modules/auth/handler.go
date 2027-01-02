@@ -39,12 +39,12 @@ const (
 	defaultAuthIPRateLimitPerMin int64 = 60
 	authRateLimitRetryAfterSecs        = 60
 	maxEmailLen                        = 254
-	maxNameRunes       = 120
-	maxWorkspaceRunes  = 100
-	minPasswordLen     = 8
-	maxPasswordLen     = 128
-	minSlugLen         = 2
-	maxSlugLen         = 63
+	maxNameRunes                       = 120
+	maxWorkspaceRunes                  = 100
+	minPasswordLen                     = 8
+	maxPasswordLen                     = 128
+	minSlugLen                         = 2
+	maxSlugLen                         = 63
 
 	// dummyPasswordHash matches auth.HashPassword's Argon2id parameters (m=32768,t=2,p=2,keyLen=32)
 	// so Login executes constant-cost KDF work even when the requested email does not exist.
@@ -182,11 +182,43 @@ type messageResponse struct {
 }
 
 type setupRequest struct {
-	Email         string `json:"email"`
-	Name          string `json:"name"`
-	Password      string `json:"password"`
-	WorkspaceName string `json:"workspace_name"`
-	WorkspaceSlug string `json:"workspace_slug"`
+	Email             string `json:"email"`
+	Name              string `json:"name"`
+	Password          string `json:"password"`
+	WorkspaceName     string `json:"workspace_name"`
+	WorkspaceSlug     string `json:"workspace_slug"`
+	ProjectName       string `json:"project_name"`
+	ProjectIdentifier string `json:"project_identifier"`
+}
+
+func prefersChinese(acceptLang string) bool {
+	first := strings.TrimSpace(strings.Split(acceptLang, ",")[0])
+	return strings.HasPrefix(strings.ToLower(first), "zh")
+}
+
+func resolveSetupDefaults(req setupRequest, acceptLang string) (wsName, projName, projIdent string) {
+	zh := prefersChinese(acceptLang)
+	wsName = strings.TrimSpace(req.WorkspaceName)
+	if wsName == "" {
+		if zh {
+			wsName = "我的工作区"
+		} else {
+			wsName = defaultWorkspaceName
+		}
+	}
+	projName = strings.TrimSpace(req.ProjectName)
+	if projName == "" {
+		if zh {
+			projName = "常规"
+		} else {
+			projName = defaultProjectName
+		}
+	}
+	projIdent = strings.ToUpper(strings.TrimSpace(req.ProjectIdentifier))
+	if projIdent == "" {
+		projIdent = defaultProjectIdent
+	}
+	return wsName, projName, projIdent
 }
 
 type registerRequest struct {
@@ -256,12 +288,13 @@ func (h *Handler) Setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	wsName := strings.TrimSpace(req.WorkspaceName)
-	if wsName == "" {
-		wsName = defaultWorkspaceName
-	}
+	wsName, projName, projIdent := resolveSetupDefaults(req, r.Header.Get("Accept-Language"))
 	if utf8.RuneCountInString(wsName) > maxWorkspaceRunes {
 		httpx.WriteError(w, httpx.BadRequest("VALIDATION_ERROR", "workspace_name must be at most 100 characters"))
+		return
+	}
+	if utf8.RuneCountInString(projName) > maxWorkspaceRunes {
+		httpx.WriteError(w, httpx.BadRequest("VALIDATION_ERROR", "project_name must be at most 100 characters"))
 		return
 	}
 
@@ -357,7 +390,7 @@ func (h *Handler) Setup(w http.ResponseWriter, r *http.Request) {
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO projects (id, workspace_id, name, identifier, description, icon, is_private, is_archived, created_by)
 		VALUES ($1, $2, $3, $4, '', 'folder', FALSE, FALSE, $5)
-	`, projID, ws.ID, defaultProjectName, defaultProjectIdent, user.ID); err != nil {
+	`, projID, ws.ID, projName, projIdent, user.ID); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
