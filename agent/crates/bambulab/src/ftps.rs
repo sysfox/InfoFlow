@@ -182,9 +182,18 @@ impl BambuFtpsClient {
                 return Err(PrinterError::Auth(format!("FTPS PASS failed {code}")));
             }
         }
-        let _ = Self::send_cmd(&mut reader, "PBSZ 0", self.timeout).await?;
-        let _ = Self::send_cmd(&mut reader, "PROT P", self.timeout).await?;
-        let _ = Self::send_cmd(&mut reader, "TYPE I", self.timeout).await?;
+        let (code, msg) = Self::send_cmd(&mut reader, "PBSZ 0", self.timeout).await?;
+        if !(200..300).contains(&code) {
+            return Err(PrinterError::Ftp(format!("FTPS PBSZ 0 failed {code}: {msg}")));
+        }
+        let (code, msg) = Self::send_cmd(&mut reader, "PROT P", self.timeout).await?;
+        if !(200..300).contains(&code) {
+            return Err(PrinterError::Ftp(format!("FTPS PROT P failed {code}: {msg}")));
+        }
+        let (code, msg) = Self::send_cmd(&mut reader, "TYPE I", self.timeout).await?;
+        if !(200..300).contains(&code) {
+            return Err(PrinterError::Ftp(format!("FTPS TYPE I failed {code}: {msg}")));
+        }
         Ok(reader)
     }
 
@@ -228,9 +237,15 @@ impl BambuFtpsClient {
             .await
             .map_err(|_| PrinterError::Timeout(format!("FTPS LIST {path}")))?
             .map_err(|e| PrinterError::Ftp(format!("LIST data read: {e}")))?;
-        let _ = data.shutdown().await;
+        if let Err(e) = data.shutdown().await {
+            tracing::debug!("FTPS LIST data shutdown warning: {e}");
+        }
         drop(data);
-        let _ = Self::read_reply(&mut ctrl, self.timeout).await?;
+        let (code, msg) = Self::read_reply(&mut ctrl, self.timeout).await?;
+        if code != 226 && code != 250 {
+            let _ = Self::send_cmd(&mut ctrl, "QUIT", self.timeout).await;
+            return Err(PrinterError::Ftp(format!("LIST finish failed {code}: {msg}")));
+        }
         let _ = Self::send_cmd(&mut ctrl, "QUIT", self.timeout).await;
 
         let prefix = path.trim_end_matches('/');
@@ -241,8 +256,15 @@ impl BambuFtpsClient {
                 if parts.len() < 9 {
                     return None;
                 }
+                // Skip directory entries (Unix `ls -l` mode starting with 'd') and `.`/`..`.
+                if parts[0].starts_with('d') {
+                    return None;
+                }
                 let size_bytes = parts[4].parse::<u64>().ok();
                 let name = parts[8..].join(" ");
+                if name == "." || name == ".." {
+                    return None;
+                }
                 let full_path = if prefix.is_empty() {
                     format!("/{name}")
                 } else {
@@ -279,7 +301,9 @@ impl BambuFtpsClient {
         })
         .await
         .map_err(|_| PrinterError::Timeout(format!("FTPS STOR {remote_path}")))??;
-        let _ = data.shutdown().await;
+        if let Err(e) = data.shutdown().await {
+            tracing::debug!("FTPS STOR data shutdown warning: {e}");
+        }
         drop(data);
         let (code, msg) = Self::read_reply(&mut ctrl, self.timeout).await?;
         if code != 226 && code != 250 {
@@ -338,9 +362,15 @@ impl BambuFtpsClient {
         })
         .await
         .map_err(|_| PrinterError::Timeout(format!("FTPS RETR {remote_path}")))??;
-        let _ = data.shutdown().await;
+        if let Err(e) = data.shutdown().await {
+            tracing::debug!("FTPS RETR data shutdown warning: {e}");
+        }
         drop(data);
-        let _ = Self::read_reply(&mut ctrl, self.timeout).await?;
+        let (code, msg) = Self::read_reply(&mut ctrl, self.timeout).await?;
+        if code != 226 && code != 250 {
+            let _ = Self::send_cmd(&mut ctrl, "QUIT", self.timeout).await;
+            return Err(PrinterError::Ftp(format!("RETR finish failed {code}: {msg}")));
+        }
         let _ = Self::send_cmd(&mut ctrl, "QUIT", self.timeout).await;
         Ok(total)
     }

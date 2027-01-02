@@ -316,10 +316,14 @@ pub fn project_file_with_params(
     } else {
         bed_type.trim()
     };
+    let is_bare_gcode = lower.ends_with(".gcode") && !lower.ends_with(".gcode.3mf");
+    let param = if is_bare_gcode {
+        basename.to_string()
+    } else {
+        format!("Metadata/plate_{plate}.gcode")
+    };
     let ams_mapping = if !options.use_material_system {
         Vec::new()
-    } else if options.material_mapping.is_empty() {
-        vec![0]
     } else {
         options.material_mapping.clone()
     };
@@ -327,7 +331,7 @@ pub fn project_file_with_params(
         "print": {
             "sequence_id": seq.to_string(),
             "command": "project_file",
-            "param": format!("Metadata/plate_{plate}.gcode"),
+            "param": param,
             "project_id": "0",
             "profile_id": "0",
             "task_id": "0",
@@ -1286,6 +1290,19 @@ mod tests {
         assert_eq!(pf_sd["print"]["md5"], "A1B2C3D4");
         assert_eq!(pf_sd["print"]["use_ams"], false);
         assert_eq!(pf_sd["print"]["ams_mapping"], json!([]));
+
+        let pf_bare_gcode = project_file(
+            7,
+            "file:///sdcard/test.gcode",
+            &PrintOptions {
+                use_material_system: true,
+                material_mapping: Vec::new(),
+                ..Default::default()
+            },
+            "deadbeef",
+        );
+        assert_eq!(pf_bare_gcode["print"]["param"], "test.gcode");
+        assert_eq!(pf_bare_gcode["print"]["ams_mapping"], json!([]));
 
         let dry = ams_filament_drying(5, 0, "start", 55, 12, true);
         assert_eq!(dry["print"]["command"], "ams_filament_drying");

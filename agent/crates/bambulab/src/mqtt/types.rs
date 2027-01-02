@@ -35,15 +35,15 @@ pub struct PrintReport {
     pub mc_print_sub_stage: Option<i32>,
     #[serde(default, deserialize_with = "deserialize_opt_i32")]
     pub gcode_file_prepare_percent: Option<i32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_f32")]
     pub nozzle_temper: Option<f32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_f32")]
     pub nozzle_target_temper: Option<f32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_f32")]
     pub bed_temper: Option<f32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_f32")]
     pub bed_target_temper: Option<f32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_f32")]
     pub chamber_temper: Option<f32>,
     #[serde(default)]
     pub cooling_fan_speed: Option<Value>,
@@ -53,9 +53,9 @@ pub struct PrintReport {
     pub big_fan2_speed: Option<Value>,
     #[serde(default)]
     pub heatbreak_fan_speed: Option<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u8")]
     pub spd_lvl: Option<u8>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u32")]
     pub spd_mag: Option<u32>,
     #[serde(default, deserialize_with = "deserialize_opt_i32")]
     pub stg_cur: Option<i32>,
@@ -65,9 +65,9 @@ pub struct PrintReport {
     pub gcode_file: Option<String>,
     #[serde(default)]
     pub wifi_signal: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_vec_or_null")]
     pub lights_report: Vec<LightReport>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_vec_or_null")]
     pub hms: Vec<HmsEntry>,
     #[serde(default)]
     pub ams: Option<AmsContainer>,
@@ -90,13 +90,15 @@ pub struct LightReport {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HmsEntry {
+    #[serde(default, deserialize_with = "deserialize_u64")]
     pub attr: u64,
+    #[serde(default, deserialize_with = "deserialize_u64")]
     pub code: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AmsContainer {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_vec_or_null")]
     pub ams: Vec<AmsUnit>,
     #[serde(default)]
     pub tray_now: Option<String>,
@@ -110,20 +112,22 @@ pub struct AmsContainer {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AmsUnit {
+    #[serde(default, deserialize_with = "deserialize_string_or_number")]
     pub id: String,
     #[serde(default)]
     pub humidity: Option<String>,
     #[serde(default)]
     pub temp: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_vec_or_null")]
     pub tray: Vec<AmsTray>,
     /// AMS 2 Pro / AMS HT remaining drying minutes if reported.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u32")]
     pub dry_time: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AmsTray {
+    #[serde(default, deserialize_with = "deserialize_string_or_number")]
     pub id: String,
     #[serde(default)]
     pub tray_type: Option<String>,
@@ -131,7 +135,7 @@ pub struct AmsTray {
     pub tray_color: Option<String>,
     #[serde(default)]
     pub tray_info_idx: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_i32")]
     pub remain: Option<i32>,
     #[serde(default)]
     pub nozzle_temp_min: Option<String>,
@@ -153,6 +157,15 @@ impl BambuPrinterState {
             })
             .collect();
 
+        let pe = p.print_error.unwrap_or(0);
+        if pe > 0 && !is_user_cancel_error(pe) {
+            errors.push(PrinterAlert {
+                code: format!("0x{:08X}", pe),
+                message: None,
+                url: None,
+            });
+        }
+
         let gcode_state = p.gcode_state.as_deref().unwrap_or("").trim().to_ascii_uppercase();
         let state = match gcode_state.as_str() {
             "IDLE" => PrinterState::Idle,
@@ -167,17 +180,9 @@ impl BambuPrinterState {
             "PAUSE" => PrinterState::Paused,
             "FINISH" => PrinterState::Finished,
             "FAILED" => {
-                let pe = p.print_error.unwrap_or(0);
                 if p.hms.is_empty() && is_user_cancel_error(pe) {
                     PrinterState::Cancelled
                 } else {
-                    if pe > 0 && !is_user_cancel_error(pe) && errors.is_empty() {
-                        errors.push(PrinterAlert {
-                            code: format!("0x{:08X}", pe),
-                            message: None,
-                            url: None,
-                        });
-                    }
                     PrinterState::Error
                 }
             }
@@ -388,6 +393,45 @@ where
     Ok(v.as_ref().and_then(parse_value_f32))
 }
 
+fn deserialize_opt_u8<'de, D>(deserializer: D) -> Result<Option<u8>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Option::<Value>::deserialize(deserializer)?;
+    Ok(v.as_ref()
+        .and_then(parse_value_u32)
+        .and_then(|n| u8::try_from(n).ok()))
+}
+
+fn deserialize_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Option::<Value>::deserialize(deserializer)?;
+    Ok(v.as_ref().and_then(parse_value_u64).unwrap_or(0))
+}
+
+fn deserialize_string_or_number<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Option::<Value>::deserialize(deserializer)?;
+    Ok(match v {
+        Some(Value::String(s)) => s,
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    })
+}
+
+fn deserialize_vec_or_null<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let v = Option::<Vec<T>>::deserialize(deserializer)?;
+    Ok(v.unwrap_or_default())
+}
+
 /// Bambu reports fan speeds on a `0..=15` scale (as either string or integer).
 fn fan_val_to_percent(v: Option<&Value>) -> Option<u8> {
     let raw = match v? {
@@ -398,10 +442,7 @@ fn fan_val_to_percent(v: Option<&Value>) -> Option<u8> {
     Some(((raw.min(15) * 100) / 15) as u8)
 }
 
-fn is_user_cancel_error(code: u64) -> bool {
-    if code == 0 {
-        return true;
-    }
+pub(crate) fn is_user_cancel_error(code: u64) -> bool {
     if matches!(code, 0x0500_4006 | 0x0300_400C | 0x0500_400C | 0x0500_402B) {
         return true;
     }
@@ -419,12 +460,12 @@ mod tests {
         let mut st = BambuPrinterState::default();
         st.print.gcode_state = Some("FAILED".into());
 
-        // print_error = None, no HMS -> Cancelled
-        assert_eq!(st.to_unified().state, PrinterState::Cancelled);
+        // print_error = None or 0 without explicit cancel code -> Error (do not silently report Cancelled)
+        assert_eq!(st.to_unified().state, PrinterState::Error);
+        assert!(st.to_unified().errors.is_empty());
 
-        // print_error = 0, no HMS -> Cancelled
         st.print.print_error = Some(0);
-        assert_eq!(st.to_unified().state, PrinterState::Cancelled);
+        assert_eq!(st.to_unified().state, PrinterState::Error);
 
         // User cancel error codes -> Cancelled
         for code in [0x0500_4006, 0x0300_400C, 0x0500_400C, 0x0500_402B] {
@@ -441,10 +482,71 @@ mod tests {
         assert_eq!(err_u.errors.len(), 1);
         assert_eq!(err_u.errors[0].code, "0x03000100");
 
+        // Real print_error AND HMS present -> BOTH alerts preserved
+        st.print.hms.push(HmsEntry { attr: 0x0700_0100, code: 0x0001_0001 });
+        let both_u = st.to_unified();
+        assert_eq!(both_u.state, PrinterState::Error);
+        assert_eq!(both_u.errors.len(), 2);
+        assert!(both_u.errors.iter().any(|e| e.code == "0x03000100"));
+        assert!(both_u.errors.iter().any(|e| e.code == "HMS_07000100_00010001"));
+
+        // Non-FAILED state with real print_error also surfaces the alert
+        st.print.hms.clear();
+        st.print.gcode_state = Some("PAUSE".into());
+        st.print.print_error = Some(0x0500_4001);
+        let pause_u = st.to_unified();
+        assert_eq!(pause_u.state, PrinterState::Paused);
+        assert_eq!(pause_u.errors.len(), 1);
+        assert_eq!(pause_u.errors[0].code, "0x05004001");
+
         // print_error = 0 but HMS present -> Error
+        st.print.gcode_state = Some("FAILED".into());
         st.print.print_error = Some(0);
         st.print.hms.push(HmsEntry { attr: 0x0700_0100, code: 0x0001_0001 });
         assert_eq!(st.to_unified().state, PrinterState::Error);
+    }
+
+    #[test]
+    fn deserializes_null_arrays_and_stringified_temps_and_ams_fields() {
+        let raw = serde_json::json!({
+            "print": {
+                "gcode_state": "RUNNING",
+                "nozzle_temper": "220.5",
+                "nozzle_target_temper": "225",
+                "bed_temper": "60.2",
+                "bed_target_temper": "65",
+                "chamber_temper": "38.0",
+                "spd_lvl": "2",
+                "spd_mag": "100",
+                "lights_report": null,
+                "hms": null,
+                "ams": {
+                    "ams": [{
+                        "id": 0,
+                        "dry_time": "120",
+                        "tray": [{
+                            "id": 1,
+                            "tray_type": "PLA",
+                            "remain": "75"
+                        }]
+                    }]
+                }
+            }
+        });
+        let st: BambuPrinterState = serde_json::from_value(raw).unwrap();
+        assert_eq!(st.print.nozzle_temper, Some(220.5));
+        assert_eq!(st.print.nozzle_target_temper, Some(225.0));
+        assert_eq!(st.print.bed_temper, Some(60.2));
+        assert_eq!(st.print.chamber_temper, Some(38.0));
+        assert_eq!(st.print.spd_lvl, Some(2));
+        assert_eq!(st.print.spd_mag, Some(100));
+        assert!(st.print.lights_report.is_empty());
+        assert!(st.print.hms.is_empty());
+        let unit = &st.print.ams.unwrap().ams[0];
+        assert_eq!(unit.id, "0");
+        assert_eq!(unit.dry_time, Some(120));
+        assert_eq!(unit.tray[0].id, "1");
+        assert_eq!(unit.tray[0].remain, Some(75));
     }
 
     #[test]

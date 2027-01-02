@@ -57,6 +57,18 @@ pub struct RtspsCameraInfo {
     pub access_code: String,
 }
 
+fn percent_encode_userinfo(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 impl RtspsCameraInfo {
     pub fn new(ip: IpAddr, access_code: impl Into<String>) -> Self {
         Self {
@@ -69,7 +81,9 @@ impl RtspsCameraInfo {
     pub fn url(&self) -> String {
         format!(
             "rtsps://bblp:{}@{}:{}/streaming/live/1",
-            self.access_code, self.ip, self.port
+            percent_encode_userinfo(&self.access_code),
+            self.ip,
+            self.port
         )
     }
 }
@@ -105,14 +119,19 @@ impl Port6000CameraClient {
         tls_config: Arc<ClientConfig>,
     ) -> Result<TlsStream<TcpStream>> {
         let addr = SocketAddr::new(ip, port);
-        let tcp = TcpStream::connect(addr)
+        let connect_timeout = std::time::Duration::from_secs(10);
+        let tcp = tokio::time::timeout(connect_timeout, TcpStream::connect(addr))
             .await
+            .map_err(|_| PrinterError::Timeout(format!("camera connect {addr}")))?
             .map_err(|e| PrinterError::Connection(format!("camera {addr}: {e}")))?;
         let connector = TlsConnector::from(tls_config);
-        let mut tls = connector
-            .connect(ServerName::from(ip), tcp)
-            .await
-            .map_err(|e| PrinterError::Tls(format!("camera TLS {addr}: {e}")))?;
+        let mut tls = tokio::time::timeout(
+            connect_timeout,
+            connector.connect(ServerName::from(ip), tcp),
+        )
+        .await
+        .map_err(|_| PrinterError::Timeout(format!("camera TLS handshake {addr}")))?
+        .map_err(|e| PrinterError::Tls(format!("camera TLS {addr}: {e}")))?;
         let auth = build_auth_packet(access_code);
         tls.write_all(&auth).await?;
         tls.flush().await?;
@@ -197,6 +216,11 @@ mod tests {
         assert_eq!(
             info.url(),
             "rtsps://bblp:87654321@192.168.1.50:322/streaming/live/1"
+        );
+        let special = RtspsCameraInfo::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)), "a@b:c/d#e%");
+        assert_eq!(
+            special.url(),
+            "rtsps://bblp:a%40b%3Ac%2Fd%23e%25@192.168.1.50:322/streaming/live/1"
         );
     }
 }

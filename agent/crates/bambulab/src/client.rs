@@ -244,12 +244,17 @@ impl PrinterClient for BambuClient {
         self.mqtt.stop().await
     }
 
-    /// Set nozzle temperature via `gcode_line` (`M104 S{t}\n`).
-    ///
-    /// Kept on `gcode_line` per live A1 `01.09.00.00` verification: structured
-    /// `print.set_nozzle_temp` echoed `result="success"` without updating target temp within 4s.
+    /// Set nozzle temperature: dual-extruder models use structured `print.set_nozzle_temp`
+    /// (since `M104 T{i}` is absent from `BambuStudio.dll`); single-extruder models stay on
+    /// `gcode_line` (`M104 S{t}\n`) per live A1 `01.09.00.00` verification.
     async fn set_nozzle_temp(&self, extruder_index: usize, temp_c: f32) -> Result<()> {
-        let cmd = format_nozzle_gcode(self.model.supports_dual_extruder(), extruder_index, temp_c);
+        if self.model.supports_dual_extruder() {
+            return self
+                .mqtt
+                .set_nozzle_temp_cmd(extruder_index as i32, temp_c.round() as i32)
+                .await;
+        }
+        let cmd = format_nozzle_gcode(false, extruder_index, temp_c);
         self.mqtt.gcode_line(&cmd).await
     }
 
@@ -261,6 +266,8 @@ impl PrinterClient for BambuClient {
         self.mqtt.gcode_line(&format_bed_gcode(temp_c)).await
     }
 
+    /// Set active chamber target temperature via structured `print.set_ctt`
+    /// (avoiding legacy `M141`, which is absent from `BambuStudio.dll` 02.09.02.62).
     async fn set_chamber_temp(&self, temp_c: f32) -> Result<()> {
         if !self.model.supports_chamber_heater() {
             return Err(PrinterError::Unsupported(format!(
@@ -268,7 +275,7 @@ impl PrinterClient for BambuClient {
                 self.model
             )));
         }
-        self.mqtt.gcode_line(&format_chamber_gcode(temp_c)).await
+        self.mqtt.set_ctt_cmd(temp_c.round() as i32).await
     }
 
     /// Set fan speed via `gcode_line` (`M106 P{p} S{pwm} \n`).
@@ -302,7 +309,16 @@ impl PrinterClient for BambuClient {
     }
 
     async fn jog(&self, axis: Axis, distance_mm: f32, feedrate_mm_per_min: f32) -> Result<()> {
-        let gcode = format_jog_gcode(axis, distance_mm, feedrate_mm_per_min);
+        let effective_feed = if axis == Axis::E {
+            feedrate_mm_per_min.clamp(1.0, DEFAULT_JOG_FEEDRATE_E)
+        } else {
+            feedrate_mm_per_min
+        };
+        let mut gcode = format_jog_gcode(axis, distance_mm, effective_feed);
+        if axis == Axis::E {
+            // Restore absolute extruder positioning so subsequent commands are not left in M83.
+            gcode.push_str("M82 \n");
+        }
         self.mqtt.gcode_line(&gcode).await
     }
 

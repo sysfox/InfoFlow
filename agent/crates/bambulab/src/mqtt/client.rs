@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -9,7 +10,7 @@ use rumqttc::{
     AsyncClient, ConnectReturnCode, Event, MqttOptions, Packet, QoS, TlsConfiguration, Transport,
 };
 use serde_json::Value;
-use tokio::sync::{broadcast, watch, Mutex};
+use tokio::sync::{broadcast, oneshot, watch, Mutex};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -19,24 +20,77 @@ use crate::mqtt::commands::{
     ExtrusionCaliSetLegacyParams,
 };
 use crate::mqtt::state::{BambuStateMerger, RECONNECT_PUSHALL_COOLDOWN};
-use crate::mqtt::types::BambuPrinterState;
+use crate::mqtt::types::{is_user_cancel_error, BambuPrinterState};
 use crate::tls::{cloud_tls_config, insecure_lan_tls_config};
 
 /// Initial MQTT `sequence_id` value matching `BambuStudio.dll` RVA `0x6a3d298`.
 pub const INITIAL_SEQUENCE_ID: u64 = 20000;
 
+/// Maximum concurrent in-flight checked MQTT command waiters.
+const MAX_PENDING_REPLIES: usize = 256;
+
+const COMMAND_SECTIONS: &[&str] = &[
+    "print", "info", "system", "pushing", "xcam", "upgrade", "camera",
+];
+
+fn command_section(payload: &Value) -> Option<&Value> {
+    COMMAND_SECTIONS.iter().find_map(|k| payload.get(*k))
+}
+
+fn extract_seq_str(v: Option<&Value>) -> Option<String> {
+    match v? {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn check_command_result(section: &Value, context: &str) -> Result<()> {
+    let result = section
+        .get("result")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if !result.is_empty() && !result.eq_ignore_ascii_case("success") {
+        let reason = section
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let err_code = section
+            .get("err_code")
+            .map(|v| match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default();
+        let mut details = Vec::new();
+        if !reason.is_empty() {
+            details.push(reason.to_string());
+        }
+        if !err_code.is_empty() && err_code != "0" {
+            details.push(format!("err_code={err_code}"));
+        }
+        let suffix = if details.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", details.join(", "))
+        };
+        return Err(PrinterError::Protocol(format!(
+            "{context} rejected: {result}{suffix}"
+        )));
+    }
+    Ok(())
+}
+
 /// Return the MQTT publish QoS matching `BambuStudio.dll` (`publish_json` `0x2880850` `r8d`).
 ///
-/// The 13 proven `qos=1` commands use `QoS::AtLeastOnce`; all others use `QoS::AtMostOnce`.
+/// The 14 `qos=1` commands use `QoS::AtLeastOnce`; all others use `QoS::AtMostOnce`.
 pub fn command_qos(payload: &Value) -> QoS {
-    let cmd = payload
-        .get("print")
-        .or_else(|| payload.get("info"))
-        .or_else(|| payload.get("system"))
-        .or_else(|| payload.get("pushing"))
-        .or_else(|| payload.get("xcam"))
-        .or_else(|| payload.get("upgrade"))
-        .or_else(|| payload.get("camera"))
+    let cmd = command_section(payload)
         .and_then(|obj| obj.get("command"))
         .and_then(Value::as_str);
     match cmd {
@@ -129,6 +183,7 @@ pub struct BambuMqttClient {
     state_rx: watch::Receiver<BambuPrinterState>,
     conn_state: watch::Sender<Option<std::result::Result<(), String>>>,
     raw_tx: broadcast::Sender<Value>,
+    pending_replies: Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>,
 }
 
 impl BambuMqttClient {
@@ -147,6 +202,7 @@ impl BambuMqttClient {
             state_rx,
             conn_state,
             raw_tx,
+            pending_replies: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -199,34 +255,36 @@ impl BambuMqttClient {
         let state_tx = self.state_tx.clone();
         let conn_tx = self.conn_state.clone();
         let raw_tx = self.raw_tx.clone();
+        let pending_replies = self.pending_replies.clone();
         let client_for_loop = client.clone();
         let report_topic = self.config.report_topic();
         let request_topic = self.config.request_topic();
         let reconnect_cooldown = RECONNECT_PUSHALL_COOLDOWN.min(self.config.pushall_cooldown);
         let seq_for_loop = self.seq.clone();
         let mut needs_resubscribe = false;
+        let mut awaiting_suback_pushall = false;
         let handle = tokio::spawn(async move {
             loop {
                 match eventloop.poll().await {
                     Ok(Event::Incoming(Packet::ConnAck(ack))) => {
                         if ack.code == ConnectReturnCode::Success {
                             if needs_resubscribe {
-                                let _ = client_for_loop.try_subscribe(&report_topic, QoS::AtMostOnce);
-                                needs_resubscribe = false;
-                                let mut m = merger.lock().await;
-                                if m.can_send_pushall_after(reconnect_cooldown) {
-                                    let seq = seq_for_loop.fetch_add(1, Ordering::Relaxed);
-                                    if let Ok(bytes) = serde_json::to_vec(&commands::pushall(seq)) {
-                                        if client_for_loop
-                                            .try_publish(&request_topic, QoS::AtMostOnce, false, bytes)
-                                            .is_ok()
-                                        {
-                                            m.mark_pushall_sent();
-                                        }
+                                match client_for_loop.try_subscribe(&report_topic, QoS::AtMostOnce) {
+                                    Ok(()) => {
+                                        needs_resubscribe = false;
+                                        awaiting_suback_pushall = true;
+                                        let _ = conn_tx.send(Some(Ok(())));
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!("Bambu MQTT resubscribe enqueue failed: {e}");
+                                        let _ = conn_tx.send(Some(Err(format!(
+                                            "MQTT resubscribe failed: {e}"
+                                        ))));
                                     }
                                 }
+                            } else {
+                                let _ = conn_tx.send(Some(Ok(())));
                             }
-                            let _ = conn_tx.send(Some(Ok(())));
                         } else {
                             let _ = conn_tx.send(Some(Err(format!(
                                 "MQTT CONNACK rejected: {:?}",
@@ -234,16 +292,53 @@ impl BambuMqttClient {
                             ))));
                         }
                     }
+                    Ok(Event::Incoming(Packet::SubAck(_))) => {
+                        if awaiting_suback_pushall {
+                            awaiting_suback_pushall = false;
+                            let mut m = merger.lock().await;
+                            if m.can_send_pushall_after(reconnect_cooldown) {
+                                let seq = seq_for_loop.fetch_add(1, Ordering::Relaxed);
+                                if let Ok(bytes) = serde_json::to_vec(&commands::pushall(seq)) {
+                                    if client_for_loop
+                                        .try_publish(&request_topic, QoS::AtMostOnce, false, bytes)
+                                        .is_ok()
+                                    {
+                                        m.mark_pushall_sent();
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Ok(Event::Incoming(Packet::Publish(pub_pkt))) => {
                         if let Ok(val) = serde_json::from_slice::<Value>(&pub_pkt.payload) {
                             let _ = raw_tx.send(val.clone());
                             let merged = merger.lock().await.apply_delta(&val);
                             let _ = state_tx.send(merged);
+                            if let Some(section) = command_section(&val) {
+                                let is_status_only = section
+                                    .get("command")
+                                    .and_then(Value::as_str)
+                                    == Some("push_status")
+                                    && section.get("result").is_none();
+                                if !is_status_only && section.get("result").is_some() {
+                                    if let Some(seq_str) =
+                                        extract_seq_str(section.get("sequence_id"))
+                                    {
+                                        if let Some(tx) =
+                                            pending_replies.lock().await.remove(&seq_str)
+                                        {
+                                            let _ = tx.send(val);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     Ok(_) => {}
                     Err(e) => {
                         tracing::debug!("Bambu MQTT eventloop error: {e}");
+                        pending_replies.lock().await.clear();
+                        awaiting_suback_pushall = false;
                         let _ = conn_tx.send(Some(Err(format!("MQTT connect error: {e}"))));
                         needs_resubscribe = true;
                         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -299,6 +394,7 @@ impl BambuMqttClient {
         if let Some(handle) = self.task.lock().await.take() {
             handle.abort();
         }
+        self.pending_replies.lock().await.clear();
         let _ = self.conn_state.send(None);
         Ok(())
     }
@@ -325,8 +421,67 @@ impl BambuMqttClient {
         self.publish_with_qos(payload, qos).await
     }
 
+    /// Publish a command payload and wait for a matching `sequence_id` JSON reply with `result`.
+    ///
+    /// Rejects timeouts, closed event loops, and non-`"success"` `result` values (including
+    /// 2025+ Authorization Control / Developer Mode rejections).
+    pub async fn publish_command_checked(&self, payload: Value, timeout: Duration) -> Result<Value> {
+        let Some(seq_str) = command_section(&payload)
+            .and_then(|s| extract_seq_str(s.get("sequence_id")))
+        else {
+            return Err(PrinterError::Protocol(
+                "checked MQTT command is missing sequence_id".into(),
+            ));
+        };
+        let cmd_name = command_section(&payload)
+            .and_then(|s| s.get("command"))
+            .and_then(Value::as_str)
+            .unwrap_or("command")
+            .to_string();
+
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut waiters = self.pending_replies.lock().await;
+            if waiters.len() >= MAX_PENDING_REPLIES {
+                return Err(PrinterError::Mqtt(
+                    "too many concurrent pending MQTT command replies".into(),
+                ));
+            }
+            waiters.insert(seq_str.clone(), tx);
+        }
+
+        if let Err(e) = self.publish_command(payload).await {
+            self.pending_replies.lock().await.remove(&seq_str);
+            return Err(e);
+        }
+
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(reply)) => {
+                if let Some(section) = command_section(&reply) {
+                    check_command_result(section, &cmd_name)?;
+                }
+                Ok(reply)
+            }
+            Ok(Err(_)) => {
+                self.pending_replies.lock().await.remove(&seq_str);
+                Err(PrinterError::Mqtt(format!(
+                    "MQTT event loop closed before {cmd_name} reply"
+                )))
+            }
+            Err(_) => {
+                self.pending_replies.lock().await.remove(&seq_str);
+                Err(PrinterError::Timeout(format!(
+                    "{cmd_name} reply (sequence_id={seq_str})"
+                )))
+            }
+        }
+    }
+
     /// Publish a command payload with an explicit MQTT QoS (`retain = false`).
     pub async fn publish_with_qos(&self, payload: Value, qos: QoS) -> Result<()> {
+        if !self.is_connected() {
+            return Err(PrinterError::Mqtt("MQTT client not connected".into()));
+        }
         let guard = self.client.lock().await;
         let client = guard
             .as_ref()
@@ -339,25 +494,29 @@ impl BambuMqttClient {
     }
 
     pub async fn pushall(&self, force: bool) -> Result<()> {
-        let mut merger = self.merger.lock().await;
-        if !force && !merger.can_send_pushall() {
-            tracing::debug!("skipping pushall due to P1/A1 cooldown");
-            return Ok(());
+        {
+            let merger = self.merger.lock().await;
+            if !force && !merger.can_send_pushall() {
+                tracing::debug!("skipping pushall due to P1/A1 cooldown");
+                return Ok(());
+            }
         }
-        merger.mark_pushall_sent();
-        drop(merger);
-        self.publish_command(commands::pushall(self.next_seq())).await
+        self.publish_command(commands::pushall(self.next_seq())).await?;
+        self.merger.lock().await.mark_pushall_sent();
+        Ok(())
     }
 
     async fn pushall_after(&self, cooldown: Duration) -> Result<()> {
-        let mut merger = self.merger.lock().await;
-        if !merger.can_send_pushall_after(cooldown) {
-            tracing::debug!("skipping reconnect pushall due to cooldown");
-            return Ok(());
+        {
+            let merger = self.merger.lock().await;
+            if !merger.can_send_pushall_after(cooldown) {
+                tracing::debug!("skipping reconnect pushall due to cooldown");
+                return Ok(());
+            }
         }
-        merger.mark_pushall_sent();
-        drop(merger);
-        self.publish_command(commands::pushall(self.next_seq())).await
+        self.publish_command(commands::pushall(self.next_seq())).await?;
+        self.merger.lock().await.mark_pushall_sent();
+        Ok(())
     }
 
     pub async fn get_version(&self) -> Result<()> {
@@ -366,17 +525,30 @@ impl BambuMqttClient {
     }
 
     async fn publish_project_file_checked(&self, seq: u64, payload: Value) -> Result<()> {
+        let initial_print_error = self
+            .merger
+            .lock()
+            .await
+            .snapshot()
+            .print
+            .print_error
+            .unwrap_or(0);
         let mut rx = self.raw_tx.subscribe();
         self.publish_command(payload).await?;
 
         let seq_str = seq.to_string();
-        let mut deadline = Instant::now() + Duration::from_secs(6);
+        let mut deadline = Instant::now() + Duration::from_secs(10);
         let mut acked = false;
 
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Ok(());
+                if acked {
+                    return Ok(());
+                }
+                return Err(PrinterError::Timeout(format!(
+                    "project_file ACK timed out (sequence_id={seq_str})"
+                )));
             }
             match tokio::time::timeout(remaining, rx.recv()).await {
                 Ok(Ok(val)) => {
@@ -384,31 +556,32 @@ impl BambuMqttClient {
                         continue;
                     };
                     if p.get("command").and_then(Value::as_str) == Some("project_file")
-                        && p.get("sequence_id").and_then(Value::as_str) == Some(seq_str.as_str())
+                        && extract_seq_str(p.get("sequence_id")).as_deref()
+                            == Some(seq_str.as_str())
                     {
-                        let result = p.get("result").and_then(Value::as_str).unwrap_or("");
-                        if !result.is_empty() && !result.eq_ignore_ascii_case("success") {
-                            let reason = p.get("reason").and_then(Value::as_str).unwrap_or("");
-                            return Err(PrinterError::Protocol(format!(
-                                "project_file rejected: {result} ({reason})"
-                            )));
-                        }
+                        check_command_result(p, "project_file")?;
                         acked = true;
-                        let capped = Instant::now() + Duration::from_secs(3);
-                        if capped < deadline {
-                            deadline = capped;
+                        let extended = Instant::now() + Duration::from_secs(15);
+                        if extended > deadline {
+                            deadline = extended;
                         }
                     }
 
                     if p.get("command").and_then(Value::as_str) == Some("push_status") {
-                        if let Some(code) = p.get("print_error").and_then(Value::as_u64) {
-                            if code > 0 {
+                        let state = p.get("gcode_state").and_then(Value::as_str).unwrap_or("");
+                        if let Some(code) = p
+                            .get("print_error")
+                            .and_then(crate::mqtt::types::parse_value_u64)
+                        {
+                            if code > 0
+                                && !is_user_cancel_error(code)
+                                && (code != initial_print_error || state == "FAILED")
+                            {
                                 return Err(PrinterError::Protocol(format!(
                                     "printer rejected print job (print_error={code} / 0x{code:08X})"
                                 )));
                             }
                         }
-                        let state = p.get("gcode_state").and_then(Value::as_str).unwrap_or("");
                         if state == "PREPARE" || state == "RUNNING" {
                             return Ok(());
                         }
@@ -426,10 +599,18 @@ impl BambuMqttClient {
                 }
                 Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
                 Ok(Err(broadcast::error::RecvError::Closed)) => {
-                    let _ = acked;
-                    return Ok(());
+                    return Err(PrinterError::Mqtt(
+                        "MQTT event loop closed before project_file confirmation".into(),
+                    ));
                 }
-                Err(_) => return Ok(()),
+                Err(_) => {
+                    if acked {
+                        return Ok(());
+                    }
+                    return Err(PrinterError::Timeout(format!(
+                        "project_file ACK timed out (sequence_id={seq_str})"
+                    )));
+                }
             }
         }
     }
@@ -725,9 +906,40 @@ impl BambuMqttClient {
         .await
     }
 
+    /// Unload filament using the official `ams_change_filament` (`target: 255, slot_id: 255`) command.
+    pub async fn ams_unload_filament(
+        &self,
+        ams_id: u8,
+        curr_temp: u16,
+        tar_temp: u16,
+        extruder_id: u8,
+    ) -> Result<()> {
+        self.publish_command(commands::ams_unload_filament(
+            self.next_seq(),
+            ams_id,
+            curr_temp,
+            tar_temp,
+            extruder_id,
+        ))
+        .await
+    }
+
+    /// Unload filament via `ams_change_filament` (`target: 255, slot_id: 255`), reading current
+    /// nozzle temperatures from the shadow state instead of emitting the legacy `"unload_filament"` cmd.
     pub async fn unload_filament(&self) -> Result<()> {
-        self.publish_command(commands::unload_filament(self.next_seq()))
-            .await
+        let st = self.current_state().await;
+        let curr_temp = st
+            .print
+            .nozzle_temper
+            .map(|t| t.round().max(0.0) as u16)
+            .unwrap_or(0);
+        let tar_temp = st
+            .print
+            .nozzle_target_temper
+            .map(|t| t.round().max(0.0) as u16)
+            .filter(|&t| t > 0)
+            .unwrap_or(curr_temp);
+        self.ams_unload_filament(0, curr_temp, tar_temp, 0).await
     }
 
     pub async fn set_nozzle_accessory(&self, diameter_mm: f32, nozzle_type: &str) -> Result<()> {

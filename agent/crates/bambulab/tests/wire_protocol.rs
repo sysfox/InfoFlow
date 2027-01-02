@@ -958,3 +958,279 @@ fn get_access_code_schema_and_qos0() {
     );
     assert_eq!(command_qos(&payload), QoS::AtMostOnce);
 }
+
+fn encode_mqtt_publish(topic: &str, payload: &Value) -> Vec<u8> {
+    let body_json = serde_json::to_vec(payload).unwrap();
+    let tbytes = topic.as_bytes();
+    let rem_len = 2 + tbytes.len() + body_json.len();
+    let mut pkt = Vec::with_capacity(1 + 4 + rem_len);
+    pkt.push(0x30); // PUBLISH QoS 0
+    let mut x = rem_len;
+    loop {
+        let mut enc = (x % 128) as u8;
+        x /= 128;
+        if x > 0 {
+            enc |= 0x80;
+        }
+        pkt.push(enc);
+        if x == 0 {
+            break;
+        }
+    }
+    pkt.extend_from_slice(&(tbytes.len() as u16).to_be_bytes());
+    pkt.extend_from_slice(tbytes);
+    pkt.extend_from_slice(&body_json);
+    pkt
+}
+
+#[tokio::test]
+async fn mqtt_checked_command_detects_rejection_and_integer_sequence_id() {
+    install_ring_provider();
+    let cert = generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let cert_der = CertificateDer::from(cert.cert.der().to_vec());
+    let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der()));
+    #[allow(deprecated)]
+    let server_cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![cert_der], key_der)
+    .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut tls = acceptor.accept(tcp).await.unwrap();
+        let mut saw_ams_unload = false;
+        while let Some((first, body)) = read_mqtt_packet(&mut tls).await {
+            match first >> 4 {
+                1 => {
+                    tls.write_all(&[0x20, 0x02, 0x00, 0x00]).await.unwrap();
+                }
+                8 => {
+                    tls.write_all(&[0x90, 0x03, body[0], body[1], 0x00])
+                        .await
+                        .unwrap();
+                }
+                3 => {
+                    let qos = (first & 0x06) >> 1;
+                    let tlen = u16::from_be_bytes([body[0], body[1]]) as usize;
+                    if qos == 1 {
+                        let pid_hi = body[2 + tlen];
+                        let pid_lo = body[2 + tlen + 1];
+                        tls.write_all(&[0x40, 0x02, pid_hi, pid_lo])
+                            .await
+                            .unwrap();
+                    }
+                    let (_, _, _, val) = parse_mqtt_publish(first, &body);
+                    let cmd = val["print"]["command"].as_str().unwrap_or("");
+                    let seq_num = val["print"]["sequence_id"]
+                        .as_str()
+                        .unwrap_or("0")
+                        .parse::<u64>()
+                        .unwrap_or(0);
+                    if cmd == "gcode_line" {
+                        // Echo sequence_id as an integer and reject (simulating ACS/Dev Mode failure).
+                        let reply = json!({
+                            "print": {
+                                "command": "gcode_line",
+                                "sequence_id": seq_num,
+                                "result": "fail",
+                                "reason": "MQTT Command verification failed",
+                                "err_code": 84033543
+                            }
+                        });
+                        tls.write_all(&encode_mqtt_publish("device/039ACS/report", &reply))
+                            .await
+                            .unwrap();
+                    } else if cmd == "project_file" {
+                        // Echo integer sequence_id with fail result.
+                        let reply = json!({
+                            "print": {
+                                "command": "project_file",
+                                "sequence_id": seq_num,
+                                "result": "fail",
+                                "reason": "invalid plate"
+                            }
+                        });
+                        tls.write_all(&encode_mqtt_publish("device/039ACS/report", &reply))
+                            .await
+                            .unwrap();
+                    } else if cmd == "ams_change_filament" {
+                        if val["print"]["target"] == 255 && val["print"]["slot_id"] == 255 {
+                            saw_ams_unload = true;
+                        }
+                        let reply = json!({
+                            "print": {
+                                "command": "ams_change_filament",
+                                "sequence_id": seq_num.to_string(),
+                                "result": "success"
+                            }
+                        });
+                        tls.write_all(&encode_mqtt_publish("device/039ACS/report", &reply))
+                            .await
+                            .unwrap();
+                    }
+                }
+                14 => break,
+                _ => {}
+            }
+        }
+        saw_ams_unload
+    });
+
+    let mut cfg = BambuMqttConfig::lan(IpAddr::V4(Ipv4Addr::LOCALHOST), "039ACS", "12345678");
+    cfg.port = port;
+    let mqtt = BambuMqttClient::new(cfg);
+    mqtt.connect().await.unwrap();
+
+    // Checked gcode_line with integer sequence_id must surface rejection error.
+    let err = mqtt
+        .publish_command_checked(
+            commands::gcode_line(mqtt.next_seq(), "M104 S200\n"),
+            std::time::Duration::from_secs(3),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("MQTT Command verification failed"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        err.to_string().contains("err_code=84033543"),
+        "missing err_code: {err}"
+    );
+
+    // project_file with integer sequence_id and result="fail" must return Err.
+    let pf_err = mqtt
+        .start_project_file("file:///sdcard/test.gcode.3mf", &PrintOptions::default(), "ABCD")
+        .await
+        .unwrap_err();
+    assert!(pf_err.to_string().contains("invalid plate"), "got: {pf_err}");
+
+    // Checked command with no reply must return Err(Timeout), never Ok.
+    let timeout_err = mqtt
+        .publish_command_checked(
+            commands::print_speed(mqtt.next_seq(), 2),
+            std::time::Duration::from_millis(150),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(timeout_err, printer_core::PrinterError::Timeout(_)),
+        "expected Timeout, got: {timeout_err}"
+    );
+
+    // unload_filament must use official ams_change_filament (target=255, slot_id=255).
+    mqtt.unload_filament().await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let _ = mqtt.disconnect().await;
+    assert!(server.await.unwrap(), "unload_filament did not emit ams_change_filament(255, 255)");
+}
+
+#[tokio::test]
+async fn mqtt_project_file_ignores_stale_print_error_and_user_cancel() {
+    install_ring_provider();
+    let cert = generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let cert_der = CertificateDer::from(cert.cert.der().to_vec());
+    let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der()));
+    #[allow(deprecated)]
+    let server_cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![cert_der], key_der)
+    .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut tls = acceptor.accept(tcp).await.unwrap();
+        while let Some((first, body)) = read_mqtt_packet(&mut tls).await {
+            match first >> 4 {
+                1 => {
+                    tls.write_all(&[0x20, 0x02, 0x00, 0x00]).await.unwrap();
+                }
+                8 => {
+                    tls.write_all(&[0x90, 0x03, body[0], body[1], 0x00])
+                        .await
+                        .unwrap();
+                }
+                3 => {
+                    let (_, _, _, val) = parse_mqtt_publish(first, &body);
+                    if val["pushing"]["command"].as_str() == Some("pushall") {
+                        // Seed shadow state with a stale print_error from a previous failed job.
+                        let status = json!({
+                            "print": {
+                                "command": "push_status",
+                                "gcode_state": "IDLE",
+                                "print_error": 0x0300_0100u64
+                            }
+                        });
+                        tls.write_all(&encode_mqtt_publish("device/039STALE/report", &status))
+                            .await
+                            .unwrap();
+                    } else if val["print"]["command"].as_str() == Some("project_file") {
+                        let seq = val["print"]["sequence_id"].as_str().unwrap_or("0");
+                        // Stale print_error and user cancel code must not falsely fail start.
+                        for pe in [0x0300_0100u64, 0x0500_4006u64] {
+                            let stale = json!({
+                                "print": {
+                                    "command": "push_status",
+                                    "gcode_state": "IDLE",
+                                    "print_error": pe
+                                }
+                            });
+                            tls.write_all(&encode_mqtt_publish("device/039STALE/report", &stale))
+                                .await
+                                .unwrap();
+                        }
+                        let ack = json!({
+                            "print": {
+                                "command": "project_file",
+                                "sequence_id": seq,
+                                "result": "success"
+                            }
+                        });
+                        let prep = json!({
+                            "print": {
+                                "command": "push_status",
+                                "gcode_state": "PREPARE",
+                                "gcode_file_prepare_percent": 10
+                            }
+                        });
+                        tls.write_all(&encode_mqtt_publish("device/039STALE/report", &ack))
+                            .await
+                            .unwrap();
+                        tls.write_all(&encode_mqtt_publish("device/039STALE/report", &prep))
+                            .await
+                            .unwrap();
+                    }
+                }
+                14 => break,
+                _ => {}
+            }
+        }
+    });
+
+    let mut cfg = BambuMqttConfig::lan(IpAddr::V4(Ipv4Addr::LOCALHOST), "039STALE", "12345678");
+    cfg.port = port;
+    let mqtt = BambuMqttClient::new(cfg);
+    mqtt.connect().await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    mqtt.start_project_file("file:///sdcard/ok.gcode.3mf", &PrintOptions::default(), "ABCD")
+        .await
+        .unwrap();
+    let _ = mqtt.disconnect().await;
+    server.await.unwrap();
+}
