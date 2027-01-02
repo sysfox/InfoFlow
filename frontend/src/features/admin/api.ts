@@ -1,4 +1,4 @@
-import { api, ApiError, buildApiUrl, getBearerToken } from "../../api/client";
+import { api, ApiError, buildApiUrl, buildAuthHeaders } from "../../api/client";
 import type {
   AdminOverview,
   BackupRecord,
@@ -26,9 +26,7 @@ function buildQuery(params: Record<string, string | number | undefined>): string
 }
 
 async function downloadAuthenticatedFile(path: string, fallbackFilename: string): Promise<void> {
-  const token = getBearerToken();
-  const headers: Record<string, string> = {};
-  if (token) headers.Authorization = `Bearer ${token}`;
+  const headers = buildAuthHeaders();
   const res = await fetch(buildApiUrl(path), { credentials: "include", headers });
   if (!res.ok) {
     let message = `Download failed (${res.status})`;
@@ -53,7 +51,7 @@ async function downloadAuthenticatedFile(path: string, fallbackFilename: string)
   document.body.appendChild(a);
   a.click();
   a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 export const adminApi = {
