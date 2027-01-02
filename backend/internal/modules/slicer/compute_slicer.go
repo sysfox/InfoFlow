@@ -662,6 +662,19 @@ func (h *Handler) SliceWithComputeNode(w http.ResponseWriter, r *http.Request) {
 	rpcCtx, cancelRPC := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancelRPC()
 
+	ctxDone := make(chan struct{})
+	go func() {
+		select {
+		case <-rpcCtx.Done():
+			errObj := rpcCtx.Err()
+			h.computeTransfers.Abort(pullTicket, errObj)
+			h.computeTransfers.Abort(pushTicket, errObj)
+			_ = outPW.CloseWithError(errObj)
+		case <-ctxDone:
+		}
+	}()
+	defer close(ctxDone)
+
 	rpcCh := make(chan computeSliceRPCResult, 1)
 	go func() {
 		rpcPayload := buildComputeSliceRPCPayload(sliceID, filename, brand, model, arrange, settings, pullTicket, pushTicket)
@@ -679,6 +692,11 @@ func (h *Handler) SliceWithComputeNode(w http.ResponseWriter, r *http.Request) {
 			h.computeTransfers.Abort(pullTicket, errObj)
 			h.computeTransfers.Abort(pushTicket, errObj)
 			_ = outPW.CloseWithError(errObj)
+		} else {
+			// If the agent returned OK without completing the push upload, unblock outPR.Read immediately.
+			incompleteErr := errors.New("compute node completed slice RPC without finishing output upload")
+			h.computeTransfers.Abort(pushTicket, incompleteErr)
+			_ = outPW.CloseWithError(incompleteErr)
 		}
 		rpcCh <- computeSliceRPCResult{resp: resp, err: rpcErr}
 	}()
