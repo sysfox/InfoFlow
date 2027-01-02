@@ -89,9 +89,19 @@ function Read-SecretFromPrompt([string]$PromptText) {
     }
 }
 
+function Get-ComputeAgentProcesses {
+    # Only match processes running from our own install path (never another user's or tool's same-named process).
+    $procs = Get-Process -Name "infoflow-compute-agent" -ErrorAction SilentlyContinue | Where-Object {
+        $procPath = $null
+        try { $procPath = $_.Path } catch { $procPath = $null }
+        $procPath -and ($procPath -ieq $InstallExe)
+    }
+    return @($procs)
+}
+
 function Stop-ComputeAgentProcess {
-    $procs = Get-Process -Name "infoflow-compute-agent" -ErrorAction SilentlyContinue
-    if ($procs) {
+    $procs = Get-ComputeAgentProcesses
+    if ($procs.Count -gt 0) {
         Write-Info "Stopping running infoflow-compute-agent process(es)..."
         foreach ($p in $procs) {
             try {
@@ -236,8 +246,8 @@ function Show-ComputeStatus {
     } else {
         Write-WarnMsg "Config not found at $ConfigPath"
     }
-    $procs = Get-Process -Name "infoflow-compute-agent" -ErrorAction SilentlyContinue
-    if ($procs) {
+    $procs = Get-ComputeAgentProcesses
+    if ($procs.Count -gt 0) {
         $pids = ($procs | ForEach-Object { $_.Id }) -join ", "
         Write-Ok "Running PID(s): $pids"
     } else {
@@ -401,11 +411,10 @@ try {
 }
 
 if ((-not $IsCustomConfig -or -not $preexistedConfig) -and (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
-    try {
-        $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-        & icacls $ConfigPath /inheritance:r /grant:r "${currentUser}:(R,W)" | Out-Null
-    } catch {
-        Write-WarnMsg "Could not tighten ACL on ${ConfigPath}: $($_.Exception.Message)"
+    $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    & icacls $ConfigPath /inheritance:r /grant:r "*${currentSid}:(R,W)" | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to restrict ACL on $ConfigPath (icacls exit code $LASTEXITCODE); refusing to continue with a token-bearing config that may be readable by other users."
     }
 }
 Write-Ok "Compute node bound and config saved at $ConfigPath."
