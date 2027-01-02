@@ -1,5 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "../../api/client";
 import {
   AlertTriangle,
   Cpu,
@@ -97,6 +98,37 @@ export function IssueEntityLinksPanel({
 
   const queryKey = entityLinkKeys.byIssue(wsId, projId, issueId);
 
+  const supportsPicker = entityType === "node" || entityType === "printer" || entityType === "page";
+  const candidatesQuery = useQuery({
+    queryKey: ["entity-link-candidates", wsId, projId, entityType],
+    queryFn: async (): Promise<Array<{ id: string; name: string; meta?: string }>> => {
+      if (entityType === "node") {
+        const res = await api.getData<Array<{ id: string; name: string; status?: string }>>(`/api/v1/workspaces/${wsId}/nodes`);
+        return Array.isArray(res) ? res.map((n) => ({ id: n.id, name: n.name, meta: n.status })) : [];
+      }
+      if (entityType === "printer") {
+        const res = await api.getData<Array<{ id: string; name: string; status?: string }>>(`/api/v1/workspaces/${wsId}/printers`);
+        return Array.isArray(res) ? res.map((p) => ({ id: p.id, name: p.name, meta: p.status })) : [];
+      }
+      if (entityType === "page") {
+        const res = await api.getData<Array<{ id: string; title: string }>>(`/api/v1/workspaces/${wsId}/projects/${projId}/pages`);
+        return Array.isArray(res) ? res.map((p) => ({ id: p.id, name: p.title })) : [];
+      }
+      return [];
+    },
+    enabled: Boolean(adding && wsId && supportsPicker),
+    staleTime: 30_000,
+  });
+
+  const filteredCandidates = useMemo(() => {
+    const list = candidatesQuery.data ?? [];
+    const q = entityId.trim().toLowerCase();
+    if (!q) return list.slice(0, 8);
+    return list
+      .filter((c) => c.name.toLowerCase().includes(q) || c.id.toLowerCase().includes(q))
+      .slice(0, 8);
+  }, [candidatesQuery.data, entityId]);
+
   const linksQuery = useQuery({
     queryKey,
     queryFn: () => fetchIssueEntityLinks(wsId, projId, issueId),
@@ -189,7 +221,10 @@ export function IssueEntityLinksPanel({
             <select
               aria-label={t("entityType")}
               value={entityType}
-              onChange={(e) => setEntityType(e.target.value as EntityType)}
+              onChange={(e) => {
+                setEntityType(e.target.value as EntityType);
+                setEntityId("");
+              }}
               className="h-8 rounded-md border border-subtle bg-surface-1 px-2.5 text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
             >
               {ENTITY_TYPES.map((type) => (
@@ -206,6 +241,28 @@ export function IssueEntityLinksPanel({
               className="font-mono sm:col-span-2"
             />
           </div>
+          {supportsPicker && filteredCandidates.length > 0 && !UUID_RE.test(entityId.trim()) && (
+            <div className="max-h-36 overflow-y-auto rounded-md border border-subtle bg-surface-1 divide-y divide-subtle">
+              {filteredCandidates.map((cand) => (
+                <button
+                  key={cand.id}
+                  type="button"
+                  onClick={() => {
+                    setEntityId(cand.id);
+                    if (!label.trim()) setLabel(cand.name);
+                    setFormError(null);
+                  }}
+                  className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-12 hover:bg-layer-transparent-hover"
+                >
+                  <span className="truncate font-medium text-primary">{cand.name}</span>
+                  <span className="shrink-0 font-mono text-[10px] text-tertiary">
+                    {cand.meta ? `${cand.meta} · ` : ""}
+                    {cand.id.slice(0, 8)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
             <Input
               aria-label={t("label")}

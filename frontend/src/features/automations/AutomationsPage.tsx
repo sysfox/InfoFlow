@@ -52,6 +52,18 @@ const ACTION_TYPES: AutomationActionType[] = [
   "webhook",
 ];
 
+const CONDITION_FIELDS = ["priority", "state_id", "assignee_id", "label_id", "title"] as const;
+const PRIORITY_VALUES = ["urgent", "high", "medium", "low", "none"] as const;
+
+const DEFAULT_PARAM_KEY: Record<AutomationActionType, string> = {
+  assign: "assignee_id",
+  set_state: "state_id",
+  set_priority: "priority",
+  add_label: "label_id",
+  notify: "message",
+  webhook: "url",
+};
+
 interface DraftCondition {
   field: string;
   op: AutomationConditionOp;
@@ -308,17 +320,29 @@ export function AutomationsPage() {
             </div>
             {conditions.map((c, idx) => (
               <div key={idx} className="flex items-center gap-1.5">
-                <Input
+                <Select
                   value={c.field}
                   aria-label={t("fieldPlaceholder")}
                   onChange={(e) =>
                     setConditions((prev) =>
-                      prev.map((row, i) => (i === idx ? { ...row, field: e.target.value } : row))
+                      prev.map((row, i) =>
+                        i === idx
+                          ? { ...row, field: e.target.value, value: e.target.value === "priority" && row.op !== "in" ? "high" : row.value }
+                          : row
+                      )
                     )
                   }
-                  placeholder={t("fieldPlaceholder")}
-                  className="w-28"
-                />
+                  className="h-8 w-32 shrink-0 bg-canvas"
+                >
+                  {CONDITION_FIELDS.map((f) => (
+                    <option key={f} value={f}>
+                      {f}
+                    </option>
+                  ))}
+                  {!(CONDITION_FIELDS as readonly string[]).includes(c.field) && c.field && (
+                    <option value={c.field}>{c.field}</option>
+                  )}
+                </Select>
                 <Select
                   value={c.op}
                   aria-label={t("conditionOpLabel")}
@@ -335,17 +359,36 @@ export function AutomationsPage() {
                   <option value="neq">{t("conditionOps.neq")}</option>
                   <option value="in">{t("conditionOps.in")}</option>
                 </Select>
-                <Input
-                  value={c.value}
-                  aria-label={t("valuePlaceholder")}
-                  onChange={(e) =>
-                    setConditions((prev) =>
-                      prev.map((row, i) => (i === idx ? { ...row, value: e.target.value } : row))
-                    )
-                  }
-                  placeholder={t("valuePlaceholder")}
-                  className="flex-1"
-                />
+                {c.field === "priority" && c.op !== "in" ? (
+                  <Select
+                    value={c.value || "high"}
+                    aria-label={t("valuePlaceholder")}
+                    onChange={(e) =>
+                      setConditions((prev) =>
+                        prev.map((row, i) => (i === idx ? { ...row, value: e.target.value } : row))
+                      )
+                    }
+                    className="h-8 flex-1 bg-canvas"
+                  >
+                    {PRIORITY_VALUES.map((p) => (
+                      <option key={p} value={p}>
+                        {tCommon(`priorities.${p}`, { defaultValue: p })}
+                      </option>
+                    ))}
+                  </Select>
+                ) : (
+                  <Input
+                    value={c.value}
+                    aria-label={t("valuePlaceholder")}
+                    onChange={(e) =>
+                      setConditions((prev) =>
+                        prev.map((row, i) => (i === idx ? { ...row, value: e.target.value } : row))
+                      )
+                    }
+                    placeholder={t("valuePlaceholder")}
+                    className="flex-1"
+                  />
+                )}
                 <button
                   type="button"
                   aria-label={t("delete")}
@@ -381,13 +424,20 @@ export function AutomationsPage() {
                 <Select
                   value={a.type}
                   aria-label={t("actionTypeLabel")}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const nextType = e.target.value as AutomationActionType;
                     setActions((prev) =>
                       prev.map((row, i) =>
-                        i === idx ? { ...row, type: e.target.value as AutomationActionType } : row
+                        i === idx
+                          ? {
+                              type: nextType,
+                              paramKey: DEFAULT_PARAM_KEY[nextType],
+                              paramValue: nextType === "set_priority" ? "high" : "",
+                            }
+                          : row
                       )
-                    )
-                  }
+                    );
+                  }}
                   className="h-8 shrink-0 bg-canvas"
                 >
                   {ACTION_TYPES.map((at) => (
@@ -396,30 +446,53 @@ export function AutomationsPage() {
                     </option>
                   ))}
                 </Select>
-                <Input
-                  value={a.paramKey}
-                  aria-label={t("paramKeyPlaceholder")}
-                  onChange={(e) =>
-                    setActions((prev) =>
-                      prev.map((row, i) => (i === idx ? { ...row, paramKey: e.target.value } : row))
-                    )
-                  }
-                  placeholder={t("paramKeyPlaceholder")}
-                  className="w-28"
-                />
-                <Input
-                  value={a.paramValue}
-                  aria-label={t("paramValuePlaceholder")}
-                  onChange={(e) =>
-                    setActions((prev) =>
-                      prev.map((row, i) =>
-                        i === idx ? { ...row, paramValue: e.target.value } : row
+                {a.type === "set_priority" ? (
+                  <Select
+                    value={a.paramValue || "high"}
+                    aria-label={t("paramValuePlaceholder")}
+                    onChange={(e) =>
+                      setActions((prev) =>
+                        prev.map((row, i) =>
+                          i === idx ? { ...row, paramKey: "priority", paramValue: e.target.value } : row
+                        )
                       )
-                    )
-                  }
-                  placeholder={t("paramValuePlaceholder")}
-                  className="flex-1"
-                />
+                    }
+                    className="h-8 flex-1 bg-canvas"
+                  >
+                    {PRIORITY_VALUES.map((p) => (
+                      <option key={p} value={p}>
+                        {tCommon(`priorities.${p}`, { defaultValue: p })}
+                      </option>
+                    ))}
+                  </Select>
+                ) : (
+                  <>
+                    <Input
+                      value={a.paramKey}
+                      aria-label={t("paramKeyPlaceholder")}
+                      onChange={(e) =>
+                        setActions((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, paramKey: e.target.value } : row))
+                        )
+                      }
+                      placeholder={t("paramKeyPlaceholder")}
+                      className="w-28"
+                    />
+                    <Input
+                      value={a.paramValue}
+                      aria-label={t("paramValuePlaceholder")}
+                      onChange={(e) =>
+                        setActions((prev) =>
+                          prev.map((row, i) =>
+                            i === idx ? { ...row, paramValue: e.target.value } : row
+                          )
+                        )
+                      }
+                      placeholder={t("paramValuePlaceholder")}
+                      className="flex-1"
+                    />
+                  </>
+                )}
                 <button
                   type="button"
                   aria-label={t("delete")}
