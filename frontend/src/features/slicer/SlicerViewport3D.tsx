@@ -47,12 +47,59 @@ interface SlicerViewport3DProps {
   onLiveTransform?: (id: string, patch: Partial<SceneObject> | null) => void;
 }
 
-const BED_PLATE_COLORS: Record<BedPlateType, { base: number; grid: number }> = {
+const BED_PLATE_COLORS_DARK: Record<BedPlateType, { base: number; grid: number }> = {
   textured_pei: { base: 0x3a3228, grid: 0x6b5c43 },
   smooth_pei: { base: 0x262930, grid: 0x454d5c },
   cool_plate: { base: 0x24303a, grid: 0x405a70 },
   engineering: { base: 0x2b2d30, grid: 0x52575e },
 };
+
+const BED_PLATE_COLORS_LIGHT: Record<BedPlateType, { base: number; grid: number }> = {
+  textured_pei: { base: 0xdccbb2, grid: 0xa68e6d },
+  smooth_pei: { base: 0xd5dbe3, grid: 0x8a97a8 },
+  cool_plate: { base: 0xc8d9e6, grid: 0x7093ad },
+  engineering: { base: 0xd2d6dc, grid: 0x8c939e },
+};
+
+function readIsLightTheme(): boolean {
+  if (typeof document === "undefined") return false;
+  const attr = document.documentElement.getAttribute("data-theme");
+  if (attr === "light") return true;
+  if (attr === "dark") return false;
+  return typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-color-scheme: light)").matches);
+}
+
+function getViewportPalette(isLight: boolean) {
+  return isLight
+    ? {
+        clearColor: 0xeef2f6,
+        hemiSky: 0xffffff,
+        hemiGround: 0x94a3b8,
+        hemiIntensity: 1.25,
+        dir1Intensity: 0.95,
+        dir2Color: 0xcbd5e1,
+        dir2Intensity: 0.55,
+        gridMinor: 0x94a3b8,
+        boxColor: 0x64748b,
+        boxOpacity: 0.34,
+        decalFill: "rgba(51, 65, 85, 0.78)",
+        plates: BED_PLATE_COLORS_LIGHT,
+      }
+    : {
+        clearColor: 0x16191f,
+        hemiSky: 0xf8fafc,
+        hemiGround: 0x334155,
+        hemiIntensity: 1.0,
+        dir1Intensity: 0.9,
+        dir2Color: 0x94a3b8,
+        dir2Intensity: 0.45,
+        gridMinor: 0x333945,
+        boxColor: 0x3f4756,
+        boxOpacity: 0.4,
+        decalFill: "rgba(226, 232, 240, 0.72)",
+        plates: BED_PLATE_COLORS_DARK,
+      };
+}
 
 const TRAVEL_TYPE_ID = TOOLPATH_LINE_TYPES.indexOf("travel");
 const ROTATE_SNAP_RAD = Math.PI / 12; // 15°
@@ -228,7 +275,7 @@ function disposeGroup(group: THREE.Group): void {
   }
 }
 
-function createFrontDecalTexture(bedWidth: number, bedDepth: number): THREE.CanvasTexture | null {
+function createFrontDecalTexture(bedWidth: number, bedDepth: number, isLight = false): THREE.CanvasTexture | null {
   if (typeof document === "undefined") return null;
   const canvas = document.createElement("canvas");
   canvas.width = 512;
@@ -236,7 +283,7 @@ function createFrontDecalTexture(bedWidth: number, bedDepth: number): THREE.Canv
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.fillStyle = "rgba(226, 232, 240, 0.72)";
+  ctx.fillStyle = getViewportPalette(isLight).decalFill;
   ctx.font = "600 22px system-ui, -apple-system, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -318,6 +365,21 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
       typeof document !== "undefined" ? canCreateWebGL() : false
     );
     const [dragOver, setDragOver] = useState(false);
+    const [isLightTheme, setIsLightTheme] = useState<boolean>(() => readIsLightTheme());
+
+    useEffect(() => {
+      if (typeof document === "undefined") return;
+      const sync = () => setIsLightTheme(readIsLightTheme());
+      sync();
+      const observer = new MutationObserver(sync);
+      observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+      const mq = typeof window !== "undefined" ? window.matchMedia?.("(prefers-color-scheme: light)") : undefined;
+      mq?.addEventListener?.("change", sync);
+      return () => {
+        observer.disconnect();
+        mq?.removeEventListener?.("change", sync);
+      };
+    }, []);
 
     const threeRef = useRef<{
       renderer: THREE.WebGLRenderer;
@@ -325,6 +387,9 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
       camera: THREE.PerspectiveCamera;
       orbit: OrbitControls;
       gizmo: TransformControls;
+      hemi: THREE.HemisphereLight;
+      dir1: THREE.DirectionalLight;
+      dir2: THREE.DirectionalLight;
       bedGroup: THREE.Group;
       modelGroup: THREE.Group;
       previewGroup: THREE.Group;
@@ -449,7 +514,8 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
       renderer.domElement.style.height = "100%";
       renderer.domElement.style.display = "block";
       renderer.setSize(width, height, false);
-      renderer.setClearColor(0x16191f, 1);
+      const initialPalette = getViewportPalette(readIsLightTheme());
+      renderer.setClearColor(initialPalette.clearColor, 1);
       el.appendChild(renderer.domElement);
 
       const scene = new THREE.Scene();
@@ -496,13 +562,13 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
       gizmo.setSize(0.85);
       gizmo.addEventListener("change", requestRender);
 
-      const hemi = new THREE.HemisphereLight(0xf8fafc, 0x334155, 1.0);
+      const hemi = new THREE.HemisphereLight(initialPalette.hemiSky, initialPalette.hemiGround, initialPalette.hemiIntensity);
       hemi.position.set(0, 0, 500);
       scene.add(hemi);
-      const dir1 = new THREE.DirectionalLight(0xffffff, 0.9);
+      const dir1 = new THREE.DirectionalLight(0xffffff, initialPalette.dir1Intensity);
       dir1.position.set(220, -240, 380);
       scene.add(dir1);
-      const dir2 = new THREE.DirectionalLight(0x94a3b8, 0.45);
+      const dir2 = new THREE.DirectionalLight(initialPalette.dir2Color, initialPalette.dir2Intensity);
       dir2.position.set(-220, 260, 180);
       scene.add(dir2);
 
@@ -1122,6 +1188,9 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
         camera,
         orbit,
         gizmo,
+        hemi,
+        dir1,
+        dir2,
         bedGroup,
         modelGroup,
         previewGroup,
@@ -1201,12 +1270,28 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
       };
     }, [webglSupported]);
 
-    // Rebuild build plate only when printer dimensions or plate surface changes
+    // Sync scene clear color & lighting live when app theme toggles
+    useEffect(() => {
+      const ctx = threeRef.current;
+      if (!ctx) return;
+      const palette = getViewportPalette(isLightTheme);
+      ctx.renderer.setClearColor(palette.clearColor, 1);
+      ctx.hemi.color.setHex(palette.hemiSky);
+      ctx.hemi.groundColor.setHex(palette.hemiGround);
+      ctx.hemi.intensity = palette.hemiIntensity;
+      ctx.dir1.intensity = palette.dir1Intensity;
+      ctx.dir2.color.setHex(palette.dir2Color);
+      ctx.dir2.intensity = palette.dir2Intensity;
+      ctx.requestRender();
+    }, [isLightTheme]);
+
+    // Rebuild build plate only when printer dimensions, plate surface, or theme changes
     useEffect(() => {
       const ctx = threeRef.current;
       if (!ctx) return;
       disposeGroup(ctx.bedGroup);
-      const colors = BED_PLATE_COLORS[bedPlateType];
+      const palette = getViewportPalette(isLightTheme);
+      const colors = palette.plates[bedPlateType];
       const w = printer.bedWidth;
       const d = printer.bedDepth;
       const h = printer.bedHeight;
@@ -1216,7 +1301,7 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
       const bedMat = new THREE.MeshStandardMaterial({
         color: colors.base,
         roughness: bedPlateType === "textured_pei" ? 0.85 : 0.45,
-        metalness: 0.15,
+        metalness: isLightTheme ? 0.08 : 0.15,
         side: THREE.DoubleSide,
       });
       const bedMesh = new THREE.Mesh(bedGeo, bedMat);
@@ -1224,13 +1309,13 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
       ctx.bedGroup.add(bedMesh);
 
       const maxDim = Math.max(w, d);
-      const grid = new THREE.GridHelper(maxDim, Math.max(8, Math.round(maxDim / 20)), colors.grid, 0x333945);
+      const grid = new THREE.GridHelper(maxDim, Math.max(8, Math.round(maxDim / 20)), colors.grid, palette.gridMinor);
       grid.rotation.x = Math.PI / 2;
       grid.scale.set(w / maxDim, 1, d / maxDim);
       grid.position.z = 0.02;
       ctx.bedGroup.add(grid);
 
-      const frontTex = createFrontDecalTexture(w, d);
+      const frontTex = createFrontDecalTexture(w, d, isLightTheme);
       if (frontTex) {
         const decalW = Math.min(w * 0.72, 160);
         const decalH = decalW * (64 / 512);
@@ -1251,7 +1336,7 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
       tmpBox.dispose();
       const boxLine = new THREE.LineSegments(
         boxGeo,
-        new THREE.LineBasicMaterial({ color: 0x3f4756, transparent: true, opacity: 0.4 })
+        new THREE.LineBasicMaterial({ color: palette.boxColor, transparent: true, opacity: palette.boxOpacity })
       );
       boxLine.position.z = h / 2;
       ctx.bedGroup.add(boxLine);
@@ -1261,7 +1346,7 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
       ctx.bedGroup.add(axes);
 
       ctx.requestRender();
-    }, [printer.bedWidth, printer.bedDepth, printer.bedHeight, bedPlateType]);
+    }, [printer.bedWidth, printer.bedDepth, printer.bedHeight, bedPlateType, isLightTheme]);
 
     // Sync scene objects with PERSISTENT BufferGeometry cache & exact Z-centered grounding
     useEffect(() => {
@@ -1629,7 +1714,7 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
     if (!webglSupported) {
       return (
         <div
-          className="relative flex-1 flex flex-col items-center justify-center bg-[#16191f] text-secondary select-none"
+          className={`relative flex-1 flex flex-col items-center justify-center text-secondary select-none ${isLightTheme ? "bg-[#eef2f6]" : "bg-[#16191f]"}`}
           onDragOver={(e) => {
             e.preventDefault();
             setDragOver(true);
@@ -1650,7 +1735,7 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
     return (
       <div
         ref={containerRef}
-        className="relative flex-1 min-w-0 min-h-0 overflow-hidden bg-[#16191f] touch-none"
+        className={`relative flex-1 min-w-0 min-h-0 overflow-hidden touch-none ${isLightTheme ? "bg-[#eef2f6]" : "bg-[#16191f]"}`}
         onDragOver={(e) => {
           e.preventDefault();
           setDragOver(true);
@@ -1679,9 +1764,19 @@ export const SlicerViewport3D = forwardRef<SlicerViewportRef, SlicerViewport3DPr
         )}
         {mode === "prepare" && objects.length === 0 && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
-            <div className="rounded-lg border border-white/10 bg-black/45 px-5 py-3 text-center backdrop-blur-sm">
-              <p className="text-13 text-white/90 font-medium">{t("viewport.emptyTitle")}</p>
-              <p className="text-11 text-white/60 mt-0.5">{t("viewport.emptyHint")}</p>
+            <div
+              className={
+                isLightTheme
+                  ? "rounded-lg border border-subtle bg-surface-1/85 px-5 py-3 text-center shadow-overlay-100 backdrop-blur-sm"
+                  : "rounded-lg border border-white/10 bg-black/45 px-5 py-3 text-center backdrop-blur-sm"
+              }
+            >
+              <p className={`text-13 font-medium ${isLightTheme ? "text-primary" : "text-white/90"}`}>
+                {t("viewport.emptyTitle")}
+              </p>
+              <p className={`text-11 mt-0.5 ${isLightTheme ? "text-secondary" : "text-white/60"}`}>
+                {t("viewport.emptyHint")}
+              </p>
             </div>
           </div>
         )}
