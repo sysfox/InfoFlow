@@ -124,26 +124,36 @@ func (h *Handler) checkViewReadAndWrite(ctx context.Context, wsID uuid.UUID, use
 	}
 
 	isOwner := v.OwnerID == userID
-	if !v.IsShared {
-		if !isOwner {
-			return wsRole, false, httpx.NotFound("view not found")
-		}
-		return wsRole, true, nil
-	}
-
-	// Shared view: verify project visibility if scoped to a project.
-	var projAdmin bool
-	if v.ProjectID != nil {
-		access, accErr := auth.GetProjectAccess(ctx, h.db, wsID, *v.ProjectID, userID)
-		if accErr != nil {
-			return wsRole, false, httpx.NotFound("view not found")
-		}
-		projAdmin = access.CanAdmin
-	} else if wsRole == auth.RoleGuest && !isOwner {
+	if !v.IsShared && !isOwner {
 		return wsRole, false, httpx.NotFound("view not found")
 	}
 
-	canWrite = isOwner || auth.IsWorkspaceManager(wsRole) || projAdmin
+	// Project-scoped views (private or shared) require current project read access.
+	var access auth.ProjectAccess
+	if v.ProjectID != nil {
+		var accErr error
+		access, accErr = auth.GetProjectAccess(ctx, h.db, wsID, *v.ProjectID, userID)
+		if accErr != nil {
+			return wsRole, false, httpx.NotFound("view not found")
+		}
+	} else if v.IsShared && wsRole == auth.RoleGuest && !isOwner {
+		return wsRole, false, httpx.NotFound("view not found")
+	}
+
+	if !v.IsShared {
+		return wsRole, true, nil
+	}
+
+	// Shared view definitions: guests and read-only project roles can never edit,
+	// even when they originally created the view.
+	if wsRole == auth.RoleGuest {
+		return wsRole, false, nil
+	}
+	if v.ProjectID != nil {
+		canWrite = access.CanWrite && (isOwner || auth.IsWorkspaceManager(wsRole) || access.CanAdmin)
+	} else {
+		canWrite = isOwner || auth.IsWorkspaceManager(wsRole)
+	}
 	return wsRole, canWrite, nil
 }
 
@@ -178,19 +188,20 @@ func (h *Handler) ListWorkspace(w http.ResponseWriter, r *http.Request) {
 		for pid := range allowedIDs {
 			projSlice = append(projSlice, pid)
 		}
+		// Owned views (private or shared) only count while the owner still has project access.
 		if wsRole == auth.RoleGuest {
 			if len(projSlice) == 0 {
-				clauses = append(clauses, "owner_id = "+pUser)
+				clauses = append(clauses, fmt.Sprintf("(owner_id = %s AND project_id IS NULL)", pUser))
 			} else {
 				pProjs := addArg(projSlice)
-				clauses = append(clauses, fmt.Sprintf("(owner_id = %s OR (is_shared = TRUE AND project_id = ANY(%s)))", pUser, pProjs))
+				clauses = append(clauses, fmt.Sprintf("((owner_id = %s AND (project_id IS NULL OR project_id = ANY(%s))) OR (is_shared = TRUE AND project_id = ANY(%s)))", pUser, pProjs, pProjs))
 			}
 		} else {
 			if len(projSlice) == 0 {
-				clauses = append(clauses, fmt.Sprintf("(owner_id = %s OR (is_shared = TRUE AND project_id IS NULL))", pUser))
+				clauses = append(clauses, fmt.Sprintf("((owner_id = %s OR is_shared = TRUE) AND project_id IS NULL)", pUser))
 			} else {
 				pProjs := addArg(projSlice)
-				clauses = append(clauses, fmt.Sprintf("(owner_id = %s OR (is_shared = TRUE AND (project_id IS NULL OR project_id = ANY(%s))))", pUser, pProjs))
+				clauses = append(clauses, fmt.Sprintf("((owner_id = %s OR is_shared = TRUE) AND (project_id IS NULL OR project_id = ANY(%s)))", pUser, pProjs))
 			}
 		}
 	}
@@ -607,6 +618,7 @@ func (h *Handler) ToggleFavorite(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	// is_favorite is a single shared column, so it follows the same write rule as the view definition.
 	_, canWrite, err := h.checkViewReadAndWrite(ctx, wsID, principal.UserID, cur)
 	if err != nil {
 		httpx.WriteError(w, err)
