@@ -197,7 +197,7 @@ export function SlicerWorkerModal(props: SlicerWorkerModalProps) {
           <div className="rounded-lg border border-subtle bg-layer-1 p-3 space-y-1">
             <div className="text-11 font-semibold text-secondary">{t("workers.quickStart")}</div>
             <code className="block rounded bg-surface-1 px-2 py-1.5 text-11 font-code text-primary select-all">
-              node scripts/orca-worker/server.mjs --port 7123
+              {`INFOFLOW_SLICER_TOKEN=<token> node scripts/orca-worker/server.mjs --port 7123 --cors-origin ${typeof window !== "undefined" ? window.location.origin : "http://localhost:5173"}`}
             </code>
           </div>
         </div>

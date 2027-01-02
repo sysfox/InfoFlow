@@ -7,7 +7,7 @@
  * (`browser_direct` on 127.0.0.1) or an external server (`remote_proxy`).
  *
  * Usage:
- *   node scripts/orca-worker/server.mjs --port 7123
+ *   INFOFLOW_SLICER_TOKEN=<secret> node scripts/orca-worker/server.mjs --port 7123 --cors-origin http://localhost:5173
  *   node scripts/orca-worker/server.mjs --host 0.0.0.0 --port 7123 --token <secret> --orca-bin orca-slicer
  */
 
@@ -18,13 +18,22 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 
+const MAX_COMMAND_OUTPUT_BYTES = 256 * 1024;
+const HEALTH_CACHE_OK_TTL_MS = 60_000;
+const HEALTH_CACHE_ERR_TTL_MS = 15_000;
+const UPLOAD_TIMEOUT_MS = 30_000;
+
 function parseArgs(argv) {
   const opts = {
     host: "127.0.0.1",
     port: 7123,
     token: process.env.INFOFLOW_SLICER_TOKEN || "",
+    tokenGenerated: false,
     orcaBin: process.env.ORCA_SLICER_BIN || "orca-slicer",
-    corsOrigin: process.env.INFOFLOW_CORS_ORIGIN || "*",
+    corsOrigins: (process.env.INFOFLOW_CORS_ORIGIN || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
     concurrency: 1,
     timeoutMs: 120_000,
     maxUploadBytes: 100 * 1024 * 1024,
@@ -36,7 +45,8 @@ function parseArgs(argv) {
       opts.host = v;
       i++;
     } else if (k === "--port" && v) {
-      opts.port = Number(v) || 7123;
+      const p = Number(v);
+      opts.port = Number.isInteger(p) && p >= 1 && p <= 65535 ? p : 7123;
       i++;
     } else if (k === "--token" && v) {
       opts.token = v;
@@ -45,28 +55,102 @@ function parseArgs(argv) {
       opts.orcaBin = v;
       i++;
     } else if (k === "--cors-origin" && v) {
-      opts.corsOrigin = v;
+      opts.corsOrigins = v
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
       i++;
     } else if (k === "--concurrency" && v) {
       opts.concurrency = Math.max(1, Math.min(8, Number(v) || 1));
       i++;
     }
   }
+  if (opts.corsOrigins.includes("*")) {
+    throw new Error("Refusing wildcard --cors-origin '*'; specify an explicit origin (e.g. http://localhost:5173).");
+  }
+  if (!opts.token) {
+    opts.token = crypto.randomBytes(32).toString("hex");
+    opts.tokenGenerated = true;
+  }
   return opts;
 }
 
 const OPTS = parseArgs(process.argv.slice(2));
+const ALLOWED_CORS_ORIGINS = new Set(OPTS.corsOrigins);
 let activeJobs = 0;
+let activeUploads = 0;
+let healthCache = null;
+let healthProbePromise = null;
 
-function setCors(res) {
-  res.setHeader("Access-Control-Allow-Origin", OPTS.corsOrigin);
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
-  res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-Slice-Stats");
+function isLoopbackBindHost(host) {
+  const h = String(host || "").trim().toLowerCase();
+  return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+}
+
+function isAllowedHostHeader(hostHeader, bindHost, port) {
+  if (typeof hostHeader !== "string" || hostHeader.length === 0 || hostHeader.length > 255) {
+    return false;
+  }
+  if (/[\s/\\@]/.test(hostHeader)) return false;
+
+  let hostname = "";
+  let hostPort = "";
+  if (hostHeader.startsWith("[")) {
+    const closeIdx = hostHeader.indexOf("]");
+    if (closeIdx === -1) return false;
+    hostname = hostHeader.slice(1, closeIdx);
+    const rest = hostHeader.slice(closeIdx + 1);
+    if (rest) {
+      if (!rest.startsWith(":")) return false;
+      hostPort = rest.slice(1);
+    }
+  } else {
+    const colonIdx = hostHeader.lastIndexOf(":");
+    if (colonIdx !== -1) {
+      hostname = hostHeader.slice(0, colonIdx);
+      hostPort = hostHeader.slice(colonIdx + 1);
+    } else {
+      hostname = hostHeader;
+    }
+  }
+  if (!hostname) return false;
+  if (hostPort && !/^\d{1,5}$/.test(hostPort)) return false;
+
+  if (isLoopbackBindHost(bindHost)) {
+    const h = hostname.toLowerCase();
+    if (h !== "127.0.0.1" && h !== "localhost" && h !== "::1") {
+      return false;
+    }
+    if (hostPort && Number(hostPort) !== port) {
+      return false;
+    }
+    if (!hostPort && port !== 80) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function getAllowedCorsOrigin(req) {
+  const origin = req.headers.origin;
+  if (typeof origin !== "string" || !origin) return null;
+  if (ALLOWED_CORS_ORIGINS.has(origin)) return origin;
+  return undefined;
+}
+
+function setCors(req, res) {
+  res.setHeader("Vary", "Origin");
+  const allowed = getAllowedCorsOrigin(req);
+  if (typeof allowed === "string") {
+    res.setHeader("Access-Control-Allow-Origin", allowed);
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Requested-With");
+    res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-Slice-Stats");
+  }
 }
 
 function checkAuth(req) {
-  if (!OPTS.token) return true;
+  if (!OPTS.token) return false;
   const auth = req.headers.authorization || "";
   const expected = `Bearer ${OPTS.token}`;
   const a = Buffer.from(auth);
@@ -75,14 +159,21 @@ function checkAuth(req) {
   return crypto.timingSafeEqual(a, b);
 }
 
-function sendJson(res, status, obj) {
-  setCors(res);
+function sendJson(req, res, status, obj) {
+  setCors(req, res);
   res.statusCode = status;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("X-Content-Type-Options", "nosniff");
   res.end(JSON.stringify(obj));
 }
 
-function runCommand(bin, args, timeoutMs) {
+function appendBounded(buf, chunk, maxBytes) {
+  const next = buf + chunk;
+  if (next.length <= maxBytes) return next;
+  return next.slice(next.length - maxBytes);
+}
+
+function runCommand(bin, args, timeoutMs, maxOutputBytes = MAX_COMMAND_OUTPUT_BYTES) {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, {
       stdio: ["ignore", "pipe", "pipe"],
@@ -90,21 +181,28 @@ function runCommand(bin, args, timeoutMs) {
     });
     let stdout = "";
     let stderr = "";
+    let settled = false;
     const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
       child.kill("SIGKILL");
       reject(new Error(`orca-slicer timed out after ${timeoutMs}ms`));
     }, timeoutMs);
     child.stdout.on("data", (d) => {
-      stdout += d.toString();
+      stdout = appendBounded(stdout, d.toString("utf8"), maxOutputBytes);
     });
     child.stderr.on("data", (d) => {
-      stderr += d.toString();
+      stderr = appendBounded(stderr, d.toString("utf8"), maxOutputBytes);
     });
     child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       reject(err);
     });
     child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       if (code === 0) resolve({ stdout, stderr });
       else reject(new Error(`orca-slicer exited with code ${code}: ${stderr.slice(-400) || stdout.slice(-400)}`));
@@ -112,17 +210,74 @@ function runCommand(bin, args, timeoutMs) {
   });
 }
 
-async function readBody(req, maxBytes) {
+async function getHealthStatus() {
+  const now = Date.now();
+  if (healthCache && now < healthCache.expiresAt) {
+    return healthCache.payload;
+  }
+  if (!healthProbePromise) {
+    healthProbePromise = (async () => {
+      try {
+        const { stdout, stderr } = await runCommand(OPTS.orcaBin, ["--version"], 5000, 16 * 1024);
+        const version = (stdout || stderr).trim().split(/\r?\n/)[0] || "detected";
+        const payload = { ok: true, engine: "orcaslicer", version };
+        healthCache = { payload, expiresAt: Date.now() + HEALTH_CACHE_OK_TTL_MS };
+        return payload;
+      } catch (err) {
+        const payload = { ok: false, engine: "orcaslicer", version: "", error: err instanceof Error ? err.message : String(err) };
+        healthCache = { payload, expiresAt: Date.now() + HEALTH_CACHE_ERR_TTL_MS };
+        return payload;
+      } finally {
+        healthProbePromise = null;
+      }
+    })();
+  }
+  return healthProbePromise;
+}
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function readBody(req, maxBytes, timeoutMs = UPLOAD_TIMEOUT_MS) {
   const chunks = [];
   let total = 0;
-  for await (const chunk of req) {
-    total += chunk.length;
-    if (total > maxBytes) {
-      throw new Error("upload exceeds limit");
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    req.destroy(new HttpError(408, "upload timed out"));
+  }, timeoutMs);
+  try {
+    for await (const chunk of req) {
+      total += chunk.length;
+      if (total > maxBytes) {
+        throw new HttpError(413, "upload exceeds limit");
+      }
+      chunks.push(chunk);
     }
-    chunks.push(chunk);
+    return Buffer.concat(chunks);
+  } catch (err) {
+    if (timedOut) throw new HttpError(408, "upload timed out");
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
-  return Buffer.concat(chunks);
+}
+
+function sanitizeUploadFilename(rawName) {
+  if (typeof rawName !== "string" || !rawName) return null;
+  if (/[\0\r\n]/.test(rawName)) return null;
+  const parts = rawName.split(/[/\\]/);
+  const base = parts[parts.length - 1];
+  if (!base || base === "." || base === "..") return null;
+  const cleaned = base.replace(/[^\w.-]+/g, "_");
+  if (!cleaned || cleaned === "." || cleaned === ".." || /^\.+$/.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
 }
 
 /**
@@ -313,7 +468,18 @@ function buildCliOverrideArgs(settings) {
 }
 
 const server = http.createServer(async (req, res) => {
-  setCors(res);
+  if (!isAllowedHostHeader(req.headers.host, OPTS.host, OPTS.port)) {
+    sendJson(req, res, 403, { error: "invalid host header" });
+    return;
+  }
+
+  const corsOrigin = getAllowedCorsOrigin(req);
+  if (corsOrigin === undefined) {
+    sendJson(req, res, 403, { error: "origin not allowed" });
+    return;
+  }
+
+  setCors(req, res);
   if (req.method === "OPTIONS") {
     res.statusCode = 204;
     res.end();
@@ -321,65 +487,110 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (!checkAuth(req)) {
-    sendJson(res, 401, { error: "unauthorized" });
+    sendJson(req, res, 401, { error: "unauthorized" });
     return;
   }
 
-  const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+  let reqUrl;
+  try {
+    reqUrl = new URL(req.url || "/", `http://${req.headers.host}`);
+  } catch {
+    sendJson(req, res, 400, { error: "invalid request url" });
+    return;
+  }
 
   if (req.method === "GET" && reqUrl.pathname === "/health") {
-    try {
-      const { stdout, stderr } = await runCommand(OPTS.orcaBin, ["--version"], 5000);
-      const version = (stdout || stderr).trim().split(/\r?\n/)[0] || "detected";
-      sendJson(res, 200, { ok: true, engine: "orcaslicer", version });
-    } catch (err) {
-      sendJson(res, 200, { ok: false, engine: "orcaslicer", version: "", error: err.message });
-    }
+    const health = await getHealthStatus();
+    sendJson(req, res, 200, health);
     return;
   }
 
   if (req.method === "POST" && reqUrl.pathname === "/slice") {
     if (activeJobs >= OPTS.concurrency) {
-      sendJson(res, 429, { error: "worker busy, try again shortly" });
+      sendJson(req, res, 429, { error: "worker busy, try again shortly" });
       return;
     }
+    const contentType = String(req.headers["content-type"] || "");
+    if (!/^multipart\/form-data\b/i.test(contentType)) {
+      sendJson(req, res, 400, { error: "expected multipart/form-data" });
+      return;
+    }
+    const maxUploads = Math.max(2, OPTS.concurrency * 2);
+    if (activeUploads >= maxUploads) {
+      sendJson(req, res, 429, { error: "too many concurrent uploads, try again shortly" });
+      return;
+    }
+
+    let body;
+    activeUploads++;
+    try {
+      body = await readBody(req, OPTS.maxUploadBytes, UPLOAD_TIMEOUT_MS);
+    } catch (err) {
+      const status = err instanceof HttpError ? err.status : 400;
+      sendJson(req, res, status, { error: err instanceof Error ? err.message : String(err) });
+      return;
+    } finally {
+      activeUploads--;
+    }
+
+    let parts;
+    try {
+      parts = parseMultipart(body, contentType);
+    } catch (err) {
+      sendJson(req, res, 400, { error: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+
+    const filePart = parts.find((p) => p.name === "file" && p.filename);
+    if (!filePart) {
+      sendJson(req, res, 400, { error: "missing file field" });
+      return;
+    }
+
+    const settingsPart = parts.find((p) => p.name === "settings");
+    let settings = {};
+    if (settingsPart) {
+      try {
+        settings = JSON.parse(settingsPart.data.toString("utf8"));
+      } catch {
+        sendJson(req, res, 400, { error: "invalid settings JSON" });
+        return;
+      }
+    }
+
+    const safeName = sanitizeUploadFilename(filePart.filename);
+    if (!safeName) {
+      sendJson(req, res, 400, { error: "invalid uploaded filename" });
+      return;
+    }
+    const safeLower = safeName.toLowerCase();
+    if (safeLower.endsWith(".step") || safeLower.endsWith(".stp")) {
+      sendJson(req, res, 400, {
+        error: "OrcaSlicer CLI does not accept raw STEP files directly; convert STEP to STL/3MF before slicing",
+      });
+      return;
+    }
+
+    if (activeJobs >= OPTS.concurrency) {
+      sendJson(req, res, 429, { error: "worker busy, try again shortly" });
+      return;
+    }
+
     activeJobs++;
     let tmpDir = "";
     try {
-      const body = await readBody(req, OPTS.maxUploadBytes);
-      const parts = parseMultipart(body, req.headers["content-type"]);
-      const filePart = parts.find((p) => p.name === "file" && p.filename);
-      if (!filePart) {
-        sendJson(res, 400, { error: "missing file field" });
-        return;
-      }
-
-      const settingsPart = parts.find((p) => p.name === "settings");
-      let settings = {};
-      if (settingsPart) {
-        try {
-          settings = JSON.parse(settingsPart.data.toString("utf8"));
-        } catch {
-          sendJson(res, 400, { error: "invalid settings JSON" });
-          return;
-        }
-      }
-
-      const safeName = filePart.filename.replace(/[^\w.-]+/g, "_") || "model.stl";
-      const safeLower = safeName.toLowerCase();
-      if (safeLower.endsWith(".step") || safeLower.endsWith(".stp")) {
-        sendJson(res, 400, {
-          error: "OrcaSlicer CLI does not accept raw STEP files directly; convert STEP to STL/3MF before slicing",
-        });
-        return;
-      }
       tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "infoflow-orca-"));
-      const inputPath = path.join(tmpDir, safeName);
-      const outputDir = path.join(tmpDir, "out");
+      const resolvedTmp = path.resolve(tmpDir);
+      const inputPath = path.join(resolvedTmp, `input_${safeName}`);
+      if (!path.resolve(inputPath).startsWith(resolvedTmp + path.sep)) {
+        sendJson(req, res, 400, { error: "invalid uploaded filename" });
+        return;
+      }
+      const outputDir = path.join(resolvedTmp, "out");
       await fs.mkdir(outputDir, { recursive: true });
       await fs.writeFile(inputPath, filePart.data);
 
-      const { machineJson, processJson, filamentJson } = await writeOrcaProfiles(tmpDir, settings);
+      const { machineJson, processJson, filamentJson } = await writeOrcaProfiles(resolvedTmp, settings);
       const exportName = "plate_1.gcode.3mf";
       const out3mf = path.join(outputDir, exportName);
       const cliArgs = [
@@ -401,13 +612,15 @@ const server = http.createServer(async (req, res) => {
       await runCommand(OPTS.orcaBin, cliArgs, OPTS.timeoutMs);
       const resultBytes = await fs.readFile(out3mf);
 
+      const downloadBase = safeName.replace(/\.[^.]+$/, "").replace(/["\\\r\n]/g, "_") || "model";
       res.statusCode = 200;
       res.setHeader("Content-Type", "application/vnd.ms-package.3dmanufacturing-3dmodel+xml");
-      res.setHeader("Content-Disposition", `attachment; filename="${safeName.replace(/\.[^.]+$/, "")}.gcode.3mf"`);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Disposition", `attachment; filename="${downloadBase}.gcode.3mf"`);
       res.setHeader("X-Slice-Stats", JSON.stringify({ engine: "orcaslicer", bytes: resultBytes.length }));
       res.end(resultBytes);
     } catch (err) {
-      sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      sendJson(req, res, 500, { error: err instanceof Error ? err.message : String(err) });
     } finally {
       activeJobs--;
       if (tmpDir) {
@@ -417,9 +630,19 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  sendJson(res, 404, { error: "not found" });
+  sendJson(req, res, 404, { error: "not found" });
 });
+
+server.headersTimeout = 15_000;
+server.requestTimeout = 180_000;
+server.keepAliveTimeout = 5_000;
 
 server.listen(OPTS.port, OPTS.host, () => {
   console.log(`InfoFlow OrcaSlicer companion listening on http://${OPTS.host}:${OPTS.port} (bin=${OPTS.orcaBin})`);
+  if (OPTS.tokenGenerated) {
+    console.log(`Generated auth token (set INFOFLOW_SLICER_TOKEN or --token to reuse): ${OPTS.token}`);
+  }
+  if (ALLOWED_CORS_ORIGINS.size === 0) {
+    console.log("CORS disabled by default (pass --cors-origin <origin> to allow browser_direct requests).");
+  }
 });
