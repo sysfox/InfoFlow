@@ -74,6 +74,17 @@ impl MjpegCameraClient {
             .unwrap_or(0)
     }
 
+    /// Append `chunk` unless it would push `buffer` past [`MAX_SNAPSHOT_BUFFER_BYTES`];
+    /// on overflow the buffer is cleared so memory is released.
+    fn append_bounded(buffer: &mut Vec<u8>, chunk: &[u8]) -> std::result::Result<(), ()> {
+        if buffer.len().saturating_add(chunk.len()) > MAX_SNAPSHOT_BUFFER_BYTES {
+            *buffer = Vec::new();
+            return Err(());
+        }
+        buffer.extend_from_slice(chunk);
+        Ok(())
+    }
+
     fn try_extract_jpeg(buffer: &mut Vec<u8>) -> Option<Vec<u8>> {
         let start = buffer.windows(2).position(|w| w == [0xFF, 0xD8])?;
         let end_rel = buffer[start + 2..]
@@ -120,7 +131,12 @@ impl CameraClient for MjpegCameraClient {
                 .await
                 .ok_or_else(|| PrinterError::Connection("MJPEG stream closed".into()))?
                 .map_err(|e| PrinterError::Http(format!("MJPEG read: {e}")))?;
-            self.buffer.extend_from_slice(&chunk);
+            if Self::append_bounded(&mut self.buffer, &chunk).is_err() {
+                *stream_guard = None;
+                return Err(PrinterError::Protocol(
+                    "MJPEG frame buffer exceeded 4 MiB without a complete JPEG".into(),
+                ));
+            }
         }
     }
 
@@ -215,6 +231,15 @@ impl MjpegCameraClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_bounded_caps_buffer_at_4_mib() {
+        let mut buf = vec![0u8; MAX_SNAPSHOT_BUFFER_BYTES - 1];
+        assert!(MjpegCameraClient::append_bounded(&mut buf, &[1]).is_ok());
+        assert_eq!(buf.len(), MAX_SNAPSHOT_BUFFER_BYTES);
+        assert!(MjpegCameraClient::append_bounded(&mut buf, &[1]).is_err());
+        assert!(buf.is_empty());
+    }
 
     #[test]
     fn extracts_jpeg_frames_from_multipart_buffer() {

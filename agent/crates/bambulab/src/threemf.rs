@@ -5,6 +5,27 @@ use md5::{Digest, Md5};
 use printer_core::{PrinterError, Result};
 use zip::ZipArchive;
 
+/// Maximum decompressed bytes read from any single metadata entry (thumbnail/JSON/MD5).
+const MAX_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Read at most `limit` decompressed bytes from `entry`; error when the entry is larger.
+fn read_entry_limited<R: Read>(entry: R, limit: u64, what: &str) -> Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    entry.take(limit.saturating_add(1)).read_to_end(&mut buf)?;
+    if buf.len() as u64 > limit {
+        return Err(PrinterError::Protocol(format!(
+            "3mf entry '{what}' exceeds {limit} byte decompression limit"
+        )));
+    }
+    Ok(buf)
+}
+
+fn read_entry_text_limited<R: Read>(entry: R, limit: u64, what: &str) -> Result<String> {
+    let buf = read_entry_limited(entry, limit, what)?;
+    String::from_utf8(buf)
+        .map_err(|e| PrinterError::Protocol(format!("3mf entry '{what}' is not UTF-8: {e}")))
+}
+
 /// Metadata extracted from a sliced Bambu Lab `.gcode.3mf` archive.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThreeMfMetadata {
@@ -72,9 +93,7 @@ pub fn extract_plate_thumbnail(bytes: &[u8], plate_idx: u32) -> Result<Option<Ve
     let target = format!("Metadata/plate_{}.png", plate_idx.max(1));
     let result = match archive.by_name(&target) {
         Ok(mut entry) => {
-            let mut buf = Vec::new();
-            entry.read_to_end(&mut buf)?;
-            Ok(Some(buf))
+            read_entry_limited(&mut entry, MAX_ENTRY_BYTES, &target).map(Some)
         }
         Err(zip::result::ZipError::FileNotFound) => Ok(None),
         Err(e) => Err(PrinterError::Protocol(format!("3mf thumbnail read error: {e}"))),
@@ -89,8 +108,7 @@ pub fn extract_plate_md5(bytes: &[u8], plate_idx: u32) -> Result<Option<String>>
     let target = format!("Metadata/plate_{}.gcode.md5", plate_idx.max(1));
     let result = match archive.by_name(&target) {
         Ok(mut entry) => {
-            let mut text = String::new();
-            entry.read_to_string(&mut text)?;
+            let text = read_entry_text_limited(&mut entry, MAX_ENTRY_BYTES, &target)?;
             let trimmed = text.trim().to_ascii_uppercase();
             if trimmed.is_empty() {
                 Ok(None)
@@ -124,19 +142,15 @@ pub fn inspect_3mf(bytes: &[u8]) -> Result<ThreeMfMetadata> {
         if parse_plate_index(&name, ".gcode").is_some() {
             plates.push(name);
         } else if let Some(idx) = parse_plate_index(&name, ".gcode.md5") {
-            let mut text = String::new();
-            entry.read_to_string(&mut text)?;
+            let text = read_entry_text_limited(&mut entry, MAX_ENTRY_BYTES, &name)?;
             let trimmed = text.trim().to_ascii_uppercase();
             if !trimmed.is_empty() {
                 plate_md5s.insert(idx, trimmed);
             }
         } else if name == "Metadata/plate_1.png" && thumbnail_png.is_none() {
-            let mut buf = Vec::new();
-            entry.read_to_end(&mut buf)?;
-            thumbnail_png = Some(buf);
+            thumbnail_png = Some(read_entry_limited(&mut entry, MAX_ENTRY_BYTES, &name)?);
         } else if let Some(idx) = parse_plate_index(&name, ".json") {
-            let mut text = String::new();
-            entry.read_to_string(&mut text)?;
+            let text = read_entry_text_limited(&mut entry, MAX_ENTRY_BYTES, &name)?;
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
                 if let Some(objs) = val.get("bbox_objects").and_then(|v| v.as_array()) {
                     let mut parsed = Vec::new();
@@ -174,6 +188,15 @@ mod tests {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
     use zip::ZipWriter;
+
+    #[test]
+    fn rejects_oversized_decompressed_entries() {
+        let big = vec![b'0'; 64];
+        assert!(read_entry_limited(&big[..], 64, "x").is_ok());
+        assert!(read_entry_limited(&big[..], 63, "x").is_err());
+        assert!(read_entry_text_limited(&big[..], 10, "x").is_err());
+        assert!(read_entry_text_limited(&[0xFF, 0xFE][..], 10, "x").is_err());
+    }
 
     #[test]
     fn inspects_in_memory_3mf_archive() {

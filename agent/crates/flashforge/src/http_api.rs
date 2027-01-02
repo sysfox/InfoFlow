@@ -1346,16 +1346,24 @@ fn try_decode_chunked(mut data: &[u8]) -> Result<Option<Vec<u8>>> {
             }
             return Ok(None);
         }
-        if data.len() < size + 2 {
+        if size > MAX_UPLOAD_RESP_BYTES || out.len().saturating_add(size) > MAX_UPLOAD_RESP_BYTES {
+            return Err(PrinterError::Http(format!(
+                "chunked response exceeds {MAX_UPLOAD_RESP_BYTES} bytes"
+            )));
+        }
+        let end = size
+            .checked_add(2)
+            .ok_or_else(|| PrinterError::Http("chunk length overflow".into()))?;
+        if data.len() < end {
             return Ok(None);
         }
         out.extend_from_slice(&data[..size]);
-        if &data[size..size + 2] != b"\r\n" {
+        if &data[size..end] != b"\r\n" {
             return Err(PrinterError::Http(
                 "missing CRLF after chunk payload".into(),
             ));
         }
-        data = &data[size + 2..];
+        data = &data[end..];
     }
 }
 
@@ -1363,6 +1371,23 @@ fn try_decode_chunked(mut data: &[u8]) -> Result<Option<Vec<u8>>> {
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
+
+    #[test]
+    fn chunked_decode_rejects_overflowing_chunk_size() {
+        let err = try_decode_chunked(b"ffffffffffffffff\r\nabc").unwrap_err();
+        assert!(err.to_string().contains("exceeds"));
+        assert!(try_decode_chunked(b"7fffffffffffffff\r\n").is_err());
+    }
+
+    #[test]
+    fn chunked_decode_handles_valid_and_partial_bodies() {
+        assert_eq!(
+            try_decode_chunked(b"3\r\nabc\r\n0\r\n\r\n").unwrap().as_deref(),
+            Some(b"abc".as_slice())
+        );
+        assert_eq!(try_decode_chunked(b"5\r\nab").unwrap(), None);
+        assert!(try_decode_chunked(b"3\r\nabcXX").is_err());
+    }
 
     #[test]
     fn upload_header_pairs_preserve_exact_camelcase_and_order() {
