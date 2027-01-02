@@ -92,7 +92,8 @@ pub fn run_gc_pass(
     let mut report = GcReport::default();
     let ws_base = data_root.join("workspaces");
     let task_base = data_root.join("task");
-    if !ws_base.is_dir() && !task_base.is_dir() {
+    let bundles_base = data_root.join("cache").join("bundles");
+    if !ws_base.is_dir() && !task_base.is_dir() && !bundles_base.is_dir() {
         let (free, _) = telemetry::disk_space(data_root);
         report.disk_free_bytes = Some(free as i64);
         return report;
@@ -123,20 +124,26 @@ pub fn run_gc_pass(
                     continue;
                 }
                 let folder_name = task_entry.file_name().to_string_lossy().into_owned();
-                let Some(job_id) = extract_trailing_uuid(&folder_name) else {
-                    continue;
-                };
-                if active_lower.contains(&job_id) {
-                    continue;
+                let maybe_uuid = extract_trailing_uuid(&folder_name);
+                if let Some(ref job_id) = maybe_uuid {
+                    if active_lower.contains(job_id) {
+                        continue;
+                    }
                 }
                 let finished_at = job_dir_mtime(&path);
                 let age = now.duration_since(finished_at).unwrap_or(Duration::ZERO);
                 if age >= cutoff {
                     if fs::remove_dir_all(&path).is_ok() {
-                        report.purged_job_ids.push(job_id);
+                        if let Some(job_id) = maybe_uuid {
+                            report.purged_job_ids.push(job_id);
+                        }
                     }
                     continue;
                 }
+                // Only UUID-backed task dirs participate in quota-based eviction.
+                let Some(job_id) = maybe_uuid else {
+                    continue;
+                };
                 let size_bytes = dir_size_bytes(&path);
                 total_finished_bytes = total_finished_bytes.saturating_add(size_bytes);
                 candidates.push(FinishedJobDir {
@@ -146,6 +153,33 @@ pub fn run_gc_pass(
                     size_bytes,
                     date_parent: Some(date_dir.clone()),
                 });
+            }
+        }
+    }
+
+    // 1b. Scan and prune stale cached bundles under <data_root>/cache/bundles.
+    if let Ok(bundle_entries) = fs::read_dir(&bundles_base) {
+        for entry in bundle_entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
+            if age < cutoff {
+                continue;
+            }
+            let removed = if meta.is_dir() {
+                fs::remove_dir_all(&path).is_ok()
+            } else {
+                fs::remove_file(&path).is_ok()
+            };
+            if removed {
+                let id = entry.file_name().to_string_lossy().into_owned();
+                report.purged_bundle_ids.push(id);
             }
         }
     }
