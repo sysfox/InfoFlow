@@ -69,6 +69,7 @@ pub async fn run_command(req: ExecRequestPayload) -> Result<ExecResultPayload, S
     let mut cmd = Command::new("/bin/sh");
     cmd.arg("-c")
         .arg(&req.command)
+        .env_remove("INFOFLOW_AUTH_CODE")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

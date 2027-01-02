@@ -117,6 +117,7 @@ impl PtyManager {
         // pre_exec performs only async-signal-safe syscalls (setsid + TIOCSCTTY).
         let mut cmd = Command::new(&shell);
         cmd.env("TERM", "xterm-256color")
+            .env_remove("INFOFLOW_AUTH_CODE")
             .stdin(Stdio::from(slave_stdin))
             .stdout(Stdio::from(slave_stdout))
             .stderr(Stdio::from(slave_stderr));
@@ -531,6 +532,13 @@ fn reap_child_with_escalation(
             match child.try_wait() {
                 Ok(Some(status)) => {
                     *reaped = true;
+                    // If the session was explicitly closed and the shell leader exited early,
+                    // ensure any lingering background processes in its process group are killed.
+                    if closed.load(Ordering::Acquire) {
+                        unsafe {
+                            libc::kill(-pid, libc::SIGKILL);
+                        }
+                    }
                     return status
                         .code()
                         .or_else(|| status.signal().map(|s| 128 + s))
