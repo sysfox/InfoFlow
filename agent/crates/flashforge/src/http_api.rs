@@ -1,7 +1,9 @@
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -16,12 +18,20 @@ use crate::models::{GcodeListResponse, HttpEnvelope, MaterialMapping, PrinterDet
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const DETAIL_CACHE_TTL: Duration = Duration::from_secs(5);
 const EXPECT_CONTINUE_TIMEOUT: Duration = Duration::from_secs(1);
 // Matches libcurl default threshold verified on Flash Studio Desktop 1.7.24:
 // absent on 36,900 B upload (16 lines), present on 1,303,702 B upload (17 lines).
 const EXPECT_CONTINUE_THRESHOLD: usize = 1024 * 1024;
+const BOUNDARY_SCAN_LIMIT: usize = 256 * 1024;
 const MAX_UPLOAD_RESP_BYTES: usize = 4 * 1024 * 1024;
 static BOUNDARY_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Compute a size-scaled timeout for `POST /uploadGcode` (min 60s, +1s per 128 KiB, max 20 min).
+pub fn upload_timeout_for_size(bytes: usize) -> Duration {
+    let secs = 30u64.saturating_add((bytes as u64) / (128 * 1024));
+    Duration::from_secs(secs.clamp(60, 1200))
+}
 
 /// Async client for FlashForge's HTTP REST API on port 8898.
 ///
@@ -34,9 +44,10 @@ pub struct HttpApiClient {
     base_url: String,
     serial_number: String,
     check_code: String,
-    last_detail: Arc<RwLock<Option<PrinterDetail>>>,
-    last_job_id: Arc<RwLock<Option<String>>>,
-    last_circulation: Arc<RwLock<Option<(bool, bool)>>>,
+    state_lock: Arc<tokio::sync::Mutex<()>>,
+    last_detail: Arc<RwLock<Option<(Instant, PrinterDetail)>>>,
+    last_job_id: Arc<RwLock<Option<(Instant, String)>>>,
+    last_circulation: Arc<RwLock<Option<(Instant, (bool, bool))>>>,
 }
 
 impl HttpApiClient {
@@ -52,6 +63,7 @@ impl HttpApiClient {
             base_url: format!("http://{addr}"),
             serial_number: serial_number.into(),
             check_code: check_code.into(),
+            state_lock: Arc::new(tokio::sync::Mutex::new(())),
             last_detail: Arc::new(RwLock::new(None)),
             last_job_id: Arc::new(RwLock::new(None)),
             last_circulation: Arc::new(RwLock::new(None)),
@@ -66,15 +78,20 @@ impl HttpApiClient {
     }
 
     fn cache_detail(&self, detail: &PrinterDetail) {
+        let now = Instant::now();
         if let Ok(mut slot) = self.last_detail.write() {
-            *slot = Some(detail.clone());
+            *slot = Some((now, detail.clone()));
         }
         if let Ok(mut slot) = self.last_job_id.write() {
-            *slot = detail.job_id.clone().filter(|s| !s.is_empty());
+            *slot = detail.job_id.clone().filter(|s| !s.is_empty()).map(|id| (now, id));
         }
         if detail.internal_fan_status.is_some() || detail.external_fan_status.is_some() {
             if let Ok(mut circ) = self.last_circulation.write() {
-                let prev = circ.unwrap_or((false, false));
+                let prev = circ
+                    .as_ref()
+                    .filter(|(ts, _)| ts.elapsed() < DETAIL_CACHE_TTL)
+                    .map(|(_, s)| *s)
+                    .unwrap_or((false, false));
                 let internal = detail
                     .internal_fan_status
                     .as_deref()
@@ -85,33 +102,57 @@ impl HttpApiClient {
                     .as_deref()
                     .map(|s| s.eq_ignore_ascii_case("open"))
                     .unwrap_or(prev.1);
-                *circ = Some((internal, external));
+                *circ = Some((now, (internal, external)));
             }
         }
     }
 
+    fn invalidate_job_id(&self) {
+        if let Ok(mut slot) = self.last_job_id.write() {
+            *slot = None;
+        }
+    }
+
+    fn invalidate_detail(&self) {
+        if let Ok(mut slot) = self.last_detail.write() {
+            *slot = None;
+        }
+    }
+
     fn cached_detail(&self) -> Option<PrinterDetail> {
-        self.last_detail.read().ok().and_then(|g| g.clone())
+        self.last_detail
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().filter(|(ts, _)| ts.elapsed() < DETAIL_CACHE_TTL).map(|(_, d)| d.clone()))
     }
 
     fn update_cached_detail(&self, f: impl FnOnce(&mut PrinterDetail)) {
+        let now = Instant::now();
         if let Ok(mut slot) = self.last_detail.write() {
-            let entry = slot.get_or_insert_with(PrinterDetail::default);
-            f(entry);
+            let entry = slot.get_or_insert_with(|| (now, PrinterDetail::default()));
+            entry.0 = now;
+            f(&mut entry.1);
         }
     }
 
     fn cached_job_id(&self) -> Option<String> {
-        self.last_job_id.read().ok().and_then(|g| g.clone())
+        self.last_job_id
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().filter(|(ts, _)| ts.elapsed() < DETAIL_CACHE_TTL).map(|(_, id)| id.clone()))
     }
 
     fn cached_circulation(&self) -> Option<(bool, bool)> {
-        self.last_circulation.read().ok().and_then(|g| *g)
+        self.last_circulation
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().filter(|(ts, _)| ts.elapsed() < DETAIL_CACHE_TTL).map(|(_, s)| *s))
     }
 
     fn set_cached_circulation(&self, internal: bool, external: bool) {
+        let now = Instant::now();
         if let Ok(mut circ) = self.last_circulation.write() {
-            *circ = Some((internal, external));
+            *circ = Some((now, (internal, external)));
         }
         self.update_cached_detail(|d| {
             d.internal_fan_status = Some(open_close(internal).to_string());
@@ -119,11 +160,11 @@ impl HttpApiClient {
         });
     }
 
-    async fn resolve_detail(&self) -> Option<PrinterDetail> {
+    async fn resolve_detail(&self) -> Result<PrinterDetail> {
         if let Some(d) = self.cached_detail() {
-            return Some(d);
+            return Ok(d);
         }
-        self.detail().await.ok()
+        self.detail().await
     }
 
     async fn post_json_raw(&self, path: &str, json_body: &str) -> Result<Value> {
@@ -182,55 +223,44 @@ impl HttpApiClient {
             ("payload", payload),
         ]);
         let val = self.post_json_raw("/control", &body).await?;
-        if let Some(code) = val.get("code").and_then(Value::as_i64) {
-            if code != 0 {
-                return Err(PrinterError::Rejected(format!(
-                    "/control {cmd} code {code}: {:?}",
-                    val.get("message")
-                )));
-            }
-        }
+        check_json_code(&format!("/control {cmd}"), &val)?;
         Ok(val)
     }
 
     /// `POST /product` — hardware info and supported control flags.
     pub async fn product(&self) -> Result<ProductInfo> {
         let val = self.post_json_raw("/product", &self.auth_json()?).await?;
+        check_json_code("/product", &val)?;
         let env: HttpEnvelope<ProductInfo> = serde_json::from_value(val)?;
-        if env.code != 0 {
-            return Err(PrinterError::Rejected(format!(
-                "/product code {}: {:?}",
-                env.code, env.message
-            )));
-        }
         Ok(env.product.unwrap_or_default())
     }
 
     /// `POST /detail` — full real-time telemetry (updates cached detail, `jobID`, and circulation).
     pub async fn detail(&self) -> Result<PrinterDetail> {
+        let (detail, _) = self.detail_with_progress_hint().await?;
+        Ok(detail)
+    }
+
+    /// Like [`Self::detail`], also returning whether `detail.printProgress` was encoded as a JSON
+    /// integer token (so callers can distinguish integer `1` = 1% from float `1.0` = 100%).
+    pub async fn detail_with_progress_hint(&self) -> Result<(PrinterDetail, bool)> {
         let val = self.post_json_raw("/detail", &self.auth_json()?).await?;
+        check_json_code("/detail", &val)?;
+        let progress_is_int = val
+            .get("detail")
+            .and_then(|d| d.get("printProgress"))
+            .is_some_and(|p| p.is_u64() || p.is_i64());
         let env: HttpEnvelope<PrinterDetail> = serde_json::from_value(val)?;
-        if env.code != 0 {
-            return Err(PrinterError::Rejected(format!(
-                "/detail code {}: {:?}",
-                env.code, env.message
-            )));
-        }
         let detail = env.detail.unwrap_or_default();
         self.cache_detail(&detail);
-        Ok(detail)
+        Ok((detail, progress_is_int))
     }
 
     /// `POST /gcodeList` — list stored files.
     pub async fn gcode_list(&self) -> Result<GcodeListResponse> {
         let val = self.post_json_raw("/gcodeList", &self.auth_json()?).await?;
+        check_json_code("/gcodeList", &val)?;
         let parsed: GcodeListResponse = serde_json::from_value(val)?;
-        if parsed.code != 0 {
-            return Err(PrinterError::Rejected(format!(
-                "/gcodeList code {}: {:?}",
-                parsed.code, parsed.message
-            )));
-        }
         Ok(parsed)
     }
 
@@ -243,14 +273,7 @@ impl HttpApiClient {
             ("fileName", json_str(filename)?),
         ]);
         let val = self.post_json_raw("/gcodeThumb", &body).await?;
-        if let Some(code) = val.get("code").and_then(Value::as_i64) {
-            if code != 0 {
-                return Err(PrinterError::Rejected(format!(
-                    "/gcodeThumb code {code}: {:?}",
-                    val.get("message")
-                )));
-            }
-        }
+        check_json_code("/gcodeThumb", &val)?;
         let b64 = val
             .get("imageData")
             .or_else(|| val.get("data"))
@@ -319,16 +342,11 @@ impl HttpApiClient {
         Ok(())
     }
 
-    /// Send `jobCtl_cmd` using the cached `jobID` from `/detail` (fetching `/detail` if uncached).
+    /// Send `jobCtl_cmd` using the fresh cached `jobID` from `/detail` (fetching `/detail` if stale/uncached).
     pub async fn job_control(&self, action: &str) -> Result<()> {
         let job_id = match self.cached_job_id() {
             Some(id) => id,
-            None => self
-                .detail()
-                .await
-                .ok()
-                .and_then(|d| d.job_id)
-                .unwrap_or_default(),
+            None => self.detail().await?.job_id.unwrap_or_default(),
         };
         self.job_control_with_id(&job_id, action).await
     }
@@ -347,6 +365,12 @@ impl HttpApiClient {
 
     /// Set both internal and external circulation filters via `circulateCtl_cmd` (`0xf9bf0`).
     pub async fn set_circulation(&self, internal_open: bool, external_open: bool) -> Result<()> {
+        let _guard = self.state_lock.lock().await;
+        self.set_circulation_locked(internal_open, external_open)
+            .await
+    }
+
+    async fn set_circulation_locked(&self, internal_open: bool, external_open: bool) -> Result<()> {
         let args = fmt_json_obj(&[
             ("internal", json_str(open_close(internal_open))?),
             ("external", json_str(open_close(external_open))?),
@@ -356,36 +380,36 @@ impl HttpApiClient {
         Ok(())
     }
 
-    async fn resolve_circulation_state(&self) -> (bool, bool) {
+    async fn resolve_circulation_state(&self) -> Result<(bool, bool)> {
         if let Some(state) = self.cached_circulation() {
-            return state;
+            return Ok(state);
         }
-        if let Ok(detail) = self.detail().await {
-            let internal = detail
-                .internal_fan_status
-                .as_deref()
-                .map(|s| s.eq_ignore_ascii_case("open"))
-                .unwrap_or(false);
-            let external = detail
-                .external_fan_status
-                .as_deref()
-                .map(|s| s.eq_ignore_ascii_case("open"))
-                .unwrap_or(false);
-            return (internal, external);
-        }
-        (false, false)
+        let detail = self.detail().await?;
+        let internal = detail
+            .internal_fan_status
+            .as_deref()
+            .map(|s| s.eq_ignore_ascii_case("open"))
+            .unwrap_or(false);
+        let external = detail
+            .external_fan_status
+            .as_deref()
+            .map(|s| s.eq_ignore_ascii_case("open"))
+            .unwrap_or(false);
+        Ok((internal, external))
     }
 
     /// Toggle the internal filtration loop while preserving the cached/current external filter state.
     pub async fn set_internal_filter(&self, open: bool) -> Result<()> {
-        let (_, external) = self.resolve_circulation_state().await;
-        self.set_circulation(open, external).await
+        let _guard = self.state_lock.lock().await;
+        let (_, external) = self.resolve_circulation_state().await?;
+        self.set_circulation_locked(open, external).await
     }
 
     /// Toggle the external filtration loop while preserving the cached/current internal filter state.
     pub async fn set_external_filter(&self, open: bool) -> Result<()> {
-        let (internal, _) = self.resolve_circulation_state().await;
-        self.set_circulation(internal, open).await
+        let _guard = self.state_lock.lock().await;
+        let (internal, _) = self.resolve_circulation_state().await?;
+        self.set_circulation_locked(internal, open).await
     }
 
     pub async fn set_clear_fan(&self, open: bool) -> Result<()> {
@@ -421,7 +445,30 @@ impl HttpApiClient {
         chamber: Option<f32>,
         nozzles: Option<Value>,
     ) -> Result<()> {
-        let cur = self.resolve_detail().await;
+        for (name, opt) in [
+            ("platform", platform),
+            ("rightNozzle", right_nozzle),
+            ("leftNozzle", left_nozzle),
+            ("chamber", chamber),
+        ] {
+            if let Some(v) = opt {
+                if !v.is_finite() || v < 0.0 {
+                    return Err(PrinterError::Protocol(format!(
+                        "invalid {name} temperature: {v}"
+                    )));
+                }
+            }
+        }
+        let _guard = self.state_lock.lock().await;
+        let cur = if platform.is_none()
+            || right_nozzle.is_none()
+            || left_nozzle.is_none()
+            || chamber.is_none()
+        {
+            Some(self.resolve_detail().await?)
+        } else {
+            None
+        };
         let plat_val = platform
             .or_else(|| cur.as_ref().and_then(|d| d.plat_target_temp))
             .unwrap_or(0.0)
@@ -560,7 +607,17 @@ impl HttpApiClient {
         cooling_fan: Option<f64>,
         cooling_left_fan: Option<f64>,
     ) -> Result<()> {
-        let cur = self.resolve_detail().await;
+        let _guard = self.state_lock.lock().await;
+        let cur = if z_axis_compensation.is_none()
+            || speed.is_none()
+            || chamber_fan.is_none()
+            || cooling_fan.is_none()
+            || cooling_left_fan.is_none()
+        {
+            Some(self.resolve_detail().await?)
+        } else {
+            None
+        };
         let z_val = z_axis_compensation
             .or_else(|| cur.as_ref().and_then(|d| d.z_axis_compensation))
             .unwrap_or(0.0);
@@ -957,7 +1014,8 @@ impl HttpApiClient {
         head.push_str("\r\n");
 
         let url = format!("{}/uploadGcode", self.base_url);
-        let (status, text) = tokio::time::timeout(REQUEST_TIMEOUT, async {
+        let upload_timeout = upload_timeout_for_size(data.len());
+        let (status, text) = tokio::time::timeout(upload_timeout, async {
             let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(self.addr))
                 .await
                 .map_err(|_| PrinterError::Timeout(format!("POST {url} connect timeout")))?
@@ -1052,13 +1110,10 @@ impl HttpApiClient {
             )));
         }
         let val: Value = serde_json::from_str(&text).map_err(PrinterError::Serialization)?;
-        if let Some(code) = val.get("code").and_then(Value::as_i64) {
-            if code != 0 {
-                return Err(PrinterError::Rejected(format!(
-                    "/uploadGcode code {code}: {:?}",
-                    val.get("message")
-                )));
-            }
+        check_json_code("/uploadGcode", &val)?;
+        if options.start_immediately {
+            self.invalidate_job_id();
+            self.invalidate_detail();
         }
         Ok(val)
     }
@@ -1107,14 +1162,9 @@ impl HttpApiClient {
             ("materialMappings", mappings_json),
         ]);
         let val = self.post_json_raw("/printGcode", &body).await?;
-        if let Some(code) = val.get("code").and_then(Value::as_i64) {
-            if code != 0 {
-                return Err(PrinterError::Rejected(format!(
-                    "/printGcode code {code}: {:?}",
-                    val.get("message")
-                )));
-            }
-        }
+        check_json_code("/printGcode", &val)?;
+        self.invalidate_job_id();
+        self.invalidate_detail();
         Ok(val)
     }
 }
@@ -1188,18 +1238,61 @@ fn sanitize_upload_filename(filename: &str) -> String {
     }
 }
 
+fn check_json_code(endpoint: &str, val: &Value) -> Result<()> {
+    match val.get("code") {
+        None => Err(PrinterError::Protocol(format!(
+            "{endpoint} response missing 'code' field"
+        ))),
+        Some(Value::Number(n)) => match n.as_i64() {
+            Some(0) => Ok(()),
+            Some(code) => Err(PrinterError::Rejected(format!(
+                "{endpoint} code {code}: {:?}",
+                val.get("message")
+            ))),
+            None => Err(PrinterError::Protocol(format!(
+                "{endpoint} returned non-integer code: {n}"
+            ))),
+        },
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed == "0" {
+                Ok(())
+            } else {
+                Err(PrinterError::Rejected(format!(
+                    "{endpoint} code '{trimmed}': {:?}",
+                    val.get("message")
+                )))
+            }
+        }
+        Some(other) => Err(PrinterError::Protocol(format!(
+            "{endpoint} returned invalid code field: {other}"
+        ))),
+    }
+}
+
 fn generate_boundary(data: &[u8]) -> String {
     const ALNUM: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     let mut seq = BOUNDARY_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let rand_seed = RandomState::new().build_hasher().finish();
     loop {
         let mut s = String::from("------------------------");
-        let mut x = seq.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(0x517C_C1B7_2722_0A95);
+        let mut x = seq
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(0x517C_C1B7_2722_0A95)
+            ^ nanos
+            ^ rand_seed;
         for _ in 0..22 {
             s.push(ALNUM[(x as usize) % ALNUM.len()] as char);
             x = x.rotate_left(7) ^ 0xA5A5_5A5A_1234_5678;
             x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
         }
-        if !data.windows(s.len()).any(|w| w == s.as_bytes()) {
+        // Avoid synchronously scanning multi-megabyte buffers on the async runtime;
+        // 22 base62 chars carry ~131 bits of entropy from OS-seeded RandomState.
+        if data.len() > BOUNDARY_SCAN_LIMIT || !data.windows(s.len()).any(|w| w == s.as_bytes()) {
             return s;
         }
         seq = BOUNDARY_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -1281,7 +1374,10 @@ async fn read_http_response_bytes(
                 .await
                 .map_err(|e| PrinterError::Http(format!("POST {url}: {e}")))?;
             if n == 0 {
-                break;
+                return Err(PrinterError::Http(format!(
+                    "{url}: truncated HTTP response (got {} of {cl} bytes)",
+                    body_raw.len()
+                )));
             }
             body_raw.extend_from_slice(&tmp[..n]);
         }
@@ -1309,7 +1405,12 @@ async fn read_http_response_bytes(
             body_raw.extend_from_slice(&tmp[..n]);
         }
     } else {
-        while body_raw.len() <= MAX_UPLOAD_RESP_BYTES {
+        loop {
+            if body_raw.len() > MAX_UPLOAD_RESP_BYTES {
+                return Err(PrinterError::Http(format!(
+                    "{url}: response exceeded {MAX_UPLOAD_RESP_BYTES} bytes"
+                )));
+            }
             let n = stream
                 .read(&mut tmp)
                 .await
@@ -1457,5 +1558,45 @@ mod tests {
         assert_eq!(sanitize_upload_filename("dir/sub/benchy.gcode"), "benchy.gcode");
         assert_eq!(sanitize_upload_filename(r#"C:\tmp\a"b;c.3mf"#), "abc.3mf");
         assert_eq!(sanitize_upload_filename(""), "upload.gcode");
+    }
+
+    #[test]
+    fn upload_timeout_scales_with_file_size() {
+        assert_eq!(upload_timeout_for_size(0), Duration::from_secs(60));
+        assert_eq!(upload_timeout_for_size(1024 * 1024), Duration::from_secs(60));
+        assert_eq!(
+            upload_timeout_for_size(10 * 1024 * 1024),
+            Duration::from_secs(110)
+        );
+        assert_eq!(
+            upload_timeout_for_size(100 * 1024 * 1024),
+            Duration::from_secs(830)
+        );
+        assert_eq!(
+            upload_timeout_for_size(1024 * 1024 * 1024),
+            Duration::from_secs(1200)
+        );
+    }
+
+    #[test]
+    fn check_json_code_rejects_string_errors_and_missing_code() {
+        assert!(check_json_code("/t", &serde_json::json!({"code": 0})).is_ok());
+        assert!(check_json_code("/t", &serde_json::json!({"code": "0"})).is_ok());
+        assert!(matches!(
+            check_json_code("/t", &serde_json::json!({"code": 1, "message": "busy"})),
+            Err(PrinterError::Rejected(_))
+        ));
+        assert!(matches!(
+            check_json_code("/t", &serde_json::json!({"code": "1", "message": "fail"})),
+            Err(PrinterError::Rejected(_))
+        ));
+        assert!(matches!(
+            check_json_code("/t", &serde_json::json!({"message": "missing code"})),
+            Err(PrinterError::Protocol(_))
+        ));
+        assert!(matches!(
+            check_json_code("/t", &serde_json::json!({"code": null})),
+            Err(PrinterError::Protocol(_))
+        ));
     }
 }

@@ -3,6 +3,68 @@ use serde::de::{Error as DeError, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
 
+/// Deserialize an optional `u8` tolerating floats (e.g. `0.0` emitted by FW `5.2.1`) and null.
+fn deserialize_opt_u8<'de, D>(deserializer: D) -> std::result::Result<Option<u8>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(deserialize_opt_u32(deserializer)?.map(|v| v.min(u8::MAX as u32) as u8))
+}
+
+/// Deserialize an optional `u64` tolerating floats (e.g. `0.0` emitted by FW `5.2.1`) and null.
+fn deserialize_opt_u64<'de, D>(deserializer: D) -> std::result::Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct OptU64Visitor;
+
+    impl<'de> Visitor<'de> for OptU64Visitor {
+        type Value = Option<u64>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a non-negative integer, float, or null")
+        }
+
+        fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_u64<E: DeError>(self, v: u64) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+
+        fn visit_i64<E: DeError>(self, v: i64) -> std::result::Result<Self::Value, E> {
+            u64::try_from(v)
+                .map(Some)
+                .map_err(|_| E::custom(format!("invalid negative u64: {v}")))
+        }
+
+        fn visit_f64<E: DeError>(self, v: f64) -> std::result::Result<Self::Value, E> {
+            if !v.is_finite() || v < 0.0 {
+                return Err(E::custom(format!("invalid u64 float: {v}")));
+            }
+            let rounded = v.round();
+            if rounded >= u64::MAX as f64 {
+                return Err(E::custom(format!("u64 float out of range: {v}")));
+            }
+            Ok(Some(rounded as u64))
+        }
+    }
+
+    deserializer.deserialize_any(OptU64Visitor)
+}
+
 /// Deserialize an optional `u32` tolerating integer-valued or fractional floats
 /// (e.g. FlashForge firmware 5.2.1 emits `"printSpeedAdjust": 0.0`).
 fn deserialize_opt_u32<'de, D>(deserializer: D) -> std::result::Result<Option<u32>, D::Error>
@@ -159,7 +221,7 @@ pub struct ProductInfo {
     pub internal_fan_ctrl_state: Option<i64>,
     #[serde(default, alias = "externalFanCtrlState")]
     pub external_fan_ctrl_state: Option<i64>,
-    #[serde(default, alias = "nozzleCnt")]
+    #[serde(default, alias = "nozzleCnt", deserialize_with = "deserialize_opt_u32")]
     pub nozzle_cnt: Option<u32>,
 }
 
@@ -195,7 +257,13 @@ pub struct MatlStationInfo {
 
 impl MatlStationInfo {
     pub fn to_unified(&self) -> MaterialSystemStatus {
-        let active = self.current_load_slot.or(self.current_slot);
+        let slot_exists = |s: u8| {
+            self.slot_infos.is_empty() || self.slot_infos.iter().any(|i| i.slot_id == s)
+        };
+        let active = self
+            .current_load_slot
+            .filter(|&s| slot_exists(s))
+            .or_else(|| self.current_slot.filter(|&s| slot_exists(s)));
         let slots = self
             .slot_infos
             .iter()
@@ -268,7 +336,7 @@ pub struct PrinterDetail {
     pub chamber_temp: Option<f32>,
     #[serde(default, alias = "chamberTargetTemp", alias = "chamberTargetTemperature")]
     pub chamber_target_temp: Option<f32>,
-    #[serde(default, alias = "nozzleCnt")]
+    #[serde(default, alias = "nozzleCnt", deserialize_with = "deserialize_opt_u32")]
     pub nozzle_cnt: Option<u32>,
     #[serde(default, alias = "nozzleModel")]
     pub nozzle_model: Option<String>,
@@ -280,11 +348,11 @@ pub struct PrinterDetail {
     pub print_file_thumb_url: Option<String>,
     #[serde(default, alias = "printProgress")]
     pub print_progress: Option<f32>,
-    #[serde(default, alias = "printLayer", alias = "currentPrintLayer")]
+    #[serde(default, alias = "printLayer", alias = "currentPrintLayer", deserialize_with = "deserialize_opt_u32")]
     pub print_layer: Option<u32>,
-    #[serde(default, alias = "targetPrintLayer")]
+    #[serde(default, alias = "targetPrintLayer", deserialize_with = "deserialize_opt_u32")]
     pub target_print_layer: Option<u32>,
-    #[serde(default, alias = "printDuration")]
+    #[serde(default, alias = "printDuration", deserialize_with = "deserialize_opt_u64")]
     pub print_duration: Option<u64>,
     #[serde(default, alias = "estimatedTime")]
     pub estimated_time: Option<f32>,
@@ -292,11 +360,11 @@ pub struct PrinterDetail {
     pub print_speed_adjust: Option<u32>,
     #[serde(default, alias = "currentPrintSpeed")]
     pub current_print_speed: Option<f32>,
-    #[serde(default, alias = "coolingFanSpeed")]
+    #[serde(default, alias = "coolingFanSpeed", deserialize_with = "deserialize_opt_u8")]
     pub cooling_fan_speed: Option<u8>,
-    #[serde(default, alias = "coolingFanLeftSpeed")]
+    #[serde(default, alias = "coolingFanLeftSpeed", deserialize_with = "deserialize_opt_u8")]
     pub cooling_fan_left_speed: Option<u8>,
-    #[serde(default, alias = "chamberFanSpeed")]
+    #[serde(default, alias = "chamberFanSpeed", deserialize_with = "deserialize_opt_u8")]
     pub chamber_fan_speed: Option<u8>,
     #[serde(default, alias = "internalFanStatus")]
     pub internal_fan_status: Option<String>,
@@ -312,7 +380,7 @@ pub struct PrinterDetail {
     pub light_status: Option<String>,
     #[serde(default, alias = "autoShutdown")]
     pub auto_shutdown: Option<String>,
-    #[serde(default, alias = "autoShutdownTime")]
+    #[serde(default, alias = "autoShutdownTime", deserialize_with = "deserialize_opt_u64")]
     pub auto_shutdown_time: Option<u64>,
     #[serde(default, alias = "remainingDiskSpace")]
     pub remaining_disk_space: Option<f64>,
@@ -502,5 +570,39 @@ mod tests {
                 serde_json::from_str(&format!(r#"{{"status":"{raw}"}}"#)).unwrap();
             assert_eq!(d.parsed_state(), PrinterState::Cancelled, "status={raw}");
         }
+    }
+
+    #[test]
+    fn detail_tolerates_floats_across_numeric_fields_and_1based_ifs_active_slot() {
+        let json = r#"{
+            "nozzleCnt": 1.0,
+            "printLayer": 12.0,
+            "targetPrintLayer": 100.0,
+            "printDuration": 240.0,
+            "coolingFanSpeed": 75.0,
+            "coolingFanLeftSpeed": 25.0,
+            "chamberFanSpeed": 50.0,
+            "autoShutdownTime": 30.0,
+            "matlStationInfo": {
+                "currentLoadSlot": 0,
+                "currentSlot": 2,
+                "slotInfos": [
+                    {"slotId": 1, "hasFilament": true, "materialName": "PLA"},
+                    {"slotId": 2, "hasFilament": true, "materialName": "PETG"}
+                ]
+            }
+        }"#;
+        let d: PrinterDetail = serde_json::from_str(json).unwrap();
+        assert_eq!(d.nozzle_cnt, Some(1));
+        assert_eq!(d.print_layer, Some(12));
+        assert_eq!(d.target_print_layer, Some(100));
+        assert_eq!(d.print_duration, Some(240));
+        assert_eq!(d.cooling_fan_speed, Some(75));
+        assert_eq!(d.cooling_fan_left_speed, Some(25));
+        assert_eq!(d.chamber_fan_speed, Some(50));
+        assert_eq!(d.auto_shutdown_time, Some(30));
+        let ms = d.matl_station_info.unwrap().to_unified();
+        assert_eq!(ms.active_slot_id, Some(2));
+        assert!(ms.slots[1].active);
     }
 }

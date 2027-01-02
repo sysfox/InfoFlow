@@ -124,13 +124,22 @@ impl CameraClient for MjpegCameraClient {
                     timestamp_ms: Self::now_ms(),
                 });
             }
-            let chunk = stream_guard
+            let chunk = match stream_guard
                 .as_mut()
                 .expect("stream initialized")
                 .next()
                 .await
-                .ok_or_else(|| PrinterError::Connection("MJPEG stream closed".into()))?
-                .map_err(|e| PrinterError::Http(format!("MJPEG read: {e}")))?;
+            {
+                Some(Ok(bytes)) => bytes,
+                Some(Err(e)) => {
+                    *stream_guard = None;
+                    return Err(PrinterError::Http(format!("MJPEG read: {e}")));
+                }
+                None => {
+                    *stream_guard = None;
+                    return Err(PrinterError::Connection("MJPEG stream closed".into()));
+                }
+            };
             if Self::append_bounded(&mut self.buffer, &chunk).is_err() {
                 *stream_guard = None;
                 return Err(PrinterError::Protocol(

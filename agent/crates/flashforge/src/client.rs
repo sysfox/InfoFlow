@@ -110,8 +110,11 @@ impl FlashForgeClient {
                 .material_mapping
                 .iter()
                 .enumerate()
-                .map(|(tool_id, &slot_id)| {
-                    let slot = slot_id.max(0) as u8;
+                .filter_map(|(tool_id, &slot_id)| {
+                    if slot_id < 0 {
+                        return None;
+                    }
+                    let slot = slot_id.min(u8::MAX as i32) as u8;
                     let info = slot_infos.iter().find(|s| s.slot_id == slot);
                     let material_name = info
                         .and_then(|s| s.material_name.clone())
@@ -119,13 +122,13 @@ impl FlashForgeClient {
                     let slot_color = info
                         .and_then(|s| s.material_color.clone())
                         .unwrap_or_default();
-                    MaterialMapping {
+                    Some(MaterialMapping {
                         tool_id: tool_id as u8,
                         slot_id: slot,
                         material_name,
                         tool_material_color: slot_color.clone(),
                         slot_material_color: slot_color,
-                    }
+                    })
                 })
                 .collect(),
         )
@@ -215,7 +218,7 @@ impl PrinterClient for FlashForgeClient {
 
     async fn status(&self) -> Result<PrinterStatus> {
         if let Some(http) = &self.http {
-            let d = http.detail().await?;
+            let (d, progress_is_int) = http.detail_with_progress_hint().await?;
             let mut nozzles = Vec::new();
             if let (Some(c), Some(t)) = (d.right_temp, d.right_target_temp) {
                 nozzles.push(Temperature::new(c, t));
@@ -224,11 +227,19 @@ impl PrinterClient for FlashForgeClient {
             }
             if let (Some(c), Some(t)) = (d.left_temp, d.left_target_temp) {
                 nozzles.push(Temperature::new(c, t));
+            } else if let Some(c) = d.left_temp {
+                nozzles.push(Temperature::new(c, 0.0));
             }
             let chamber_temp = d
                 .chamber_temp
                 .map(|c| Temperature::new(c, d.chamber_target_temp.unwrap_or(0.0)));
-            let progress_percent = d.print_progress.map(|p| if p <= 1.0 { p * 100.0 } else { p });
+            let progress_percent = d.print_progress.map(|p| {
+                if !progress_is_int && p <= 1.0 {
+                    p * 100.0
+                } else {
+                    p
+                }
+            });
             let remaining_time_secs = d
                 .estimated_time
                 .map(|est| est.max(0.0) as u64)

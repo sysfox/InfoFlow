@@ -191,37 +191,74 @@ pub fn parse_m119(resp: &str) -> LegacyStatus {
     status
 }
 
-/// Parse `~M105` response text (e.g. `T0:200.0/210.0 T1:0.0/0.0 B:60.0/60.0`).
+/// Parse `~M105` response text (e.g. `T0:200.0/210.0 T1:0.0/0.0 B:60.0/60.0`
+/// or firmware variants with spaces around `/`, such as `T0:200.0 /210.0 B:60.0 /60.0`).
 pub fn parse_m105(resp: &str) -> LegacyTemperatures {
     let mut temps = LegacyTemperatures::default();
     let parse_pair = |raw: &str| -> Option<Temperature> {
         let (cur, tgt) = raw.split_once('/')?;
-        Some(Temperature::new(
-            cur.trim().parse().ok()?,
-            tgt.trim().parse().ok()?,
-        ))
+        let cur = cur.trim().parse().ok()?;
+        let tgt_tok = tgt.trim().split('@').next().unwrap_or("");
+        Some(Temperature::new(cur, tgt_tok.trim().parse().ok()?))
     };
 
-    for token in resp.split_whitespace() {
-        if let Some(rest) = token.strip_prefix("T0:") {
-            if let Some(t) = parse_pair(rest) {
-                temps.nozzles.push(t);
-            }
-        } else if let Some(rest) = token.strip_prefix("T1:") {
-            if let Some(t) = parse_pair(rest) {
-                temps.nozzles.push(t);
-            }
-        } else if let Some(rest) = token.strip_prefix("T:") {
-            if temps.nozzles.is_empty() {
-                if let Some(t) = parse_pair(rest) {
-                    temps.nozzles.push(t);
+    let tokens: Vec<&str> = resp.split_whitespace().collect();
+    let mut i = 0;
+    while i < tokens.len() {
+        let token = tokens[i];
+        let (kind, rest) = if let Some(r) = token.strip_prefix("T0:") {
+            ("T0", r)
+        } else if let Some(r) = token.strip_prefix("T1:") {
+            ("T1", r)
+        } else if let Some(r) = token.strip_prefix("T:") {
+            ("T", r)
+        } else if let Some(r) = token.strip_prefix("B:") {
+            ("B", r)
+        } else {
+            i += 1;
+            continue;
+        };
+
+        let parsed = if rest.contains('/') {
+            parse_pair(rest)
+        } else if !rest.is_empty() && i + 1 < tokens.len() {
+            let next = tokens[i + 1];
+            if let Some(tgt_raw) = next.strip_prefix('/') {
+                if !tgt_raw.is_empty() {
+                    let p = parse_pair(&format!("{rest}/{tgt_raw}"));
+                    if p.is_some() {
+                        i += 1;
+                    }
+                    p
+                } else if i + 2 < tokens.len() {
+                    let p = parse_pair(&format!("{rest}/{}", tokens[i + 2]));
+                    if p.is_some() {
+                        i += 2;
+                    }
+                    p
+                } else {
+                    None
                 }
+            } else {
+                None
             }
-        } else if let Some(rest) = token.strip_prefix("B:") {
-            if let Some(t) = parse_pair(rest) {
-                temps.bed = t;
+        } else {
+            None
+        };
+
+        if let Some(t) = parsed {
+            match kind {
+                "T0" | "T1" => temps.nozzles.push(t),
+                "T" => {
+                    if temps.nozzles.is_empty() {
+                        temps.nozzles.push(t);
+                    }
+                }
+                "B" => temps.bed = t,
+                _ => {}
             }
         }
+        i += 1;
     }
     temps
 }
@@ -448,12 +485,14 @@ impl LegacyTcpClient {
             format!("~{trimmed}\r\n")
         };
         let mut guard = self.stream.lock().await;
-        let stream = guard
-            .as_mut()
+        // Take ownership before any await so future cancellation (e.g. tokio::time::timeout)
+        // drops the in-flight TCP socket instead of leaving stale unread replies in self.stream.
+        let mut stream = guard
+            .take()
             .ok_or_else(|| PrinterError::Connection("TCP 8899 session not connected".into()))?;
-        let res = Self::send_on_stream(stream, &formatted, self.timeout).await;
-        if res.is_err() {
-            *guard = None;
+        let res = Self::send_on_stream(&mut stream, &formatted, self.timeout).await;
+        if res.is_ok() {
+            *guard = Some(stream);
         }
         res
     }
@@ -475,34 +514,41 @@ impl LegacyTcpClient {
         loop {
             let remain = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remain.is_zero() {
-                if !out.is_empty() {
-                    break;
-                }
-                return Err(PrinterError::Timeout("waiting for TCP 8899 ok".into()));
+                let partial = String::from_utf8_lossy(&out);
+                return Err(PrinterError::Timeout(format!(
+                    "waiting for TCP 8899 ok (partial={})",
+                    partial.trim()
+                )));
             }
             match tokio::time::timeout(remain, stream.read(&mut buf)).await {
                 Ok(Ok(0)) => {
-                    if out.is_empty() {
-                        return Err(PrinterError::Connection("TCP 8899 peer closed connection".into()));
-                    }
-                    break;
+                    let partial = String::from_utf8_lossy(&out);
+                    return Err(PrinterError::Connection(format!(
+                        "TCP 8899 peer closed connection before ok (partial={})",
+                        partial.trim()
+                    )));
                 }
                 Ok(Ok(n)) => {
                     out.extend_from_slice(&buf[..n]);
                     if out.ends_with(b"ok\r\n")
                         || out.ends_with(b"ok\n")
+                        || out.ends_with(b"OK\r\n")
+                        || out.ends_with(b"OK\n")
                         || out.windows(4).any(|w| w == b"\nok\r")
                         || out.windows(5).any(|w| w == b"\r\nok\r")
+                        || out.windows(4).any(|w| w == b"\nOK\r")
+                        || out.windows(5).any(|w| w == b"\r\nOK\r")
                     {
                         break;
                     }
                 }
                 Ok(Err(e)) => return Err(PrinterError::Io(e)),
                 Err(_) => {
-                    if !out.is_empty() {
-                        break;
-                    }
-                    return Err(PrinterError::Timeout("TCP 8899 read timeout".into()));
+                    let partial = String::from_utf8_lossy(&out);
+                    return Err(PrinterError::Timeout(format!(
+                        "TCP 8899 read timeout before ok (partial={})",
+                        partial.trim()
+                    )));
                 }
             }
         }
@@ -532,12 +578,12 @@ impl LegacyTcpClient {
 
     pub async fn list_files(&self) -> Result<Vec<FileEntry>> {
         let mut guard = self.stream.lock().await;
-        let stream = guard
-            .as_mut()
+        let mut stream = guard
+            .take()
             .ok_or_else(|| PrinterError::Connection("TCP 8899 session not connected".into()))?;
-        let res = Self::send_binary_m661(stream, "~M661\r\n", self.timeout).await;
-        if res.is_err() {
-            *guard = None;
+        let res = Self::send_binary_m661(&mut stream, "~M661\r\n", self.timeout).await;
+        if res.is_ok() {
+            *guard = Some(stream);
         }
         Ok(parse_m661(&res?))
     }
@@ -631,12 +677,12 @@ impl LegacyTcpClient {
         let path = normalize_m662_path(filename);
         let payload = format!("~M662 {path}\r\n");
         let mut guard = self.stream.lock().await;
-        let stream = guard
-            .as_mut()
+        let mut stream = guard
+            .take()
             .ok_or_else(|| PrinterError::Connection("TCP 8899 session not connected".into()))?;
-        let res = Self::send_binary_m662(stream, &payload, self.timeout).await;
-        if res.is_err() {
-            *guard = None;
+        let res = Self::send_binary_m662(&mut stream, &payload, self.timeout).await;
+        if res.is_ok() {
+            *guard = Some(stream);
         }
         parse_m662(&res?)
     }
@@ -766,72 +812,125 @@ impl LegacyTcpClient {
     pub async fn start_print(&self, filename: &str) -> Result<()> {
         ensure_safe_tcp_path(filename)?;
         let path = normalize_user_path(filename);
-        self.send_command(&format!("~M23 {path}")).await?;
-        Ok(())
+        let resp = self.send_command(&format!("~M23 {path}")).await?;
+        ensure_tcp_cmd_ok("M23", &resp)
     }
 
     pub async fn resume(&self) -> Result<()> {
-        self.send_command("~M24").await?;
-        Ok(())
+        let resp = self.send_command("~M24").await?;
+        ensure_tcp_cmd_ok("M24", &resp)
     }
 
     pub async fn pause(&self) -> Result<()> {
-        self.send_command("~M25").await?;
-        Ok(())
+        let resp = self.send_command("~M25").await?;
+        ensure_tcp_cmd_ok("M25", &resp)
     }
 
     pub async fn cancel(&self) -> Result<()> {
-        self.send_command("~M26").await?;
-        Ok(())
+        let resp = self.send_command("~M26").await?;
+        ensure_tcp_cmd_ok("M26", &resp)
     }
 
     pub async fn set_nozzle_temp(&self, extruder_index: usize, temp_c: f32) -> Result<()> {
-        self.send_command(&format!("~M104 S{} T{extruder_index}", temp_c.round() as i32))
+        if !temp_c.is_finite() || temp_c < 0.0 {
+            return Err(PrinterError::Protocol(format!(
+                "invalid nozzle temperature: {temp_c}"
+            )));
+        }
+        let resp = self
+            .send_command(&format!("~M104 S{} T{extruder_index}", temp_c.round() as i32))
             .await?;
-        Ok(())
+        ensure_tcp_cmd_ok("M104", &resp)
     }
 
     pub async fn set_bed_temp(&self, temp_c: f32) -> Result<()> {
-        self.send_command(&format!("~M140 S{}", temp_c.round() as i32))
+        if !temp_c.is_finite() || temp_c < 0.0 {
+            return Err(PrinterError::Protocol(format!(
+                "invalid bed temperature: {temp_c}"
+            )));
+        }
+        let resp = self
+            .send_command(&format!("~M140 S{}", temp_c.round() as i32))
             .await?;
-        Ok(())
+        ensure_tcp_cmd_ok("M140", &resp)
     }
 
     pub async fn set_fan_percent(&self, percent: u8) -> Result<()> {
-        if percent == 0 {
-            self.send_command("~M107").await?;
+        let (cmd, resp) = if percent == 0 {
+            ("M107", self.send_command("~M107").await?)
         } else {
             let pwm = ((percent.min(100) as u16) * 255 / 100) as u8;
-            self.send_command(&format!("~M106 S{pwm}")).await?;
-        }
-        Ok(())
+            ("M106", self.send_command(&format!("~M106 S{pwm}")).await?)
+        };
+        ensure_tcp_cmd_ok(cmd, &resp)
     }
 
     pub async fn set_led(&self, r: u8, g: u8, b: u8) -> Result<()> {
-        self.send_command(&format!("~M146 r{r} g{g} b{b} F0"))
+        let resp = self
+            .send_command(&format!("~M146 r{r} g{g} b{b} F0"))
             .await?;
-        Ok(())
+        ensure_tcp_cmd_ok("M146", &resp)
     }
 
     pub async fn home(&self) -> Result<()> {
-        self.send_command("~G28").await?;
-        Ok(())
+        let resp = self.send_command("~G28").await?;
+        ensure_tcp_cmd_ok("G28", &resp)
     }
 
+    /// Execute an atomic relative jog (`~G91` -> `~G1` -> `~G90`) while holding the
+    /// session lock so concurrent commands cannot interleave and `~G90` is always sent
+    /// if `~G1` fails with a protocol/rejection error.
     pub async fn jog(&self, axis_char: char, distance_mm: f32, feedrate_mm_per_min: f32) -> Result<()> {
+        let axis_upper = axis_char.to_ascii_uppercase();
+        if !matches!(axis_upper, 'X' | 'Y' | 'Z' | 'E' | 'A' | 'B') {
+            return Err(PrinterError::Protocol(format!(
+                "invalid jog axis: {axis_char}"
+            )));
+        }
         if !distance_mm.is_finite() || !feedrate_mm_per_min.is_finite() || feedrate_mm_per_min <= 0.0
         {
             return Err(PrinterError::Protocol(format!(
                 "invalid jog parameters: distance={distance_mm}, feedrate={feedrate_mm_per_min}"
             )));
         }
-        self.send_command("~G91").await?;
-        self.send_command(&format!(
-            "~G1 {axis_char}{distance_mm:.3} F{feedrate_mm_per_min:.0}"
-        ))
-        .await?;
-        self.send_command("~G90").await?;
-        Ok(())
+        let mut guard = self.stream.lock().await;
+        let mut stream = guard
+            .take()
+            .ok_or_else(|| PrinterError::Connection("TCP 8899 session not connected".into()))?;
+
+        // 1. Enter relative mode.
+        let g91_resp = Self::send_on_stream(&mut stream, "~G91\r\n", self.timeout).await?;
+        let g91_text = String::from_utf8_lossy(&g91_resp);
+        if let Err(e) = ensure_tcp_cmd_ok("G91", &g91_text) {
+            *guard = Some(stream);
+            return Err(e);
+        }
+
+        // 2. Move relative distance. On transport error drop the stream immediately;
+        //    otherwise ALWAYS issue ~G90 to restore absolute positioning.
+        let g1_cmd = format!("~G1 {axis_upper}{distance_mm:.3} F{feedrate_mm_per_min:.0}\r\n");
+        let g1_res = match Self::send_on_stream(&mut stream, &g1_cmd, self.timeout).await {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                ensure_tcp_cmd_ok("G1", &text)
+            }
+            Err(e) => {
+                // Stream may be out of sync or dead; do not restore into guard.
+                return Err(e);
+            }
+        };
+
+        // 3. Always restore absolute positioning when the wire is still synchronized.
+        let g90_res = match Self::send_on_stream(&mut stream, "~G90\r\n", self.timeout).await {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                *guard = Some(stream);
+                ensure_tcp_cmd_ok("G90", &text)
+            }
+            Err(e) => return Err(e),
+        };
+
+        g1_res.and(g90_res)
     }
 
     /// Upload a file using `~M28`, 4096-byte `0x5a5aa5a5`-framed CRC32 chunks, and `~M29`.
@@ -839,46 +938,84 @@ impl LegacyTcpClient {
         ensure_safe_tcp_path(filename)?;
         let path = normalize_user_path(filename);
         let mut guard = self.stream.lock().await;
-        let stream = guard
-            .as_mut()
+        // Take ownership before awaiting so cancellation drops the out-of-sync stream.
+        let mut stream = guard
+            .take()
             .ok_or_else(|| PrinterError::Connection("TCP 8899 session not connected".into()))?;
 
         let result: Result<()> = async {
             let start_cmd = format!("~M28 {} {path}\r\n", data.len());
-            let start_resp = Self::send_on_stream(stream, &start_cmd, self.timeout).await?;
+            let start_resp = Self::send_on_stream(&mut stream, &start_cmd, self.timeout).await?;
             let start_text = String::from_utf8_lossy(&start_resp);
-            if start_text.to_ascii_lowercase().contains("error") {
-                return Err(PrinterError::Rejected(format!("M28 rejected: {start_text}")));
-            }
+            ensure_tcp_cmd_ok("M28", &start_text)?;
 
             for (idx, chunk) in data.chunks(CHUNK_SIZE).enumerate() {
                 let pkt = build_upload_packet(idx as u32, chunk)?;
                 stream.write_all(&pkt).await?;
                 stream.flush().await?;
-                let ack = Self::read_until_ok(stream, self.timeout).await?;
+                let ack = Self::read_until_ok(&mut stream, self.timeout).await?;
                 let ack_text = String::from_utf8_lossy(&ack);
-                if ack_text.to_ascii_lowercase().contains("error") {
-                    return Err(PrinterError::Protocol(format!(
-                        "chunk {idx} rejected: {ack_text}"
-                    )));
-                }
+                ensure_tcp_cmd_ok(&format!("M28 chunk {idx}"), &ack_text)
+                    .map_err(|e| PrinterError::Protocol(e.to_string()))?;
             }
 
-            let end_resp = Self::send_on_stream(stream, "~M29\r\n", self.timeout).await?;
+            let end_resp = Self::send_on_stream(&mut stream, "~M29\r\n", self.timeout).await?;
             let end_text = String::from_utf8_lossy(&end_resp);
-            if end_text.to_ascii_lowercase().contains("error") {
-                return Err(PrinterError::Rejected(format!("M29 rejected: {end_text}")));
-            }
+            ensure_tcp_cmd_ok("M29", &end_text)?;
             Ok(())
         }
         .await;
-        if result.is_err() {
-            // Drop the TCP stream on any upload error/timeout so subsequent commands
-            // don't read stale acks from an out-of-sync M28/M29 transfer.
-            *guard = None;
+        if result.is_ok() {
+            *guard = Some(stream);
         }
         result
     }
+}
+
+/// Inspect a TCP 8899 command reply for firmware rejections or missing `ok`.
+fn ensure_tcp_cmd_ok(cmd_name: &str, resp: &str) -> Result<()> {
+    let lower = resp.to_ascii_lowercase();
+    let has_ok = lower.lines().any(|line| {
+        let t = line.trim();
+        t == "ok" || t.ends_with(" ok")
+    });
+    let reject_line = lower.lines().map(str::trim).find(|line| {
+        if line.is_empty() || line.starts_with("cmd ") {
+            return false;
+        }
+        if line.contains("no error") || line.contains("error: 0") || line.contains("error:0") {
+            return false;
+        }
+        line.contains("control failed")
+            || line.contains("access denied")
+            || line.contains("denied")
+            || line.contains("printer busy")
+            || line.contains("is busy")
+            || *line == "busy"
+            || line.contains("file not exists")
+            || line.contains("no such file")
+            || line.contains("file not found")
+            || line.contains("open failed")
+            || line.contains("no space")
+            || line.contains("not enough space")
+            || line.contains("sd card full")
+            || line.contains("crc error")
+            || line.contains("resend")
+            || line.contains("failed")
+            || line.contains("error")
+    });
+    if let Some(reason) = reject_line {
+        return Err(PrinterError::Rejected(format!(
+            "{cmd_name} rejected: {reason}"
+        )));
+    }
+    if !has_ok {
+        return Err(PrinterError::Protocol(format!(
+            "{cmd_name} missing ok terminator: {}",
+            resp.trim()
+        )));
+    }
+    Ok(())
 }
 
 fn m661_binary_frame_complete(out: &[u8]) -> Result<Option<bool>> {
@@ -1075,6 +1212,42 @@ mod tests {
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].name, "benchy.gx");
         assert_eq!(files[1].path, "0:/user/vase.gcode");
+    }
+
+    #[test]
+    fn parses_m105_with_spaces_around_slash_and_pwm_suffix() {
+        let temps = parse_m105("CMD M105 Received.\r\nT0:200.5 /210.0 T1:25.0 / 0.0@0 B:59.8 /60.0\r\nok\r\n");
+        assert_eq!(temps.nozzles.len(), 2);
+        assert!((temps.nozzles[0].current - 200.5).abs() < 0.01);
+        assert!((temps.nozzles[0].target - 210.0).abs() < 0.01);
+        assert!((temps.nozzles[1].current - 25.0).abs() < 0.01);
+        assert!((temps.nozzles[1].target - 0.0).abs() < 0.01);
+        assert!((temps.bed.current - 59.8).abs() < 0.01);
+        assert!((temps.bed.target - 60.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn ensure_tcp_cmd_ok_detects_rejections_and_missing_ok() {
+        assert!(ensure_tcp_cmd_ok("M23", "CMD M23 Received.\r\nok\r\n").is_ok());
+        assert!(ensure_tcp_cmd_ok("M28 chunk 0", "N0 ok\r\n").is_ok());
+        assert!(ensure_tcp_cmd_ok("M25", "CMD M25 Received.\r\nNo error\r\nok\r\n").is_ok());
+
+        for bad in [
+            "CMD M23 Received.\r\nControl failed.\r\nok\r\n",
+            "CMD M23 Received.\r\nError: File not found\r\nok\r\n",
+            "CMD M25 Received.\r\nPrinter busy\r\nok\r\n",
+            "CMD M28 Received.\r\nSD card full\r\nok\r\n",
+            "CMD M29 Received.\r\nFailed to save file\r\nok\r\n",
+        ] {
+            assert!(
+                matches!(ensure_tcp_cmd_ok("CMD", bad), Err(PrinterError::Rejected(_))),
+                "expected Rejected for {bad:?}"
+            );
+        }
+        assert!(matches!(
+            ensure_tcp_cmd_ok("M23", "CMD M23 Received.\r\n"),
+            Err(PrinterError::Protocol(_))
+        ));
     }
 
     #[test]

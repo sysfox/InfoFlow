@@ -166,11 +166,11 @@ async fn mock_legacy_tcp_8899_session_and_binary_upload() {
 
 #[tokio::test]
 async fn legacy_tcp_m601_rejects_control_failed_busy_and_non_ok() {
-    for reply in [
-        b"CMD M601 Received.\r\nControl failed.\r\nok\r\n".as_slice(),
-        b"CMD M601 Received.\r\nPrinter busy\r\nok\r\n".as_slice(),
-        b"CMD M601 Received.\r\nAccess denied\r\nok\r\n".as_slice(),
-        b"CMD M601 Received.\r\n\r\n".as_slice(),
+    for (reply, expect_conn_on_eof) in [
+        (b"CMD M601 Received.\r\nControl failed.\r\nok\r\n".as_slice(), false),
+        (b"CMD M601 Received.\r\nPrinter busy\r\nok\r\n".as_slice(), false),
+        (b"CMD M601 Received.\r\nAccess denied\r\nok\r\n".as_slice(), false),
+        (b"CMD M601 Received.\r\n\r\n".as_slice(), true),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -183,11 +183,19 @@ async fn legacy_tcp_m601_rejects_control_failed_busy_and_non_ok() {
 
         let client = LegacyTcpClient::new(addr).with_timeout(std::time::Duration::from_millis(500));
         let err = client.connect().await.unwrap_err();
-        assert!(
-            matches!(err, PrinterError::Rejected(_)),
-            "expected Rejected for {:?}, got {err:?}",
-            String::from_utf8_lossy(reply)
-        );
+        if expect_conn_on_eof {
+            assert!(
+                matches!(err, PrinterError::Connection(_) | PrinterError::Rejected(_)),
+                "expected Connection or Rejected for {:?}, got {err:?}",
+                String::from_utf8_lossy(reply)
+            );
+        } else {
+            assert!(
+                matches!(err, PrinterError::Rejected(_)),
+                "expected Rejected for {:?}, got {err:?}",
+                String::from_utf8_lossy(reply)
+            );
+        }
         server.await.unwrap();
     }
 }
@@ -1077,5 +1085,259 @@ async fn cloud_headers_match_flashnetwork_and_upload_omits_expect() {
         .await
         .unwrap();
 
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn legacy_tcp_cancel_safety_drops_stream_on_timeout_and_partial_eof() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 256];
+        let _ = sock.read(&mut buf).await.unwrap();
+        sock.write_all(b"CMD M601 Received.\r\nControl Success.\r\nok\r\n")
+            .await
+            .unwrap();
+        // Receive ~M105, send partial reply without `ok`, and stall until cancelled.
+        let _ = sock.read(&mut buf).await.unwrap();
+        sock.write_all(b"CMD M105 Received.\r\n").await.unwrap();
+        sock.flush().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    });
+
+    let client = LegacyTcpClient::new(addr).with_timeout(std::time::Duration::from_secs(5));
+    client.connect().await.unwrap();
+
+    let cancelled = tokio::time::timeout(
+        std::time::Duration::from_millis(120),
+        client.temperatures(),
+    )
+    .await;
+    assert!(cancelled.is_err(), "expected external timeout cancellation");
+
+    // Stream must have been dropped on cancellation so next command fails cleanly
+    // instead of reading the stale reply.
+    let err = client.pause().await.unwrap_err();
+    assert!(
+        matches!(err, PrinterError::Connection(_)),
+        "expected Connection error after cancelled read, got {err:?}"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn legacy_tcp_read_until_ok_errors_on_partial_timeout_and_partial_eof() {
+    for close_early in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 256];
+            let _ = sock.read(&mut buf).await.unwrap();
+            sock.write_all(b"CMD M601 Received.\r\nControl Success.\r\nok\r\n")
+                .await
+                .unwrap();
+            let _ = sock.read(&mut buf).await.unwrap();
+            sock.write_all(b"CMD M23 Received.\r\n").await.unwrap();
+            sock.flush().await.unwrap();
+            if close_early {
+                let _ = sock.shutdown().await;
+            } else {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        });
+
+        let client = LegacyTcpClient::new(addr).with_timeout(std::time::Duration::from_millis(150));
+        client.connect().await.unwrap();
+        let err = client.start_print("test.gx").await.unwrap_err();
+        if close_early {
+            assert!(matches!(err, PrinterError::Connection(_)), "got {err:?}");
+        } else {
+            assert!(matches!(err, PrinterError::Timeout(_)), "got {err:?}");
+        }
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn legacy_tcp_control_errors_and_atomic_jog_restores_g90_on_g1_reject() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 512];
+        let _ = sock.read(&mut buf).await.unwrap();
+        sock.write_all(b"CMD M601 Received.\r\nControl Success.\r\nok\r\n")
+            .await
+            .unwrap();
+
+        // start_print rejected
+        let n = sock.read(&mut buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).contains("~M23"));
+        sock.write_all(b"CMD M23 Received.\r\nFile not found\r\nok\r\n")
+            .await
+            .unwrap();
+
+        // jog: ~G91 ok, ~G1 rejected, ~G90 MUST still arrive
+        let n = sock.read(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], b"~G91\r\n");
+        sock.write_all(b"CMD G91 Received.\r\nok\r\n").await.unwrap();
+
+        let n = sock.read(&mut buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).contains("~G1 X10.000"));
+        sock.write_all(b"CMD G1 Received.\r\nError: limit hit\r\nok\r\n")
+            .await
+            .unwrap();
+
+        let n = sock.read(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], b"~G90\r\n");
+        sock.write_all(b"CMD G90 Received.\r\nok\r\n").await.unwrap();
+
+        // upload_file rejected on M28 SD card full
+        let n = sock.read(&mut buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).contains("~M28"));
+        sock.write_all(b"CMD M28 Received.\r\nSD card full\r\nok\r\n")
+            .await
+            .unwrap();
+    });
+
+    let client = LegacyTcpClient::new(addr);
+    client.connect().await.unwrap();
+    assert!(matches!(
+        client.start_print("missing.gx").await,
+        Err(PrinterError::Rejected(_))
+    ));
+    assert!(matches!(
+        client.jog('X', 10.0, 1200.0).await,
+        Err(PrinterError::Rejected(_))
+    ));
+    assert!(matches!(
+        client.upload_file("big.gx", b"G28\n").await,
+        Err(PrinterError::Rejected(_))
+    ));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn http_state_lock_prevents_concurrent_heater_clobber_and_invalidates_job_id() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let server = tokio::spawn(async move {
+        // 1. initial /detail
+        let (mut s, _) = listener.accept().await.unwrap();
+        let (_, _) = read_http_raw_json(&mut s).await;
+        send_json_ok(
+            &mut s,
+            json!({
+                "code": 0,
+                "detail": {
+                    "jobID": "OLD-JOB",
+                    "platTargetTemp": 0.0,
+                    "rightTargetTemp": 0.0,
+                    "leftTargetTemp": 0.0,
+                    "chamberTargetTemp": 0.0
+                }
+            }),
+        )
+        .await;
+
+        // 2. first temperatureCtl_cmd (serialized by state_lock)
+        let (mut s, _) = listener.accept().await.unwrap();
+        let (_, b1) = read_http_raw_json(&mut s).await;
+        send_json_ok(&mut s, json!({ "code": 0 })).await;
+
+        // 3. second temperatureCtl_cmd MUST see the target updated by call 2
+        let (mut s, _) = listener.accept().await.unwrap();
+        let (_, b2) = read_http_raw_json(&mut s).await;
+        send_json_ok(&mut s, json!({ "code": 0 })).await;
+        assert!(
+            b2.contains(r#""platform":65"#) && b2.contains(r#""rightNozzle":215"#),
+            "concurrent temperature update clobbered previous target: b1={b1}, b2={b2}"
+        );
+
+        // 4. printGcode invalidates cached jobID & detail
+        let (mut s, _) = listener.accept().await.unwrap();
+        let (_, _) = read_http_raw_json(&mut s).await;
+        send_json_ok(&mut s, json!({ "code": 0 })).await;
+
+        // 5. pause_job must re-fetch /detail (must NOT send OLD-JOB)
+        let (mut s, _) = listener.accept().await.unwrap();
+        let (h, _) = read_http_raw_json(&mut s).await;
+        assert_exact_json_headers(&h, "/detail");
+        send_json_ok(
+            &mut s,
+            json!({ "code": 0, "detail": { "jobID": "NEW-JOB" } }),
+        )
+        .await;
+
+        // 6. jobCtl_cmd receives NEW-JOB
+        let (mut s, _) = listener.accept().await.unwrap();
+        let (_, b6) = read_http_raw_json(&mut s).await;
+        assert!(b6.contains(r#""jobID":"NEW-JOB""#), "got {b6}");
+        send_json_ok(&mut s, json!({ "code": 0 })).await;
+    });
+
+    let http = HttpApiClient::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port, "SN", "CC").unwrap();
+    let _ = http.detail().await.unwrap();
+    let (r1, r2) = tokio::join!(http.set_nozzle_temp(0, 215.0), http.set_bed_temp(65.0));
+    r1.unwrap();
+    r2.unwrap();
+    http.print_gcode("next.gcode", &PrintOptions::default(), None)
+        .await
+        .unwrap();
+    http.pause_job().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn http_set_temp_errors_when_detail_unavailable_and_handles_int_progress() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let server = tokio::spawn(async move {
+        // 1. /detail returns code=1 -> set_bed_temp must NOT silently send rightNozzle=0
+        let (mut s, _) = listener.accept().await.unwrap();
+        let (_, _) = read_http_raw_json(&mut s).await;
+        send_json_ok(&mut s, json!({ "code": 1, "message": "busy" })).await;
+
+        // 2. integer printProgress: 1 -> 1.0% (NOT 100.0%)
+        let (mut s, _) = listener.accept().await.unwrap();
+        let (_, _) = read_http_raw_json(&mut s).await;
+        send_json_ok(
+            &mut s,
+            json!({ "code": 0, "detail": { "status": "printing", "printProgress": 1 } }),
+        )
+        .await;
+
+        // 3. float printProgress: 1.0 -> 100.0%
+        let (mut s, _) = listener.accept().await.unwrap();
+        let (_, _) = read_http_raw_json(&mut s).await;
+        send_json_ok(
+            &mut s,
+            json!({ "code": 0, "detail": { "status": "completed", "printProgress": 1.0 } }),
+        )
+        .await;
+    });
+
+    let client = FlashForgeClient::with_ports(
+        FlashForgeModel::Adventurer5MPro,
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        Some(port),
+        None,
+        Some("SN".into()),
+        Some("CC".into()),
+    )
+    .unwrap();
+    assert!(client.set_bed_temp(60.0).await.is_err());
+
+    let st_int = client.status().await.unwrap();
+    assert_eq!(st_int.progress_percent, Some(1.0));
+
+    let st_flt = client.status().await.unwrap();
+    assert_eq!(st_flt.progress_percent, Some(100.0));
     server.await.unwrap();
 }

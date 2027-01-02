@@ -159,9 +159,12 @@ impl FlashForgeCloudClient {
         if !resp.status().is_success() {
             return Err(PrinterError::Http(format!("GET {url}: HTTP {}", resp.status())));
         }
-        resp.json()
+        let val: Value = resp
+            .json()
             .await
-            .map_err(|e| PrinterError::Http(e.to_string()))
+            .map_err(|e| PrinterError::Http(e.to_string()))?;
+        check_cloud_json_code(&format!("GET {path}"), &val)?;
+        Ok(val)
     }
 
     /// List cloud-bound devices using `FlashNetwork.dll` default paging query params
@@ -211,9 +214,12 @@ impl FlashForgeCloudClient {
         if !resp.status().is_success() {
             return Err(PrinterError::Http(format!("POST {url}: HTTP {}", resp.status())));
         }
-        resp.json()
+        let val: Value = resp
+            .json()
             .await
-            .map_err(|e| PrinterError::Http(e.to_string()))
+            .map_err(|e| PrinterError::Http(e.to_string()))?;
+        check_cloud_json_code(&format!("POST {path}"), &val)?;
+        Ok(val)
     }
 
     /// Send an SMS/email verification captcha (`POST /user/sendMobileCaptcha`).
@@ -229,9 +235,12 @@ impl FlashForgeCloudClient {
         if !resp.status().is_success() {
             return Err(PrinterError::Http(format!("POST {url}: HTTP {}", resp.status())));
         }
-        resp.json()
+        let val: Value = resp
+            .json()
             .await
-            .map_err(|e| PrinterError::Http(e.to_string()))
+            .map_err(|e| PrinterError::Http(e.to_string()))?;
+        check_cloud_json_code("POST /user/sendMobileCaptcha", &val)?;
+        Ok(val)
     }
 
     /// OAuth login using verification captcha (`password_type=captcha`).
@@ -360,13 +369,15 @@ impl FlashForgeCloudClient {
 
     /// Fetch details for a specific bound device (`GET /api/v2/external/truck/device/details?id=...`).
     pub async fn device_details_by_id(&self, device_id: &str) -> Result<Value> {
-        let path = format!("/api/v2/external/truck/device/details?id={device_id}");
+        let encoded = encode_query_param(device_id);
+        let path = format!("/api/v2/external/truck/device/details?id={encoded}");
         self.get_authed(&path).await
     }
 
     /// List local files stored on a cloud-bound printer.
     pub async fn list_local_files(&self, device_id: &str) -> Result<Value> {
-        let path = format!("/api/v2/external/truck/device/local_files?id={device_id}");
+        let encoded = encode_query_param(device_id);
+        let path = format!("/api/v2/external/truck/device/local_files?id={encoded}");
         self.get_authed(&path).await
     }
 
@@ -382,8 +393,9 @@ impl FlashForgeCloudClient {
         device_id: &str,
         page_size: u32,
     ) -> Result<Vec<TimelapseEntry>> {
+        let encoded = encode_query_param(device_id);
         let path = format!(
-            "/api/v2/external/truck/device/delay_video/list?id={device_id}&currentPage=1&pageSize={page_size}"
+            "/api/v2/external/truck/device/delay_video/list?id={encoded}&currentPage=1&pageSize={page_size}"
         );
         let val = self.get_authed(&path).await?;
         let arr = val
@@ -472,6 +484,48 @@ impl FlashForgeCloudClient {
     }
 }
 
+fn encode_query_param(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn check_cloud_json_code(op: &str, val: &Value) -> Result<()> {
+    match val.get("code") {
+        None => Ok(()),
+        Some(Value::Number(n)) => match n.as_i64() {
+            Some(0) | Some(200) => Ok(()),
+            Some(code) => Err(PrinterError::Rejected(format!(
+                "{op} code {code}: {:?}",
+                val.get("message")
+            ))),
+            None => Err(PrinterError::Protocol(format!(
+                "{op} returned non-integer code: {n}"
+            ))),
+        },
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed == "0" || trimmed == "200" {
+                Ok(())
+            } else {
+                Err(PrinterError::Rejected(format!(
+                    "{op} code '{trimmed}': {:?}",
+                    val.get("message")
+                )))
+            }
+        }
+        Some(other) => Err(PrinterError::Protocol(format!(
+            "{op} returned invalid code field: {other}"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,5 +545,21 @@ mod tests {
         ] {
             assert!(validate_cloud_base_url(bad).is_err(), "expected reject for {bad}");
         }
+    }
+
+    #[test]
+    fn encodes_query_params_and_checks_cloud_json_code() {
+        assert_eq!(encode_query_param("dev-1&admin=1#x"), "dev-1%26admin%3D1%23x");
+        assert!(check_cloud_json_code("GET /x", &json!({"code": 0})).is_ok());
+        assert!(check_cloud_json_code("GET /x", &json!({"code": 200})).is_ok());
+        assert!(check_cloud_json_code("GET /x", &json!({})).is_ok());
+        assert!(matches!(
+            check_cloud_json_code("GET /x", &json!({"code": 401, "message": "unauth"})),
+            Err(PrinterError::Rejected(_))
+        ));
+        assert!(matches!(
+            check_cloud_json_code("GET /x", &json!({"code": "500", "message": "err"})),
+            Err(PrinterError::Rejected(_))
+        ));
     }
 }
