@@ -80,6 +80,26 @@ func (m *Manager) StartStandbySyncLoop(ctx context.Context) {
 	}
 }
 
+const syncBatchSize = 500
+
+type selfRefUpdate struct {
+	ID       string `json:"id"`
+	ParentID string `json:"parent_id"`
+}
+
+func joinJSONArray(items []string) string {
+	var b strings.Builder
+	b.WriteByte('[')
+	for i, item := range items {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(item)
+	}
+	b.WriteByte(']')
+	return b.String()
+}
+
 type tableSnapshot struct {
 	spec    TableSpec
 	columns []string
@@ -238,9 +258,20 @@ func (m *Manager) SyncStandby(ctx context.Context) (*SyncReport, error) {
 		colList := strings.Join(quotedCols, ", ")
 		tblIdent := QuoteIdent(snap.spec.Name)
 
-		var selfRefUpdates []struct {
-			id       string
-			parentID string
+		var selfRefUpdates []selfRefUpdate
+		insertBatch := make([]string, 0, syncBatchSize)
+		insertStmt := fmt.Sprintf("INSERT INTO %s (%s) SELECT %s FROM json_populate_recordset(NULL::%s, $1::json)",
+			tblIdent, colList, colList, tblIdent)
+
+		flushInserts := func() error {
+			if len(insertBatch) == 0 {
+				return nil
+			}
+			if _, err := dstTx.Exec(ctx, insertStmt, joinJSONArray(insertBatch)); err != nil {
+				return fmt.Errorf("batch insert rows into %s: %w", snap.spec.Name, err)
+			}
+			insertBatch = insertBatch[:0]
+			return nil
 		}
 
 		for _, line := range snap.rows {
@@ -251,10 +282,7 @@ func (m *Manager) SyncStandby(ctx context.Context) (*SyncReport, error) {
 					if parentVal, ok := obj[snap.spec.SelfRefColumn]; ok && parentVal != nil {
 						if idVal, hasID := obj["id"].(string); hasID {
 							if pStr, isStr := parentVal.(string); isStr && pStr != "" {
-								selfRefUpdates = append(selfRefUpdates, struct {
-									id       string
-									parentID string
-								}{id: idVal, parentID: pStr})
+								selfRefUpdates = append(selfRefUpdates, selfRefUpdate{ID: idVal, ParentID: pStr})
 								obj[snap.spec.SelfRefColumn] = nil
 								if stripped, mErr := json.Marshal(obj); mErr == nil {
 									insertLine = string(stripped)
@@ -265,19 +293,36 @@ func (m *Manager) SyncStandby(ctx context.Context) (*SyncReport, error) {
 				}
 			}
 
-			stmt := fmt.Sprintf("INSERT INTO %s (%s) SELECT %s FROM json_populate_record(NULL::%s, $1::json)",
-				tblIdent, colList, colList, tblIdent)
-			if _, err := dstTx.Exec(ctx, stmt, insertLine); err != nil {
-				return fail(fmt.Errorf("insert row into %s: %w", snap.spec.Name, err))
-			}
+			insertBatch = append(insertBatch, insertLine)
 			totalRows++
+			if len(insertBatch) >= syncBatchSize {
+				if err := flushInserts(); err != nil {
+					return fail(err)
+				}
+			}
+		}
+		if err := flushInserts(); err != nil {
+			return fail(err)
 		}
 
-		for _, upd := range selfRefUpdates {
-			stmt := fmt.Sprintf("UPDATE %s SET %s = $2 WHERE id = $1",
-				tblIdent, QuoteIdent(snap.spec.SelfRefColumn))
-			if _, err := dstTx.Exec(ctx, stmt, upd.id, upd.parentID); err != nil {
-				return fail(fmt.Errorf("restore self-ref %s.%s: %w", snap.spec.Name, snap.spec.SelfRefColumn, err))
+		if len(selfRefUpdates) > 0 {
+			selfRefCol := QuoteIdent(snap.spec.SelfRefColumn)
+			updateStmt := fmt.Sprintf(
+				"UPDATE %s AS t SET %s = u.parent_id FROM json_to_recordset($1::json) AS u(id text, parent_id text) WHERE t.id::text = u.id",
+				tblIdent, selfRefCol,
+			)
+			for start := 0; start < len(selfRefUpdates); start += syncBatchSize {
+				end := start + syncBatchSize
+				if end > len(selfRefUpdates) {
+					end = len(selfRefUpdates)
+				}
+				payload, err := json.Marshal(selfRefUpdates[start:end])
+				if err != nil {
+					return fail(fmt.Errorf("marshal self-ref updates for %s.%s: %w", snap.spec.Name, snap.spec.SelfRefColumn, err))
+				}
+				if _, err := dstTx.Exec(ctx, updateStmt, string(payload)); err != nil {
+					return fail(fmt.Errorf("restore self-ref %s.%s: %w", snap.spec.Name, snap.spec.SelfRefColumn, err))
+				}
 			}
 		}
 		if err := ResetTableSequences(ctx, dstTx, snap.spec.Name); err != nil {
