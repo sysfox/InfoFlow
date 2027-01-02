@@ -9,6 +9,7 @@ import {
   ListTodo,
   Lock,
   MessageSquare,
+  Paperclip,
   Pin,
   Plus,
   Search,
@@ -45,6 +46,7 @@ import {
   toggleMessageReaction,
   updateChannel,
   updateMessage,
+  uploadChannelAttachment,
   useChannelsT,
 } from "./api";
 import type { ChannelMessage } from "./types";
@@ -82,6 +84,9 @@ export function ChannelsPage() {
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploadingFile, setUploadingFile] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [replyComposer, setReplyComposer] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingBody, setEditingBody] = useState("");
@@ -331,6 +336,30 @@ export function ChannelsPage() {
     setTaskDescription(msg.body);
     setTaskProjectId(activeChannel?.project_id ?? projectsQuery.data?.[0]?.id ?? "");
     setTaskModalOpen(true);
+  };
+
+  const handleUploadFiles = async (files: File[]) => {
+    if (!wsId || files.length === 0 || uploadingFile) return;
+    setUploadingFile(true);
+    setErrorMsg(null);
+    try {
+      const snippets: string[] = [];
+      for (const file of files) {
+        const uploaded = await uploadChannelAttachment(wsId, file);
+        const safeName = uploaded.filename.replace(/[[\]\r\n]/g, "_");
+        const isImg = uploaded.contentType.toLowerCase().startsWith("image/");
+        snippets.push(isImg ? `![${safeName}](${uploaded.canonicalUrl})` : `[${safeName}](${uploaded.canonicalUrl})`);
+      }
+      setComposer((cur) => {
+        const sep = cur.length > 0 && !cur.endsWith("\n") ? "\n" : "";
+        return cur + sep + snippets.join("\n");
+      });
+      requestAnimationFrame(() => composerRef.current?.focus());
+    } catch {
+      setErrorMsg(t("uploadFailed"));
+    } finally {
+      setUploadingFile(false);
+    }
   };
 
   if (!wsId) return null;
@@ -745,7 +774,25 @@ export function ChannelsPage() {
                   if (!composer.trim()) return;
                   sendMut.mutate({ body: composer.trim() });
                 }}
-                className="relative border-t border-subtle bg-surface-1 p-3"
+                onDragOver={(e) => {
+                  if (e.dataTransfer.types.includes("Files")) {
+                    e.preventDefault();
+                    setIsDraggingFile(true);
+                  }
+                }}
+                onDragLeave={() => setIsDraggingFile(false)}
+                onDrop={(e) => {
+                  setIsDraggingFile(false);
+                  const dropped = Array.from(e.dataTransfer.files ?? []);
+                  if (dropped.length > 0) {
+                    e.preventDefault();
+                    void handleUploadFiles(dropped);
+                  }
+                }}
+                className={cn(
+                  "relative border-t border-subtle bg-surface-1 p-3 transition-colors",
+                  isDraggingFile && "bg-accent-subtle/40 ring-2 ring-inset ring-accent-primary/40"
+                )}
               >
                 {mentionTrigger && mentionCandidates.length > 0 && (
                   <div
@@ -781,10 +828,41 @@ export function ChannelsPage() {
                   </div>
                 )}
                 <div className="flex items-end gap-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      const picked = Array.from(e.target.files ?? []);
+                      e.target.value = "";
+                      if (picked.length > 0) void handleUploadFiles(picked);
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={uploadingFile}
+                    loading={uploadingFile}
+                    aria-label={t("attachFile")}
+                    title={t("attachFile")}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="mb-1 shrink-0"
+                  >
+                    <Paperclip className="h-4 w-4" />
+                  </Button>
                   <textarea
                     ref={composerRef}
                     value={composer}
                     aria-label={t("messagePlaceholder")}
+                    onPaste={(e) => {
+                      const pasted = Array.from(e.clipboardData?.files ?? []);
+                      if (pasted.length > 0) {
+                        e.preventDefault();
+                        void handleUploadFiles(pasted);
+                      }
+                    }}
                     onChange={(e) => {
                       setComposer(e.target.value);
                       setComposerCursor(e.target.selectionStart ?? e.target.value.length);

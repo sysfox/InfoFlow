@@ -40,6 +40,9 @@
   "taskTitleLabel": "Title",
   "taskDescriptionLabel": "Description",
   "taskCreated": "Task created",
+  "attachFile": "Attach file",
+  "uploading": "Uploading...",
+  "uploadFailed": "Upload failed",
   "errors": {
     "loadFailed": "Failed to load channels",
     "saveFailed": "Operation failed"

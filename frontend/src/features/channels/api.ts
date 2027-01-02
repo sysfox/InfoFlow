@@ -71,6 +71,33 @@ export function createTaskFromMessage(
   );
 }
 
+export interface UploadedChannelAttachment {
+  id: string;
+  filename: string;
+  contentType: string;
+  canonicalUrl: string;
+}
+
+export async function uploadChannelAttachment(
+  wsId: string,
+  file: File
+): Promise<UploadedChannelAttachment> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await api.upload<{
+    id: string;
+    filename?: string;
+    content_type?: string;
+  }>(`/api/v1/workspaces/${encodeURIComponent(wsId)}/attachments`, form);
+  const canonicalUrl = `/api/v1/workspaces/${encodeURIComponent(wsId)}/attachments/${encodeURIComponent(res.id)}`;
+  return {
+    id: res.id,
+    filename: res.filename || file.name || "attachment",
+    contentType: res.content_type || file.type || "application/octet-stream",
+    canonicalUrl,
+  };
+}
+
 export function fetchWorkspace(wsId: string) {
   return api.getData<Workspace>(`/api/v1/workspaces/${encodeURIComponent(wsId)}`);
 }
