@@ -1,4 +1,4 @@
-import { unzipSync } from "fflate";
+import { safeUnzip3mf } from "./safeUnzip";
 import { computeWorldBounds, eulerXYZToMatrix3 } from "./transformMath";
 import type { BBox3D, ParsedMeshPart, SceneObject } from "./types";
 
@@ -376,7 +376,7 @@ function parse3mfObjects(xml: string): Map<string, ThreeMfObjectDef> {
 }
 
 export function parse3mfBuffer(buffer: ArrayBuffer, filename: string): ParsedMeshPart[] {
-  const archive = unzipSync(new Uint8Array(buffer));
+  const archive = safeUnzip3mf(new Uint8Array(buffer));
   const modelKey = Object.keys(archive).find((k) => k.toLowerCase() === "3d/3dmodel.model");
   if (!modelKey) {
     throw new Error("3MF archive does not contain 3D/3dmodel.model");

@@ -1,4 +1,5 @@
-import { unzipSync, strFromU8 } from "fflate";
+import { strFromU8 } from "fflate";
+import { safeUnzip3mf } from "./safeUnzip";
 import {
   LINE_TYPE_TO_ID,
   type FilamentProfile,
@@ -355,7 +356,7 @@ export function parse3mfToPreview(
   bedWidth = 256,
   bedDepth = 256
 ): PlateSliceOutput {
-  const archive = unzipSync(bytes);
+  const archive = safeUnzip3mf(bytes);
   const targetName = `Metadata/plate_${plateIndex + 1}.gcode`;
   const key =
     Object.keys(archive).find((k) => k === targetName) ??
