@@ -160,7 +160,7 @@ export function TableView({
       >
         <table className="w-full min-w-[1160px] table-fixed border-collapse text-left">
           <thead className="sticky top-0 z-20 bg-layer-1 border-b border-subtle">
-            <tr className="text-11 font-semibold uppercase tracking-wide text-tertiary whitespace-nowrap">
+            <tr className="text-11 font-semibold tracking-wide text-tertiary whitespace-nowrap">
               <th
                 className={cn(
                   "sticky left-0 z-20 bg-layer-1 w-[112px] px-2.5 sm:px-3 py-2.5 sm:py-2 border-r border-subtle/60 align-middle overflow-hidden whitespace-nowrap transition-shadow",

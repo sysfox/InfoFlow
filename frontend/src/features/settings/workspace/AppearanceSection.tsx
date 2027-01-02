@@ -127,12 +127,12 @@ export function AppearanceSection() {
         title={t("settings:appearance.themeTitle")}
         footer={
           <span className="text-12 text-tertiary">
-            {t("settings:appearance.activeApplied")}
-            <strong className="ml-1 font-medium text-primary">
+            {t("settings:appearance.activeApplied")}{" "}
+            <strong className="font-medium text-primary">
               {resolvedTheme === "dark" ? t("common:theme.darkMode") : t("common:theme.lightMode")}
             </strong>
             {theme === "system" && (
-              <span className="ml-1">
+              <span>{" "}
                 {t("settings:appearance.detectedSystem", {
                   mode: systemTheme === "dark" ? t("common:theme.dark") : t("common:theme.light"),
                 })}
@@ -197,10 +197,10 @@ export function AppearanceSection() {
         title={t("settings:appearance.languageTitle")}
         footer={
           <span className="text-12 text-tertiary">
-            {t("settings:appearance.activeLanguage")}
-            <strong className="ml-1 font-medium text-primary">{resolvedLanguageLabel}</strong>
+            {t("settings:appearance.activeLanguage")}{" "}
+            <strong className="font-medium text-primary">{resolvedLanguageLabel}</strong>
             {language === "system" && (
-              <span className="ml-1">
+              <span>{" "}
                 {t("settings:appearance.detectedBrowserLanguage", {
                   language: systemLanguageLabel,
                 })}

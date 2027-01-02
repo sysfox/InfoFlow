@@ -249,7 +249,8 @@ export function ProjectGeneralSection({
             <>
               <div className="flex flex-wrap items-center gap-3 text-12 text-tertiary">
                 <span>
-                  {t("projGeneral.identifierLabel")}<code className="font-code text-primary">{project.identifier}</code>
+                  {t("projGeneral.identifierLabel")}{" "}
+                  <code className="font-code text-primary">{project.identifier}</code>
                 </span>
                 <span>{t("common.createdAt", { date: formatDate(project.created_at) })}</span>
                 {typeof project.issue_count === "number" && (
