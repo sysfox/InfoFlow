@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { api } from "../../api/client";
+import type { Workspace } from "../../types/api";
 import type {
   ChannelItem,
   ChannelMessage,
@@ -23,6 +24,10 @@ export const channelKeys = {
   commentReactions: (wsId: string, projId: string, issueId: string, commentId: string) =>
     ["comment-reactions", wsId, projId, issueId, commentId] as const,
 };
+
+export function fetchWorkspace(wsId: string) {
+  return api.getData<Workspace>(`/api/v1/workspaces/${encodeURIComponent(wsId)}`);
+}
 
 export function fetchChannels(wsId: string, includeArchived = false) {
   return api.getData<ChannelItem[]>(channelsBase(wsId), {

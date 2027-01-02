@@ -7,7 +7,27 @@ import i18n from "../../i18n";
 import * as channelsApi from "./api";
 import { ChannelsPage } from "./ChannelsPage";
 import { CommentReactionsBar } from "./CommentReactionsBar";
+import type { WorkspaceRole } from "../../types/api";
 import type { ChannelItem, ChannelMessage } from "./types";
+
+let mockUserId = "u-1";
+
+vi.mock("../../hooks/useAuth", () => ({
+  useAuth: () => ({ user: { id: mockUserId } }),
+}));
+
+function mockWorkspaceRole(role: WorkspaceRole) {
+  vi.spyOn(channelsApi, "fetchWorkspace").mockResolvedValue({
+    id: "ws-1",
+    name: "WS",
+    slug: "ws",
+    description: "",
+    owner_id: "u-9",
+    role,
+    created_at: "",
+    updated_at: "",
+  });
+}
 
 function makeClient() {
   return new QueryClient({
@@ -51,11 +71,13 @@ const SAMPLE_MSG: ChannelMessage = {
 describe("ChannelsPage", () => {
   beforeEach(async () => {
     vi.restoreAllMocks();
+    mockUserId = "u-1";
     await i18n.changeLanguage("en");
   });
 
   it("renders channels/messages, sends a message, and opens/closes thread", async () => {
     const user = userEvent.setup();
+    mockWorkspaceRole("member");
     vi.spyOn(channelsApi, "fetchChannels").mockResolvedValue([SAMPLE_CHANNEL]);
     vi.spyOn(channelsApi, "fetchMessages").mockResolvedValue({
       data: [SAMPLE_MSG],
@@ -93,6 +115,77 @@ describe("ChannelsPage", () => {
     expect(await screen.findByText("Thread")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Close" }));
     expect(screen.queryByText("Thread")).not.toBeInTheDocument();
+  });
+
+  const OTHER_MSG: ChannelMessage = {
+    ...SAMPLE_MSG,
+    id: "m-2",
+    author_id: "u-2",
+    author: { id: "u-2", name: "Bob", email: "b@example.com", avatar_color: "#444" },
+    body: "From Bob",
+  };
+
+  function renderChannels(role: WorkspaceRole, messages: ChannelMessage[]) {
+    mockWorkspaceRole(role);
+    vi.spyOn(channelsApi, "fetchChannels").mockResolvedValue([{ ...SAMPLE_CHANNEL, created_by: "u-9" }]);
+    vi.spyOn(channelsApi, "fetchMessages").mockResolvedValue({
+      data: messages,
+      meta: { total: messages.length, limit: 100, offset: 0 },
+    });
+    render(
+      <QueryClientProvider client={makeClient()}>
+        <MemoryRouter initialEntries={["/w/ws-1/channels"]}>
+          <Routes>
+            <Route path="/w/:wsId/channels" element={<ChannelsPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+  }
+
+  it("hides edit/delete on others' messages and channel admin actions for members", async () => {
+    mockUserId = "u-3";
+    renderChannels("member", [OTHER_MSG]);
+
+    expect(await screen.findByText("From Bob")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Write a message (Markdown supported)...")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Archive" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Delete")).not.toBeInTheDocument();
+  });
+
+  it("lets authors edit/delete their own messages", async () => {
+    renderChannels("member", [SAMPLE_MSG]);
+
+    expect(await screen.findByText("Hello team")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Edit" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete" })).toBeInTheDocument();
+  });
+
+  it("lets owners/admins delete others' messages and manage channels but not edit them", async () => {
+    mockUserId = "u-3";
+    renderChannels("admin", [OTHER_MSG]);
+
+    expect(await screen.findByText("From Bob")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Archive" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Delete" })).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+  });
+
+  it("renders read-only for guests", async () => {
+    mockUserId = "u-3";
+    renderChannels("guest", [OTHER_MSG]);
+
+    expect(await screen.findByText("From Bob")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "New channel" })).not.toBeInTheDocument()
+    );
+    expect(screen.queryByLabelText("Write a message (Markdown supported)...")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Archive" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add reaction" })).not.toBeInTheDocument();
   });
 
   it("shows error state when channels fail to load", async () => {

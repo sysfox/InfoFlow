@@ -24,6 +24,7 @@ import {
   SkeletonRow,
   cn,
 } from "../../components/ui";
+import { useAuth } from "../../hooks/useAuth";
 import { formatRelativeTime } from "../../i18n/format";
 import {
   channelKeys,
@@ -33,6 +34,7 @@ import {
   deleteMessage,
   fetchChannels,
   fetchMessages,
+  fetchWorkspace,
   setMessagePin,
   toggleMessageReaction,
   updateChannel,
@@ -48,6 +50,7 @@ export function ChannelsPage() {
   const t = useChannelsT();
   const { t: tCommon } = useTranslation("common");
   const queryClient = useQueryClient();
+  const { user } = useAuth();
 
   const [showArchived, setShowArchived] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -65,6 +68,16 @@ export function ChannelsPage() {
   const [editingBody, setEditingBody] = useState("");
   const [emojiMenuId, setEmojiMenuId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const workspaceQuery = useQuery({
+    queryKey: ["workspace", wsId],
+    queryFn: () => fetchWorkspace(wsId!),
+    enabled: Boolean(wsId),
+    staleTime: 60_000,
+  });
+  const wsRole = workspaceQuery.data?.role;
+  const isManager = wsRole === "owner" || wsRole === "admin";
+  const canWrite = Boolean(wsRole) && wsRole !== "guest";
 
   const channelsQuery = useQuery({
     queryKey: channelKeys.list(wsId ?? "", showArchived),
@@ -191,8 +204,14 @@ export function ChannelsPage() {
   const messages = messagesQuery.data?.data ?? [];
   const replies = threadQuery.data?.data ?? [];
 
+  const canAdminChannel =
+    canWrite && (isManager || (Boolean(user?.id) && activeChannel?.created_by === user?.id));
+
   const renderMessage = (msg: ChannelMessage, isReply = false) => {
-    const isEditing = editingId === msg.id;
+    const isAuthor = Boolean(user?.id) && msg.author_id === user?.id;
+    const canEditMsg = canWrite && isAuthor;
+    const canDeleteMsg = canWrite && (isAuthor || canAdminChannel);
+    const isEditing = editingId === msg.id && canEditMsg;
     return (
       <div
         key={msg.id}
@@ -272,15 +291,17 @@ export function ChannelsPage() {
               ))}
 
               <div className="relative">
-                <button
-                  type="button"
-                  aria-label={t("addReaction")}
-                  onClick={() => setEmojiMenuId((cur) => (cur === msg.id ? null : msg.id))}
-                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-tertiary opacity-0 transition-opacity hover:bg-layer-2 hover:text-primary group-hover:opacity-100"
-                >
-                  <SmilePlus className="h-3.5 w-3.5" />
-                </button>
-                {emojiMenuId === msg.id && (
+                {canWrite && (
+                  <button
+                    type="button"
+                    aria-label={t("addReaction")}
+                    onClick={() => setEmojiMenuId((cur) => (cur === msg.id ? null : msg.id))}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-tertiary opacity-0 transition-opacity hover:bg-layer-2 hover:text-primary group-hover:opacity-100"
+                  >
+                    <SmilePlus className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                {canWrite && emojiMenuId === msg.id && (
                   <div className="absolute left-0 top-full mt-1 z-30 flex items-center gap-0.5 rounded-lg border border-subtle bg-surface-1 p-1 shadow-md">
                     {QUICK_EMOJIS.map((em) => (
                       <button
@@ -313,7 +334,7 @@ export function ChannelsPage() {
               )}
 
               <div className="ml-auto flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
-                {!isReply && (
+                {canWrite && !isReply && (
                   <button
                     type="button"
                     aria-label={msg.is_pinned ? t("unpin") : t("pin")}
@@ -323,24 +344,28 @@ export function ChannelsPage() {
                     <Pin className="h-3.5 w-3.5" />
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingId(msg.id);
-                    setEditingBody(msg.body);
-                  }}
-                  className="rounded px-1.5 py-0.5 text-11 text-tertiary hover:bg-layer-2 hover:text-primary"
-                >
-                  {t("edit")}
-                </button>
-                <button
-                  type="button"
-                  aria-label={t("delete")}
-                  onClick={() => deleteMsgMut.mutate(msg.id)}
-                  className="rounded p-1 text-tertiary hover:bg-danger-subtle hover:text-danger-primary"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                {canEditMsg && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingId(msg.id);
+                      setEditingBody(msg.body);
+                    }}
+                    className="rounded px-1.5 py-0.5 text-11 text-tertiary hover:bg-layer-2 hover:text-primary"
+                  >
+                    {t("edit")}
+                  </button>
+                )}
+                {canDeleteMsg && (
+                  <button
+                    type="button"
+                    aria-label={t("delete")}
+                    onClick={() => deleteMsgMut.mutate(msg.id)}
+                    className="rounded p-1 text-tertiary hover:bg-danger-subtle hover:text-danger-primary"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -354,9 +379,11 @@ export function ChannelsPage() {
       <aside className="flex w-60 shrink-0 flex-col border-r border-subtle bg-surface-1">
         <div className="flex items-center justify-between border-b border-subtle px-3 py-2.5">
           <h1 className="text-14 font-semibold text-primary">{t("title")}</h1>
-          <Button size="sm" variant="ghost" onClick={() => setCreateOpen(true)} aria-label={t("newChannel")}>
-            <Plus className="h-4 w-4" />
-          </Button>
+          {canWrite && (
+            <Button size="sm" variant="ghost" onClick={() => setCreateOpen(true)} aria-label={t("newChannel")}>
+              <Plus className="h-4 w-4" />
+            </Button>
+          )}
         </div>
         <div className="flex-1 overflow-y-auto p-2">
           {channelsQuery.isLoading ? (
@@ -459,24 +486,28 @@ export function ChannelsPage() {
                   <Pin className="h-3.5 w-3.5" />
                   <span>{t("pinnedOnly")}</span>
                 </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() =>
-                    archiveMut.mutate({ id: activeChannel.id, archived: !activeChannel.is_archived })
-                  }
-                >
-                  <Archive className="h-3.5 w-3.5" />
-                  <span>{activeChannel.is_archived ? t("unarchive") : t("archive")}</span>
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => deleteChannelMut.mutate(activeChannel.id)}
-                  aria-label={t("deleteChannel")}
-                >
-                  <Trash2 className="h-3.5 w-3.5 text-danger-primary" />
-                </Button>
+                {canAdminChannel && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        archiveMut.mutate({ id: activeChannel.id, archived: !activeChannel.is_archived })
+                      }
+                    >
+                      <Archive className="h-3.5 w-3.5" />
+                      <span>{activeChannel.is_archived ? t("unarchive") : t("archive")}</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => deleteChannelMut.mutate(activeChannel.id)}
+                      aria-label={t("deleteChannel")}
+                    >
+                      <Trash2 className="h-3.5 w-3.5 text-danger-primary" />
+                    </Button>
+                  </>
+                )}
               </div>
             </header>
 
@@ -513,7 +544,7 @@ export function ChannelsPage() {
               )}
             </div>
 
-            {!activeChannel.is_archived && (
+            {canWrite && !activeChannel.is_archived && (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -575,7 +606,7 @@ export function ChannelsPage() {
               )}
             </div>
           </div>
-          {!activeChannel.is_archived && (
+          {canWrite && !activeChannel.is_archived && (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
