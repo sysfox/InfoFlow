@@ -72,7 +72,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
-  const { t } = useTranslation("common");
+  const { t } = useTranslation(["common", "settings"]);
   const { wsId, projId, nodeId, printerId } = useParams<{
     wsId: string;
     projId?: string;
@@ -180,6 +180,8 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
 
   const [newProjName, setNewProjName] = useState("");
   const [newProjIdent, setNewProjIdent] = useState("");
+  const [newProjDesc, setNewProjDesc] = useState("");
+  const [newProjPrivate, setNewProjPrivate] = useState(false);
   const [newProjIdentEdited, setNewProjIdentEdited] = useState(false);
   const [newProjError, setNewProjError] = useState("");
 
@@ -370,12 +372,14 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
     setCreateProjectOpen(false);
     setNewProjName("");
     setNewProjIdent("");
+    setNewProjDesc("");
+    setNewProjPrivate(false);
     setNewProjIdentEdited(false);
     setNewProjError("");
   };
 
   const createProjectMutation = useMutation({
-    mutationFn: (payload: { name: string; identifier: string }) =>
+    mutationFn: (payload: { name: string; identifier: string; description?: string; is_private?: boolean }) =>
       api.postData<Project>(`/api/v1/workspaces/${wsId}/projects`, payload),
     onSuccess: (project) => {
       void queryClient.invalidateQueries({ queryKey: ["projects", wsId] });
@@ -1418,6 +1422,8 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                 createProjectMutation.mutate({
                   name: newProjName.trim(),
                   identifier: identRes.value,
+                  description: newProjDesc.trim(),
+                  is_private: newProjPrivate,
                 });
               }}
             >
@@ -1453,6 +1459,27 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
               setNewProjIdentEdited(val.trim().length > 0);
             }}
           />
+          <Input
+            id="new-proj-desc"
+            label={t("settings:projGeneral.descLabel")}
+            placeholder={t("settings:projGeneral.descPlaceholder")}
+            maxLength={2000}
+            value={newProjDesc}
+            onChange={(e) => setNewProjDesc(e.target.value)}
+          />
+          <label
+            htmlFor="new-proj-private"
+            className="flex items-center gap-2 text-13 text-secondary cursor-pointer select-none"
+          >
+            <input
+              id="new-proj-private"
+              type="checkbox"
+              checked={newProjPrivate}
+              onChange={(e) => setNewProjPrivate(e.target.checked)}
+              className="h-4 w-4 rounded border-subtle accent-accent-primary"
+            />
+            <span>{t("settings:projGeneral.privateLabel")}</span>
+          </label>
           {newProjError && <p className="text-12 text-danger-primary">{newProjError}</p>}
         </div>
       </Modal>
