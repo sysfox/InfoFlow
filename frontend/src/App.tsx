@@ -69,6 +69,9 @@ const CheckinsPage = lazy(() =>
 const AutomationsPage = lazy(() =>
   import("./features/automations/AutomationsPage").then((m) => ({ default: m.AutomationsPage }))
 );
+const SystemOverviewPage = lazy(() =>
+  import("./features/admin/SystemOverviewPage").then((m) => ({ default: m.SystemOverviewPage }))
+);
 const SystemLogsPage = lazy(() =>
   import("./features/admin/SystemLogsPage").then((m) => ({ default: m.SystemLogsPage }))
 );
@@ -398,6 +401,14 @@ export function App() {
         />
         <Route path="settings" element={<WorkspaceSettingsPage />} />
         <Route path="settings/:tab" element={<WorkspaceSettingsTabRedirect />} />
+        <Route
+          path="admin/overview"
+          element={
+            <Suspense fallback={<PageSkeleton variant="default" />}>
+              <SystemOverviewPage />
+            </Suspense>
+          }
+        />
         <Route
           path="admin/logs"
           element={

@@ -202,3 +202,103 @@ export interface ReportListFilter {
   limit?: number;
   offset?: number;
 }
+
+export interface PoolStatsSnapshot {
+  acquired_conns: number;
+  idle_conns: number;
+  total_conns: number;
+  max_conns: number;
+}
+
+export interface DbNodeStatus {
+  role: "primary" | "secondary";
+  configured: boolean;
+  healthy: boolean;
+  in_recovery: boolean;
+  latency_ms: number;
+  consecutive_failures: number;
+  consecutive_successes: number;
+  last_error?: string;
+  last_checked_at?: string;
+  pool_stats: PoolStatsSnapshot;
+}
+
+export interface FailoverEvent {
+  timestamp: string;
+  from: string;
+  to: string;
+  reason: string;
+  automatic: boolean;
+}
+
+export interface SyncReport {
+  started_at: string;
+  completed_at: string;
+  source: string;
+  target: string;
+  tables_synced: number;
+  total_rows: number;
+  duration_ms: number;
+  error?: string;
+}
+
+export interface ClusterStatus {
+  mode: string;
+  state: string;
+  active_node: string;
+  auto_failback: boolean;
+  failover_count: number;
+  primary: DbNodeStatus;
+  secondary: DbNodeStatus;
+  last_sync?: SyncReport | null;
+  events: FailoverEvent[];
+}
+
+export interface RedisStats {
+  mode: string;
+  circuit_state: string;
+  configured: boolean;
+  consecutive_failures: number;
+  total_failures: number;
+  fallback_hits: number;
+  last_error?: string;
+  last_transition_at?: string;
+  fallback_cache_size: number;
+}
+
+export interface MigrationStatusReport {
+  current_version: string;
+  dirty: boolean;
+  applied: { version: string; checksum?: string; applied_at?: string }[];
+  pending: { version: string }[];
+  checksum_mismatches: { version: string }[];
+  history: { version: string; status?: string; applied_at?: string }[];
+}
+
+export interface BackupSummary {
+  enabled: boolean;
+  backup_dir: string;
+  total_archives: number;
+  total_size_bytes: number;
+  external_s3_count?: number;
+  external_s3_notice?: string;
+  last_backup_at?: string | null;
+  last_status?: string;
+  last_filename?: string;
+  last_error?: string;
+  interval?: string;
+  jitter?: string;
+  retention_count: number;
+  retention_days: number;
+}
+
+export interface AdminOverview {
+  database: ClusterStatus;
+  redis: RedisStats;
+  migrations: MigrationStatusReport | null;
+  backup: BackupSummary;
+  runtime: ReportPayload["runtime"];
+  http: ReportPayload["http"];
+  logs: ReportPayload["logs"];
+  entities: ReportPayload["entities"];
+}

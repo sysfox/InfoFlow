@@ -1,6 +1,8 @@
 import { api } from "../../api/client";
 import type {
+  AdminOverview,
   ReportListFilter,
+  ReportPayload,
   ReportPeriodType,
   ReportScheduleSettings,
   StoredSystemReport,
@@ -20,6 +22,14 @@ function buildQuery(params: Record<string, string | number | undefined>): string
 }
 
 export const adminApi = {
+  getOverview() {
+    return api.getData<AdminOverview>("/api/v1/admin/overview");
+  },
+
+  getLiveMetrics() {
+    return api.getData<ReportPayload>("/api/v1/admin/metrics/live");
+  },
+
   listLogs(filters: SystemLogFilterParams) {
     return api.getList<SystemLogEntry>(
       `/api/v1/admin/logs${buildQuery({ ...filters })}`

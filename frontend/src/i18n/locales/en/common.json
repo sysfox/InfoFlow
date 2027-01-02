@@ -179,6 +179,7 @@
       "infrastructure": "Infrastructure",
       "admin": "System Admin"
     },
+    "systemOverview": "System overview",
     "systemLogs": "System logs",
     "systemReports": "Periodic reports",
     "breadcrumb": "Breadcrumb",

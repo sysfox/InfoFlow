@@ -198,5 +198,82 @@
       "description": "Permanently delete \"{{title}}\"?",
       "confirm": "Delete report"
     }
+  },
+  "overview": {
+    "title": "System Overview",
+    "loadError": "Failed to load system overview",
+    "database": {
+      "title": "Database",
+      "activeNode": "Active node",
+      "state": "Cluster state",
+      "failovers": "Failovers",
+      "primary": "Primary",
+      "secondary": "Secondary",
+      "healthy": "Healthy",
+      "unhealthy": "Unhealthy",
+      "notConfigured": "Not configured",
+      "pool": "Pool"
+    },
+    "redis": {
+      "title": "Redis",
+      "mode": "Mode",
+      "circuit": "Circuit",
+      "fallbackHits": "Fallback hits",
+      "failures": "Total failures",
+      "cacheSize": "Fallback cache"
+    },
+    "migrations": {
+      "title": "Migrations",
+      "version": "Version",
+      "applied": "Applied",
+      "pending": "Pending",
+      "mismatches": "Mismatches",
+      "dirty": "Dirty",
+      "clean": "Clean"
+    },
+    "backup": {
+      "title": "Backups",
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "archives": "Archives",
+      "totalSize": "Total size",
+      "lastStatus": "Last status",
+      "lastBackup": "Last backup"
+    },
+    "runtime": {
+      "title": "Runtime",
+      "uptime": "Uptime",
+      "goroutines": "Goroutines",
+      "heap": "Heap",
+      "sys": "Sys",
+      "gc": "GC runs",
+      "sse": "Active SSE"
+    },
+    "http": {
+      "title": "HTTP",
+      "requests": "Requests",
+      "errorRate": "Error rate",
+      "rateLimited": "Rate limited",
+      "slow": "Slow",
+      "p50": "p50",
+      "p95": "p95",
+      "p99": "p99"
+    },
+    "entities": {
+      "title": "Entities",
+      "users": "Users",
+      "workspaces": "Workspaces",
+      "projects": "Projects",
+      "issues": "Issues",
+      "pages": "Pages",
+      "attachments": "Attachments"
+    },
+    "logsSummary": {
+      "title": "Log Counters",
+      "debug": "Debug",
+      "info": "Info",
+      "warn": "Warnings",
+      "error": "Errors"
+    }
   }
 }

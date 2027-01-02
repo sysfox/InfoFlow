@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { BarChart3, ScrollText, type LucideIcon } from "lucide-react";
+import { Activity, BarChart3, ScrollText, type LucideIcon } from "lucide-react";
 
 export type WorkspaceSettingsTab =
   | "general"
@@ -115,6 +115,13 @@ export interface SystemSettingsExtension {
 }
 
 export const SYSTEM_SETTINGS_EXTENSIONS: readonly SystemSettingsExtension[] = [
+  {
+    id: "system-overview",
+    labelKey: "common:nav.systemOverview",
+    icon: Activity,
+    to: (wsId) => `/w/${encodeURIComponent(wsId)}/admin/overview`,
+    isActive: (pathname) => /\/admin\/overview(?:\/|$)/.test(pathname),
+  },
   {
     id: "system-logs",
     labelKey: "common:nav.systemLogs",

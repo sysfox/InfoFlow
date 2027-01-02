@@ -179,6 +179,7 @@
       "infrastructure": "基础设施",
       "admin": "系统管理"
     },
+    "systemOverview": "系统概览",
     "systemLogs": "系统日志",
     "systemReports": "定期汇报",
     "breadcrumb": "面包屑导航",
