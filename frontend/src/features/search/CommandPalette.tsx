@@ -16,6 +16,7 @@ import {
   Languages,
   Layers,
   Lock,
+  MessageSquare,
   Monitor,
   Moon,
   Palette,
@@ -68,9 +69,30 @@ interface SearchPageHit {
   updated_at: string;
 }
 
+interface SearchChannelMessageHit {
+  id: string;
+  channel_id: string;
+  channel_name: string;
+  project_id: string | null;
+  author_name: string;
+  snippet: string;
+  updated_at: string;
+}
+
 interface SearchApiResponse {
   issues: SearchIssueHit[];
   pages: SearchPageHit[];
+  channel_messages?: SearchChannelMessageHit[];
+}
+
+function stripMarkdownSnippet(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\|(?:\s*:?-{3,}:?\s*\|)+/g, " ")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/[`*_~>|]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export function CommandPalette({
@@ -419,6 +441,7 @@ export function CommandPalette({
 
   const issueHits = debouncedQuery ? (searchQuery.data?.issues ?? []) : [];
   const pageHits = debouncedQuery ? (searchQuery.data?.pages ?? []) : [];
+  const channelHits = debouncedQuery ? (searchQuery.data?.channel_messages ?? []) : [];
   const isSearching = Boolean(
     query.trim() && (query.trim() !== debouncedQuery || searchQuery.isFetching)
   );
@@ -426,6 +449,7 @@ export function CommandPalette({
     quickJumpItems.length > 0 ||
     issueHits.length > 0 ||
     pageHits.length > 0 ||
+    channelHits.length > 0 ||
     themeItems.length > 0 ||
     languageItems.length > 0;
 
@@ -626,7 +650,43 @@ export function CommandPalette({
                       </div>
                       {page.snippet && (
                         <p className="mt-0.5 text-11 text-tertiary line-clamp-1">
-                          {page.snippet}
+                          {stripMarkdownSnippet(page.snippet)}
+                        </p>
+                      )}
+                    </div>
+                  </Command.Item>
+                ))}
+              </Command.Group>
+            )}
+
+            {/* Matching Channel Messages */}
+            {channelHits.length > 0 && (
+              <Command.Group
+                heading={t("nav.channels", { defaultValue: "Channels" })}
+                className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-11 [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-tertiary"
+              >
+                {channelHits.map((msg) => (
+                  <Command.Item
+                    key={`chmsg-${msg.id}`}
+                    value={`chmsg-${msg.id}`}
+                    onSelect={() =>
+                      runAndClose(() =>
+                        navigate(`/w/${workspaceId}/channels?channel=${encodeURIComponent(msg.channel_id)}`)
+                      )
+                    }
+                    className="flex items-start gap-2.5 rounded-lg px-2.5 min-h-[44px] sm:min-h-0 py-2 text-13 text-primary cursor-pointer transition-colors data-[selected=true]:bg-accent-subtle data-[selected=true]:text-accent-primary"
+                  >
+                    <MessageSquare className="h-4 w-4 mt-0.5 text-icon-tertiary shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate font-medium">#{msg.channel_name}</span>
+                        {msg.author_name && (
+                          <span className="text-11 text-tertiary truncate">{msg.author_name}</span>
+                        )}
+                      </div>
+                      {msg.snippet && (
+                        <p className="mt-0.5 text-11 text-tertiary line-clamp-1">
+                          {stripMarkdownSnippet(msg.snippet)}
                         </p>
                       )}
                     </div>
