@@ -124,6 +124,23 @@ describe("IntakePage", () => {
     expect(prioritySelect.parentElement).toHaveClass("h-8");
   });
 
+  it("shows only one primary create CTA when pending queue is empty", async () => {
+    vi.spyOn(intakeApi, "fetchIntakeItems").mockResolvedValue([]);
+
+    render(
+      <QueryClientProvider client={makeClient()}>
+        <MemoryRouter initialEntries={["/w/ws-1/p/p-1/intake"]}>
+          <Routes>
+            <Route path="/w/:wsId/p/:projId/intake" element={<IntakePage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText("No intake items")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "New item" })).toHaveLength(1);
+  });
+
   it("shows load error when intake list fails", async () => {
     vi.spyOn(intakeApi, "fetchIntakeItems").mockRejectedValue(new Error("boom"));
 

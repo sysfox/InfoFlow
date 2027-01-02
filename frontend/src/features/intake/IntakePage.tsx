@@ -212,6 +212,8 @@ export function IntakePage() {
   if (!wsId || !projId) return null;
 
   const items = listQuery.data ?? [];
+  const showEmptyCreateCta =
+    !listQuery.isLoading && !listQuery.isError && items.length === 0 && status === "pending";
 
   return (
     <div className="mx-auto flex h-full w-full max-w-6xl flex-col gap-4 p-4 sm:p-6">
@@ -225,10 +227,12 @@ export function IntakePage() {
             <FileText className="h-3.5 w-3.5" />
             <span>{t("manageForms")}</span>
           </Button>
-          <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
-            <Plus className="h-3.5 w-3.5" />
-            <span>{t("newIntake")}</span>
-          </Button>
+          {!showEmptyCreateCta && (
+            <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+              <Plus className="h-3.5 w-3.5" />
+              <span>{t("newIntake")}</span>
+            </Button>
+          )}
         </div>
       </div>
 
@@ -298,15 +302,17 @@ export function IntakePage() {
               className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-start sm:justify-between"
             >
               <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
                   <PriorityIcon priority={item.priority} />
                   <span className="text-13 font-medium text-primary">{item.title}</span>
-                  <Badge variant={STATUS_BADGE[item.status]} size="sm">
-                    {t(`statuses.${item.status}`)}
-                  </Badge>
-                  <Badge variant="neutral" size="sm">
-                    {t(`sources.${item.source}`)}
-                  </Badge>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <Badge variant={STATUS_BADGE[item.status]} size="sm">
+                      {t(`statuses.${item.status}`)}
+                    </Badge>
+                    <Badge variant="neutral" size="sm">
+                      {t(`sources.${item.source}`)}
+                    </Badge>
+                  </div>
                 </div>
                 {item.description && (
                   <p className="mt-1 text-12 text-secondary line-clamp-2">{item.description}</p>
