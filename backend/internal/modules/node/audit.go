@@ -81,7 +81,7 @@ func isAuditLogVisibleTo(item NodeAuditLogDTO, includeAllCompute bool, viewerID 
 }
 
 // ListAuditLogs returns paginated node audit events for a workspace.
-// Compute and MCP audit records are restricted to workspace owner/admin or the acting user.
+// Restricted to workspace owner/admin roles.
 func (h *Handler) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
 	if err != nil {
@@ -89,7 +89,7 @@ func (h *Handler) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	role, err := requireWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin, auth.RoleMember)
+	role, err := requireWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

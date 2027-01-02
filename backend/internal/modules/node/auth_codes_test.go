@@ -57,3 +57,54 @@ func TestDeleteAuthCode_RejectsInvalidUUIDsAndUnauthorizedRole(t *testing.T) {
 		}
 	})
 }
+
+func TestListAuthCodes_RestrictedToOwnerAndAdmin(t *testing.T) {
+	origRole := requireWorkspaceRoleFn
+	origList := listAuthCodesFn
+	t.Cleanup(func() {
+		requireWorkspaceRoleFn = origRole
+		listAuthCodesFn = origList
+	})
+
+	wsID := uuid.New()
+	listAuthCodesFn = func(_ *Handler, _ context.Context, _ uuid.UUID) ([]NodeAuthCodeDTO, error) {
+		return []NodeAuthCodeDTO{{ID: uuid.New(), WorkspaceID: wsID, Label: "test-code", CodePrefix: "ifac_test"}}, nil
+	}
+
+	h := NewHandler(nil, nil, nil, Options{})
+	r := chi.NewRouter()
+	r.Get("/workspaces/{wsId}/nodes/auth-codes", h.ListAuthCodes)
+
+	t.Run("rejects member and guest with 403", func(t *testing.T) {
+		var allowedRoles []string
+		requireWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID, allowed ...string) (string, error) {
+			allowedRoles = append([]string(nil), allowed...)
+			return "", httpx.Forbidden("FORBIDDEN", "insufficient workspace permissions")
+		}
+		req := httptest.NewRequest(http.MethodGet, "/workspaces/"+wsID.String()+"/nodes/auth-codes", nil)
+		req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{UserID: uuid.New(), AuthKind: auth.AuthCookie}))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if len(allowedRoles) != 2 || allowedRoles[0] != auth.RoleOwner || allowedRoles[1] != auth.RoleAdmin {
+			t.Fatalf("expected ListAuthCodes to require [owner admin], got %v", allowedRoles)
+		}
+	})
+
+	for _, role := range []string{auth.RoleOwner, auth.RoleAdmin} {
+		t.Run("allows "+role, func(t *testing.T) {
+			requireWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID, _ ...string) (string, error) {
+				return role, nil
+			}
+			req := httptest.NewRequest(http.MethodGet, "/workspaces/"+wsID.String()+"/nodes/auth-codes", nil)
+			req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{UserID: uuid.New(), AuthKind: auth.AuthCookie}))
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200 for %s, got %d: %s", role, rec.Code, rec.Body.String())
+			}
+		})
+	}
+}

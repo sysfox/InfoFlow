@@ -142,7 +142,10 @@ func (h *Handler) CreateAuthCode(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusCreated, resp)
 }
 
+var listAuthCodesFn = (*Handler).queryAuthCodes
+
 // ListAuthCodes returns all authorization codes in a workspace (without secrets).
+// Restricted to workspace owner/admin roles.
 func (h *Handler) ListAuthCodes(w http.ResponseWriter, r *http.Request) {
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
 	if err != nil {
@@ -150,20 +153,28 @@ func (h *Handler) ListAuthCodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := auth.MustPrincipal(r.Context())
-	if _, err := auth.RequireWorkspaceRole(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin, auth.RoleMember); err != nil {
+	if _, err := requireWorkspaceRoleFn(r.Context(), h.db, wsID, p.UserID, auth.RoleOwner, auth.RoleAdmin); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 
-	rows, err := h.db.Query(r.Context(), `
+	list, err := listAuthCodesFn(h, r.Context(), wsID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteList(w, http.StatusOK, list, int64(len(list)), len(list), 0)
+}
+
+func (h *Handler) queryAuthCodes(ctx context.Context, wsID uuid.UUID) ([]NodeAuthCodeDTO, error) {
+	rows, err := h.db.Query(ctx, `
 		SELECT id, workspace_id, label, code_prefix, node_group, node_kind, max_uses, used_count, expires_at, revoked_at, created_by, created_at
 		FROM node_auth_codes
 		WHERE workspace_id = $1
 		ORDER BY created_at DESC
 	`, wsID)
 	if err != nil {
-		httpx.WriteError(w, err)
-		return
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -174,17 +185,15 @@ func (h *Handler) ListAuthCodes(w http.ResponseWriter, r *http.Request) {
 			&dto.ID, &dto.WorkspaceID, &dto.Label, &dto.CodePrefix, &dto.NodeGroup, &dto.NodeKind,
 			&dto.MaxUses, &dto.UsedCount, &dto.ExpiresAt, &dto.RevokedAt, &dto.CreatedBy, &dto.CreatedAt,
 		); scanErr != nil {
-			httpx.WriteError(w, scanErr)
-			return
+			return nil, scanErr
 		}
 		dto.NodeKind = normalizeNodeKind(dto.NodeKind)
 		list = append(list, dto)
 	}
 	if err := rows.Err(); err != nil {
-		httpx.WriteError(w, err)
-		return
+		return nil, err
 	}
-	httpx.WriteList(w, http.StatusOK, list, int64(len(list)), len(list), 0)
+	return list, nil
 }
 
 // DeleteAuthCode permanently deletes an authorization code record (active, expired,

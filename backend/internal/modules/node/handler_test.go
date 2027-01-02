@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
 	"github.com/infoflow/infoflow/backend/internal/db"
+	"github.com/infoflow/infoflow/backend/internal/httpx"
 )
 
 func TestParseNextRun(t *testing.T) {
@@ -688,36 +689,36 @@ func TestAuditLogsHideComputeDetailsFromOtherMembers(t *testing.T) {
 	r := chi.NewRouter()
 	r.Get("/workspaces/{wsId}/nodes/audit-logs", h.ListAuditLogs)
 
-	// Member (userA) sees only userA's compute/mcp audit rows.
-	requireWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID, _ ...string) (string, error) {
-		return auth.RoleMember, nil
+	// Member (userA) and Guest are rejected with 403; only owner/admin roles are allowed.
+	var allowedRoles []string
+	requireWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID, allowed ...string) (string, error) {
+		allowedRoles = append([]string(nil), allowed...)
+		return "", httpx.Forbidden("FORBIDDEN", "insufficient workspace permissions")
 	}
 	reqMember := httptest.NewRequest(http.MethodGet, "/workspaces/"+wsID.String()+"/nodes/audit-logs", nil)
 	reqMember = reqMember.WithContext(auth.ContextWithPrincipal(reqMember.Context(), auth.Principal{UserID: userA, AuthKind: auth.AuthCookie}))
 	recMember := httptest.NewRecorder()
 	r.ServeHTTP(recMember, reqMember)
-	if recMember.Code != http.StatusOK {
-		t.Fatalf("member audit list expected 200, got %d: %s", recMember.Code, recMember.Body.String())
+	if recMember.Code != http.StatusForbidden {
+		t.Fatalf("member audit list expected 403, got %d: %s", recMember.Code, recMember.Body.String())
 	}
-	if gotIncludeAll {
-		t.Fatal("expected includeAllCompute=false for RoleMember")
+	if len(allowedRoles) != 2 || allowedRoles[0] != auth.RoleOwner || allowedRoles[1] != auth.RoleAdmin {
+		t.Fatalf("expected ListAuditLogs to require [owner admin], got %v", allowedRoles)
 	}
-	var memberResp struct {
-		Data []NodeAuditLogDTO `json:"data"`
-		Meta struct {
-			Total int64 `json:"total"`
-		} `json:"meta"`
+
+	// Owner sees all rows.
+	requireWorkspaceRoleFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID, _ ...string) (string, error) {
+		return auth.RoleOwner, nil
 	}
-	if err := json.Unmarshal(recMember.Body.Bytes(), &memberResp); err != nil {
-		t.Fatalf("decode member response failed: %v", err)
+	reqOwner := httptest.NewRequest(http.MethodGet, "/workspaces/"+wsID.String()+"/nodes/audit-logs", nil)
+	reqOwner = reqOwner.WithContext(auth.ContextWithPrincipal(reqOwner.Context(), auth.Principal{UserID: userA, AuthKind: auth.AuthCookie}))
+	recOwner := httptest.NewRecorder()
+	r.ServeHTTP(recOwner, reqOwner)
+	if recOwner.Code != http.StatusOK {
+		t.Fatalf("owner audit list expected 200, got %d: %s", recOwner.Code, recOwner.Body.String())
 	}
-	if len(memberResp.Data) != 2 || memberResp.Meta.Total != 2 {
-		t.Fatalf("expected RoleMember to see 2 own rows, got len=%d total=%d", len(memberResp.Data), memberResp.Meta.Total)
-	}
-	for _, row := range memberResp.Data {
-		if row.ActorUserID == nil || *row.ActorUserID != userA {
-			t.Fatalf("RoleMember leaked row belonging to another user: %+v", row)
-		}
+	if !gotIncludeAll {
+		t.Fatal("expected includeAllCompute=true for RoleOwner")
 	}
 
 	// Admin sees both userA's and userB's rows.
