@@ -107,9 +107,9 @@
   --bg-layer-transparent-selected: rgba(96, 165, 250, 0.16);
   --bg-backdrop: rgba(0, 0, 0, 0.65);
 
-  --bg-accent-primary: #3b82f6;
-  --bg-accent-primary-hover: #2563eb;
-  --bg-accent-primary-active: #1d4ed8;
+  --bg-accent-primary: #2563eb;
+  --bg-accent-primary-hover: #1d4ed8;
+  --bg-accent-primary-active: #1e40af;
   --bg-accent-subtle: rgba(59, 130, 246, 0.16);
 
   --bg-info-primary: #0ea5e9;
