@@ -252,6 +252,79 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+const maxBlockingCycleDepth = 32
+
+type blockingEdge struct {
+	Blocker uuid.UUID
+	Blocked uuid.UUID
+}
+
+// normalizeBlockingEdge maps blocks/blocked_by to a directed (blocker -> blocked) edge.
+func normalizeBlockingEdge(sourceID, targetID uuid.UUID, relType string) (blocker, blocked uuid.UUID, ok bool) {
+	switch relType {
+	case "blocks":
+		return sourceID, targetID, true
+	case "blocked_by":
+		return targetID, sourceID, true
+	default:
+		return uuid.Nil, uuid.Nil, false
+	}
+}
+
+// wouldCreateBlockingCycle reports whether adding (newBlocker -> newBlocked) introduces a cycle.
+func wouldCreateBlockingCycle(edges []blockingEdge, newBlocker, newBlocked uuid.UUID) bool {
+	if newBlocker == newBlocked {
+		return true
+	}
+	adj := make(map[uuid.UUID][]uuid.UUID, len(edges))
+	for _, e := range edges {
+		adj[e.Blocker] = append(adj[e.Blocker], e.Blocked)
+	}
+	visited := map[uuid.UUID]bool{newBlocked: true}
+	queue := []uuid.UUID{newBlocked}
+	for len(queue) > 0 {
+		curr := queue[0]
+		queue = queue[1:]
+		for _, next := range adj[curr] {
+			if next == newBlocker {
+				return true
+			}
+			if !visited[next] {
+				visited[next] = true
+				queue = append(queue, next)
+			}
+		}
+	}
+	return false
+}
+
+func (h *Handler) hasBlockingCycle(ctx context.Context, wsID, sourceID, targetID uuid.UUID, relType string) (bool, error) {
+	newBlocker, newBlocked, ok := normalizeBlockingEdge(sourceID, targetID, relType)
+	if !ok {
+		return false, nil
+	}
+	var createsCycle bool
+	err := h.db.QueryRow(ctx, `
+		WITH RECURSIVE blocking_edges(blocker_id, blocked_id) AS (
+			SELECT
+				CASE WHEN relation_type = 'blocks' THEN source_issue_id ELSE target_issue_id END,
+				CASE WHEN relation_type = 'blocks' THEN target_issue_id ELSE source_issue_id END
+			FROM issue_relations
+			WHERE workspace_id = $1 AND relation_type IN ('blocks', 'blocked_by')
+		),
+		walk(node_id, depth, path) AS (
+			SELECT $2::uuid, 0, ARRAY[$2::uuid]
+			UNION ALL
+			SELECT e.blocked_id, w.depth + 1, w.path || e.blocked_id
+			FROM walk w
+			JOIN blocking_edges e ON e.blocker_id = w.node_id
+			WHERE w.depth < $4 AND NOT (e.blocked_id = ANY(w.path))
+		)
+		SELECT EXISTS (SELECT 1 FROM walk WHERE node_id = $3::uuid)
+	`, wsID, newBlocked, newBlocker, maxBlockingCycleDepth).Scan(&createsCycle)
+	return createsCycle, err
+}
+
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	wsID, projID, issueID, principal, err := h.requireIssueAccess(r, true)
 	if err != nil {
@@ -304,6 +377,18 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		httpx.WriteError(w, httpx.NotFound("target issue not found"))
+		return
+	}
+	if !targetAccess.CanWrite {
+		httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions on target project"))
+		return
+	}
+
+	if createsCycle, err := h.hasBlockingCycle(ctx, wsID, issueID, req.TargetIssueID, relType); err != nil {
+		httpx.WriteError(w, err)
+		return
+	} else if createsCycle {
+		httpx.WriteError(w, httpx.Conflict("RELATION_CYCLE", "circular blocking dependency detected"))
 		return
 	}
 

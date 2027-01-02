@@ -65,3 +65,47 @@ func TestHandlerRejectsInvalidUUIDParams(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeBlockingEdge(t *testing.T) {
+	a, b := uuid.New(), uuid.New()
+	bl, bd, ok := normalizeBlockingEdge(a, b, "blocks")
+	if !ok || bl != a || bd != b {
+		t.Fatalf("blocks edge = (%v, %v, %v), want (%v, %v, true)", bl, bd, ok, a, b)
+	}
+	bl, bd, ok = normalizeBlockingEdge(a, b, "blocked_by")
+	if !ok || bl != b || bd != a {
+		t.Fatalf("blocked_by edge = (%v, %v, %v), want (%v, %v, true)", bl, bd, ok, b, a)
+	}
+	if _, _, ok := normalizeBlockingEdge(a, b, "relates_to"); ok {
+		t.Fatal("relates_to must not produce a blocking edge")
+	}
+}
+
+func TestWouldCreateBlockingCycle(t *testing.T) {
+	a, b, c, d := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	// Existing chain: A -> B -> C
+	edges := []blockingEdge{
+		{Blocker: a, Blocked: b},
+		{Blocker: b, Blocked: c},
+	}
+
+	// Self loop
+	if !wouldCreateBlockingCycle(edges, a, a) {
+		t.Fatal("expected self edge to be detected as cycle")
+	}
+	// Direct reverse C -> B
+	if !wouldCreateBlockingCycle(edges, c, b) {
+		t.Fatal("expected direct reverse C->B to be detected as cycle")
+	}
+	// Transitive cycle C -> A (since A -> B -> C)
+	if !wouldCreateBlockingCycle(edges, c, a) {
+		t.Fatal("expected transitive cycle C->A to be detected")
+	}
+	// Valid extension C -> D and parallel edge A -> C
+	if wouldCreateBlockingCycle(edges, c, d) {
+		t.Fatal("unexpected cycle for C->D")
+	}
+	if wouldCreateBlockingCycle(edges, a, c) {
+		t.Fatal("unexpected cycle for diamond/parallel A->C")
+	}
+}
