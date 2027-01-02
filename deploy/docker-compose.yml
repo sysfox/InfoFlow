@@ -8,10 +8,10 @@
 # Required secrets (set in environment or .env before starting):
 #   POSTGRES_PASSWORD=<strong-password>
 #   REDIS_PASSWORD=<strong-password>
+#   INFOFLOW_SIGNING_SECRET=<32+-byte-hex-secret>   # e.g. openssl rand -hex 32
 #
 # Recommended for production deployments:
 #   INFOFLOW_PUBLIC_URL=https://infoflow.example.com
-#   INFOFLOW_SIGNING_SECRET=<32+-byte-hex-secret>   # e.g. openssl rand -hex 32
 #   INFOFLOW_COOKIE_SECURE=true                     # set false only for local HTTP dev
 #
 # Examples:
@@ -37,7 +37,7 @@ x-frontend-common: &frontend-common
       VITE_API_BASE_URL: "${VITE_API_BASE_URL:-}"
   restart: unless-stopped
   ports:
-    - "${WEB_PORT:-3000}:80"
+    - "${BIND_ADDR:-127.0.0.1}:${WEB_PORT:-3000}:80"
 
 services:
   postgres:
@@ -118,14 +118,12 @@ services:
       # Default secure cookies for production; set INFOFLOW_COOKIE_SECURE=false only for local HTTP dev.
       INFOFLOW_COOKIE_SECURE: "${INFOFLOW_COOKIE_SECURE:-true}"
       # Set a persistent random secret in production so signed download URLs and webhook signatures survive restarts.
-      INFOFLOW_SIGNING_SECRET: "${INFOFLOW_SIGNING_SECRET:-}"
+      INFOFLOW_SIGNING_SECRET: "${INFOFLOW_SIGNING_SECRET:?set INFOFLOW_SIGNING_SECRET in environment or .env}"
       INFOFLOW_UPLOAD_DIR: "/app/data/uploads"
       INFOFLOW_BACKUP_DIR: "/app/data/backups"
       INFOFLOW_REPORT_DIR: "/app/data/reports"
       INFOFLOW_AGENT_RELEASES_DIR: "/app/data/agent-releases"
       INFOFLOW_SERVE_UI: "false"
-    ports:
-      - "${API_PORT:-8080}:8080"
     volumes:
       - uploads_data:/app/data/uploads
       - backups_data:/app/data/backups
@@ -162,7 +160,7 @@ services:
       INFOFLOW_CORS_ORIGINS: "${INFOFLOW_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}"
       INFOFLOW_ALLOW_REGISTRATION: "${INFOFLOW_ALLOW_REGISTRATION:-false}"
       INFOFLOW_COOKIE_SECURE: "${INFOFLOW_COOKIE_SECURE:-true}"
-      INFOFLOW_SIGNING_SECRET: "${INFOFLOW_SIGNING_SECRET:-}"
+      INFOFLOW_SIGNING_SECRET: "${INFOFLOW_SIGNING_SECRET:?set INFOFLOW_SIGNING_SECRET in environment or .env}"
       INFOFLOW_UPLOAD_DIR: "/app/data/uploads"
       INFOFLOW_BACKUP_DIR: "/app/data/backups"
       INFOFLOW_BACKUP_INTERVAL: "${INFOFLOW_BACKUP_INTERVAL:-24h}"
@@ -174,8 +172,6 @@ services:
       INFOFLOW_REPORT_WEBHOOK_SECRET: "${INFOFLOW_REPORT_WEBHOOK_SECRET:-}"
       INFOFLOW_AGENT_RELEASES_DIR: "/app/data/agent-releases"
       INFOFLOW_SERVE_UI: "false"
-    ports:
-      - "${API_PORT:-8080}:8080"
     volumes:
       - uploads_data:/app/data/uploads
       - backups_data:/app/data/backups
@@ -215,14 +211,14 @@ services:
       INFOFLOW_CORS_ORIGINS: "${INFOFLOW_CORS_ORIGINS:-}"
       INFOFLOW_ALLOW_REGISTRATION: "${INFOFLOW_ALLOW_REGISTRATION:-false}"
       INFOFLOW_COOKIE_SECURE: "${INFOFLOW_COOKIE_SECURE:-true}"
-      INFOFLOW_SIGNING_SECRET: "${INFOFLOW_SIGNING_SECRET:-}"
+      INFOFLOW_SIGNING_SECRET: "${INFOFLOW_SIGNING_SECRET:?set INFOFLOW_SIGNING_SECRET in environment or .env}"
       INFOFLOW_UPLOAD_DIR: "/app/data/uploads"
       INFOFLOW_BACKUP_DIR: "/app/data/backups"
       INFOFLOW_REPORT_DIR: "/app/data/reports"
       INFOFLOW_AGENT_RELEASES_DIR: "/app/data/agent-releases"
       INFOFLOW_SERVE_UI: "true"
     ports:
-      - "${APP_PORT:-8080}:8080"
+      - "${BIND_ADDR:-127.0.0.1}:${APP_PORT:-8080}:8080"
     volumes:
       - uploads_data:/app/data/uploads
       - backups_data:/app/data/backups
