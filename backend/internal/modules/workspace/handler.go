@@ -225,12 +225,15 @@ type Invite struct {
 }
 
 type InvitePreview struct {
-	WorkspaceName string    `json:"workspace_name"`
-	WorkspaceSlug string    `json:"workspace_slug"`
-	Role          string    `json:"role"`
-	EmailRequired bool      `json:"email_required"`
-	EmailHint     string    `json:"email_hint,omitempty"`
-	ExpiresAt     time.Time `json:"expires_at"`
+	WorkspaceName     string    `json:"workspace_name"`
+	WorkspaceSlug     string    `json:"workspace_slug"`
+	Role              string    `json:"role"`
+	InviterName       string    `json:"inviter_name,omitempty"`
+	TargetProjectName string    `json:"target_project_name,omitempty"`
+	ProjectNames      []string  `json:"project_names,omitempty"`
+	EmailRequired     bool      `json:"email_required"`
+	EmailHint         string    `json:"email_hint,omitempty"`
+	ExpiresAt         time.Time `json:"expires_at"`
 }
 
 type AcceptedUser struct {
@@ -1307,20 +1310,26 @@ func (h *Handler) PreviewInvite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var (
-		wsName    string
-		wsSlug    string
-		role      string
-		email     *string
-		maxUses   *int
-		useCount  int
-		expiresAt time.Time
+		wsID        uuid.UUID
+		wsName      string
+		wsSlug      string
+		role        string
+		email       *string
+		projectIDs  []uuid.UUID
+		inviterName string
+		maxUses     *int
+		useCount    int
+		expiresAt   time.Time
 	)
 	err := h.db.QueryRow(r.Context(), `
-		SELECT w.name, w.slug, i.role, i.email, i.max_uses, i.use_count, i.expires_at
+		SELECT i.workspace_id, w.name, w.slug, i.role, i.email, i.project_ids,
+		       COALESCE(NULLIF(BTRIM(u.name), ''), ''),
+		       i.max_uses, i.use_count, i.expires_at
 		FROM workspace_invites i
 		JOIN workspaces w ON w.id = i.workspace_id
+		LEFT JOIN users u ON u.id = i.invited_by
 		WHERE i.token_hash = $1
-	`, tokenHash).Scan(&wsName, &wsSlug, &role, &email, &maxUses, &useCount, &expiresAt)
+	`, tokenHash).Scan(&wsID, &wsName, &wsSlug, &role, &email, &projectIDs, &inviterName, &maxUses, &useCount, &expiresAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.WriteError(w, httpx.NotFound("invite not found"))
@@ -1339,18 +1348,57 @@ func (h *Handler) PreviewInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var projectNames []string
+	if len(projectIDs) > 0 {
+		pRows, pErr := h.db.Query(r.Context(), `
+			SELECT name FROM projects
+			WHERE workspace_id = $1 AND id = ANY($2::uuid[])
+			ORDER BY name ASC
+		`, wsID, projectIDs)
+		if pErr != nil {
+			httpx.WriteError(w, pErr)
+			return
+		}
+		defer pRows.Close()
+		for pRows.Next() {
+			var pn string
+			if scanErr := pRows.Scan(&pn); scanErr != nil {
+				httpx.WriteError(w, scanErr)
+				return
+			}
+			if pn = strings.TrimSpace(pn); pn != "" {
+				projectNames = append(projectNames, pn)
+			}
+		}
+		if rErr := pRows.Err(); rErr != nil {
+			httpx.WriteError(w, rErr)
+			return
+		}
+	}
+
+	preview := buildInvitePreview(wsName, wsSlug, role, inviterName, email, projectNames, expiresAt)
+	httpx.WriteJSON(w, http.StatusOK, preview)
+}
+
+func buildInvitePreview(wsName, wsSlug, role, inviterName string, email *string, projectNames []string, expiresAt time.Time) InvitePreview {
 	preview := InvitePreview{
 		WorkspaceName: wsName,
 		WorkspaceSlug: wsSlug,
 		Role:          role,
+		InviterName:   strings.TrimSpace(inviterName),
 		EmailRequired: email != nil,
 		ExpiresAt:     expiresAt,
+	}
+	if len(projectNames) > 0 {
+		preview.ProjectNames = projectNames
+		if len(projectNames) == 1 {
+			preview.TargetProjectName = projectNames[0]
+		}
 	}
 	if email != nil {
 		preview.EmailHint = maskEmail(*email)
 	}
-
-	httpx.WriteJSON(w, http.StatusOK, preview)
+	return preview
 }
 
 const (
