@@ -42,6 +42,8 @@
     "lock": "锁定",
     "saveTitle": "保存文档 (Ctrl+S)",
     "save": "保存",
+    "exportMarkdown": "导出 Markdown (.md)",
+    "tocTitle": "目录大纲",
     "dismissError": "关闭错误提示"
   },
   "status": {

@@ -7,6 +7,7 @@ import {
   type ChangeEvent,
   type FormEvent,
   type ImgHTMLAttributes,
+  type ReactNode,
 } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -19,12 +20,14 @@ import {
   ChevronDown,
   ChevronRight,
   Columns2,
+  Download,
   Eye,
   FilePlus2,
   FileText,
   History,
   ImagePlus,
   LayoutTemplate,
+  ListTree,
   Lock,
   MessageSquare,
   PanelLeft,
@@ -209,8 +212,84 @@ function PageMarkdownImage({
   );
 }
 
-function createMarkdownComponents(wsId?: string): Components {
+interface TocHeading {
+  level: 1 | 2 | 3;
+  text: string;
+  id: string;
+}
+
+function slugifyHeading(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[`*_~]/g, "")
+    .replace(/[^\p{L}\p{N}\s-]/gu, "")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  return cleaned || "section";
+}
+
+function extractMarkdownHeadings(markdown: string): TocHeading[] {
+  const headings: TocHeading[] = [];
+  const counts = new Map<string, number>();
+  let inFence = false;
+  for (const line of markdown.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (/^(```|~~~)/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const match = /^(#{1,3})\s+(.+?)\s*#*$/.exec(trimmed);
+    if (!match) continue;
+    const level = match[1].length as 1 | 2 | 3;
+    const text = match[2].replace(/[`*_~]/g, "").trim();
+    if (!text) continue;
+    const base = slugifyHeading(text);
+    const seen = counts.get(base) ?? 0;
+    counts.set(base, seen + 1);
+    const id = seen === 0 ? `wiki-h-${base}` : `wiki-h-${base}-${seen}`;
+    headings.push({ level, text, id });
+  }
+  return headings;
+}
+
+function extractNodeText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractNodeText).join("");
+  if (node && typeof node === "object" && "props" in node) {
+    return extractNodeText((node as { props?: { children?: ReactNode } }).props?.children);
+  }
+  return "";
+}
+
+function sanitizeMarkdownFilename(title: string): string {
+  const base = title
+    .trim()
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "-")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 80);
+  return `${base || "page"}.md`;
+}
+
+function createMarkdownComponents(wsId?: string, headingIdQueue?: () => string | undefined): Components {
+  const makeHeading =
+    (Tag: "h1" | "h2" | "h3") =>
+    ({ children, ...props }: { children?: ReactNode }) => {
+      const id = headingIdQueue?.() ?? `wiki-h-${slugifyHeading(extractNodeText(children))}`;
+      return (
+        <Tag {...props} id={id} className="scroll-mt-4">
+          {children}
+        </Tag>
+      );
+    };
   return {
+    h1: makeHeading("h1"),
+    h2: makeHeading("h2"),
+    h3: makeHeading("h3"),
     img: ({ src, alt, ...props }) => <PageMarkdownImage {...props} wsId={wsId} src={src} alt={alt} />,
     a: ({ href, children, ...props }) => {
       const safe =
@@ -325,7 +404,7 @@ export function PagesPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
-  const markdownComponents = useMemo(() => createMarkdownComponents(wsId), [wsId]);
+
 
   const isProjectMode = Boolean(projId);
   const scopeKey = projId ?? "workspace";
@@ -337,6 +416,7 @@ export function PagesPage() {
   const [isCompactViewport, setIsCompactViewport] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth < 768 : false
   );
+  const [tocOpen, setTocOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 768 : true
   );
@@ -459,6 +539,27 @@ export function PagesPage() {
   const pageTree = useMemo(() => buildPageTree(filteredPages), [filteredPages, i18n.language]);
 
   const selectedPage = selectedPageId ? pageMap.get(selectedPageId) ?? null : null;
+
+  const previewHeadings = useMemo(() => extractMarkdownHeadings(draftContent), [draftContent]);
+  const markdownComponents = useMemo(() => {
+    let cursor = 0;
+    return createMarkdownComponents(wsId, () => previewHeadings[cursor++]?.id);
+  }, [wsId, previewHeadings]);
+
+  const handleExportMarkdown = useCallback(() => {
+    if (!selectedPage) return;
+    const title = draftTitle.trim() || selectedPage.title || "page";
+    const body = draftContent.trimStart().startsWith("# ") ? draftContent : `# ${title}\n\n${draftContent}`;
+    const blob = new Blob([body], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = sanitizeMarkdownFilename(title);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }, [selectedPage, draftTitle, draftContent]);
 
   // Respond to ?page= query param changes (e.g. from CommandPalette navigation)
   useEffect(() => {
@@ -1187,6 +1288,16 @@ export function PagesPage() {
                 <MessageSquare className="h-3.5 w-3.5" />
               </Button>
 
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={handleExportMarkdown}
+                title={t("toolbar.exportMarkdown")}
+                aria-label={t("toolbar.exportMarkdown")}
+              >
+                <Download className="h-3.5 w-3.5" />
+              </Button>
+
               {canEditCurrent && (
                 <Button
                   variant="ghost"
@@ -1392,6 +1503,51 @@ export function PagesPage() {
 
               {(effectiveMode === "preview" || effectiveMode === "split") && (
                 <div className="h-full overflow-y-auto scrollbar-sm px-4 sm:px-6 py-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] bg-surface-1/30">
+                  {previewHeadings.length >= 2 && (
+                    <div className="mb-4 rounded-md border border-subtle bg-layer-1/80">
+                      <button
+                        type="button"
+                        onClick={() => setTocOpen((v) => !v)}
+                        aria-expanded={tocOpen}
+                        className="flex w-full items-center justify-between px-3 py-1.5 text-12 font-medium text-secondary hover:text-primary transition-colors"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <ListTree className="h-3.5 w-3.5 text-icon-tertiary" />
+                          {t("toolbar.tocTitle")}
+                          <span className="text-11 text-tertiary">({previewHeadings.length})</span>
+                        </span>
+                        {tocOpen ? (
+                          <ChevronDown className="h-3.5 w-3.5 text-icon-tertiary" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5 text-icon-tertiary" />
+                        )}
+                      </button>
+                      {tocOpen && (
+                        <nav
+                          aria-label={t("toolbar.tocTitle")}
+                          className="border-t border-subtle px-2 py-1.5 space-y-0.5 max-h-56 overflow-y-auto scrollbar-sm"
+                        >
+                          {previewHeadings.map((h) => (
+                            <button
+                              key={h.id}
+                              type="button"
+                              onClick={() => {
+                                const el = document.getElementById(h.id);
+                                el?.scrollIntoView({ behavior: "smooth", block: "start" });
+                              }}
+                              className={cn(
+                                "block w-full truncate rounded px-2 py-1 text-left text-12 text-secondary hover:bg-surface-1 hover:text-primary transition-colors",
+                                h.level === 2 && "pl-5",
+                                h.level === 3 && "pl-8 text-11 text-tertiary"
+                              )}
+                            >
+                              {h.text}
+                            </button>
+                          ))}
+                        </nav>
+                      )}
+                    </div>
+                  )}
                   {draftContent.trim() ? (
                     <article className="if-prose max-w-none">
                       <ReactMarkdown

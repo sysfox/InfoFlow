@@ -42,6 +42,8 @@
     "lock": "Lock",
     "saveTitle": "Save page (Ctrl+S)",
     "save": "Save",
+    "exportMarkdown": "Export Markdown (.md)",
+    "tocTitle": "Table of contents",
     "dismissError": "Dismiss error"
   },
   "status": {
