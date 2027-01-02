@@ -324,10 +324,13 @@ func buildChannelMessageSearchArgs(
 	scope = "c.workspace_id = $1"
 
 	// Private channel visibility matches channel.Handler.ListChannels:
-	// - workspace managers see all private channels
+	// - 1v1 DM channels (slug "dm:<u1>:<u2>"): strictly visible to the two participants only
+	// - workspace managers see all non-DM private channels
 	// - workspace private channel: creator only
 	// - project private channel: project admin, or creator with project write role
-	privClause := `(c.is_private = FALSE OR $3 = TRUE`
+	privClause := `(
+		(c.project_id IS NULL AND c.slug LIKE 'dm:%' AND (SPLIT_PART(c.slug, ':', 2) = $2::text OR SPLIT_PART(c.slug, ':', 3) = $2::text))
+		OR (c.slug NOT LIKE 'dm:%' AND (c.is_private = FALSE OR $3 = TRUE`
 	if !isManager {
 		privClause += ` OR (c.project_id IS NULL AND c.created_by = $2)`
 		privClause += ` OR (c.project_id IS NOT NULL AND EXISTS (
@@ -344,7 +347,7 @@ func buildChannelMessageSearchArgs(
 			))`
 		}
 	}
-	privClause += `)`
+	privClause += `)))`
 	scope += " AND " + privClause
 
 	switch {

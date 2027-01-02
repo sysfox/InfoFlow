@@ -68,6 +68,10 @@ func channelMessageURL(wsID uuid.UUID, projectID *uuid.UUID, channelID uuid.UUID
 func isUserAllowedInChannel(ch Channel, userID uuid.UUID, wsRole string, pa *auth.ProjectAccess) bool {
 	isCreator := ch.CreatedBy != nil && *ch.CreatedBy == userID
 	if ch.ProjectID == nil {
+		if isDMChannelSlug(ch.Slug) {
+			_, ok := computeDMChannelAccess(wsRole, ch.Slug, userID)
+			return ok
+		}
 		_, ok := computeWorkspaceChannelAccess(wsRole, ch.IsPrivate, isCreator)
 		return ok
 	}

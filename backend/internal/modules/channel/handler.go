@@ -50,6 +50,7 @@ func NewHandler(db *db.Manager, broker *realtime.Broker) *Handler {
 func (h *Handler) RegisterRoutes(r chi.Router) {
 	r.Get("/workspaces/{wsId}/channels", h.ListChannels)
 	r.Post("/workspaces/{wsId}/channels", h.CreateChannel)
+	r.Post("/workspaces/{wsId}/channels/dm", h.CreateOrGetDM)
 	r.Get("/workspaces/{wsId}/channels/{channelId}", h.GetChannel)
 	r.Patch("/workspaces/{wsId}/channels/{channelId}", h.UpdateChannel)
 	r.Delete("/workspaces/{wsId}/channels/{channelId}", h.DeleteChannel)
@@ -295,7 +296,14 @@ func (h *Handler) fetchChannelAndAccess(ctx context.Context, wsID, channelID, us
 		return ch, acc, nil
 	}
 
-	// Workspace-scoped channel
+	// Workspace-scoped channel (1v1 DM channels use strict 2-participant ACL).
+	if isDMChannelSlug(ch.Slug) {
+		acc, ok := computeDMChannelAccess(wsRole, ch.Slug, userID)
+		if !ok {
+			return Channel{}, channelAccess{}, httpx.NotFound("channel not found")
+		}
+		return ch, acc, nil
+	}
 	acc, ok := computeWorkspaceChannelAccess(wsRole, ch.IsPrivate, isCreator)
 	if !ok {
 		return Channel{}, channelAccess{}, httpx.NotFound("channel not found")
@@ -401,7 +409,11 @@ func (h *Handler) ListChannels(w http.ResponseWriter, r *http.Request) {
 		}
 		isCreator := ch.CreatedBy != nil && *ch.CreatedBy == principal.UserID
 		if ch.ProjectID == nil {
-			if _, ok := computeWorkspaceChannelAccess(wsRole, ch.IsPrivate, isCreator); !ok {
+			if isDMChannelSlug(ch.Slug) {
+				if _, ok := computeDMChannelAccess(wsRole, ch.Slug, principal.UserID); !ok {
+					continue
+				}
+			} else if _, ok := computeWorkspaceChannelAccess(wsRole, ch.IsPrivate, isCreator); !ok {
 				continue
 			}
 		} else {
@@ -574,6 +586,10 @@ func (h *Handler) UpdateChannel(w http.ResponseWriter, r *http.Request) {
 		ch.Name = name
 	}
 	if req.Slug != nil {
+		if isDMChannelSlug(ch.Slug) {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_SLUG", "direct message channel slug cannot be changed"))
+			return
+		}
 		slug := normalizeSlug(*req.Slug, "")
 		if !slugRe.MatchString(slug) {
 			httpx.WriteError(w, httpx.BadRequest("INVALID_SLUG", "slug must be 1-64 lowercase letters, digits, hyphens, or underscores"))
