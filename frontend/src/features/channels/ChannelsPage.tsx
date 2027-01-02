@@ -6,10 +6,12 @@ import {
   Archive,
   ChevronLeft,
   Hash,
+  ListTodo,
   Lock,
   MessageSquare,
   Pin,
   Plus,
+  Search,
   Send,
   SmilePlus,
   Trash2,
@@ -31,12 +33,14 @@ import {
   channelKeys,
   createChannel,
   createMessage,
+  createTaskFromMessage,
   deleteChannel,
   deleteMessage,
   fetchChannels,
   fetchMessages,
   fetchWorkspace,
   fetchWorkspaceMembers,
+  fetchWorkspaceProjects,
   setMessagePin,
   toggleMessageReaction,
   updateChannel,
@@ -58,6 +62,13 @@ export function ChannelsPage() {
   const [showArchived, setShowArchived] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pinnedOnly, setPinnedOnly] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [taskModalOpen, setTaskModalOpen] = useState(false);
+  const [taskProjectId, setTaskProjectId] = useState("");
+  const [taskTitle, setTaskTitle] = useState("");
+  const [taskDescription, setTaskDescription] = useState("");
+  const [taskNotice, setTaskNotice] = useState<string | null>(null);
   const [threadParent, setThreadParent] = useState<ChannelMessage | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [mobileView, setMobileView] = useState<"list" | "chat">("list");
@@ -158,9 +169,31 @@ export function ChannelsPage() {
     [channels, selectedId]
   );
 
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebouncedSearch(searchQuery.trim()), 200);
+    return () => window.clearTimeout(id);
+  }, [searchQuery]);
+
+  const projectsQuery = useQuery({
+    queryKey: channelKeys.projects(wsId ?? ""),
+    queryFn: () => fetchWorkspaceProjects(wsId!),
+    enabled: Boolean(wsId && canWrite && taskModalOpen),
+    staleTime: 60_000,
+  });
+
+  useEffect(() => {
+    if (!taskModalOpen || taskProjectId) return;
+    if (activeChannel?.project_id) {
+      setTaskProjectId(activeChannel.project_id);
+      return;
+    }
+    const first = projectsQuery.data?.[0]?.id;
+    if (first) setTaskProjectId(first);
+  }, [taskModalOpen, taskProjectId, activeChannel?.project_id, projectsQuery.data]);
+
   const messagesQuery = useQuery({
-    queryKey: channelKeys.messages(wsId ?? "", activeChannel?.id ?? "", pinnedOnly),
-    queryFn: () => fetchMessages(wsId!, activeChannel!.id, { pinnedOnly }),
+    queryKey: channelKeys.messages(wsId ?? "", activeChannel?.id ?? "", pinnedOnly, debouncedSearch),
+    queryFn: () => fetchMessages(wsId!, activeChannel!.id, { pinnedOnly, q: debouncedSearch }),
     enabled: Boolean(wsId && activeChannel),
   });
 
@@ -273,6 +306,32 @@ export function ChannelsPage() {
     },
     onError: () => setErrorMsg(t("errors.saveFailed")),
   });
+
+  const createTaskMut = useMutation({
+    mutationFn: () =>
+      createTaskFromMessage(wsId!, taskProjectId, {
+        title: taskTitle.trim(),
+        description: taskDescription.trim(),
+      }),
+    onSuccess: (created) => {
+      setErrorMsg(null);
+      setTaskModalOpen(false);
+      setTaskNotice(
+        created.identifier ? `${t("taskCreated")}: ${created.identifier}` : t("taskCreated")
+      );
+      window.setTimeout(() => setTaskNotice(null), 4000);
+    },
+    onError: () => setErrorMsg(t("errors.saveFailed")),
+  });
+
+  const openTaskFromMessage = (msg: ChannelMessage) => {
+    const firstLine = (msg.body.split("\n").find((l) => l.trim().length > 0) ?? msg.body).trim();
+    const cleanedTitle = firstLine.replace(/^#+\s*/, "").slice(0, 120);
+    setTaskTitle(cleanedTitle);
+    setTaskDescription(msg.body);
+    setTaskProjectId(activeChannel?.project_id ?? projectsQuery.data?.[0]?.id ?? "");
+    setTaskModalOpen(true);
+  };
 
   if (!wsId) return null;
 
@@ -409,6 +468,17 @@ export function ChannelsPage() {
               )}
 
               <div className="ml-auto flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                {canWrite && (
+                  <button
+                    type="button"
+                    aria-label={t("createTask")}
+                    title={t("createTask")}
+                    onClick={() => openTaskFromMessage(msg)}
+                    className="rounded p-1 text-tertiary hover:bg-layer-2 hover:text-primary"
+                  >
+                    <ListTodo className="h-3.5 w-3.5" />
+                  </button>
+                )}
                 {canWrite && !isReply && (
                   <button
                     type="button"
@@ -572,6 +642,30 @@ export function ChannelsPage() {
                 )}
               </div>
               <div className="flex items-center gap-1.5">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-tertiary" />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={t("searchPlaceholder")}
+                    aria-label={t("searchPlaceholder")}
+                    className="h-7 w-36 rounded-md border border-subtle bg-canvas pl-7 pr-6 text-12 text-primary placeholder:text-tertiary focus:outline-none focus:ring-1 focus:ring-accent-primary sm:w-48"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      aria-label={tCommon("actions.clear")}
+                      onClick={() => {
+                        setSearchQuery("");
+                        setDebouncedSearch("");
+                      }}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 text-tertiary hover:text-primary"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
                 <Button
                   size="sm"
                   variant={pinnedOnly ? "secondary" : "ghost"}
@@ -608,6 +702,11 @@ export function ChannelsPage() {
             {errorMsg && (
               <div className="mx-4 mt-2 rounded-md border border-danger-primary/30 bg-danger-subtle px-3 py-1.5 text-12 text-danger-primary">
                 {errorMsg}
+              </div>
+            )}
+            {taskNotice && (
+              <div className="mx-4 mt-2 rounded-md border border-success-primary/30 bg-success-subtle px-3 py-1.5 text-12 text-success-primary">
+                {taskNotice}
               </div>
             )}
 
@@ -795,6 +894,70 @@ export function ChannelsPage() {
         </aside>
       )}
 
+      <Modal open={taskModalOpen} onClose={() => setTaskModalOpen(false)} title={t("createTask")}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!taskProjectId || !taskTitle.trim()) return;
+            createTaskMut.mutate();
+          }}
+          className="space-y-3"
+        >
+          <div className="space-y-1">
+            <label htmlFor="channel-task-project" className="text-12 font-medium text-secondary">
+              {t("taskProjectLabel")}
+            </label>
+            <select
+              id="channel-task-project"
+              value={taskProjectId}
+              onChange={(e) => setTaskProjectId(e.target.value)}
+              required
+              className="h-9 w-full rounded-md border border-subtle bg-canvas px-2.5 text-13 text-primary focus:outline-none focus:ring-1 focus:ring-accent-primary"
+            >
+              {(projectsQuery.data ?? []).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.identifier ? `${p.identifier} — ${p.name}` : p.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="channel-task-title" className="text-12 font-medium text-secondary">
+              {t("taskTitleLabel")}
+            </label>
+            <Input
+              id="channel-task-title"
+              value={taskTitle}
+              onChange={(e) => setTaskTitle(e.target.value)}
+              required
+            />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="channel-task-desc" className="text-12 font-medium text-secondary">
+              {t("taskDescriptionLabel")}
+            </label>
+            <textarea
+              id="channel-task-desc"
+              value={taskDescription}
+              onChange={(e) => setTaskDescription(e.target.value)}
+              rows={4}
+              className="w-full rounded-md border border-subtle bg-canvas px-2.5 py-1.5 text-13 text-primary focus:outline-none focus:ring-1 focus:ring-accent-primary"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="ghost" onClick={() => setTaskModalOpen(false)}>
+              {t("cancel")}
+            </Button>
+            <Button
+              type="submit"
+              disabled={!taskProjectId || !taskTitle.trim()}
+              loading={createTaskMut.isPending}
+            >
+              {t("createTask")}
+            </Button>
+          </div>
+        </form>
+      </Modal>
       <Modal open={createOpen} onClose={() => setCreateOpen(false)} title={t("createChannel")}>
         <form
           onSubmit={(e) => {

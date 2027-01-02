@@ -34,6 +34,12 @@
   "edited": "（已编辑）",
   "addReaction": "添加回应",
   "mentionAll": "通知所有人",
+  "searchPlaceholder": "搜索消息...",
+  "createTask": "转为任务",
+  "taskProjectLabel": "所属项目",
+  "taskTitleLabel": "标题",
+  "taskDescriptionLabel": "描述",
+  "taskCreated": "已创建任务",
   "errors": {
     "loadFailed": "加载频道失败",
     "saveFailed": "操作失败"

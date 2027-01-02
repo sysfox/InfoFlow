@@ -34,6 +34,12 @@
   "edited": "(edited)",
   "addReaction": "Add reaction",
   "mentionAll": "Notify everyone",
+  "searchPlaceholder": "Search messages...",
+  "createTask": "Create task",
+  "taskProjectLabel": "Project",
+  "taskTitleLabel": "Title",
+  "taskDescriptionLabel": "Description",
+  "taskCreated": "Task created",
   "errors": {
     "loadFailed": "Failed to load channels",
     "saveFailed": "Operation failed"

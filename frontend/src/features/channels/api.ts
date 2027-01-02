@@ -17,8 +17,9 @@ export const channelKeys = {
   all: (wsId: string) => ["channels", wsId] as const,
   list: (wsId: string, includeArchived: boolean) =>
     ["channels", wsId, "list", includeArchived] as const,
-  messages: (wsId: string, channelId: string, pinnedOnly: boolean) =>
-    ["channels", wsId, channelId, "messages", pinnedOnly] as const,
+  messages: (wsId: string, channelId: string, pinnedOnly: boolean, q = "") =>
+    ["channels", wsId, channelId, "messages", pinnedOnly, q] as const,
+  projects: (wsId: string) => ["channels", wsId, "projects"] as const,
   thread: (wsId: string, channelId: string, parentId: string) =>
     ["channels", wsId, channelId, "thread", parentId] as const,
   commentReactions: (wsId: string, projId: string, issueId: string, commentId: string) =>
@@ -47,6 +48,29 @@ export function fetchWorkspaceMembers(wsId: string) {
   );
 }
 
+export interface ChannelProjectSummary {
+  id: string;
+  name: string;
+  identifier?: string;
+}
+
+export function fetchWorkspaceProjects(wsId: string) {
+  return api.getData<ChannelProjectSummary[]>(
+    `/api/v1/workspaces/${encodeURIComponent(wsId)}/projects`
+  );
+}
+
+export function createTaskFromMessage(
+  wsId: string,
+  projId: string,
+  payload: { title: string; description: string }
+) {
+  return api.postData<{ id: string; identifier?: string }>(
+    `/api/v1/workspaces/${encodeURIComponent(wsId)}/projects/${encodeURIComponent(projId)}/issues`,
+    payload
+  );
+}
+
 export function fetchWorkspace(wsId: string) {
   return api.getData<Workspace>(`/api/v1/workspaces/${encodeURIComponent(wsId)}`);
 }
@@ -72,11 +96,13 @@ export function deleteChannel(wsId: string, channelId: string) {
 export function fetchMessages(
   wsId: string,
   channelId: string,
-  opts: { parentId?: string; pinnedOnly?: boolean; limit?: number; offset?: number } = {}
+  opts: { parentId?: string; pinnedOnly?: boolean; q?: string; limit?: number; offset?: number } = {}
 ) {
+  const trimmedQ = opts.q?.trim();
   return api.getList<ChannelMessage>(`${channelsBase(wsId)}/${channelId}/messages`, {
     parent_id: opts.parentId,
     pinned: opts.pinnedOnly ? true : undefined,
+    q: trimmedQ || undefined,
     limit: opts.limit ?? 100,
     offset: opts.offset ?? 0,
   });
