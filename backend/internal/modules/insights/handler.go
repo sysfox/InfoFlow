@@ -605,6 +605,23 @@ type ProjectInsightsResponse struct {
 	CFD                  []CFDPoint         `json:"cfd"`
 }
 
+func stateGroupLabel(group string) string {
+	switch group {
+	case "backlog":
+		return "Backlog"
+	case "unstarted":
+		return "Todo"
+	case "started":
+		return "In Progress"
+	case "completed":
+		return "Done"
+	case "cancelled":
+		return "Cancelled"
+	default:
+		return group
+	}
+}
+
 func (h *Handler) ProjectInsights(w http.ResponseWriter, r *http.Request) {
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
 	if err != nil {
@@ -724,7 +741,7 @@ func (h *Handler) ProjectInsights(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, err)
 			return
 		}
-		d.Label = d.Key
+		d.Label = stateGroupLabel(d.Key)
 		resp.StateDistribution = append(resp.StateDistribution, d)
 	}
 	if err := sRows.Err(); err != nil {

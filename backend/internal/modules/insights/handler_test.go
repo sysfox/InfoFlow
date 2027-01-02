@@ -50,6 +50,26 @@ func TestBuildIdealLine(t *testing.T) {
 	}
 }
 
+func TestStateGroupLabel(t *testing.T) {
+	cases := []struct {
+		key  string
+		want string
+	}{
+		{"backlog", "Backlog"},
+		{"unstarted", "Todo"},
+		{"started", "In Progress"},
+		{"completed", "Done"},
+		{"cancelled", "Cancelled"},
+		{"custom_group", "custom_group"},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := stateGroupLabel(tc.key); got != tc.want {
+			t.Errorf("stateGroupLabel(%q) = %q, want %q", tc.key, got, tc.want)
+		}
+	}
+}
+
 func TestHandlerRejectsInvalidUUIDParams(t *testing.T) {
 	h := NewHandler(nil, nil)
 	r := chi.NewRouter()
