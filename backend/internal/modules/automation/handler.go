@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"unicode/utf8"
 
@@ -62,14 +63,117 @@ func NewHandler(db *db.Manager, broker *realtime.Broker) *Handler {
 }
 
 func (h *Handler) RegisterRoutes(r chi.Router) {
-	r.Get("/workspaces/{wsId}/automations", h.ListRules)
-	r.Post("/workspaces/{wsId}/automations", h.CreateRule)
-	r.Get("/workspaces/{wsId}/automations/{ruleId}", h.GetRule)
-	r.Patch("/workspaces/{wsId}/automations/{ruleId}", h.UpdateRule)
-	r.Delete("/workspaces/{wsId}/automations/{ruleId}", h.DeleteRule)
-	r.Post("/workspaces/{wsId}/automations/{ruleId}/toggle", h.ToggleRule)
-	r.Post("/workspaces/{wsId}/automations/{ruleId}/test", h.TestRule)
-	r.Get("/workspaces/{wsId}/automations/{ruleId}/logs", h.ListRuleLogs)
+	r.Group(func(r chi.Router) {
+		r.Use(h.denyGuests)
+		r.Get("/workspaces/{wsId}/automations", h.ListRules)
+		r.Post("/workspaces/{wsId}/automations", h.CreateRule)
+		r.Get("/workspaces/{wsId}/automations/{ruleId}", h.GetRule)
+		r.Patch("/workspaces/{wsId}/automations/{ruleId}", h.UpdateRule)
+		r.Delete("/workspaces/{wsId}/automations/{ruleId}", h.DeleteRule)
+		r.Post("/workspaces/{wsId}/automations/{ruleId}/toggle", h.ToggleRule)
+		r.Post("/workspaces/{wsId}/automations/{ruleId}/test", h.TestRule)
+		r.Get("/workspaces/{wsId}/automations/{ruleId}/logs", h.ListRuleLogs)
+	})
+}
+
+// denyGuests rejects workspace guests on every automation route.
+func (h *Handler) denyGuests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wsID, err := httpx.ParseUUIDParam(r, "wsId")
+		if err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		principal := auth.MustPrincipal(r.Context())
+		wsRole, err := auth.GetWorkspaceRole(r.Context(), h.db, wsID, principal.UserID)
+		if err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		if wsRole == auth.RoleGuest {
+			httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "guests cannot access automation rules"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+const redactedWebhookPath = "/***"
+
+// redactWebhookURL keeps only scheme and host of an outbound webhook URL; path, query and
+// userinfo routinely carry credentials (tokens, signing keys).
+func redactWebhookURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "***"
+	}
+	return u.Scheme + "://" + u.Host + redactedWebhookPath
+}
+
+// redactActionsJSON masks actions[].params.url of webhook actions.
+func redactActionsJSON(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var acts []Action
+	if err := json.Unmarshal(raw, &acts); err != nil {
+		return json.RawMessage(`[]`)
+	}
+	changed := false
+	for i := range acts {
+		if acts[i].Type != "webhook" || acts[i].Params == nil {
+			continue
+		}
+		if v, ok := acts[i].Params["url"]; ok {
+			s, _ := v.(string)
+			acts[i].Params["url"] = redactWebhookURL(s)
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	b, err := json.Marshal(acts)
+	if err != nil {
+		return json.RawMessage(`[]`)
+	}
+	return json.RawMessage(b)
+}
+
+// ruleRedactor masks webhook URLs in rules the caller is not allowed to administer.
+type ruleRedactor struct {
+	h         *Handler
+	ctx       context.Context
+	wsID      uuid.UUID
+	userID    uuid.UUID
+	wsManager bool
+	projAdmin map[uuid.UUID]bool
+}
+
+func (h *Handler) newRuleRedactor(ctx context.Context, wsID, userID uuid.UUID, wsRole string) *ruleRedactor {
+	return &ruleRedactor{h: h, ctx: ctx, wsID: wsID, userID: userID, wsManager: auth.IsWorkspaceManager(wsRole), projAdmin: map[uuid.UUID]bool{}}
+}
+
+func (rr *ruleRedactor) canSeeSecrets(projID *uuid.UUID) bool {
+	if rr.wsManager {
+		return true
+	}
+	if projID == nil {
+		return false
+	}
+	if v, ok := rr.projAdmin[*projID]; ok {
+		return v
+	}
+	pa, err := auth.GetProjectAccess(rr.ctx, rr.h.db, rr.wsID, *projID, rr.userID)
+	ok := err == nil && pa.CanAdmin
+	rr.projAdmin[*projID] = ok
+	return ok
+}
+
+func (rr *ruleRedactor) apply(rule *Rule) {
+	if !rr.canSeeSecrets(rule.ProjectID) {
+		rule.Actions = redactActionsJSON(rule.Actions)
+	}
 }
 
 func validateConditions(raw json.RawMessage) (json.RawMessage, error) {
@@ -354,6 +458,7 @@ func (h *Handler) ListRules(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 
+	redactor := h.newRuleRedactor(r.Context(), wsID, principal.UserID, wsRole)
 	items := make([]Rule, 0)
 	for rows.Next() {
 		var rule Rule
@@ -376,6 +481,7 @@ func (h *Handler) ListRules(w http.ResponseWriter, r *http.Request) {
 		}
 		rule.Conditions = json.RawMessage(condBytes)
 		rule.Actions = json.RawMessage(actBytes)
+		redactor.apply(&rule)
 		items = append(items, rule)
 	}
 	if err := rows.Err(); err != nil {
@@ -494,6 +600,12 @@ func (h *Handler) GetRule(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	wsRole, err := auth.GetWorkspaceRole(r.Context(), h.db, wsID, principal.UserID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	h.newRuleRedactor(r.Context(), wsID, principal.UserID, wsRole).apply(&rule)
 	httpx.WriteJSON(w, http.StatusOK, rule)
 }
 
@@ -804,22 +916,38 @@ func (h *Handler) ListRuleLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	accessible, allProjects, _, err := auth.AccessibleProjectIDs(r.Context(), h.db, wsID, principal.UserID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	accessibleIDs := make([]uuid.UUID, 0, len(accessible))
+	for pid := range accessible {
+		accessibleIDs = append(accessibleIDs, pid)
+	}
+
 	limit, offset := httpx.ParsePagination(r, 50, 200)
 	var total int64
 	if err := h.db.QueryRow(r.Context(), `
-		SELECT COUNT(*) FROM automation_logs WHERE rule_id = $1 AND workspace_id = $2
-	`, ruleID, wsID).Scan(&total); err != nil {
+		SELECT COUNT(*)
+		FROM automation_logs l
+		LEFT JOIN issues i ON i.id = l.issue_id
+		WHERE l.rule_id = $1 AND l.workspace_id = $2
+		  AND (l.issue_id IS NULL OR $3::bool OR i.project_id = ANY($4::uuid[]))
+	`, ruleID, wsID, allProjects, accessibleIDs).Scan(&total); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 
 	rows, err := h.db.Query(r.Context(), `
-		SELECT id, rule_id, workspace_id, issue_id, trigger_event, status, summary, error_message, duration_ms, executed_at
-		FROM automation_logs
-		WHERE rule_id = $1 AND workspace_id = $2
-		ORDER BY executed_at DESC
-		LIMIT $3 OFFSET $4
-	`, ruleID, wsID, limit, offset)
+		SELECT l.id, l.rule_id, l.workspace_id, l.issue_id, l.trigger_event, l.status, l.summary, l.error_message, l.duration_ms, l.executed_at
+		FROM automation_logs l
+		LEFT JOIN issues i ON i.id = l.issue_id
+		WHERE l.rule_id = $1 AND l.workspace_id = $2
+		  AND (l.issue_id IS NULL OR $3::bool OR i.project_id = ANY($4::uuid[]))
+		ORDER BY l.executed_at DESC
+		LIMIT $5 OFFSET $6
+	`, ruleID, wsID, allProjects, accessibleIDs, limit, offset)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
