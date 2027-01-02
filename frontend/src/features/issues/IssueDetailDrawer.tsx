@@ -9,6 +9,8 @@ import {
   Calendar,
   Check,
   ChevronDown,
+  ChevronRight,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -81,7 +83,7 @@ import {
   IssueRelationsPanel,
   IssueWatchButton,
 } from "./components";
-import { IssueTimeLogsPanel } from "../planner";
+import { IssueTimeLogsPanel, fetchIssueTimeLogs, formatMinutes, plannerKeys, usePlannerT } from "../planner";
 import { IssueCustomFieldsPanel } from "../custom-fields";
 import { IssueGitLinksPanel } from "../git-links";
 import { IssueEntityLinksPanel } from "../entity-links";
@@ -342,6 +344,7 @@ export function IssueDetailDrawer({
   onRequestCreateSubIssue,
 }: IssueDetailDrawerProps) {
   const { t } = useTranslation(["issues", "common"]);
+  const tPlanner = usePlannerT();
   const inRouter = useInRouterContext();
   const queryClient = useQueryClient();
   const { user } = useAuth();
@@ -361,6 +364,7 @@ export function IssueDetailDrawer({
   const [editingCommentBody, setEditingCommentBody] = useState("");
 
   const [estimateDraft, setEstimateDraft] = useState("");
+  const [timeLogsExpanded, setTimeLogsExpanded] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [copiedState, setCopiedState] = useState<"id" | "link" | null>(null);
   const [actionError, setActionError] = useState("");
@@ -434,6 +438,13 @@ export function IssueDetailDrawer({
     enabled: Boolean(activeIssueId && wsId && projId),
   });
 
+  const timeLogsSummaryQuery = useQuery({
+    queryKey: plannerKeys.timeLogs(wsId, projId, activeIssueId ?? ""),
+    queryFn: () => fetchIssueTimeLogs(wsId, projId, activeIssueId!),
+    enabled: Boolean(activeIssueId && wsId && projId),
+  });
+  const totalLoggedMinutes = timeLogsSummaryQuery.data?.total_minutes ?? 0;
+
   const issue = issueQuery.data;
   const comments: IssueCommentItem[] = commentsQuery.data?.data ?? [];
   const activities: IssueActivityItem[] = activitiesQuery.data?.data ?? [];
@@ -448,6 +459,7 @@ export function IssueDetailDrawer({
     setEditingCommentId(null);
     setEditingCommentBody("");
     setConfirmDeleteOpen(false);
+    setTimeLogsExpanded(false);
     setActionError("");
     setCopiedState(null);
   }, [issueId]);
@@ -974,7 +986,7 @@ export function IssueDetailDrawer({
                         value={descDraft}
                         onChange={(e) => setDescDraft(e.target.value)}
                         onKeyDown={(e) => {
-                          if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                          if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.nativeEvent.isComposing) {
                             e.preventDefault();
                             commitDescription();
                           }
@@ -1148,14 +1160,39 @@ export function IssueDetailDrawer({
                 />
               </div>
 
-              {/* Time Logs Section */}
+              {/* Time Logs Section (collapsed by default to keep comments/attachments visible) */}
               <div className="border-t border-subtle pt-5">
-                <IssueTimeLogsPanel
-                  workspaceId={wsId}
-                  projectId={projId}
-                  issueId={issue.id}
-                  canWrite={canWrite}
-                />
+                <button
+                  type="button"
+                  onClick={() => setTimeLogsExpanded((prev) => !prev)}
+                  aria-expanded={timeLogsExpanded}
+                  className="flex w-full items-center justify-between gap-2 text-left rounded-md py-1 hover:bg-layer-1 transition-colors px-1 -mx-1"
+                >
+                  <span className="inline-flex items-center gap-1.5 text-12 font-semibold uppercase tracking-wide text-tertiary">
+                    {timeLogsExpanded ? (
+                      <ChevronDown className="h-3.5 w-3.5 text-icon-tertiary" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 text-icon-tertiary" />
+                    )}
+                    <Clock className="h-3.5 w-3.5 text-icon-tertiary" />
+                    <span>{tPlanner("timeLogs.title")}</span>
+                  </span>
+                  {totalLoggedMinutes > 0 && (
+                    <span className="rounded-full bg-layer-2 border border-subtle px-1.5 h-5 inline-flex items-center text-11 font-medium text-secondary tabular-nums">
+                      {tPlanner("timeLogs.total", { value: formatMinutes(totalLoggedMinutes, tPlanner) })}
+                    </span>
+                  )}
+                </button>
+                {timeLogsExpanded && (
+                  <div className="mt-3">
+                    <IssueTimeLogsPanel
+                      workspaceId={wsId}
+                      projectId={projId}
+                      issueId={issue.id}
+                      canWrite={canWrite}
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Linked Infrastructure Entities Section */}
@@ -1409,6 +1446,22 @@ export function IssueDetailDrawer({
                                     rows={3}
                                     value={editingCommentBody}
                                     onChange={(e) => setEditingCommentBody(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (
+                                        (e.metaKey || e.ctrlKey) &&
+                                        e.key === "Enter" &&
+                                        !e.nativeEvent.isComposing
+                                      ) {
+                                        e.preventDefault();
+                                        const trimmed = editingCommentBody.trim();
+                                        if (trimmed && !editCommentMutation.isPending) {
+                                          editCommentMutation.mutate({
+                                            commentId: comment.id,
+                                            body: trimmed,
+                                          });
+                                        }
+                                      }
+                                    }}
                                     autoFocus
                                     className="w-full rounded-md bg-surface-1 border border-subtle px-2.5 py-2 text-13 text-primary outline-none focus:border-accent-strong focus:ring-2 focus:ring-accent-subtle"
                                   />
@@ -1502,9 +1555,13 @@ export function IssueDetailDrawer({
                             value={commentDraft}
                             onChange={(e) => setCommentDraft(e.target.value)}
                             onKeyDown={(e) => {
-                              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                              if (
+                                (e.metaKey || e.ctrlKey) &&
+                                e.key === "Enter" &&
+                                !e.nativeEvent.isComposing
+                              ) {
                                 e.preventDefault();
-                                if (commentDraft.trim()) {
+                                if (commentDraft.trim() && !addCommentMutation.isPending) {
                                   addCommentMutation.mutate(commentDraft.trim());
                                 }
                               }
