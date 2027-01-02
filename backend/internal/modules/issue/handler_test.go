@@ -3,12 +3,17 @@ package issue
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
 	"github.com/infoflow/infoflow/backend/internal/storage"
 )
@@ -151,5 +156,115 @@ func TestMoveAppendPositionAndAttachmentCleanup(t *testing.T) {
 	if rc, err := store.Open(ctx, "issue-att-1.txt"); err == nil {
 		_ = rc.Close()
 		t.Fatal("expected issue attachment to be deleted from storage")
+	}
+}
+
+func TestCreateRejectsArchivedProject(t *testing.T) {
+	origAccess := getProjectAccessFn
+	origArchived := isProjectArchivedFn
+	t.Cleanup(func() {
+		getProjectAccessFn = origAccess
+		isProjectArchivedFn = origArchived
+	})
+
+	wsID := uuid.New()
+	projID := uuid.New()
+	getProjectAccessFn = func(_ context.Context, _ *db.Manager, _, _, _ uuid.UUID) (auth.ProjectAccess, error) {
+		return auth.ProjectAccess{
+			WorkspaceRole: auth.RoleMember,
+			ProjectRole:   auth.ProjectRoleMember,
+			CanRead:       true,
+			CanWrite:      true,
+		}, nil
+	}
+	isProjectArchivedFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID) (bool, error) {
+		return true, nil
+	}
+
+	h := NewHandler(nil, nil)
+	r := chi.NewRouter()
+	r.Post("/workspaces/{wsId}/projects/{projId}/issues", h.Create)
+	r.Post("/workspaces/{wsId}/projects/{projId}/issues/{issueId}/move", h.Move)
+	r.Post("/workspaces/{wsId}/projects/{projId}/issues/{issueId}/comments", h.CreateComment)
+
+	for _, tc := range []struct {
+		name string
+		path string
+		body string
+	}{
+		{"create issue", "/workspaces/" + wsID.String() + "/projects/" + projID.String() + "/issues", `{"title":"new task"}`},
+		{"move issue", "/workspaces/" + wsID.String() + "/projects/" + projID.String() + "/issues/" + uuid.NewString() + "/move", `{"state_id":"` + uuid.NewString() + `"}`},
+		{"create comment", "/workspaces/" + wsID.String() + "/projects/" + projID.String() + "/issues/" + uuid.NewString() + "/comments", `{"body":"hello"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{UserID: uuid.New(), AuthKind: auth.AuthCookie}))
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("expected 409 for archived project, got %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode response failed: %v", err)
+			}
+			if resp.Error.Code != "PROJECT_ARCHIVED" {
+				t.Fatalf("expected error code PROJECT_ARCHIVED, got %q", resp.Error.Code)
+			}
+		})
+	}
+}
+
+func TestCreateRejectsOverlongTitle(t *testing.T) {
+	origAccess := getProjectAccessFn
+	origArchived := isProjectArchivedFn
+	t.Cleanup(func() {
+		getProjectAccessFn = origAccess
+		isProjectArchivedFn = origArchived
+	})
+
+	wsID := uuid.New()
+	projID := uuid.New()
+	getProjectAccessFn = func(_ context.Context, _ *db.Manager, _, _, _ uuid.UUID) (auth.ProjectAccess, error) {
+		return auth.ProjectAccess{
+			WorkspaceRole: auth.RoleMember,
+			ProjectRole:   auth.ProjectRoleMember,
+			CanRead:       true,
+			CanWrite:      true,
+		}, nil
+	}
+	isProjectArchivedFn = func(_ context.Context, _ *db.Manager, _, _ uuid.UUID) (bool, error) {
+		return false, nil
+	}
+
+	h := NewHandler(nil, nil)
+	r := chi.NewRouter()
+	r.Post("/workspaces/{wsId}/projects/{projId}/issues", h.Create)
+
+	body, _ := json.Marshal(map[string]any{"title": strings.Repeat("测", maxIssueTitleLen+1)})
+	req := httptest.NewRequest(http.MethodPost, "/workspaces/"+wsID.String()+"/projects/"+projID.String()+"/issues", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(auth.ContextWithPrincipal(req.Context(), auth.Principal{UserID: uuid.New(), AuthKind: auth.AuthCookie}))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for >%d-rune title, got %d: %s", maxIssueTitleLen, rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response failed: %v", err)
+	}
+	if resp.Error.Code != "VALIDATION_ERROR" {
+		t.Fatalf("expected error code VALIDATION_ERROR, got %q", resp.Error.Code)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
@@ -23,7 +24,22 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const dateLayout = "2006-01-02"
+const (
+	dateLayout       = "2006-01-02"
+	maxIssueTitleLen = 500
+)
+
+var (
+	getProjectAccessFn  = auth.GetProjectAccess
+	isProjectArchivedFn = func(ctx context.Context, pool *db.Manager, wsID, projID uuid.UUID) (bool, error) {
+		var archived bool
+		err := pool.QueryRow(ctx, `SELECT is_archived FROM projects WHERE id = $1 AND workspace_id = $2`, projID, wsID).Scan(&archived)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, httpx.NotFound("project not found")
+		}
+		return archived, err
+	}
+)
 
 const issueAncestorCycleSQL = `
 	WITH RECURSIVE ancestors (id, parent_id) AS (
@@ -135,7 +151,7 @@ func (h *Handler) requireProjectAccess(r *http.Request, write bool) (wsID, projI
 		return uuid.Nil, uuid.Nil, principal, access, err
 	}
 	principal = auth.MustPrincipal(r.Context())
-	access, err = auth.GetProjectAccess(r.Context(), h.db, wsID, projID, principal.UserID)
+	access, err = getProjectAccessFn(r.Context(), h.db, wsID, projID, principal.UserID)
 	if err != nil {
 		return uuid.Nil, uuid.Nil, principal, access, err
 	}
@@ -144,6 +160,15 @@ func (h *Handler) requireProjectAccess(r *http.Request, write bool) (wsID, projI
 	}
 	if write && !access.CanWrite {
 		return uuid.Nil, uuid.Nil, principal, access, httpx.Forbidden("FORBIDDEN", "insufficient project permissions")
+	}
+	if write {
+		archived, archErr := isProjectArchivedFn(r.Context(), h.db, wsID, projID)
+		if archErr != nil {
+			return uuid.Nil, uuid.Nil, principal, access, archErr
+		}
+		if archived {
+			return uuid.Nil, uuid.Nil, principal, access, httpx.Conflict("PROJECT_ARCHIVED", "cannot modify resources in an archived project")
+		}
 	}
 	return wsID, projID, principal, access, nil
 }
@@ -336,6 +361,10 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	title := strings.TrimSpace(req.Title)
 	if title == "" {
 		httpx.WriteError(w, httpx.BadRequest("VALIDATION_ERROR", "title is required"))
+		return
+	}
+	if utf8.RuneCountInString(title) > maxIssueTitleLen {
+		httpx.WriteError(w, httpx.BadRequest("VALIDATION_ERROR", fmt.Sprintf("title must be at most %d characters", maxIssueTitleLen)))
 		return
 	}
 	priority := strings.TrimSpace(req.Priority)
@@ -676,6 +705,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		trimmed := strings.TrimSpace(*req.Title)
 		if trimmed == "" {
 			httpx.WriteError(w, httpx.BadRequest("VALIDATION_ERROR", "title cannot be empty"))
+			return
+		}
+		if utf8.RuneCountInString(trimmed) > maxIssueTitleLen {
+			httpx.WriteError(w, httpx.BadRequest("VALIDATION_ERROR", fmt.Sprintf("title must be at most %d characters", maxIssueTitleLen)))
 			return
 		}
 		newTitle = trimmed
