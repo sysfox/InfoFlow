@@ -106,19 +106,14 @@ validate_config_path() {
 }
 
 resolve_autostart_file() {
+  if [[ "$IS_ROOT" -eq 1 ]]; then
+    DESKTOP_AUTOSTART_FILE=""
+    return 0
+  fi
   if [[ -n "$DESKTOP_AUTOSTART_FILE" ]]; then
     return 0
   fi
-  local target_home="$HOME"
   local cfg_base="${XDG_CONFIG_HOME:-${HOME}/.config}"
-  if [[ "$IS_ROOT" -eq 1 && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
-    local sudo_home
-    sudo_home="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)"
-    if [[ -n "$sudo_home" && -d "$sudo_home" ]]; then
-      target_home="$sudo_home"
-      cfg_base="${target_home}/.config"
-    fi
-  fi
   DESKTOP_AUTOSTART_FILE="${cfg_base}/autostart/${SERVICE_NAME}.desktop"
 }
 
@@ -194,11 +189,23 @@ stop_daemon() {
 }
 
 install_desktop_autostart() {
-  # Only used when systemd is unavailable so we never launch a duplicate local GUI HTTP server.
-  local dir
+  # Only used for non-root user-mode installs when systemd is unavailable so we
+  # never write to user home directories as root or launch a duplicate local GUI server.
+  if [[ "$IS_ROOT" -eq 1 ]]; then
+    fail "Refusing to write desktop autostart entry under a user home directory while running as root/sudo. Use a system service manager (systemd) or re-run without sudo for user-mode install."
+  fi
+  [[ -n "$DESKTOP_AUTOSTART_FILE" ]] || fail "Desktop autostart path is unavailable."
+  local dir tmp
   dir="$(dirname "$DESKTOP_AUTOSTART_FILE")"
+  if [[ -L "$dir" ]]; then
+    fail "Refusing to write desktop autostart entry into symlinked directory: ${dir}"
+  fi
   mkdir -p "$dir"
-  cat > "$DESKTOP_AUTOSTART_FILE" <<EOF
+  if [[ -L "$DESKTOP_AUTOSTART_FILE" ]]; then
+    fail "Refusing to overwrite symlinked desktop autostart file: ${DESKTOP_AUTOSTART_FILE}"
+  fi
+  tmp="$(mktemp "${dir}/.${SERVICE_NAME}.desktop.XXXXXX")" || fail "Failed to create temporary desktop autostart file in ${dir}"
+  if ! cat > "$tmp" <<EOF
 [Desktop Entry]
 Type=Application
 Name=InfoFlow Compute Agent
@@ -207,9 +214,12 @@ Exec=${INSTALL_BIN} run --config "${CONFIG_PATH}"
 Terminal=false
 X-GNOME-Autostart-enabled=true
 EOF
-  if [[ "$IS_ROOT" -eq 1 && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
-    chown "${SUDO_USER}:" "$DESKTOP_AUTOSTART_FILE" 2>/dev/null || true
+  then
+    rm -f "$tmp"
+    fail "Failed to write desktop autostart entry."
   fi
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$DESKTOP_AUTOSTART_FILE"
   ok "Desktop autostart entry installed at ${DESKTOP_AUTOSTART_FILE}."
 }
 
@@ -313,7 +323,7 @@ do_status() {
   else
     warn "Daemon not running."
   fi
-  if [[ -f "$DESKTOP_AUTOSTART_FILE" ]]; then
+  if [[ -n "$DESKTOP_AUTOSTART_FILE" && -f "$DESKTOP_AUTOSTART_FILE" ]]; then
     ok "Desktop autostart: ${DESKTOP_AUTOSTART_FILE}"
   fi
 }
@@ -330,7 +340,9 @@ do_uninstall() {
     rm -f "$SERVICE_FILE"
     systemctl --user daemon-reload >/dev/null 2>&1 || true
   fi
-  rm -f "$DESKTOP_AUTOSTART_FILE"
+  if [[ -n "$DESKTOP_AUTOSTART_FILE" ]]; then
+    rm -f "$DESKTOP_AUTOSTART_FILE"
+  fi
   rm -f "$INSTALL_BIN" "${INSTALL_BIN}.bak" "$PID_FILE"
   if [[ "$IS_CUSTOM_CONFIG" -eq 0 ]]; then
     rm -f "$CONFIG_PATH"
@@ -540,8 +552,12 @@ if [[ -z "$NODE_NAME" ]]; then
   fi
 fi
 
+if [[ "$IS_ROOT" -eq 1 && "$DESKTOP_AUTOSTART" == "yes" ]]; then
+  fail "Refusing to write desktop autostart entry under a user home directory while running as root/sudo. Use a system service manager (systemd) or re-run without sudo for user-mode install."
+fi
+
 if [[ "$DESKTOP_AUTOSTART" == "auto" ]]; then
-  if has_desktop && ! has_systemd; then
+  if [[ "$IS_ROOT" -eq 0 ]] && has_desktop && ! has_systemd; then
     if [[ "$ASSUME_YES" -eq 0 ]]; then
       ans="$(prompt_var "Install desktop autostart entry? [Y/n]: " "Y")"
       if [[ "${ans,,}" == "n"* ]]; then
