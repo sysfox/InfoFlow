@@ -129,9 +129,11 @@ func TestPublicPageViewJSONFields(t *testing.T) {
 
 func TestExtractMarkdownRefs(t *testing.T) {
 	targetID := uuid.New()
+	cjkTitle := strings.Repeat("文", 150) // 450 UTF-8 bytes, 150 runes (<= maxTitleRunes)
 	md := strings.Join([]string{
 		"See [[" + targetID.String() + "|Alias]] and [[Design Doc#Section]].",
 		"Also [[design doc]] duplicate and issue PROJ-42 plus OPS_1-7 plus my.proj-3 plus 项目-8.",
+		"Renamed: [[R2 Level 4 Leaf (Renamed)]] and [[" + cjkTitle + "]].",
 		"```md",
 		"[[Ignored Page]] IGN-99",
 		"```",
@@ -146,8 +148,8 @@ func TestExtractMarkdownRefs(t *testing.T) {
 	if len(uuids) != 1 || uuids[0] != targetID {
 		t.Fatalf("uuids = %v, want [%s]", uuids, targetID)
 	}
-	if len(titles) != 1 || titles[0] != "design doc" {
-		t.Fatalf("titles = %v, want [design doc]", titles)
+	if len(titles) != 3 || titles[0] != "design doc" || titles[1] != "r2 level 4 leaf (renamed)" || titles[2] != cjkTitle {
+		t.Fatalf("titles = %v, want [design doc, r2 level 4 leaf (renamed), 150-rune CJK title]", titles)
 	}
 	if len(idents) != 4 || idents[0] != "PROJ-42" || idents[1] != "OPS_1-7" || idents[2] != "my.proj-3" || idents[3] != "项目-8" {
 		t.Fatalf("idents = %v, want [PROJ-42 OPS_1-7 my.proj-3 项目-8]", idents)

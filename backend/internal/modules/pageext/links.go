@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -105,7 +106,7 @@ func extractMarkdownRefs(md string) (pageUUIDs []uuid.UUID, pageTitles []string,
 		if idx := strings.IndexByte(raw, '#'); idx >= 0 {
 			raw = strings.TrimSpace(raw[:idx])
 		}
-		if raw == "" || len(raw) > maxTitleRunes {
+		if raw == "" || utf8.RuneCountInString(raw) > maxTitleRunes {
 			continue
 		}
 		if u, err := id.Parse(raw); err == nil {
