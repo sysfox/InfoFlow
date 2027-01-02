@@ -846,6 +846,7 @@ export function PagesPage() {
             <button
               type="button"
               onClick={() => selectPage(page.id)}
+              title={page.title}
               className="flex flex-1 items-center gap-1.5 min-w-0 h-full text-left"
             >
               <FileText
@@ -1323,7 +1324,7 @@ export function PagesPage() {
               {(effectiveMode === "edit" || effectiveMode === "split") && (
                 <div
                   className={cn(
-                    "flex flex-col min-h-0 h-full overflow-y-auto scrollbar-sm px-3 sm:px-5 py-3 pb-[max(1rem,env(safe-area-inset-bottom))]",
+                    "flex flex-col min-h-0 h-full overflow-y-auto scrollbar-sm px-4 sm:px-6 py-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]",
                     effectiveMode === "split" && "border-b lg:border-b-0 lg:border-r border-subtle"
                   )}
                 >
@@ -1339,6 +1340,7 @@ export function PagesPage() {
                         ? t("editor.bodyPlaceholderEditable")
                         : t("editor.bodyPlaceholderReadonly")
                     }
+                    className="flex-1 min-h-0 h-full [&_textarea]:h-full [&_textarea]:min-h-[320px] [&_textarea]:resize-none [&_textarea]:rounded-none [&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:shadow-none [&_textarea]:focus:ring-0 [&_textarea]:focus:border-transparent [&_textarea]:p-0"
                   />
                 </div>
               )}

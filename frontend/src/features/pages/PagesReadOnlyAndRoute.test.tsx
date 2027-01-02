@@ -114,7 +114,13 @@ describe("PagesPage read-only guest preview & /pages/:pageId deep links", () => 
     expect(screen.queryByText("Saved")).not.toBeInTheDocument();
 
     // Switching pages after deep-link entry must navigate to /pages/p-1 and NOT snap back to p-2
-    await user.click(screen.getByRole("button", { name: "First Doc" }));
+    const firstDocBtn = screen.getByRole("button", { name: "First Doc" });
+    expect(firstDocBtn).toHaveAttribute("title", "First Doc");
+    expect(screen.getByRole("button", { name: "Deep Link Target" })).toHaveAttribute(
+      "title",
+      "Deep Link Target"
+    );
+    await user.click(firstDocBtn);
     expect(await screen.findByDisplayValue("First Doc")).toBeInTheDocument();
     expect(screen.getByTestId("path-probe")).toHaveTextContent("/w/ws-1/pages/p-1");
   });
