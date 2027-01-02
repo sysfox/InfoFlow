@@ -27,6 +27,9 @@ func clearRailwayAndInfoFlowEnv(t *testing.T) {
 		"INFOFLOW_DB_STARTUP_WAIT",
 		"INFOFLOW_TRUSTED_PROXIES",
 		"INFOFLOW_S3_ALLOW_PRIVATE_ENDPOINT",
+		"INFOFLOW_SIGNING_SECRET",
+		"INFOFLOW_ENV",
+		"INFOFLOW_UPDATE_ALLOW_INSECURE_HTTP",
 	}
 	for _, k := range keys {
 		t.Setenv(k, "")
@@ -216,5 +219,30 @@ func TestLoadAuthAndInviteRateLimits(t *testing.T) {
 	}
 	if cfg.InviteRateLimitPerMin != 40 || cfg.InviteIPRateLimitPerMin != 160 {
 		t.Fatalf("unexpected invite limits: per=%d ip=%d", cfg.InviteRateLimitPerMin, cfg.InviteIPRateLimitPerMin)
+	}
+}
+
+func TestLoadSigningSecretMinLength(t *testing.T) {
+	clearRailwayAndInfoFlowEnv(t)
+	t.Setenv("INFOFLOW_DATABASE_URL", "postgres://local/infoflow")
+	t.Setenv("INFOFLOW_SIGNING_SECRET", "too-short-secret")
+
+	if _, err := Load(); err == nil {
+		t.Fatal("expected error for short INFOFLOW_SIGNING_SECRET in non-dev mode")
+	}
+
+	t.Setenv("INFOFLOW_SIGNING_SECRET", "0123456789abcdef0123456789abcdef")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("expected 32-char secret to succeed, got: %v", err)
+	}
+	if len(cfg.SigningSecret) != 32 {
+		t.Fatalf("SigningSecret len = %d, want 32", len(cfg.SigningSecret))
+	}
+
+	t.Setenv("INFOFLOW_SIGNING_SECRET", "dev-short")
+	t.Setenv("INFOFLOW_ENV", "development")
+	if _, err := Load(); err != nil {
+		t.Fatalf("expected short secret allowed in dev mode, got: %v", err)
 	}
 }

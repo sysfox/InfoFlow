@@ -267,7 +267,7 @@ func (h *Handler) fireAlertEvent(ctx context.Context, wsID uuid.UUID, rl NodeAle
 	}()
 
 	if strings.TrimSpace(rl.WebhookURL) != "" {
-		go h.dispatchAlertWebhook(rl.WebhookURL, map[string]any{
+		go h.dispatchAlertWebhook(wsID, rl.WebhookURL, map[string]any{
 			"event_id":      evID.String(),
 			"rule_id":       rl.ID.String(),
 			"rule_name":     rl.Name,
@@ -308,22 +308,22 @@ var blockedWebhookPrefixes = func() []netip.Prefix {
 		"224.0.0.0/4",     // Multicast (RFC 5771)
 		"240.0.0.0/4",     // Reserved / Broadcast 255.255.255.255 (RFC 1112)
 		// IPv6 IANA special-purpose / tunneling / non-global ranges
-		"::/96",            // Unspecified, loopback ::1, deprecated IPv4-compatible
-		"::ffff:0:0/96",    // IPv4-mapped IPv6
-		"::ffff:0:0:0/96",  // IPv4-translated (RFC 2765)
-		"64:ff9b::/96",     // NAT64 well-known prefix (RFC 6052)
-		"64:ff9b:1::/48",   // NAT64 local-use (RFC 8215)
-		"100::/64",         // Discard-Only (RFC 6666)
-		"2001::/32",        // Teredo tunneling (RFC 4380)
-		"2001:2::/48",      // Benchmarking (RFC 5180)
-		"2001:10::/28",     // ORCHID (deprecated)
-		"2001:20::/28",     // ORCHIDv2 (RFC 7343)
-		"2001:db8::/32",    // Documentation (RFC 3849)
-		"2002::/16",        // 6to4 tunneling (RFC 3056)
-		"fc00::/7",         // Unique-Local (RFC 4193)
-		"fe80::/10",        // Link-local unicast (RFC 4291)
-		"fec0::/10",        // Deprecated site-local
-		"ff00::/8",         // Multicast (RFC 4291)
+		"::/96",           // Unspecified, loopback ::1, deprecated IPv4-compatible
+		"::ffff:0:0/96",   // IPv4-mapped IPv6
+		"::ffff:0:0:0/96", // IPv4-translated (RFC 2765)
+		"64:ff9b::/96",    // NAT64 well-known prefix (RFC 6052)
+		"64:ff9b:1::/48",  // NAT64 local-use (RFC 8215)
+		"100::/64",        // Discard-Only (RFC 6666)
+		"2001::/32",       // Teredo tunneling (RFC 4380)
+		"2001:2::/48",     // Benchmarking (RFC 5180)
+		"2001:10::/28",    // ORCHID (deprecated)
+		"2001:20::/28",    // ORCHIDv2 (RFC 7343)
+		"2001:db8::/32",   // Documentation (RFC 3849)
+		"2002::/16",       // 6to4 tunneling (RFC 3056)
+		"fc00::/7",        // Unique-Local (RFC 4193)
+		"fe80::/10",       // Link-local unicast (RFC 4291)
+		"fec0::/10",       // Deprecated site-local
+		"ff00::/8",        // Multicast (RFC 4291)
 	}
 	out := make([]netip.Prefix, 0, len(cidrs))
 	for _, c := range cidrs {
@@ -425,7 +425,31 @@ func newSafeWebhookTransport() *http.Transport {
 	}
 }
 
-func (h *Handler) dispatchAlertWebhook(targetURL string, payload map[string]any) {
+// deriveAlertWebhookKey domain-separates the instance signing secret per workspace
+// so external webhook receivers never see raw HMACs under the root secret.
+func deriveAlertWebhookKey(signingSecret string, wsID uuid.UUID) []byte {
+	mac := hmac.New(sha256.New, []byte(signingSecret))
+	mac.Write([]byte("infoflow:alert-webhook:v1:" + wsID.String()))
+	return mac.Sum(nil)
+}
+
+func signAlertWebhookBody(signingSecret string, wsID uuid.UUID, body []byte) string {
+	mac := hmac.New(sha256.New, deriveAlertWebhookKey(signingSecret, wsID))
+	mac.Write(body)
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+func newAlertWebhookClient(transport http.RoundTripper) *http.Client {
+	return &http.Client{
+		Timeout:   8 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func (h *Handler) dispatchAlertWebhook(wsID uuid.UUID, targetURL string, payload map[string]any) {
 	u, err := url.Parse(targetURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		slog.Warn("blocked alert webhook URL (invalid scheme/host)", "url", targetURL)
@@ -441,26 +465,9 @@ func (h *Handler) dispatchAlertWebhook(targetURL string, payload map[string]any)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if h.signingSecret != "" {
-		mac := hmac.New(sha256.New, []byte(h.signingSecret))
-		mac.Write(body)
-		req.Header.Set("X-InfoFlow-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		req.Header.Set("X-InfoFlow-Signature", signAlertWebhookBody(h.signingSecret, wsID, body))
 	}
-	client := &http.Client{
-		Timeout:   8 * time.Second,
-		Transport: newSafeWebhookTransport(),
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 3 {
-				return errors.New("too many redirects")
-			}
-			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
-				return errors.New("redirect target scheme blocked by SSRF guard")
-			}
-			if req.URL.Hostname() == "" {
-				return errors.New("redirect target host is empty")
-			}
-			return nil
-		},
-	}
+	client := newAlertWebhookClient(newSafeWebhookTransport())
 	resp, err := client.Do(req)
 	if err != nil {
 		slog.Warn("alert webhook delivery failed", "url", targetURL, "err", err)
