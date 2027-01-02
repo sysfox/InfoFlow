@@ -18,6 +18,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/ota"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
+	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -35,6 +36,7 @@ type Handler struct {
 	allowedOrigins []string
 	requireHTTPS   bool
 	otaSvc         *ota.Service
+	storage        storage.Service
 
 	// Alert engine state and hooks wired by alerts.go / monitors.go
 	alertStateMu sync.Mutex

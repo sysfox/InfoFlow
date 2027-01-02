@@ -389,9 +389,12 @@ type NodeReleaseDTO struct {
 	Signature    string     `json:"signature"`
 	SizeBytes    int64      `json:"size_bytes"`
 	ReleaseNotes string     `json:"release_notes"`
-	IsLatest     bool       `json:"is_latest"`
-	UploadedBy   *uuid.UUID `json:"uploaded_by,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
+	IsLatest       bool       `json:"is_latest"`
+	UploadedBy     *uuid.UUID `json:"uploaded_by,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	StorageBackend string     `json:"storage_backend,omitempty"`
+	StorageBucket  string     `json:"storage_bucket,omitempty"`
+	StorageKey     string     `json:"storage_key,omitempty"`
 }
 
 type NodeTaskDTO struct {

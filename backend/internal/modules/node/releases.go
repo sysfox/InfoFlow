@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -11,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,9 +23,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/infoflow/infoflow/backend/internal/auth"
+	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/infoflow/infoflow/backend/internal/ota"
+	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -55,6 +59,34 @@ var (
 		return h.ensureLatestReleasesSyncedForTargets(ctx, actorUserID, targets)
 	}
 )
+
+type nodeReleaseUsageProvider struct {
+	db *db.Manager
+}
+
+func (p nodeReleaseUsageProvider) Name() string { return "releases" }
+
+func (p nodeReleaseUsageProvider) CountS3Objects(ctx context.Context, bucket string) (int64, error) {
+	if p.db == nil || p.db.ActivePool() == nil {
+		return 0, nil
+	}
+	var count int64
+	err := p.db.QueryRow(ctx, `
+		SELECT COUNT(*) FROM node_releases
+		WHERE storage_backend = 's3' AND ($1 = '' OR storage_bucket = $1)
+	`, bucket).Scan(&count)
+	return count, err
+}
+
+// WithStorage attaches the unified object storage service so agent releases are persisted
+// to COS/S3 when enabled while keeping local disk fallback and reads for existing releases.
+func (h *Handler) WithStorage(svc storage.Service) *Handler {
+	h.storage = svc
+	if svc != nil {
+		svc.RegisterUsageProvider(nodeReleaseUsageProvider{db: h.db})
+	}
+	return h
+}
 
 func (h *Handler) requireReleaseAdmin(ctx context.Context, wsID, userID uuid.UUID) error {
 	if _, err := requireWorkspaceRoleFn(ctx, h.db, wsID, userID, auth.RoleOwner); err != nil {
@@ -253,7 +285,8 @@ func (h *Handler) ListReleases(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := h.db.Query(r.Context(), `
-		SELECT id, agent_kind, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, uploaded_by, created_at
+		SELECT id, agent_kind, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, uploaded_by, created_at,
+		       storage_backend, storage_bucket, storage_key
 		FROM node_releases
 		WHERE ($1 = '' OR agent_kind = $1)
 		ORDER BY created_at DESC
@@ -271,6 +304,7 @@ func (h *Handler) ListReleases(w http.ResponseWriter, r *http.Request) {
 			&dto.ID, &dto.AgentKind, &dto.Version, &dto.OS, &dto.Arch, &dto.Filename,
 			&dto.SHA256, &dto.Signature, &dto.SizeBytes, &dto.ReleaseNotes,
 			&dto.IsLatest, &dto.UploadedBy, &dto.CreatedAt,
+			&dto.StorageBackend, &dto.StorageBucket, &dto.StorageKey,
 		); scanErr != nil {
 			httpx.WriteError(w, scanErr)
 			return
@@ -383,12 +417,6 @@ func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		_ = os.Remove(tmpPath)
-		httpx.WriteError(w, err)
-		return
-	}
-
 	shaHex := hex.EncodeToString(hasher.Sum(nil))
 	sigHex := h.signReleaseForKind(agentKind, version, osName, arch, shaHex)
 	origName := filepath.Base(header.Filename)
@@ -396,9 +424,65 @@ func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 		origName = prefix
 	}
 
+	storageBackend := storage.BackendLocal
+	storageBucket := ""
+	storageKey := ""
+	storagePath := finalPath
+	var uploadedRef storage.ObjectRef
+	uploadedToS3 := false
+
+	if h.storage != nil && h.storage.IsWriteS3() {
+		key, buildErr := h.storage.BuildKey(storage.KeySpec{
+			Domain:  storage.DomainReleases,
+			Kind:    agentKind,
+			ScopeID: osName + "-" + arch,
+			RelPath: storedName,
+		})
+		if buildErr != nil {
+			slog.Warn("failed to build COS key for release; falling back to local disk", "version", version, "err", buildErr)
+		} else {
+			if f, openErr := os.Open(tmpPath); openErr != nil {
+				slog.Warn("failed to open temp release for COS upload; falling back to local disk", "version", version, "err", openErr)
+			} else {
+				ref, _, putErr := h.storage.PutObject(r.Context(), key, f, storage.PutOptions{
+					ContentType:        "application/octet-stream",
+					ContentDisposition: storage.BuildContentDisposition("attachment", effectiveReleaseDownloadFilename(origName, osName)),
+				})
+				_ = f.Close()
+				if putErr != nil {
+					slog.Warn("failed to upload release to COS; falling back to local disk", "version", version, "key", key, "err", putErr)
+				} else {
+					_ = os.Remove(tmpPath)
+					storageBackend = storage.BackendS3
+					storageBucket = ref.Bucket
+					storageKey = ref.Key
+					storagePath = ""
+					uploadedRef = ref
+					uploadedToS3 = true
+				}
+			}
+		}
+	}
+
+	if !uploadedToS3 {
+		if err := os.Rename(tmpPath, finalPath); err != nil {
+			_ = os.Remove(tmpPath)
+			httpx.WriteError(w, err)
+			return
+		}
+	}
+
+	cleanupFile := func() {
+		if uploadedToS3 && h.storage != nil {
+			_ = h.storage.DeleteObject(context.Background(), uploadedRef)
+		} else {
+			_ = os.Remove(finalPath)
+		}
+	}
+
 	tx, err := h.db.Begin(r.Context())
 	if err != nil {
-		_ = os.Remove(finalPath)
+		cleanupFile()
 		httpx.WriteError(w, err)
 		return
 	}
@@ -406,7 +490,7 @@ func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 
 	if isLatest {
 		if _, err := tx.Exec(r.Context(), `UPDATE node_releases SET is_latest = FALSE WHERE agent_kind = $1 AND os = $2 AND arch = $3`, agentKind, osName, arch); err != nil {
-			_ = os.Remove(finalPath)
+			cleanupFile()
 			httpx.WriteError(w, err)
 			return
 		}
@@ -414,21 +498,23 @@ func (h *Handler) UploadRelease(w http.ResponseWriter, r *http.Request) {
 
 	var dto NodeReleaseDTO
 	err = tx.QueryRow(r.Context(), `
-		INSERT INTO node_releases (id, agent_kind, version, os, arch, filename, storage_path, sha256, signature, size_bytes, release_notes, is_latest, uploaded_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-		RETURNING id, agent_kind, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, uploaded_by, created_at
-	`, releaseID, agentKind, version, osName, arch, origName, finalPath, shaHex, sigHex, written, releaseNotes, isLatest, p.UserID).Scan(
+		INSERT INTO node_releases (id, agent_kind, version, os, arch, filename, storage_path, storage_backend, storage_bucket, storage_key, sha256, signature, size_bytes, release_notes, is_latest, uploaded_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+		RETURNING id, agent_kind, version, os, arch, filename, sha256, signature, size_bytes, release_notes, is_latest, uploaded_by, created_at,
+		          storage_backend, storage_bucket, storage_key
+	`, releaseID, agentKind, version, osName, arch, origName, storagePath, storageBackend, storageBucket, storageKey, shaHex, sigHex, written, releaseNotes, isLatest, p.UserID).Scan(
 		&dto.ID, &dto.AgentKind, &dto.Version, &dto.OS, &dto.Arch, &dto.Filename,
 		&dto.SHA256, &dto.Signature, &dto.SizeBytes, &dto.ReleaseNotes,
 		&dto.IsLatest, &dto.UploadedBy, &dto.CreatedAt,
+		&dto.StorageBackend, &dto.StorageBucket, &dto.StorageKey,
 	)
 	if err != nil {
-		_ = os.Remove(finalPath)
+		cleanupFile()
 		httpx.WriteError(w, httpx.Conflict("RELEASE_EXISTS", "failed to register release: "+err.Error()))
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		_ = os.Remove(finalPath)
+		cleanupFile()
 		httpx.WriteError(w, err)
 		return
 	}
@@ -461,8 +547,11 @@ func (h *Handler) DeleteRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var storagePath, version string
-	err = h.db.QueryRow(r.Context(), `DELETE FROM node_releases WHERE id = $1 RETURNING storage_path, version`, relID).Scan(&storagePath, &version)
+	var storageBackend, storageBucket, storageKey, storagePath, version string
+	err = h.db.QueryRow(r.Context(), `
+		DELETE FROM node_releases WHERE id = $1
+		RETURNING storage_backend, storage_bucket, storage_key, storage_path, version
+	`, relID).Scan(&storageBackend, &storageBucket, &storageKey, &storagePath, &version)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.WriteError(w, httpx.NotFound("release not found"))
@@ -471,7 +560,17 @@ func (h *Handler) DeleteRelease(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	_ = os.Remove(storagePath)
+	if storageBackend == storage.BackendS3 && storageKey != "" && h.storage != nil {
+		if delErr := h.storage.DeleteObject(r.Context(), storage.ObjectRef{
+			Backend: storage.BackendS3,
+			Bucket:  storageBucket,
+			Key:     storageKey,
+		}); delErr != nil && !errors.Is(delErr, storage.ErrObjectNotFound) && !errors.Is(delErr, os.ErrNotExist) {
+			slog.Warn("failed to delete agent release from COS", "release_id", relID, "key", storageKey, "err", delErr)
+		}
+	} else if storagePath != "" {
+		_ = os.Remove(storagePath)
+	}
 	h.recordAudit(r.Context(), wsID, nil, &p.UserID, "release.delete", version, nil, httpx.ClientIP(r))
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -714,12 +813,12 @@ func (h *Handler) DownloadRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var storagePath, filename, osName, shaHex string
+	var storageBackend, storageBucket, storageKey, storagePath, filename, osName, shaHex string
 	var sizeBytes int64
 	err = h.db.QueryRow(r.Context(), `
-		SELECT storage_path, filename, os, sha256, size_bytes
+		SELECT storage_backend, storage_bucket, storage_key, storage_path, filename, os, sha256, size_bytes
 		FROM node_releases WHERE id = $1
-	`, relID).Scan(&storagePath, &filename, &osName, &shaHex, &sizeBytes)
+	`, relID).Scan(&storageBackend, &storageBucket, &storageKey, &storagePath, &filename, &osName, &shaHex, &sizeBytes)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.WriteError(w, httpx.NotFound("release not found"))
@@ -729,17 +828,42 @@ func (h *Handler) DownloadRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resolvedPath, err := h.resolveReleaseFilePath(storagePath)
-	if err != nil {
-		httpx.WriteError(w, httpx.NotFound("release binary missing on disk"))
-		return
+	var reader io.ReadCloser
+	if storageBackend == storage.BackendS3 && storageKey != "" {
+		if h.storage == nil {
+			httpx.WriteError(w, storage.ErrNotConfigured)
+			return
+		}
+		// Stream through the master instead of issuing a 302 redirect because the
+		// agent updater disables HTTP redirects and enforces same-origin downloads.
+		rc, openErr := h.storage.OpenObject(r.Context(), storage.ObjectRef{
+			Backend: storage.BackendS3,
+			Bucket:  storageBucket,
+			Key:     storageKey,
+		})
+		if openErr != nil {
+			if errors.Is(openErr, storage.ErrObjectNotFound) || errors.Is(openErr, os.ErrNotExist) {
+				httpx.WriteError(w, httpx.NotFound("release binary missing in object storage"))
+				return
+			}
+			httpx.WriteError(w, openErr)
+			return
+		}
+		reader = rc
+	} else {
+		resolvedPath, err := h.resolveReleaseFilePath(storagePath)
+		if err != nil {
+			httpx.WriteError(w, httpx.NotFound("release binary missing on disk"))
+			return
+		}
+		f, err := os.Open(resolvedPath)
+		if err != nil {
+			httpx.WriteError(w, httpx.NotFound("release binary missing on disk"))
+			return
+		}
+		reader = f
 	}
-	f, err := os.Open(resolvedPath)
-	if err != nil {
-		httpx.WriteError(w, httpx.NotFound("release binary missing on disk"))
-		return
-	}
-	defer f.Close()
+	defer reader.Close()
 
 	downloadFilename := effectiveReleaseDownloadFilename(filename, osName)
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -747,7 +871,7 @@ func (h *Handler) DownloadRelease(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", strconv.FormatInt(sizeBytes, 10))
 	w.Header().Set("X-InfoFlow-SHA256", shaHex)
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, f)
+	_, _ = io.Copy(w, reader)
 }
 
 type triggerUpdateRequest struct {
@@ -1225,26 +1349,12 @@ func (h *Handler) ImportAgentRelease(ctx context.Context, in ota.ImportAgentRele
 		return ota.ImportAgentReleaseResult{}, err
 	}
 
-	if err := os.MkdirAll(h.releasesDir, 0o750); err != nil {
-		return ota.ImportAgentReleaseResult{}, err
-	}
-
 	releaseID := id.New()
 	prefix := "infoflow-agent"
 	if agentKind == NodeKindCompute {
 		prefix = "infoflow-compute-agent"
 	}
 	storedName := fmt.Sprintf("%s-%s-%s-%s-%s", prefix, version, osName, arch, releaseID.String()[:8])
-	tmpPath := filepath.Join(h.releasesDir, ".tmp-"+storedName)
-	finalPath := filepath.Join(h.releasesDir, storedName)
-
-	if err := os.WriteFile(tmpPath, in.Data, 0o640); err != nil {
-		return ota.ImportAgentReleaseResult{}, err
-	}
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return ota.ImportAgentReleaseResult{}, err
-	}
 
 	sigHex := h.signReleaseForKind(agentKind, version, osName, arch, actualSHA)
 	origName := filepath.Base(strings.TrimSpace(in.Filename))
@@ -1252,30 +1362,86 @@ func (h *Handler) ImportAgentRelease(ctx context.Context, in ota.ImportAgentRele
 		origName = fmt.Sprintf("%s-v%s-%s-%s", prefix, version, osName, arch)
 	}
 
+	storageBackend := storage.BackendLocal
+	storageBucket := ""
+	storageKey := ""
+	storagePath := filepath.Join(h.releasesDir, storedName)
+	var uploadedRef storage.ObjectRef
+	uploadedToS3 := false
+
+	if h.storage != nil && h.storage.IsWriteS3() {
+		key, buildErr := h.storage.BuildKey(storage.KeySpec{
+			Domain:  storage.DomainReleases,
+			Kind:    agentKind,
+			ScopeID: osName + "-" + arch,
+			RelPath: storedName,
+		})
+		if buildErr != nil {
+			slog.Warn("failed to build COS key for imported release; falling back to local disk", "version", version, "err", buildErr)
+		} else {
+			ref, _, putErr := h.storage.PutObject(ctx, key, bytes.NewReader(in.Data), storage.PutOptions{
+				ContentType:        "application/octet-stream",
+				ContentDisposition: storage.BuildContentDisposition("attachment", effectiveReleaseDownloadFilename(origName, osName)),
+			})
+			if putErr != nil {
+				slog.Warn("failed to upload imported release to COS; falling back to local disk", "version", version, "key", key, "err", putErr)
+			} else {
+				storageBackend = storage.BackendS3
+				storageBucket = ref.Bucket
+				storageKey = ref.Key
+				storagePath = ""
+				uploadedRef = ref
+				uploadedToS3 = true
+			}
+		}
+	}
+
+	if !uploadedToS3 {
+		if err := os.MkdirAll(h.releasesDir, 0o750); err != nil {
+			return ota.ImportAgentReleaseResult{}, err
+		}
+		tmpPath := filepath.Join(h.releasesDir, ".tmp-"+storedName)
+		if err := os.WriteFile(tmpPath, in.Data, 0o640); err != nil {
+			return ota.ImportAgentReleaseResult{}, err
+		}
+		if err := os.Rename(tmpPath, storagePath); err != nil {
+			_ = os.Remove(tmpPath)
+			return ota.ImportAgentReleaseResult{}, err
+		}
+	}
+
+	cleanupFile := func() {
+		if uploadedToS3 && h.storage != nil {
+			_ = h.storage.DeleteObject(context.Background(), uploadedRef)
+		} else {
+			_ = os.Remove(storagePath)
+		}
+	}
+
 	tx, err := h.db.Begin(ctx)
 	if err != nil {
-		_ = os.Remove(finalPath)
+		cleanupFile()
 		return ota.ImportAgentReleaseResult{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	if in.IsLatest {
 		if _, err := tx.Exec(ctx, `UPDATE node_releases SET is_latest = FALSE WHERE agent_kind = $1 AND os = $2 AND arch = $3`, agentKind, osName, arch); err != nil {
-			_ = os.Remove(finalPath)
+			cleanupFile()
 			return ota.ImportAgentReleaseResult{}, err
 		}
 	}
 
 	_, err = tx.Exec(ctx, `
-		INSERT INTO node_releases (id, agent_kind, version, os, arch, filename, storage_path, sha256, signature, size_bytes, release_notes, is_latest, uploaded_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-	`, releaseID, agentKind, version, osName, arch, origName, finalPath, actualSHA, sigHex, int64(len(in.Data)), strings.TrimSpace(in.ReleaseNotes), in.IsLatest, in.ActorUserID)
+		INSERT INTO node_releases (id, agent_kind, version, os, arch, filename, storage_path, storage_backend, storage_bucket, storage_key, sha256, signature, size_bytes, release_notes, is_latest, uploaded_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+	`, releaseID, agentKind, version, osName, arch, origName, storagePath, storageBackend, storageBucket, storageKey, actualSHA, sigHex, int64(len(in.Data)), strings.TrimSpace(in.ReleaseNotes), in.IsLatest, in.ActorUserID)
 	if err != nil {
-		_ = os.Remove(finalPath)
+		cleanupFile()
 		return ota.ImportAgentReleaseResult{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		_ = os.Remove(finalPath)
+		cleanupFile()
 		return ota.ImportAgentReleaseResult{}, err
 	}
 
