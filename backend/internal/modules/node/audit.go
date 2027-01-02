@@ -83,6 +83,7 @@ func isAuditLogVisibleTo(item NodeAuditLogDTO, includeAllCompute bool, viewerID 
 // ListAuditLogs returns paginated node audit events for a workspace.
 // Restricted to workspace owner/admin roles.
 func (h *Handler) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
+	httpx.SetNoStore(w)
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
 	if err != nil {
 		httpx.WriteError(w, err)

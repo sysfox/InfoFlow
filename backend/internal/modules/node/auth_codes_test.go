@@ -55,6 +55,9 @@ func TestDeleteAuthCode_RejectsInvalidUUIDsAndUnauthorizedRole(t *testing.T) {
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("expected 403, got %d: %s", rec.Code, rec.Body.String())
 		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("expected Cache-Control=no-store, got %q", got)
+		}
 	})
 }
 
@@ -87,6 +90,9 @@ func TestListAuthCodes_RestrictedToOwnerAndAdmin(t *testing.T) {
 		r.ServeHTTP(rec, req)
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("expected 403, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("expected Cache-Control=no-store, got %q", got)
 		}
 		if len(allowedRoles) != 2 || allowedRoles[0] != auth.RoleOwner || allowedRoles[1] != auth.RoleAdmin {
 			t.Fatalf("expected ListAuthCodes to require [owner admin], got %v", allowedRoles)

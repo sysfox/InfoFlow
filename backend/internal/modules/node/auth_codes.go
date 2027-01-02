@@ -37,6 +37,7 @@ func normalizeNodeKind(raw string) string {
 // CreateAuthCode issues a new authorization code required to enroll Linux sub-nodes.
 // Plaintext code is returned exactly once; only its SHA-256 hash is persisted.
 func (h *Handler) CreateAuthCode(w http.ResponseWriter, r *http.Request) {
+	httpx.SetNoStore(w)
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
 	if err != nil {
 		httpx.WriteError(w, err)
@@ -147,6 +148,7 @@ var listAuthCodesFn = (*Handler).queryAuthCodes
 // ListAuthCodes returns all authorization codes in a workspace (without secrets).
 // Restricted to workspace owner/admin roles.
 func (h *Handler) ListAuthCodes(w http.ResponseWriter, r *http.Request) {
+	httpx.SetNoStore(w)
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
 	if err != nil {
 		httpx.WriteError(w, err)
@@ -200,6 +202,7 @@ func (h *Handler) queryAuthCodes(ctx context.Context, wsID uuid.UUID) ([]NodeAut
 // exhausted, or previously revoked) so it can no longer be used for future enrollments.
 // Enrolled nodes are unaffected because nodes.auth_code_id uses ON DELETE SET NULL.
 func (h *Handler) DeleteAuthCode(w http.ResponseWriter, r *http.Request) {
+	httpx.SetNoStore(w)
 	wsID, err := httpx.ParseUUIDParam(r, "wsId")
 	if err != nil {
 		httpx.WriteError(w, err)

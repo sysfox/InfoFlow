@@ -342,6 +342,17 @@ func TestWriteErrorForRequestIgnoresContextCanceled(t *testing.T) {
 	}
 }
 
+func TestSetNoStore(t *testing.T) {
+	rec := httptest.NewRecorder()
+	SetNoStore(rec)
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("expected Cache-Control=no-store, got %q", got)
+	}
+	if got := rec.Header().Get("Pragma"); got != "no-cache" {
+		t.Fatalf("expected Pragma=no-cache, got %q", got)
+	}
+}
+
 func containsHeaderToken(headerList, target string) bool {
 	for start := 0; start < len(headerList); {
 		end := start

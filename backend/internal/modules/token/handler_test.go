@@ -37,6 +37,9 @@ func TestTokenHandlersRequirePrincipal(t *testing.T) {
 			if rec.Code != http.StatusUnauthorized {
 				t.Fatalf("status = %d, want 401 (body=%s)", rec.Code, rec.Body.String())
 			}
+			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+				t.Fatalf("Cache-Control = %q, want no-store", got)
+			}
 		})
 	}
 }

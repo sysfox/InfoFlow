@@ -132,3 +132,14 @@ func TestLoginRateLimitIsNATAwareAndSetsRetryAfter(t *testing.T) {
 		t.Fatalf("bob on same NAT IP should not be blocked by alice: %v", err)
 	}
 }
+
+func TestMeAndUpdateMeSetNoStore(t *testing.T) {
+	h := NewHandler(nil, nil, nil, auth.CookieConfig{}, false)
+	for _, fn := range []http.HandlerFunc{h.Me, h.UpdateMe} {
+		rec := httptest.NewRecorder()
+		fn(rec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil))
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("expected Cache-Control=no-store, got %q", got)
+		}
+	}
+}

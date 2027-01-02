@@ -55,6 +55,7 @@ type createTokenResponse struct {
 
 // List returns all API tokens belonging to the authenticated user.
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
+	httpx.SetNoStore(w)
 	p, ok := auth.PrincipalFromContext(r.Context())
 	if !ok {
 		httpx.WriteError(w, httpx.Unauthorized("authentication required"))
@@ -97,6 +98,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 // Only the first 12 characters (prefix) and SHA-256 hash are stored; the raw token
 // is returned once in the response.
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
+	httpx.SetNoStore(w)
 	p, ok := auth.PrincipalFromContext(r.Context())
 	if !ok {
 		httpx.WriteError(w, httpx.Unauthorized("authentication required"))
@@ -181,6 +183,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 // Delete removes an API token if and only if it is owned by the authenticated user.
 func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
+	httpx.SetNoStore(w)
 	p, ok := auth.PrincipalFromContext(r.Context())
 	if !ok {
 		httpx.WriteError(w, httpx.Unauthorized("authentication required"))

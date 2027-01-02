@@ -665,6 +665,7 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 
 // Me returns the authenticated user's profile.
 func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
+	httpx.SetNoStore(w)
 	p, ok := auth.PrincipalFromContext(r.Context())
 	if !ok {
 		httpx.WriteError(w, httpx.Unauthorized("authentication required"))
@@ -708,6 +709,7 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 
 // UpdateMe updates the authenticated user's name and/or avatar_color.
 func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
+	httpx.SetNoStore(w)
 	p, ok := auth.PrincipalFromContext(r.Context())
 	if !ok {
 		httpx.WriteError(w, httpx.Unauthorized("authentication required"))

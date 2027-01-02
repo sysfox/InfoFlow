@@ -73,6 +73,12 @@ type ListMeta struct {
 	Offset int   `json:"offset"`
 }
 
+// SetNoStore marks a response as non-cacheable (for sensitive auth, token, and admin data).
+func SetNoStore(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+}
+
 func WriteJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
