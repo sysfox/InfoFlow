@@ -1342,6 +1342,8 @@ struct MachineSpec {
     brand: &'static str,
     gcode_flavor: &'static str,
     relative_e: bool,
+    origin_center: bool,
+    prefer_gcode: bool,
     thumbnails: Option<&'static str>,
     thumbnails_format: Option<&'static str>,
     exclude_object: bool,
@@ -1439,6 +1441,8 @@ fn resolve_machine_spec(
                 brand: "flashforge",
                 gcode_flavor: "marlin",
                 relative_e: false,
+                origin_center: true,
+                prefer_gcode: true,
                 thumbnails: Some("80x60/PNG"),
                 thumbnails_format: Some("PNG"),
                 exclude_object: false,
@@ -1455,6 +1459,8 @@ fn resolve_machine_spec(
                 brand: "flashforge",
                 gcode_flavor: "marlin",
                 relative_e: false,
+                origin_center: true,
+                prefer_gcode: true,
                 thumbnails: None,
                 thumbnails_format: None,
                 exclude_object: false,
@@ -1471,6 +1477,8 @@ fn resolve_machine_spec(
                 brand: "flashforge",
                 gcode_flavor: "marlin",
                 relative_e: false,
+                origin_center: true,
+                prefer_gcode: true,
                 thumbnails: None,
                 thumbnails_format: None,
                 exclude_object: false,
@@ -1488,6 +1496,8 @@ fn resolve_machine_spec(
                 brand: "flashforge",
                 gcode_flavor: "klipper",
                 relative_e: true,
+                origin_center: true,
+                prefer_gcode: true,
                 thumbnails: Some("140x110/PNG"),
                 thumbnails_format: Some("PNG"),
                 exclude_object: false,
@@ -1504,6 +1514,8 @@ fn resolve_machine_spec(
                 brand: "flashforge",
                 gcode_flavor: "klipper",
                 relative_e: true,
+                origin_center: false,
+                prefer_gcode: false,
                 thumbnails: Some("140x110/PNG"),
                 thumbnails_format: Some("PNG"),
                 exclude_object: true,
@@ -1520,6 +1532,8 @@ fn resolve_machine_spec(
                 brand: "flashforge",
                 gcode_flavor: "klipper",
                 relative_e: true,
+                origin_center: false,
+                prefer_gcode: false,
                 thumbnails: Some("140x110/PNG"),
                 thumbnails_format: Some("PNG"),
                 exclude_object: false,
@@ -1536,6 +1550,8 @@ fn resolve_machine_spec(
                 brand: "flashforge",
                 gcode_flavor: "klipper",
                 relative_e: true,
+                origin_center: false,
+                prefer_gcode: false,
                 thumbnails: Some("140x110/PNG"),
                 thumbnails_format: Some("PNG"),
                 exclude_object: true,
@@ -1552,6 +1568,8 @@ fn resolve_machine_spec(
             brand: "flashforge",
             gcode_flavor: "klipper",
             relative_e: true,
+            origin_center: true,
+            prefer_gcode: false,
             thumbnails: Some("140x110/PNG"),
             thumbnails_format: Some("PNG"),
             exclude_object: false,
@@ -1590,6 +1608,8 @@ fn resolve_machine_spec(
             brand: "bambulab",
             gcode_flavor: "marlin",
             relative_e: true,
+            origin_center: false,
+            prefer_gcode: false,
             thumbnails: None,
             thumbnails_format: None,
             exclude_object: false,
@@ -1619,10 +1639,20 @@ fn resolve_machine_spec(
         .and_then(|p| p.get("useRelativeE").or_else(|| p.get("use_relative_e_distances")))
         .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s == "1" || s.eq_ignore_ascii_case("true"))))
         .unwrap_or(true);
+    let origin_center = printer
+        .and_then(|p| p.get("origin"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("center"));
+    let prefer_gcode = printer
+        .and_then(|p| p.get("outputFormat").or_else(|| p.get("output_format")))
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("gcode"));
     MachineSpec {
         brand: "",
         gcode_flavor: flavor,
         relative_e,
+        origin_center,
+        prefer_gcode,
         thumbnails: None,
         thumbnails_format: None,
         exclude_object: false,
@@ -2112,7 +2142,31 @@ pub fn write_orca_profile_files_with_hints(
             }
         }
     };
-    let before_layer_change_raw = if spec.gcode_flavor == "klipper" || spec.brand == "bambulab" {
+    let origin_center = printer
+        .and_then(|p| p.get("origin"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().eq_ignore_ascii_case("center"))
+        .unwrap_or(spec.origin_center);
+    let printable_area = if origin_center {
+        let hw = format_num(bed_w * 0.5);
+        let hd = format_num(bed_d * 0.5);
+        json!([
+            format!("-{}x-{}", hw, hd),
+            format!("{}x-{}", hw, hd),
+            format!("{}x{}", hw, hd),
+            format!("-{}x{}", hw, hd)
+        ])
+    } else {
+        json!([
+            "0x0",
+            format!("{}x0", bw),
+            format!("{}x{}", bw, bd),
+            format!("0x{}", bd)
+        ])
+    };
+    let before_layer_change_raw = if (spec.gcode_flavor == "klipper" || spec.brand == "bambulab")
+        && !layer_change_gcode.contains(";BEFORE_LAYER_CHANGE")
+    {
         Some(";BEFORE_LAYER_CHANGE\n;[layer_z]")
     } else {
         None
@@ -2193,15 +2247,7 @@ pub fn write_orca_profile_files_with_hints(
     machine_map.insert("type".into(), json!("machine"));
     machine_map.insert("name".into(), json!("InfoFlow Machine"));
     machine_map.insert("from".into(), json!("User"));
-    machine_map.insert(
-        "printable_area".into(),
-        json!([
-            "0x0",
-            format!("{}x0", bw),
-            format!("{}x{}", bw, bd),
-            format!("0x{}", bd)
-        ]),
-    );
+    machine_map.insert("printable_area".into(), printable_area);
     machine_map.insert("printable_height".into(), json!(bh));
     machine_map.insert("nozzle_diameter".into(), json!([format_num(nozzle_d)]));
     machine_map.insert("gcode_flavor".into(), json!(spec.gcode_flavor));
@@ -2691,7 +2737,7 @@ pub fn write_orca_profile_files_with_hints(
             "Auto Lift" | "Normal Lift" | "Slope Lift" | "Spiral Lift"
         );
         if valid {
-            process_map.insert("z_hop_types".into(), json!(zt));
+            process_map.insert("z_hop_types".into(), json!([zt]));
         }
     }
     if let Some(w) = opt_bool(others, &["wipe"]).or_else(|| opt_bool(proc_cfg, &["wipe"])) {
@@ -3333,33 +3379,95 @@ fn parse_slice_output_stats(path: &Path, is_zip: bool) -> serde_json::Map<String
     stats
 }
 
-fn find_slice_output(output_dir: &Path, preferred: &Path) -> Option<PathBuf> {
-    if preferred.is_file() {
-        return Some(preferred.to_path_buf());
-    }
-    let entries = fs::read_dir(output_dir).ok()?;
-    let mut fallback_3mf = None;
-    let mut fallback_gcode = None;
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if !p.is_file() {
-            continue;
+fn extract_plate_gcode_from_3mf(archive_path: &Path, output_dir: &Path) -> Option<PathBuf> {
+    let file = fs::File::open(archive_path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let entry_name = if archive.by_name("Metadata/plate_1.gcode").is_ok() {
+        "Metadata/plate_1.gcode".to_string()
+    } else {
+        let mut candidates: Vec<String> = (0..archive.len())
+            .filter_map(|i| {
+                let name = archive.by_index(i).ok()?.name().to_string();
+                (name.starts_with("Metadata/plate_") && name.ends_with(".gcode")).then_some(name)
+            })
+            .collect();
+        candidates.sort();
+        candidates.into_iter().next()?
+    };
+    let mut entry = archive.by_name(&entry_name).ok()?;
+    let dest = output_dir.join("plate_1.gcode");
+    let mut out = fs::File::create(&dest).ok()?;
+    let mut total: u64 = 0;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = std::io::Read::read(&mut entry, &mut buf).ok()?;
+        if n == 0 {
+            break;
         }
-        let name = p
+        total = total.saturating_add(n as u64);
+        if total > MAX_SLICE_BYTES {
+            let _ = fs::remove_file(&dest);
+            return None;
+        }
+        if out.write_all(&buf[..n]).is_err() {
+            let _ = fs::remove_file(&dest);
+            return None;
+        }
+    }
+    (total > 0).then_some(dest)
+}
+
+fn find_slice_output(output_dir: &Path, preferred: &Path, prefer_gcode: bool) -> Option<PathBuf> {
+    let mut first_3mf: Option<PathBuf> = None;
+    let mut fallback_3mf: Option<PathBuf> = None;
+    let mut fallback_gcode: Option<PathBuf> = None;
+
+    if preferred.is_file() {
+        let pref_name = preferred
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if name.ends_with(".gcode.3mf") {
-            return Some(p);
+        if !prefer_gcode || pref_name.ends_with(".gcode") {
+            return Some(preferred.to_path_buf());
         }
-        if name.ends_with(".3mf") && fallback_3mf.is_none() {
-            fallback_3mf = Some(p);
-        } else if name.ends_with(".gcode") && fallback_gcode.is_none() {
-            fallback_gcode = Some(p);
+        first_3mf = Some(preferred.to_path_buf());
+    }
+
+    if let Ok(entries) = fs::read_dir(output_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if name.ends_with(".gcode") && fallback_gcode.is_none() {
+                fallback_gcode = Some(p);
+            } else if name.ends_with(".gcode.3mf") && first_3mf.is_none() {
+                first_3mf = Some(p);
+            } else if name.ends_with(".3mf") && fallback_3mf.is_none() {
+                fallback_3mf = Some(p);
+            }
         }
     }
-    fallback_3mf.or(fallback_gcode)
+
+    if prefer_gcode {
+        if let Some(g) = fallback_gcode {
+            return Some(g);
+        }
+        if let Some(ref z) = first_3mf {
+            if let Some(extracted) = extract_plate_gcode_from_3mf(z, output_dir) {
+                return Some(extracted);
+            }
+        }
+        return first_3mf.or(fallback_3mf);
+    }
+
+    first_3mf.or(fallback_3mf).or(fallback_gcode)
 }
 
 async fn upload_slice_output_streaming(
@@ -3605,7 +3713,16 @@ pub async fn execute_slice_rpc(rt: Arc<ComputeRuntime>, payload: Value) -> RpcRe
         return RpcResponse::err(format!("OrcaSlicer exited with {:?}: {}", exit_code, tail));
     }
 
-    let Some(result_path) = find_slice_output(&output_dir, &preferred_out) else {
+    let machine_spec = resolve_machine_spec(req.settings.get("printer"), &brand_hint, &model_hint);
+    let prefer_gcode = req
+        .settings
+        .get("printer")
+        .and_then(|p| p.get("outputFormat").or_else(|| p.get("output_format")))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().eq_ignore_ascii_case("gcode"))
+        .unwrap_or(machine_spec.prefer_gcode);
+
+    let Some(result_path) = find_slice_output(&output_dir, &preferred_out, prefer_gcode) else {
         return RpcResponse::err("OrcaSlicer completed without producing an output file");
     };
     let meta = match fs::metadata(&result_path) {
@@ -3994,7 +4111,7 @@ mod tests {
         assert_eq!(m["before_layer_change_gcode"], ";BEFORE_LAYER_CHANGE\n;[layer_z]");
         assert_eq!(m["layer_change_gcode"], ";AFTER_LAYER_CHANGE\n;[layer_z]");
 
-        // Guider 3 Ultra: stale 330x330x600 -> 300x330x600
+        // Guider 3 Ultra: stale 330x330x600 -> 300x330x600 (center origin)
         let (mp, _, _) = write_orca_profile_files_with_hints(
             &dir,
             &json!({ "printer": { "bedWidth": 330, "bedDepth": 330, "bedHeight": 600 } }),
@@ -4004,7 +4121,7 @@ mod tests {
         .unwrap();
         let m: Value = serde_json::from_slice(&fs::read(mp).unwrap()).unwrap();
         assert_eq!(m["gcode_flavor"], "klipper");
-        assert_eq!(m["printable_area"], json!(["0x0", "300x0", "300x330", "0x330"]));
+        assert_eq!(m["printable_area"], json!(["-150x-165", "150x-165", "150x165", "-150x165"]));
         assert_eq!(m["printable_height"], "600");
 
         // Guider 4 Pro: stale 300x300x350 -> 300x300x300, exclude_object 1
@@ -4292,7 +4409,7 @@ mod tests {
         assert_eq!(p["wipe"], "1");
         assert_eq!(p["wipe_distance"], "2");
         assert_eq!(p["z_hop"], "0.4");
-        assert_eq!(p["z_hop_types"], "Auto Lift");
+        assert_eq!(p["z_hop_types"], json!(["Auto Lift"]));
         assert_eq!(p["enable_prime_tower"], "1");
         assert_eq!(p["prime_tower_width"], "35");
         assert_eq!(p["flush_volumes_matrix"], json!(["0", "250", "250", "0"]));
@@ -4588,6 +4705,54 @@ mod tests {
             let mm: Value = serde_json::from_slice(&fs::read(mp).unwrap()).unwrap();
             assert_eq!(mm["machine_max_acceleration_travel"], json!(["30000", "30000"]));
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn suppresses_duplicate_before_layer_change_and_extracts_gcode_for_legacy_ff() {
+        let dir =
+            std::env::temp_dir().join(format!("infoflow-slicer-leg-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        // FlashForge Klipper with custom layerChangeGcode already containing ;BEFORE_LAYER_CHANGE
+        let (mp, _, _) = write_orca_profile_files_with_hints(
+            &dir,
+            &json!({
+                "printer": {
+                    "brand": "flashforge",
+                    "modelId": "Adventurer5M",
+                    "bedWidth": 220,
+                    "bedDepth": 220,
+                    "layerChangeGcode": ";BEFORE_LAYER_CHANGE\n;{layer_z}\n;AFTER_LAYER_CHANGE\n;{layer_z}"
+                }
+            }),
+            "flashforge",
+            "Adventurer5M",
+        )
+        .unwrap();
+        let m: Value = serde_json::from_slice(&fs::read(mp).unwrap()).unwrap();
+        assert!(m.get("before_layer_change_gcode").is_none());
+        assert_eq!(m["printable_area"], json!(["-110x-110", "110x-110", "110x110", "-110x110"]));
+
+        // When prefer_gcode is true and only plate_1.gcode.3mf exists, extract Metadata/plate_1.gcode
+        let out_dir = dir.join("out");
+        fs::create_dir_all(&out_dir).unwrap();
+        let zip_path = out_dir.join("plate_1.gcode.3mf");
+        {
+            let f = fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            zw.start_file("Metadata/plate_1.gcode", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zw.write_all(b"; extracted\nG28\n").unwrap();
+            zw.finish().unwrap();
+        }
+        let chosen = find_slice_output(&out_dir, &zip_path, true).expect("should extract gcode");
+        assert!(chosen.file_name().unwrap().to_string_lossy().ends_with(".gcode"));
+        assert_eq!(fs::read_to_string(&chosen).unwrap(), "; extracted\nG28\n");
+
+        let chosen_3mf = find_slice_output(&out_dir, &zip_path, false).expect("should keep 3mf");
+        assert_eq!(chosen_3mf, zip_path);
 
         let _ = fs::remove_dir_all(&dir);
     }
