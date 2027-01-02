@@ -486,17 +486,31 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !nextActive {
+		if _, err := tx.Exec(ctx, `DELETE FROM user_sessions WHERE user_id = $1`, targetID); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 
 	sessionsRevoked := false
-	if curActive && !nextActive && h.sessions != nil {
-		if revErr := h.sessions.RevokeAll(ctx, targetID); revErr != nil {
-			slog.Warn("failed to revoke sessions after disabling user", "target_user_id", targetID.String(), "err", revErr)
-		} else {
-			sessionsRevoked = true
+	if !nextActive {
+		// Sessions are already deleted inside the DB tx; also bump the recovery epoch
+		// so cached Redis entries are invalidated even when RevokeAll sees 0 DB rows.
+		if h.sessions != nil {
+			if revErr := h.sessions.RevokeAll(ctx, targetID); revErr != nil {
+				slog.Warn("failed to revoke sessions after disabling user", "target_user_id", targetID.String(), "err", revErr)
+			} else {
+				sessionsRevoked = true
+			}
+		}
+		if h.redis != nil {
+			h.redis.BumpRecoveryEpoch()
 		}
 	}
 
