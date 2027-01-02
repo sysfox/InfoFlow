@@ -849,18 +849,18 @@ function ReportDetailView({
 
         <div className="rounded-xl border border-subtle bg-surface-1 p-4 space-y-3">
           <h3 className="text-13 font-semibold text-primary">{t("reports.sections.runtime")}</h3>
-          <dl className="grid grid-cols-3 gap-2 text-12">
-            <div className="rounded-lg bg-layer-1/60 px-2.5 py-2">
-              <dt className="text-11 text-tertiary">{t("reports.sections.database")}</dt>
-              <dd className="mt-0.5 font-code text-primary">{p.database.state || "—"}</dd>
+          <dl className="flex flex-wrap gap-2 text-12">
+            <div className="flex-1 min-w-fit rounded-lg bg-layer-1/60 px-2.5 py-2">
+              <dt className="text-11 text-tertiary whitespace-nowrap">{t("reports.sections.database")}</dt>
+              <dd className="mt-0.5 font-code text-primary whitespace-nowrap">{p.database.state || "—"}</dd>
             </div>
-            <div className="rounded-lg bg-layer-1/60 px-2.5 py-2">
-              <dt className="text-11 text-tertiary">{t("reports.sections.redis")}</dt>
-              <dd className="mt-0.5 font-code text-primary">{p.redis.mode || "—"}</dd>
+            <div className="flex-1 min-w-fit rounded-lg bg-layer-1/60 px-2.5 py-2">
+              <dt className="text-11 text-tertiary whitespace-nowrap">{t("reports.sections.redis")}</dt>
+              <dd className="mt-0.5 font-code text-primary whitespace-nowrap">{p.redis.mode || "—"}</dd>
             </div>
-            <div className="rounded-lg bg-layer-1/60 px-2.5 py-2">
-              <dt className="text-11 text-tertiary">{t("reports.sections.backup")}</dt>
-              <dd className="mt-0.5 font-code text-primary">{p.backup.total_archives}</dd>
+            <div className="flex-1 min-w-fit rounded-lg bg-layer-1/60 px-2.5 py-2">
+              <dt className="text-11 text-tertiary whitespace-nowrap">{t("reports.sections.backup")}</dt>
+              <dd className="mt-0.5 font-code text-primary whitespace-nowrap">{p.backup.total_archives}</dd>
             </div>
           </dl>
 

@@ -250,15 +250,15 @@ export function UsersSection({ workspaceId }: { workspaceId?: string }) {
           />
         ) : (
           <div className="-mx-5 overflow-x-auto">
-            <table className="w-full min-w-[720px] text-left text-13">
+            <table className="w-full text-left text-13">
               <thead>
                 <tr className="border-b border-subtle bg-layer-1/50 text-11 font-medium uppercase tracking-wider text-tertiary">
-                  <th className="px-5 py-2.5">{t("settings:common.member")}</th>
-                  <th className="px-4 py-2.5">{t("settings:adminUsers.columns.role")}</th>
-                  <th className="px-4 py-2.5">{t("settings:adminUsers.columns.status")}</th>
-                  <th className="px-4 py-2.5">{t("settings:adminUsers.columns.workspaces")}</th>
-                  <th className="px-4 py-2.5">{t("settings:common.joinedAt")}</th>
-                  <th className="px-5 py-2.5 text-right">{t("settings:common.actions")}</th>
+                  <th className="px-4 py-2.5 whitespace-nowrap">{t("settings:common.member")}</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">{t("settings:adminUsers.columns.role")}</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">{t("settings:adminUsers.columns.status")}</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">{t("settings:adminUsers.columns.workspaces")}</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">{t("settings:common.joinedAt")}</th>
+                  <th className="px-4 py-2.5 text-right whitespace-nowrap">{t("settings:common.actions")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-subtle">
@@ -267,7 +267,7 @@ export function UsersSection({ workspaceId }: { workspaceId?: string }) {
                   const isLastAdmin = u.is_active && u.is_system_admin && activeAdminCount <= 1;
                   return (
                     <tr key={u.id} className="transition-colors hover:bg-layer-transparent-hover">
-                      <td className="px-5 py-3">
+                      <td className="px-4 py-3 max-w-[240px]">
                         <div className="flex items-center gap-3 min-w-0">
                           <Avatar name={u.name} color={u.avatar_color} src={u.avatar_url} size="lg" />
                           <div className="min-w-0">
@@ -283,23 +283,23 @@ export function UsersSection({ workspaceId }: { workspaceId?: string }) {
                           </div>
                         </div>
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-3 py-3 whitespace-nowrap">
                         <Badge variant={u.is_system_admin ? "accent" : "neutral"} size="sm">
                           {t(u.is_system_admin ? "settings:adminUsers.roles.admin" : "settings:adminUsers.roles.user")}
                         </Badge>
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-3 py-3 whitespace-nowrap">
                         <Badge variant={u.is_active ? "success" : "danger"} size="sm">
                           {t(u.is_active ? "settings:adminUsers.status.active" : "settings:adminUsers.status.disabled")}
                         </Badge>
                       </td>
-                      <td className="px-4 py-3 font-code text-12 text-secondary">
+                      <td className="px-3 py-3 font-code text-12 text-secondary whitespace-nowrap">
                         {u.workspace_count}
                       </td>
-                      <td className="px-4 py-3 text-12 text-secondary whitespace-nowrap">
+                      <td className="px-3 py-3 text-12 text-secondary whitespace-nowrap">
                         {formatDate(u.created_at)}
                       </td>
-                      <td className="px-5 py-3 text-right">
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-1">
                           {!isSelf && (
                             <Button
@@ -307,6 +307,7 @@ export function UsersSection({ workspaceId }: { workspaceId?: string }) {
                               size="sm"
                               onClick={() => setResetTarget(u)}
                               title={t("settings:adminUsers.resetPassword")}
+                              className="whitespace-nowrap"
                             >
                               <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
                               <span>{t("settings:adminUsers.resetPassword")}</span>
