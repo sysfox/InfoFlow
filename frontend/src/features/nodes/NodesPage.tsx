@@ -1269,6 +1269,20 @@ function MonitorsTab({ wsId, canManage }: { wsId: string; canManage: boolean }) 
 
 // --- 5. Alerts ---
 
+const ALERT_OPERATOR_SYMBOLS: Record<string, string> = {
+  gt: ">",
+  gte: ">=",
+  lt: "<",
+  lte: "<=",
+  eq: "=",
+};
+
+function formatAlertRuleCondition(metric: string, operator: string, threshold: number): string {
+  const label = metric.replace(/_/g, " ").toUpperCase();
+  const sym = ALERT_OPERATOR_SYMBOLS[operator] ?? operator;
+  return `${label} ${sym} ${threshold}`;
+}
+
 function AlertsTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
   const { t } = useTranslation("nodes");
   const qc = useQueryClient();
@@ -1365,7 +1379,9 @@ function AlertsTab({ wsId, canManage }: { wsId: string; canManage: boolean }) {
             {(rulesQuery.data?.data ?? []).map((r) => (
               <tr key={r.id}>
                 <td className="px-3 py-2 font-medium text-primary">{r.name}</td>
-                <td className="px-3 py-2 font-code text-secondary">{r.metric} {r.operator} {r.threshold} {t("alerts.durationSuffix", { sec: r.duration_sec })}</td>
+                <td className="px-3 py-2 font-code text-secondary">
+                  {formatAlertRuleCondition(r.metric, r.operator, r.threshold)} {t("alerts.durationSuffix", { sec: r.duration_sec })}
+                </td>
                 <td className="px-3 py-2 text-right">
                   {canManage && <Button size="sm" variant="ghost" onClick={() => delMut.mutate(r.id)}>{t("alerts.delete")}</Button>}
                 </td>

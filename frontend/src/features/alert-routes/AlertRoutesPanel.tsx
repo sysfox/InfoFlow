@@ -245,7 +245,7 @@ export function AlertRoutesPanel({
           <BellRing className="h-4 w-4 text-icon-secondary" />
           <span>{t("title")}</span>
         </div>
-        {canWrite && (
+        {canWrite && routes.length > 0 && (
           <Button variant="primary" size="sm" onClick={openCreate}>
             <Plus className="h-3.5 w-3.5" />
             {t("create")}
@@ -270,7 +270,7 @@ export function AlertRoutesPanel({
           title={t("empty")}
           action={
             canWrite ? (
-              <Button variant="secondary" size="sm" onClick={openCreate}>
+              <Button variant="primary" size="sm" onClick={openCreate}>
                 <Plus className="h-3.5 w-3.5" />
                 {t("create")}
               </Button>
