@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from "react";
-import { useParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, LayoutGrid, Plus, Trash2 } from "lucide-react";
 import { formatRelativeTime } from "../../i18n/format";
 import { Button, ConfirmDeleteModal, EmptyState, Input, Modal, SkeletonCard, Spinner } from "../../components/ui";
+import type { Workspace } from "../../types/api";
 import {
   createWhiteboard,
   deleteWhiteboard,
@@ -37,7 +38,28 @@ export function WhiteboardsPage({
   const t = useWhiteboardT();
   const { t: tCommon } = useTranslation("common");
 
-  const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [localActiveBoardId, setLocalActiveBoardId] = useState<string | null>(null);
+  const activeBoardId = pageId ? localActiveBoardId : searchParams.get("board") || null;
+  const setActiveBoardId = (nextId: string | null) => {
+    if (pageId) {
+      setLocalActiveBoardId(nextId);
+      return;
+    }
+    const next = new URLSearchParams(searchParams);
+    if (nextId) next.set("board", nextId);
+    else next.delete("board");
+    setSearchParams(next);
+  };
+
+  // Subscribe to workspace cache populated by AppLayout without triggering an extra fetch.
+  const workspaceQuery = useQuery<Workspace>({
+    queryKey: ["workspace", wsId],
+    enabled: false,
+  });
+  const isWorkspaceGuest = workspaceQuery.data?.role === "guest";
+  const effectiveCanWrite = canWrite && !isWorkspaceGuest;
+
   const [createOpen, setCreateOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -147,7 +169,7 @@ export function WhiteboardsPage({
             <WhiteboardCanvas
               key={detailQuery.data.id}
               initialScene={detailQuery.data.scene}
-              canWrite={canWrite}
+              canWrite={effectiveCanWrite}
               saving={saveMutation.isPending}
               onSave={(scene) => saveMutation.mutate(scene)}
               onConvertToIssue={onConvertStickyToIssue}
@@ -167,7 +189,7 @@ export function WhiteboardsPage({
           <LayoutGrid className="h-5 w-5 text-icon-secondary" />
           <h1 className="text-18 font-semibold text-primary">{t("title")}</h1>
         </div>
-        {canWrite && (
+        {effectiveCanWrite && boards.length > 0 && (
           <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
             <Plus className="h-3.5 w-3.5" />
             <span>{t("newBoard")}</span>
@@ -205,7 +227,7 @@ export function WhiteboardsPage({
           icon={<LayoutGrid className="h-5 w-5" />}
           title={t("empty")}
           action={
-            canWrite ? (
+            effectiveCanWrite ? (
               <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
                 <Plus className="h-3.5 w-3.5" />
                 <span>{t("newBoard")}</span>
@@ -232,7 +254,7 @@ export function WhiteboardsPage({
                   {formatRelativeTime(board.updated_at)}
                 </span>
               </button>
-              {canWrite && (
+              {effectiveCanWrite && (
                 <div className="mt-3 flex justify-end">
                   <Button
                     variant="ghost"
