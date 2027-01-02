@@ -14,6 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { formatRelativeTime } from "../../i18n/format";
+import { stripMarkdownPreview } from "../../lib/plainText";
 import { Avatar, Badge, Button, EmptyState, SkeletonRow, cn } from "../../components/ui";
 import {
   deleteNotification,
@@ -281,7 +282,9 @@ export function InboxPage() {
                     </span>
                   </div>
                   {item.body && (
-                    <p className="mt-1 text-12 text-secondary line-clamp-2">{item.body}</p>
+                    <p className="mt-1 text-12 text-secondary line-clamp-2">
+                      {stripMarkdownPreview(item.body)}
+                    </p>
                   )}
                 </button>
 

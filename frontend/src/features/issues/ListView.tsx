@@ -9,6 +9,7 @@ import {
   Plus,
 } from "lucide-react";
 import { Avatar, cn } from "../../components/ui";
+import { localizeStateName } from "../../lib/plainText";
 import {
   LabelChip,
   PriorityBadge,
@@ -95,7 +96,7 @@ export function ListView({
                   <ChevronDown className="h-3.5 w-3.5 text-icon-tertiary shrink-0" />
                 )}
                 <StateGroupIcon group={state.state_group} color={dotColor} />
-                <span className="text-13 font-semibold text-primary truncate">{state.name}</span>
+                <span className="text-13 font-semibold text-primary truncate">{localizeStateName(state.name)}</span>
                 <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-layer-2 border border-subtle px-1.5 text-11 font-medium text-secondary tabular-nums">
                   {items.length}
                 </span>
@@ -105,8 +106,8 @@ export function ListView({
                 <button
                   type="button"
                   onClick={() => onCreateIssueInState(state.id)}
-                  title={t("list.addToState", { state: state.name })}
-                  aria-label={t("list.addToState", { state: state.name })}
+                  title={t("list.addToState", { state: localizeStateName(state.name) })}
+                  aria-label={t("list.addToState", { state: localizeStateName(state.name) })}
                   className="inline-flex items-center gap-1 rounded-md px-2 h-8 sm:h-6 text-11 font-medium text-tertiary hover:text-primary hover:bg-layer-transparent-hover transition-colors shrink-0"
                 >
                   <Plus className="h-3.5 w-3.5" />
@@ -120,7 +121,7 @@ export function ListView({
               <div className="divide-y divide-subtle/70">
                 {items.length === 0 ? (
                   <div className="px-4 py-4 text-12 text-tertiary flex items-center justify-between">
-                    <span>{t("list.noIssuesInState", { state: state.name })}</span>
+                    <span>{t("list.noIssuesInState", { state: localizeStateName(state.name) })}</span>
                     {canWrite && (
                       <button
                         type="button"

@@ -29,6 +29,7 @@ import {
   Plus,
 } from "lucide-react";
 import { Avatar, cn } from "../../components/ui";
+import { localizeStateName } from "../../lib/plainText";
 import {
   LabelChip,
   PriorityIcon,
@@ -297,10 +298,11 @@ function KanbanColumn({
 
   const dotColor = state.color || STATE_GROUP_DEFAULT_COLORS[state.state_group] || "#64748b";
   const highlighted = isOver || isOverActive;
+  const displayStateName = localizeStateName(state.name);
 
   return (
     <section
-      aria-label={state.name}
+      aria-label={displayStateName}
       className={cn(
         "flex w-[min(80dvw,300px)] min-w-[min(80dvw,300px)] sm:w-[300px] sm:min-w-[300px] max-w-[300px] snap-start sm:snap-align-none flex-col rounded-xl bg-layer-1 border transition-colors h-full max-h-full",
         highlighted ? "border-accent-strong bg-accent-subtle/20" : "border-subtle"
@@ -310,7 +312,7 @@ function KanbanColumn({
       <header className="flex items-center justify-between gap-2 px-3 py-2.5 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <StateGroupIcon group={state.state_group} color={dotColor} className="h-3.5 w-3.5" />
-          <h3 className="text-13 font-semibold text-primary truncate">{state.name}</h3>
+          <h3 className="text-13 font-semibold text-primary truncate">{displayStateName}</h3>
           <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-layer-2 border border-subtle px-1.5 text-11 font-medium text-secondary tabular-nums shrink-0">
             {issues.length}
           </span>
@@ -320,8 +322,8 @@ function KanbanColumn({
           <button
             type="button"
             onClick={() => onCreateIssueInState(state.id)}
-            title={t("kanban.addToState", { state: state.name })}
-            aria-label={t("kanban.addToState", { state: state.name })}
+            title={t("kanban.addToState", { state: displayStateName })}
+            aria-label={t("kanban.addToState", { state: displayStateName })}
             className="inline-flex h-8 w-8 sm:h-6 sm:w-6 items-center justify-center rounded-md text-icon-tertiary hover:text-icon-primary hover:bg-layer-transparent-hover transition-colors shrink-0"
           >
             <Plus className="h-3.5 w-3.5" />

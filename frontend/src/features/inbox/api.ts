@@ -79,6 +79,7 @@ const ZH_CN_NOTIFICATION_PREFIXES: ReadonlyArray<[string, string]> = [
   ["Assigned to ", "指派给你："],
   ["Comment on ", "评论了 "],
   ["Mentioned in ", "在以下内容中提及了你："],
+  ["State changed on ", "状态已变更："],
 ];
 
 export function localizeNotificationTitle(title: string, language?: string): string {

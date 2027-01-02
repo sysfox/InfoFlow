@@ -28,6 +28,7 @@
     "open": "Open",
     "select": "Select",
     "back": "Back",
+    "backToOverview": "Back to overview",
     "upload": "Upload"
   },
   "labels": {
@@ -113,6 +114,9 @@
     "cancelled": {
       "label": "Cancelled"
     }
+  },
+  "defaultStates": {
+    "todo": "Todo"
   },
   "priorities": {
     "urgent": "Urgent",

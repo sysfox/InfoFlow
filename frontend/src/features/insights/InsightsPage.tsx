@@ -3,6 +3,7 @@ import { useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRightLeft, BarChart2 } from "lucide-react";
 import { api } from "../../api/client";
+import { localizeStateName } from "../../lib/plainText";
 import type { Cycle } from "../../types/api";
 import { Button, EmptyState, Spinner } from "../../components/ui";
 import { fetchProjectInsights, insightsKeys, useInsightsT } from "./api";
@@ -99,8 +100,18 @@ export function InsightsPage() {
 
   const activeCycleId = selectedCycleId || cycles.find((c) => c.status === "active")?.id || cycles[0]?.id || "";
   const cfd = Array.isArray(insights?.cfd) ? insights.cfd : [];
-  const stateDistribution = Array.isArray(insights?.state_distribution) ? insights.state_distribution : [];
-  const priorityDistribution = Array.isArray(insights?.priority_distribution) ? insights.priority_distribution : [];
+  const stateDistribution = (
+    Array.isArray(insights?.state_distribution) ? insights.state_distribution : []
+  ).map((e) => ({
+    ...e,
+    label: localizeStateName(e.label ?? e.key),
+  }));
+  const priorityDistribution = (
+    Array.isArray(insights?.priority_distribution) ? insights.priority_distribution : []
+  ).map((e) => ({
+    ...e,
+    label: t(`common:priorities.${e.key}` as never, { defaultValue: e.label ?? e.key }),
+  }));
   const maxCfd = Math.max(
     1,
     ...cfd.map(

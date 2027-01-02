@@ -1,11 +1,11 @@
-import { useParams, useSearchParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Archive, Lock, Settings } from "lucide-react";
 import { api, ApiError } from "../../api/client";
 import { useAuth } from "../../hooks/useAuth";
 import type { Project, Workspace } from "../../types/api";
-import { Badge, EmptyState, PageSkeleton } from "../../components/ui";
+import { Badge, Button, EmptyState, PageSkeleton } from "../../components/ui";
 import { SettingsNotice } from "./SettingsComponents";
 import { UnifiedSettingsShell } from "./UnifiedSettingsShell";
 import { isValidProjectTab, type ProjectSettingsTab } from "./settingsNavConfig";
@@ -70,15 +70,29 @@ export function ProjectSettingsPage() {
   }
 
   if (projectQuery.isError || !projectQuery.data || !wsId) {
+    const isNotFound =
+      projectQuery.error instanceof ApiError &&
+      (projectQuery.error.status === 404 || /project not found/i.test(projectQuery.error.message));
     return (
       <div className="mx-auto max-w-2xl p-8">
         <EmptyState
           icon={<Settings className="h-5 w-5" />}
           title={t("settings:project.loadErrorTitle")}
           description={
-            projectQuery.error instanceof ApiError
-              ? projectQuery.error.message
-              : t("settings:project.loadErrorFallback")
+            isNotFound
+              ? t("settings:project.loadErrorTitle")
+              : projectQuery.error instanceof ApiError
+                ? projectQuery.error.message
+                : t("settings:project.loadErrorFallback")
+          }
+          action={
+            wsId ? (
+              <Link to={`/w/${wsId}`}>
+                <Button variant="secondary" size="sm">
+                  {t("common:actions.backToOverview")}
+                </Button>
+              </Link>
+            ) : undefined
           }
         />
       </div>

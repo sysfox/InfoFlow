@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, CheckCheck } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { formatRelativeTime } from "../../i18n/format";
+import { stripMarkdownPreview } from "../../lib/plainText";
 import { Avatar, Button, Spinner, cn } from "../../components/ui";
 import {
   fetchInbox,
@@ -197,7 +198,9 @@ export function NotificationBellPopover({ workspaceId, className }: Notification
                       </span>
                     </div>
                     {item.body && (
-                      <p className="mt-0.5 text-11 text-tertiary line-clamp-2">{item.body}</p>
+                      <p className="mt-0.5 text-11 text-tertiary line-clamp-2">
+                        {stripMarkdownPreview(item.body)}
+                      </p>
                     )}
                   </div>
                   {!item.is_read && (

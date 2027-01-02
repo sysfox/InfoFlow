@@ -28,6 +28,7 @@
     "open": "打开",
     "select": "选择",
     "back": "返回",
+    "backToOverview": "返回概览",
     "upload": "上传"
   },
   "labels": {
@@ -113,6 +114,9 @@
     "cancelled": {
       "label": "已取消"
     }
+  },
+  "defaultStates": {
+    "todo": "待办"
   },
   "priorities": {
     "urgent": "紧急",

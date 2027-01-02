@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
+import { useParams, useSearchParams, Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { api, ApiError } from "../../api/client";
+import { localizeStateName } from "../../lib/plainText";
 import type { ListResponse } from "../../types/api";
 import {
   Badge,
@@ -569,14 +570,28 @@ export function ProjectIssuesPage() {
   }
 
   if (projectQuery.isError || !project) {
+    const isNotFound =
+      projectQuery.error instanceof ApiError &&
+      (projectQuery.error.status === 404 || /project not found/i.test(projectQuery.error.message));
     return (
       <div className="flex h-full w-full items-center justify-center bg-canvas p-6">
         <EmptyState
           title={t("issues:page.projectNotFound")}
           description={
-            projectQuery.error instanceof ApiError
-              ? projectQuery.error.message
-              : t("issues:page.projectLoadFailed")
+            isNotFound
+              ? t("issues:page.projectNotFound")
+              : projectQuery.error instanceof ApiError
+                ? projectQuery.error.message
+                : t("issues:page.projectLoadFailed")
+          }
+          action={
+            wsId ? (
+              <Link to={`/w/${wsId}`}>
+                <Button variant="secondary" size="sm">
+                  {t("common:actions.backToOverview")}
+                </Button>
+              </Link>
+            ) : undefined
           }
         />
       </div>
@@ -588,7 +603,9 @@ export function ProjectIssuesPage() {
     activeChips.push({
       key: "state",
       label: t("issues:page.chipState", {
-        value: stateMap.get(stateFilter)?.name ?? t("issues:page.selectedFallback"),
+        value: stateMap.get(stateFilter)
+          ? localizeStateName(stateMap.get(stateFilter)!.name)
+          : t("issues:page.selectedFallback"),
       }),
       onRemove: () => setStateFilter(""),
     });
