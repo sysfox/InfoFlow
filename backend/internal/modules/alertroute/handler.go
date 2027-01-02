@@ -66,16 +66,26 @@ var defaultCooldowns = &cooldownTracker{
 	entries: make(map[string]time.Time),
 }
 
-func (ct *cooldownTracker) allow(key string, cooldown time.Duration, now time.Time) bool {
+func (ct *cooldownTracker) inCooldown(key string, now time.Time) bool {
+	ct.mu.Lock()
+	defer ct.mu.Unlock()
+
+	if exp, ok := ct.entries[key]; ok {
+		if now.Before(exp) {
+			return true
+		}
+		delete(ct.entries, key)
+	}
+	return false
+}
+
+func (ct *cooldownTracker) mark(key string, cooldown time.Duration, now time.Time) {
 	if cooldown <= 0 {
-		return true
+		return
 	}
 	ct.mu.Lock()
 	defer ct.mu.Unlock()
 
-	if exp, ok := ct.entries[key]; ok && now.Before(exp) {
-		return false
-	}
 	if len(ct.entries) >= maxCooldownMapCap {
 		for k, exp := range ct.entries {
 			if !now.Before(exp) {
@@ -91,6 +101,16 @@ func (ct *cooldownTracker) allow(key string, cooldown time.Duration, now time.Ti
 		}
 	}
 	ct.entries[key] = now.Add(cooldown)
+}
+
+func (ct *cooldownTracker) allow(key string, cooldown time.Duration, now time.Time) bool {
+	if cooldown <= 0 {
+		return true
+	}
+	if ct.inCooldown(key, now) {
+		return false
+	}
+	ct.mark(key, cooldown, now)
 	return true
 }
 
@@ -277,12 +297,15 @@ func (h *Handler) validateRefs(ctx context.Context, wsID, projID uuid.UUID, node
 	if len(nodeIDs) > 0 {
 		var count int
 		if err := h.db.QueryRow(ctx, `
-			SELECT COUNT(*) FROM nodes WHERE workspace_id = $1 AND id = ANY($2)
+			SELECT COUNT(DISTINCT n.id)
+			FROM nodes n
+			LEFT JOIN node_workspace_bindings nwb ON nwb.node_id = n.id AND nwb.workspace_id = $1
+			WHERE n.id = ANY($2) AND (n.workspace_id = $1 OR nwb.workspace_id = $1)
 		`, wsID, nodeIDs).Scan(&count); err != nil {
 			return err
 		}
 		if count != len(nodeIDs) {
-			return httpx.BadRequest("INVALID_NODE_IDS", "one or more node_ids do not belong to this workspace")
+			return httpx.BadRequest("INVALID_NODE_IDS", "one or more node_ids do not belong to or are not bound to this workspace")
 		}
 	}
 	if stateID != nil {
@@ -885,7 +908,8 @@ func routeEventWith(
 			entKey = evt.EntityID.String()
 		}
 		cdKey := fmt.Sprintf("%s:%s:%s:%s", rt.ID, sourceType, nodeKey, entKey)
-		if cooldowns != nil && !cooldowns.allow(cdKey, time.Duration(rt.CooldownSec)*time.Second, now) {
+		cdDur := time.Duration(rt.CooldownSec) * time.Second
+		if cooldowns != nil && cdDur > 0 && cooldowns.inCooldown(cdKey, now) {
 			results = append(results, RouteResult{
 				RouteID:   rt.ID,
 				ProjectID: rt.ProjectID,
@@ -899,6 +923,9 @@ func routeEventWith(
 			if cErr != nil {
 				errs = append(errs, fmt.Errorf("route %s: %w", rt.ID, cErr))
 				continue
+			}
+			if cooldowns != nil {
+				cooldowns.mark(cdKey, cdDur, now)
 			}
 			results = append(results, RouteResult{
 				RouteID:   rt.ID,
@@ -917,6 +944,9 @@ func routeEventWith(
 		if sErr != nil {
 			errs = append(errs, fmt.Errorf("route %s: %w", rt.ID, sErr))
 			continue
+		}
+		if cooldowns != nil {
+			cooldowns.mark(cdKey, cdDur, now)
 		}
 		results = append(results, RouteResult{
 			RouteID:   rt.ID,
