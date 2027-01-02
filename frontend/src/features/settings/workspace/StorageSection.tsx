@@ -191,6 +191,9 @@ const KNOWN_USAGE_KEYS = [
   "avatars",
   "compute_bundles",
   "compute_outputs",
+  "backups",
+  "releases",
+  "reports",
 ] as const;
 
 export function StorageSection() {

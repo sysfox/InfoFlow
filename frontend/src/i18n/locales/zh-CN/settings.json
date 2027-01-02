@@ -541,7 +541,10 @@
       "attachments": "S3 附件",
       "avatars": "S3 头像",
       "compute_bundles": "S3 代码包",
-      "compute_outputs": "已归档任务"
+      "compute_outputs": "已归档任务",
+      "backups": "S3 备份",
+      "releases": "S3 发行包",
+      "reports": "S3 报告"
     },
     "cardTitle": "对象存储（COS / S3）",
     "instanceBadge": "全局实例",

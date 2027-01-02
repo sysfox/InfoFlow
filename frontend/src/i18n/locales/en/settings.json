@@ -541,7 +541,10 @@
       "attachments": "S3 attachments",
       "avatars": "S3 avatars",
       "compute_bundles": "S3 bundles",
-      "compute_outputs": "Archived jobs"
+      "compute_outputs": "Archived jobs",
+      "backups": "S3 backups",
+      "releases": "S3 releases",
+      "reports": "S3 reports"
     },
     "cardTitle": "Object storage (COS / S3)",
     "instanceBadge": "Global instance",

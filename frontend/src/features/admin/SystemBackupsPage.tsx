@@ -269,7 +269,7 @@ export function SystemBackupsPage() {
                           variant="secondary"
                           size="xs"
                           loading={verifyingId === rec.id}
-                          disabled={!rec.on_disk}
+                          disabled={!rec.on_disk && !(rec.storage_backend === "s3" && Boolean(rec.storage_key))}
                           onClick={() => void handleVerify(rec)}
                         >
                           <ShieldCheck className="h-3.5 w-3.5" />
@@ -279,7 +279,7 @@ export function SystemBackupsPage() {
                           variant="secondary"
                           size="xs"
                           loading={downloadingId === rec.id}
-                          disabled={!rec.on_disk}
+                          disabled={!rec.on_disk && !(rec.storage_backend === "s3" && Boolean(rec.storage_key))}
                           onClick={() => void handleDownload(rec)}
                         >
                           <Download className="h-3.5 w-3.5" />

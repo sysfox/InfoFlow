@@ -321,6 +321,9 @@ export interface BackupRecord {
   started_at: string;
   completed_at?: string | null;
   on_disk: boolean;
+  storage_backend?: "local" | "s3";
+  storage_bucket?: string;
+  storage_key?: string;
 }
 
 export interface BackupVerifyResult {
