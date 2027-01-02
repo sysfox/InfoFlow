@@ -332,5 +332,19 @@
       "cancelled": "已取消",
       "timeout": "已超时"
     }
+  },
+  "shortcuts": {
+    "title": "键盘快捷键",
+    "groups": {
+      "general": "通用",
+      "issues": "任务"
+    },
+    "items": {
+      "showHelp": "打开/关闭快捷键帮助",
+      "closeOverlay": "关闭弹窗或抽屉",
+      "createIssue": "新建任务",
+      "nextIssue": "下一个任务",
+      "prevIssue": "上一个任务"
+    }
   }
 }

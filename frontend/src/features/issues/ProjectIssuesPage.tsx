@@ -22,10 +22,12 @@ import {
   EmptyState,
   PageSkeleton,
   Select,
+  ShortcutsModal,
   Skeleton,
   SkeletonBoard,
   SkeletonRow,
   cn,
+  isEditableEventTarget,
 } from "../../components/ui";
 import {
   createIssue,
@@ -203,6 +205,7 @@ export function ProjectIssuesPage() {
 
   // Create Modal state
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [createDefaultStateId, setCreateDefaultStateId] = useState<string | null>(null);
   const [activeViewId, setActiveViewId] = useState<string | null>(null);
   const [bulkSelectedIds, setBulkSelectedIds] = useState<string[]>([]);
@@ -502,11 +505,53 @@ export function ProjectIssuesPage() {
     },
   });
 
-  const openCreateModal = (defaultStateId?: string | null) => {
+  const openCreateModal = useCallback((defaultStateId?: string | null) => {
     setCreateParent(null);
     setCreateDefaultStateId(defaultStateId ?? null);
     setCreateModalOpen(true);
-  };
+  }, []);
+
+  // Keyboard shortcuts: `?` help modal, `c` quick-create, `j`/`k` navigate issues.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableEventTarget(e.target)) return;
+
+      if (e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen((prev) => !prev);
+        return;
+      }
+
+      if (shortcutsOpen || createModalOpen) return;
+      if (e.target instanceof HTMLElement && e.target.closest("[role='dialog']")) return;
+
+      const key = e.key.toLowerCase();
+      if (key === "c" && canWrite) {
+        e.preventDefault();
+        openCreateModal();
+        return;
+      }
+      if ((key === "j" || key === "k") && issues.length > 0) {
+        e.preventDefault();
+        const curIdx = selectedIssueId
+          ? issues.findIndex((item) => item.id === selectedIssueId)
+          : -1;
+        const nextIdx =
+          key === "j"
+            ? curIdx < 0
+              ? 0
+              : Math.min(issues.length - 1, curIdx + 1)
+            : curIdx <= 0
+              ? 0
+              : curIdx - 1;
+        const next = issues[nextIdx];
+        if (next) openIssueDrawer(next.id);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [canWrite, createModalOpen, issues, openCreateModal, openIssueDrawer, selectedIssueId, shortcutsOpen]);
 
   const openCreateSubIssueModal = (parentId: string, parentIdentifier: string) => {
     setCreateParent({ id: parentId, identifier: parentIdentifier });
@@ -1137,6 +1182,7 @@ export function ProjectIssuesPage() {
           onSubmit={handleCreateIssue}
         />
       )}
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );
 }

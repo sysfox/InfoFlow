@@ -332,5 +332,19 @@
       "cancelled": "cancelled",
       "timeout": "timed out"
     }
+  },
+  "shortcuts": {
+    "title": "Keyboard shortcuts",
+    "groups": {
+      "general": "General",
+      "issues": "Issues"
+    },
+    "items": {
+      "showHelp": "Toggle shortcuts help",
+      "closeOverlay": "Close modal or drawer",
+      "createIssue": "Create issue",
+      "nextIssue": "Next issue",
+      "prevIssue": "Previous issue"
+    }
   }
 }
