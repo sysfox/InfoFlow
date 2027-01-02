@@ -62,14 +62,14 @@ function buildBambuEndGcode(opts: {
 
 const BAMBU_LAYER_CHANGE_GCODE = "M73 L{layer}\nM991 S0 P{layer_num}";
 
-const BAMBU_TOOL_CHANGE_GCODE = `; Bambu Lab filament change (safe cut/retract sequence)
-; M620 S{next_extruder}A
+const BAMBU_TOOL_CHANGE_GCODE = `; Bambu Lab filament change (AMS cut/retract sequence)
+M620 S{next_extruder}A
 G91
 G1 E-2 F2100
 G1 Z0.6 F1800
 G90
 T{next_extruder}
-; M621 S{next_extruder}A
+M621 S{next_extruder}A
 G92 E0
 G1 E2 F1800`;
 

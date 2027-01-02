@@ -68,15 +68,17 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
     };
   }
 
-  function parseDualMapping(): AmsMapping2Entry[] | undefined {
-    if (!dualMappingJson.trim()) return undefined;
+  function parseDualMapping(): { ok: true; value?: AmsMapping2Entry[] } | { ok: false; error: string } {
+    if (!dualMappingJson.trim()) return { ok: true, value: undefined };
     try {
       const parsed = JSON.parse(dualMappingJson) as unknown;
-      if (Array.isArray(parsed)) return parsed as AmsMapping2Entry[];
+      if (!Array.isArray(parsed)) {
+        return { ok: false, error: "Invalid ams_mapping2 JSON: expected an array" };
+      }
+      return { ok: true, value: parsed as AmsMapping2Entry[] };
     } catch {
-      onFeedback("Invalid ams_mapping2 JSON");
+      return { ok: false, error: "Invalid ams_mapping2 JSON" };
     }
-    return undefined;
   }
 
   async function handleInspect() {
@@ -94,12 +96,17 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
 
   async function handleUpload(startImmediately: boolean) {
     if (!selectedFile) return;
+    const dualMapping = parseDualMapping();
+    if (!dualMapping.ok) {
+      onFeedback(dualMapping.error);
+      return;
+    }
     setBusy(true);
     try {
       const res = await printersApi.uploadFile(wsId, printer.id, selectedFile, {
         filename: selectedFile.name,
         options: buildPrintOptions(startImmediately),
-        amsMapping2: parseDualMapping(),
+        amsMapping2: dualMapping.value,
       });
       if (res.threemf) setInspected(res.threemf);
       onFeedback(t("printers:files.uploadSuccess", { name: res.filename, bytes: res.size_bytes }));
@@ -132,12 +139,17 @@ export function PrinterFilesTab({ wsId, printer, canManage, onFeedback }: Printe
 
   async function handleStartPrint() {
     if (!printTarget) return;
+    const dualMapping = parseDualMapping();
+    if (!dualMapping.ok) {
+      onFeedback(dualMapping.error);
+      return;
+    }
     setBusy(true);
     try {
       await printersApi.startPrint(wsId, printer.id, {
         filename: printTarget.path || printTarget.name,
         options: buildPrintOptions(true),
-        ams_mapping2: parseDualMapping(),
+        ams_mapping2: dualMapping.value,
       });
       onFeedback(t("printers:overview.commandOk", { action: `print ${printTarget.name}` }));
       setPrintTarget(null);

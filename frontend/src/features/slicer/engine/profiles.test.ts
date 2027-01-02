@@ -113,6 +113,8 @@ describe("RE-verified printer profiles", () => {
     expect(p1s.endGcode).toContain("M17 ");
     expect(p1s.layerChangeGcode).toContain("M73 L{layer}");
     expect(p1s.layerChangeGcode).toContain("M991 S0 P{layer_num}");
+    expect(p1s.toolChangeGcode).toMatch(/^M620 S\{next_extruder\}A$/m);
+    expect(p1s.toolChangeGcode).toMatch(/^M621 S\{next_extruder\}A$/m);
 
     const a1 = matchPrinterProfile("bambulab", "A1");
     expect(a1.defaultAccelLimitMmS2).toBe(6000);

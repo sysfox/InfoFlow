@@ -1,5 +1,7 @@
+import { strFromU8 } from "fflate";
 import { parse3mfToPreview, parseGcodeToPreview } from "./gcodeParser";
 import { writeGcodeFromBuffers } from "./gcodeWriter";
+import { safeUnzip3mf } from "./safeUnzip";
 import {
   mergeLayerChunks,
   preparePlateContext,
@@ -212,7 +214,10 @@ export async function packagePlateInWorker(opts: {
 }): Promise<{ data: Uint8Array; ext: ".gcode" | ".gcode.3mf"; mime: string; gcode: string }> {
   const { plate, printer, filaments, process, targetBrand, thumbnailPng } = opts;
 
-  if (plate.rawArchive) {
+  const wantGcode =
+    (targetBrand ?? printer.brand) === "flashforge" && printer.outputFormat === "gcode";
+
+  if (plate.rawArchive && !wantGcode) {
     return {
       data: plate.rawArchive,
       ext: ".gcode.3mf",
@@ -221,23 +226,42 @@ export async function packagePlateInWorker(opts: {
     };
   }
 
+  let effectivePlate = plate;
+  if (plate.rawArchive && wantGcode && !plate.gcode) {
+    const archive = safeUnzip3mf(plate.rawArchive);
+    const targetName = `Metadata/plate_${plate.plateIndex + 1}.gcode`;
+    const key =
+      Object.keys(archive).find((k) => k === targetName) ??
+      Object.keys(archive)
+        .filter((k) => k.startsWith("Metadata/plate_") && k.endsWith(".gcode"))
+        .sort()[0];
+    if (!key) {
+      throw new Error("No sliced plate G-code found inside .3mf archive");
+    }
+    effectivePlate = {
+      ...plate,
+      gcode: strFromU8(archive[key]),
+      rawArchive: undefined,
+    };
+  }
+
   if (typeof Worker === "undefined") {
     const gcode =
-      plate.gcode ||
+      effectivePlate.gcode ||
       writeGcodeFromBuffers({
-        preview: plate.preview,
-        objectsMeta: plate.objectsMeta,
+        preview: effectivePlate.preview,
+        objectsMeta: effectivePlate.objectsMeta,
         printer,
         filaments,
         process,
-        estimatedSeconds: plate.stats.estimatedSeconds,
-        totalFilamentLengthMm: plate.stats.filamentLengthMm,
-        totalFilamentWeightG: plate.stats.filamentWeightG,
+        estimatedSeconds: effectivePlate.stats.estimatedSeconds,
+        totalFilamentLengthMm: effectivePlate.stats.filamentLengthMm,
+        totalFilamentWeightG: effectivePlate.stats.filamentWeightG,
         thumbnailPng,
       });
-    const hydrated: PlateSliceOutput = { ...plate, gcode };
+    const hydrated: PlateSliceOutput = { ...effectivePlate, gcode };
     const thumbs = new Map<number, Uint8Array>();
-    if (thumbnailPng) thumbs.set(plate.plateIndex, thumbnailPng);
+    if (thumbnailPng) thumbs.set(effectivePlate.plateIndex, thumbnailPng);
     if ((targetBrand ?? printer.brand) === "flashforge") {
       const out = packageFlashForgeOutput(hydrated, printer, filaments, process, thumbs);
       return { data: out.data, ext: out.filenameExt, mime: out.mime, gcode };
@@ -268,20 +292,20 @@ export async function packagePlateInWorker(opts: {
       reject(new Error(err.message || "Packaging worker failed"));
     };
     // Clone typed arrays so we don't detach buffers still rendered in the 3D preview!
-    const extPrev = plate.preview as typeof plate.preview & { segmentFlags?: Uint8Array };
+    const extPrev = effectivePlate.preview as typeof effectivePlate.preview & { segmentFlags?: Uint8Array };
     const safePlate: PlateSliceOutput = {
-      ...plate,
+      ...effectivePlate,
       preview: {
-        positions: plate.preview.positions.slice(),
-        lineTypes: plate.preview.lineTypes.slice(),
-        filamentSlots: plate.preview.filamentSlots.slice(),
-        speeds: plate.preview.speeds.slice(),
-        layerOffsets: plate.preview.layerOffsets.slice(),
-        layerZ: plate.preview.layerZ.slice(),
-        layerHeights: plate.preview.layerHeights?.slice(),
-        objectIndices: plate.preview.objectIndices?.slice(),
+        positions: effectivePlate.preview.positions.slice(),
+        lineTypes: effectivePlate.preview.lineTypes.slice(),
+        filamentSlots: effectivePlate.preview.filamentSlots.slice(),
+        speeds: effectivePlate.preview.speeds.slice(),
+        layerOffsets: effectivePlate.preview.layerOffsets.slice(),
+        layerZ: effectivePlate.preview.layerZ.slice(),
+        layerHeights: effectivePlate.preview.layerHeights?.slice(),
+        objectIndices: effectivePlate.preview.objectIndices?.slice(),
         ...(extPrev.segmentFlags ? { segmentFlags: extPrev.segmentFlags.slice() } : {}),
-      } as typeof plate.preview,
+      } as typeof effectivePlate.preview,
     };
     const req: SlicerWorkerRequest = {
       type: "package",

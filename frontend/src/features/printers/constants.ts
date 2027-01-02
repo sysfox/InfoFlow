@@ -83,11 +83,11 @@ export const CALIBRATION_FLAGS = [
   { bit: 1 << 4, key: "flowDynamics" },
 ] as const;
 
+// Matches backend `allowedFFCloudBaseURLs` and Rust agent `ALLOWED_CLOUD_BASE_URLS`
+// (verified from FlashNetwork.dll). Other FlashForge domains (flash3dcloud/voxelshare)
+// are not verified for the /oauth/token + /api/v2/external/truck/device API surface.
 export const FLASHFORGE_CLOUD_ENDPOINTS = [
   { label: "FDM Cloud (Global)", url: "https://api.fdmcloud.flashforge.com" },
-  { label: "Flash3DCloud", url: "https://api.flash3dcloud.com" },
-  { label: "VoxelShare (Global)", url: "https://api.voxelshare.com" },
-  { label: "VoxelShare (China)", url: "https://api.voxelshare.cn" },
 ] as const;
 
 export const DEFAULT_PRINT_OPTIONS: PrintOptions = {

@@ -12,6 +12,19 @@ interface PrinterMotionTabProps {
 
 const STEPS = [0.1, 1, 10, 50];
 const MACROS = ["M105", "M114", "M115", "G28", "M84"];
+const DEFAULT_E_FEEDRATE = 300;
+const MAX_E_FEEDRATE = 900;
+const MIN_E_FEEDRATE = 60;
+
+export function resolveJogFeedrate(axis: "X" | "Y" | "Z" | "E", rawFeedrate: string | number): number {
+  const parsed = Number(rawFeedrate);
+  if (axis === "E") {
+    if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_E_FEEDRATE;
+    if (parsed > MAX_E_FEEDRATE) return DEFAULT_E_FEEDRATE;
+    return Math.max(MIN_E_FEEDRATE, parsed);
+  }
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 3000;
+}
 
 export function PrinterMotionTab({ printer, canManage, onCommand }: PrinterMotionTabProps) {
   const { t } = useTranslation("printers");
@@ -30,7 +43,7 @@ export function PrinterMotionTab({ printer, canManage, onCommand }: PrinterMotio
     void onCommand("jog", {
       axis,
       distance_mm: step * dir,
-      feedrate_mm_per_min: Number(feedrate) || 3000,
+      feedrate_mm_per_min: resolveJogFeedrate(axis, feedrate),
     });
 
   async function sendGcode(cmdOverride?: string) {

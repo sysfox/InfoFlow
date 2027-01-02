@@ -87,10 +87,16 @@ function prepareOrcaSliceFile(
   }
   const stem = visible[0].sourceFilename || visible[0].name || "plate";
   return {
-    file: serializeSceneObjectsToBinaryStl(visible, stem, {
-      width: printer.bedWidth,
-      depth: printer.bedDepth,
-    }),
+    file: serializeSceneObjectsToBinaryStl(
+      visible,
+      stem,
+      printer.origin === "center"
+        ? undefined
+        : {
+            width: printer.bedWidth,
+            depth: printer.bedDepth,
+          }
+    ),
     arrange: false,
   };
 }
