@@ -1,12 +1,16 @@
 package node
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/infoflow/infoflow/backend/internal/httpx"
 )
 
 func TestPrinterSecretEncryptDecryptAndMask(t *testing.T) {
@@ -380,5 +384,195 @@ func TestParsePrinterUploadExtras(t *testing.T) {
 				t.Fatalf("expected error for %s", tc.name)
 			}
 		})
+	}
+}
+
+func boolPtr(v bool) *bool { return &v }
+func intPtr(v int) *int    { return &v }
+
+func TestNodeAllowsPrinterControlAndEnsureGatewayNode(t *testing.T) {
+	origGetNode := getNodeDTOForViewerFn
+	defer func() { getNodeDTOForViewerFn = origGetNode }()
+
+	wsID := uuid.New()
+	nodeID := uuid.New()
+	h := NewHandler(nil, nil, nil, Options{})
+
+	var mockDTO NodeDTO
+	var mockErr error
+	var lastIncludeDisabled bool
+	getNodeDTOForViewerFn = func(_ *Handler, _ context.Context, gotWS, gotNode uuid.UUID, includeDisabled bool) (NodeDTO, error) {
+		lastIncludeDisabled = includeDisabled
+		if gotWS != wsID || gotNode != nodeID {
+			return NodeDTO{}, httpx.NotFound("node not found")
+		}
+		return mockDTO, mockErr
+	}
+
+	// Gateway node is always allowed.
+	mockDTO, mockErr = NodeDTO{ID: nodeID, WorkspaceID: wsID, NodeKind: NodeKindGateway, Status: StatusOnline}, nil
+	if _, err := h.ensureGatewayNodeInWorkspace(context.Background(), wsID, nodeID); err != nil {
+		t.Fatalf("gateway node should be allowed, got: %v", err)
+	}
+	if lastIncludeDisabled {
+		t.Fatal("ensureGatewayNodeInWorkspace must pass includeDisabled=false")
+	}
+
+	// Compute node without allow_printer_control (nil config, nil field, explicit false) must be rejected with 403.
+	for _, tc := range []struct {
+		name string
+		cfg  *ComputeConfig
+	}{
+		{"nil compute_config", nil},
+		{"unset allow_printer_control", &ComputeConfig{}},
+		{"explicit false", &ComputeConfig{AllowPrinterControl: boolPtr(false)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockDTO, mockErr = NodeDTO{ID: nodeID, WorkspaceID: wsID, NodeKind: NodeKindCompute, Status: StatusOnline, ComputeConfig: tc.cfg}, nil
+			_, err := h.ensureGatewayNodeInWorkspace(context.Background(), wsID, nodeID)
+			if err == nil {
+				t.Fatalf("expected rejection for %s", tc.name)
+			}
+			appErr, ok := err.(*httpx.APIError)
+			if !ok || appErr.Status != http.StatusForbidden || appErr.Code != "PRINTER_CONTROL_DISABLED" {
+				t.Fatalf("expected 403 PRINTER_CONTROL_DISABLED, got %#v", err)
+			}
+		})
+	}
+
+	// Compute node with allow_printer_control=true is allowed (subject to status & online check).
+	mockDTO, mockErr = NodeDTO{
+		ID:            nodeID,
+		WorkspaceID:   wsID,
+		NodeKind:      NodeKindCompute,
+		Status:        StatusOnline,
+		ComputeConfig: &ComputeConfig{AllowPrinterControl: boolPtr(true)},
+	}, nil
+	if _, err := h.ensureGatewayNodeInWorkspace(context.Background(), wsID, nodeID); err != nil {
+		t.Fatalf("compute node with allow_printer_control=true should be allowed, got: %v", err)
+	}
+	// Offline check still enforced.
+	if _, err := h.ensureNodeInWorkspace(context.Background(), wsID, nodeID); err == nil {
+		t.Fatal("expected offline conflict when hub has no connection")
+	} else if appErr, ok := err.(*httpx.APIError); !ok || appErr.Status != http.StatusConflict || appErr.Code != "NODE_OFFLINE" {
+		t.Fatalf("expected 409 NODE_OFFLINE, got %#v", err)
+	}
+	// Revoked check still enforced.
+	mockDTO.Status = StatusRevoked
+	if _, err := h.ensureNodeInWorkspace(context.Background(), wsID, nodeID); err == nil {
+		t.Fatal("expected forbidden error for revoked node")
+	} else if appErr, ok := err.(*httpx.APIError); !ok || appErr.Status != http.StatusForbidden || appErr.Code != "NODE_REVOKED" {
+		t.Fatalf("expected 403 NODE_REVOKED, got %#v", err)
+	}
+	// Online compute node with allow_printer_control=true succeeds end-to-end.
+	mockDTO.Status = StatusOnline
+	ac := &AgentConn{
+		NodeID:      nodeID,
+		WorkspaceID: wsID,
+		NodeKind:    NodeKindCompute,
+		done:        make(chan struct{}),
+		pending:     make(map[string]chan RPCResponse),
+	}
+	h.hub.Register(ac)
+	defer h.hub.Unregister(ac)
+	if _, err := h.ensureNodeInWorkspace(context.Background(), wsID, nodeID); err != nil {
+		t.Fatalf("online compute node with allow_printer_control=true should succeed, got: %v", err)
+	}
+
+	// Disabled workspace binding (returned as NotFound when includeDisabled=false) must be rejected.
+	mockErr = httpx.NotFound("node not found")
+	if _, err := h.ensureGatewayNodeInWorkspace(context.Background(), wsID, nodeID); err == nil {
+		t.Fatal("expected rejection when workspace binding is disabled")
+	}
+}
+
+func TestApplyUpdatePrinterTCPPort(t *testing.T) {
+	// nil tcp_port makes no change.
+	if got, changed, err := applyUpdatePrinterTCPPort(nil, map[string]any{"tcp_port": 8899}, nil); err != nil || changed || got != nil {
+		t.Fatalf("expected no change for nil tcp_port, got %#v changed=%v err=%v", got, changed, err)
+	}
+
+	// Updating tcp_port without req.Extra preserves existing keys and doesn't mutate input map.
+	existing := map[string]any{"camera_stream_url": "http://192.168.1.50:8080/stream", "tcp_port": 8899}
+	merged, changed, err := applyUpdatePrinterTCPPort(nil, existing, intPtr(9900))
+	if err != nil || !changed {
+		t.Fatalf("unexpected error/changed: %v %v", err, changed)
+	}
+	if merged["tcp_port"] != 9900 || merged["camera_stream_url"] != "http://192.168.1.50:8080/stream" {
+		t.Fatalf("unexpected merged extra: %#v", merged)
+	}
+	if existing["tcp_port"] != 8899 {
+		t.Fatalf("must not mutate existing extra map: %#v", existing)
+	}
+
+	// Updating tcp_port alongside explicit req.Extra applies tcp_port on top of req.Extra.
+	reqExtra := map[string]any{"custom": "val"}
+	merged, changed, err = applyUpdatePrinterTCPPort(reqExtra, existing, intPtr(8898))
+	if err != nil || !changed || merged["tcp_port"] != 8898 || merged["custom"] != "val" {
+		t.Fatalf("unexpected merged extra with reqExtra: %#v %v %v", merged, changed, err)
+	}
+
+	// tcp_port=0 clears the override.
+	merged, changed, err = applyUpdatePrinterTCPPort(nil, existing, intPtr(0))
+	if err != nil || !changed {
+		t.Fatalf("unexpected error/changed for tcp_port=0: %v %v", err, changed)
+	}
+	if _, exists := merged["tcp_port"]; exists {
+		t.Fatalf("expected tcp_port deleted when set to 0, got %#v", merged)
+	}
+	if merged["camera_stream_url"] == "" {
+		t.Fatalf("expected camera_stream_url preserved when clearing tcp_port, got %#v", merged)
+	}
+
+	// Out-of-range ports rejected.
+	for _, bad := range []int{-1, 65536, 70000} {
+		if _, _, err := applyUpdatePrinterTCPPort(nil, existing, intPtr(bad)); err == nil {
+			t.Fatalf("expected error for tcp_port=%d", bad)
+		}
+	}
+}
+
+func TestComputeConfigAllowPrinterControlJSON(t *testing.T) {
+	// Explicit false must serialize (not be dropped by omitempty) and round-trip as non-nil false.
+	cfgFalse := ComputeConfig{AllowPrinterControl: boolPtr(false)}
+	raw, err := json.Marshal(cfgFalse)
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+	if !strings.Contains(string(raw), `"allow_printer_control":false`) {
+		t.Fatalf("expected explicit false in JSON, got %s", string(raw))
+	}
+	var decodedFalse ComputeConfig
+	if err := json.Unmarshal(raw, &decodedFalse); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if decodedFalse.AllowPrinterControl == nil || *decodedFalse.AllowPrinterControl {
+		t.Fatalf("expected non-nil false after round-trip, got %#v", decodedFalse.AllowPrinterControl)
+	}
+
+	// Explicit true round-trips cleanly.
+	cfgTrue := ComputeConfig{AllowPrinterControl: boolPtr(true)}
+	rawTrue, err := json.Marshal(cfgTrue)
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+	var decodedTrue ComputeConfig
+	if err := json.Unmarshal(rawTrue, &decodedTrue); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if decodedTrue.AllowPrinterControl == nil || !*decodedTrue.AllowPrinterControl {
+		t.Fatalf("expected true after round-trip, got %#v", decodedTrue.AllowPrinterControl)
+	}
+
+	// Omitted field unmarshals to nil (treated as false by nodeAllowsPrinterControl).
+	var decodedOmitted ComputeConfig
+	if err := json.Unmarshal([]byte(`{}`), &decodedOmitted); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if decodedOmitted.AllowPrinterControl != nil {
+		t.Fatalf("expected nil when omitted, got %#v", decodedOmitted.AllowPrinterControl)
+	}
+	if nodeAllowsPrinterControl(NodeDTO{NodeKind: NodeKindCompute, ComputeConfig: &decodedOmitted}) {
+		t.Fatal("omitted allow_printer_control must default to false")
 	}
 }

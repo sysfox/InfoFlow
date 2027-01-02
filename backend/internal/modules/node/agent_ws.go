@@ -190,9 +190,7 @@ func (h *Handler) AgentWS(w http.ResponseWriter, r *http.Request) {
 				h.hub.DispatchCameraExit(ac.NodeID, ce)
 			}
 		case "printer_status":
-			if agentAuth.NodeKind != NodeKindCompute {
-				h.handlePrinterStatusPush(bgCtx, ac, agentAuth, env.Payload)
-			}
+			h.handlePrinterStatusPush(bgCtx, ac, agentAuth, env.Payload)
 		case "monitor_result":
 			if agentAuth.NodeKind == NodeKindCompute {
 				continue
@@ -463,7 +461,8 @@ func (h *Handler) handlePrinterStatusPush(ctx context.Context, ac *AgentConn, a 
 	if err != nil {
 		return
 	}
-	if _, ok := h.telemetry.resolvePrinterOwner(ctx, printerID, ac.NodeID, a.WorkspaceID); !ok {
+	owner, ok := h.telemetry.resolvePrinterOwner(ctx, printerID, ac.NodeID, a.WorkspaceID, a.NodeKind)
+	if !ok {
 		return
 	}
 	now := time.Now().UTC()
@@ -477,7 +476,7 @@ func (h *Handler) handlePrinterStatusPush(ctx context.Context, ac *AgentConn, a 
 			push.State = "unknown"
 		}
 	}
-	h.telemetry.PublishPrinterStatus(a.WorkspaceID, printerID, push)
+	h.telemetry.PublishPrinterStatus(owner.wsID, printerID, push)
 
 	shouldPersist, stateChanged := h.telemetry.shouldPersistPrinter(printerID, push.State, now)
 	if !shouldPersist {
@@ -488,16 +487,16 @@ func (h *Handler) handlePrinterStatusPush(ctx context.Context, ac *AgentConn, a 
 			UPDATE node_printers
 			SET last_state = $3, last_status = $4::jsonb, last_seen_at = NOW(), updated_at = NOW()
 			WHERE id = $1 AND workspace_id = $2
-		`, printerID, a.WorkspaceID, push.State, string(push.Status))
+		`, printerID, owner.wsID, push.State, string(push.Status))
 	} else {
 		_, _ = h.db.Exec(ctx, `
 			UPDATE node_printers
 			SET last_state = $3, updated_at = NOW()
 			WHERE id = $1 AND workspace_id = $2
-		`, printerID, a.WorkspaceID, push.State)
+		`, printerID, owner.wsID, push.State)
 	}
 	if stateChanged {
-		h.publishEvent(ctx, a.WorkspaceID, "printer.updated", printerID)
+		h.publishEvent(ctx, owner.wsID, "printer.updated", printerID)
 	}
 }
 

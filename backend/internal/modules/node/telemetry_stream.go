@@ -206,10 +206,11 @@ type TelemetryBroker struct {
 	h           *Handler
 	revertDelay time.Duration
 
-	verifyPrincipalFn func(ctx context.Context, p auth.Principal) (bool, error)
-	sendControlFn     func(nodeID uuid.UUID, payload TelemetryControlPayload) error
-	loadBindingsFn    func(ctx context.Context, nodeID uuid.UUID) []uuid.UUID
-	loadPrintersFn    func(ctx context.Context, wsID, nodeID uuid.UUID) []map[string]any
+	verifyPrincipalFn     func(ctx context.Context, p auth.Principal) (bool, error)
+	sendControlFn         func(nodeID uuid.UUID, payload TelemetryControlPayload) error
+	loadBindingsFn        func(ctx context.Context, nodeID uuid.UUID) []uuid.UUID
+	loadPrintersFn        func(ctx context.Context, wsID, nodeID uuid.UUID) []map[string]any
+	allowPrinterControlFn func(ctx context.Context, nodeID uuid.UUID) bool
 
 	mu                sync.RWMutex
 	subs              map[uuid.UUID]map[*telemetrySubscriber]struct{}
@@ -460,6 +461,83 @@ func (b *TelemetryBroker) loadPrinterTargetsForNode(ctx context.Context, wsID, n
 	return targets
 }
 
+func (b *TelemetryBroker) computeAllowsPrinterControl(ctx context.Context, nodeID uuid.UUID) bool {
+	if b.allowPrinterControlFn != nil {
+		return b.allowPrinterControlFn(ctx, nodeID)
+	}
+	if b.h == nil || b.h.db == nil || b.h.db.ActivePool() == nil {
+		return false
+	}
+	var allowed bool
+	if err := b.h.db.QueryRow(ctx, `
+		SELECT COALESCE((compute_config->>'allow_printer_control')::boolean, FALSE)
+		FROM nodes
+		WHERE id = $1 AND node_kind = 'compute' AND status != 'revoked'
+	`, nodeID).Scan(&allowed); err != nil {
+		return false
+	}
+	return allowed
+}
+
+func (b *TelemetryBroker) desiredPrinterLiveForCompute(ctx context.Context, nodeID uuid.UUID) (bool, []uuid.UUID) {
+	if !b.computeAllowsPrinterControl(ctx, nodeID) {
+		return false, nil
+	}
+	var demanded []uuid.UUID
+	for _, wsID := range b.computeBoundWorkspaces(ctx, nodeID) {
+		if b.desiredPrinterLiveForNode(wsID) {
+			demanded = append(demanded, wsID)
+		}
+	}
+	return len(demanded) > 0, demanded
+}
+
+func (b *TelemetryBroker) loadPrinterTargetsForCompute(ctx context.Context, wsIDs []uuid.UUID, nodeID uuid.UUID) []map[string]any {
+	if b.loadPrintersFn != nil {
+		out := make([]map[string]any, 0)
+		for _, wsID := range wsIDs {
+			out = append(out, b.loadPrintersFn(ctx, wsID, nodeID)...)
+		}
+		return out
+	}
+	if b.h == nil || b.h.db == nil || b.h.db.ActivePool() == nil || len(wsIDs) == 0 {
+		return []map[string]any{}
+	}
+	rows, err := b.h.db.Query(ctx, `
+		SELECT `+printerSelectCols+`
+		FROM node_printers p
+		JOIN nodes n ON n.id = p.node_id
+		WHERE p.node_id = $1
+		  AND p.workspace_id = ANY($2::uuid[])
+		  AND n.node_kind = 'compute'
+		  AND COALESCE((n.compute_config->>'allow_printer_control')::boolean, FALSE) = TRUE
+		  AND EXISTS (
+		    SELECT 1 FROM node_workspace_bindings b
+		    WHERE b.node_id = n.id AND b.workspace_id = p.workspace_id AND b.enabled = TRUE
+		  )
+	`, nodeID, wsIDs)
+	if err != nil {
+		return []map[string]any{}
+	}
+	defer rows.Close()
+	targets := make([]map[string]any, 0)
+	for rows.Next() {
+		rec, sErr := b.h.scanPrinterRecord(rows)
+		if sErr != nil || strings.TrimSpace(rec.dto.IP) == "" {
+			continue
+		}
+		tgt, tErr := b.h.buildPrinterTarget(rec)
+		if tErr != nil {
+			continue
+		}
+		targets = append(targets, tgt)
+	}
+	if err := rows.Err(); err != nil {
+		slog.Warn("failed to scan compute printer targets", "node_id", nodeID, "err", err)
+	}
+	return targets
+}
+
 // ReconcileNode pushes `telemetry_control` to a connected node when its desired interval or
 // printer live target list differs from the last pushed state (or forcePrinters=true).
 func (b *TelemetryBroker) ReconcileNode(ctx context.Context, nodeID, ownerWSID uuid.UUID, kind string, forcePrinters bool) {
@@ -467,15 +545,23 @@ func (b *TelemetryBroker) ReconcileNode(ctx context.Context, nodeID, ownerWSID u
 		return
 	}
 	wantInterval := b.DesiredIntervalForNode(ctx, nodeID, ownerWSID, kind)
-	wantPrinters := kind != NodeKindCompute && b.desiredPrinterLiveForNode(ownerWSID)
+	var wantPrinters bool
+	var computePrinterWSIDs []uuid.UUID
+	canHavePrinters := true
+	if kind == NodeKindCompute {
+		wantPrinters, computePrinterWSIDs = b.desiredPrinterLiveForCompute(ctx, nodeID)
+		canHavePrinters = wantPrinters || b.computeAllowsPrinterControl(ctx, nodeID)
+	} else {
+		wantPrinters = b.desiredPrinterLiveForNode(ownerWSID)
+	}
 
 	b.mu.Lock()
 	prevInterval, hasPrevInterval := b.nodeIntervals[nodeID]
 	prevPrinterActive := b.nodePrinterActive[nodeID]
 	sendInterval := !hasPrevInterval || prevInterval != wantInterval
-	sendPrinters := kind != NodeKindCompute && (forcePrinters || prevPrinterActive != wantPrinters)
+	sendPrinters := (canHavePrinters || prevPrinterActive) && (forcePrinters || prevPrinterActive != wantPrinters)
 	b.nodeIntervals[nodeID] = wantInterval
-	if kind != NodeKindCompute {
+	if sendPrinters || kind != NodeKindCompute {
 		b.nodePrinterActive[nodeID] = wantPrinters
 	}
 	b.mu.Unlock()
@@ -490,7 +576,11 @@ func (b *TelemetryBroker) ReconcileNode(ctx context.Context, nodeID, ownerWSID u
 	}
 	if sendPrinters {
 		if wantPrinters {
-			payload.PrinterLiveTargets = b.loadPrinterTargetsForNode(ctx, ownerWSID, nodeID)
+			if kind == NodeKindCompute {
+				payload.PrinterLiveTargets = b.loadPrinterTargetsForCompute(ctx, computePrinterWSIDs, nodeID)
+			} else {
+				payload.PrinterLiveTargets = b.loadPrinterTargetsForNode(ctx, ownerWSID, nodeID)
+			}
 		} else {
 			payload.PrinterLiveTargets = []map[string]any{}
 		}
@@ -524,7 +614,7 @@ func (b *TelemetryBroker) ReconcileWorkspace(ctx context.Context, wsID uuid.UUID
 		}
 		for _, bws := range b.computeBoundWorkspaces(ctx, nid) {
 			if bws == wsID {
-				b.ReconcileNode(ctx, nid, ac.WorkspaceID, NodeKindCompute, false)
+				b.ReconcileNode(ctx, nid, ac.WorkspaceID, NodeKindCompute, forcePrinters)
 				break
 			}
 		}
@@ -540,7 +630,7 @@ func (b *TelemetryBroker) OnNodeOnline(ctx context.Context, wsID, nodeID uuid.UU
 	delete(b.nodeIntervals, nodeID)
 	delete(b.nodePrinterActive, nodeID)
 	b.mu.Unlock()
-	b.ReconcileNode(ctx, nodeID, wsID, kind, kind != NodeKindCompute)
+	b.ReconcileNode(ctx, nodeID, wsID, kind, kind != NodeKindCompute || b.computeAllowsPrinterControl(ctx, nodeID))
 }
 
 // OnNodeOffline clears per-connection control state for a disconnected agent.
@@ -678,13 +768,16 @@ func (b *TelemetryBroker) PublishPrinterStatus(wsID, printerID uuid.UUID, push P
 	b.mu.Unlock()
 }
 
-func (b *TelemetryBroker) resolvePrinterOwner(ctx context.Context, printerID, nodeID, wsID uuid.UUID) (printerOwnerCacheEntry, bool) {
+func (b *TelemetryBroker) resolvePrinterOwner(ctx context.Context, printerID, nodeID, wsID uuid.UUID, kind string) (printerOwnerCacheEntry, bool) {
 	now := time.Now()
 	b.mu.RLock()
 	ent, ok := b.printerOwners[printerID]
 	b.mu.RUnlock()
 	if ok && now.Before(ent.expiresAt) {
-		if ent.nodeID != nodeID || ent.wsID != wsID {
+		if ent.nodeID != nodeID {
+			return printerOwnerCacheEntry{}, false
+		}
+		if kind != NodeKindCompute && ent.wsID != wsID {
 			return printerOwnerCacheEntry{}, false
 		}
 		return ent, true
@@ -695,11 +788,24 @@ func (b *TelemetryBroker) resolvePrinterOwner(ctx context.Context, printerID, no
 	var dbWSID, dbNodeID uuid.UUID
 	var lastState string
 	err := b.h.db.QueryRow(ctx, `
-		SELECT workspace_id, node_id, last_state
-		FROM node_printers
-		WHERE id = $1
-	`, printerID).Scan(&dbWSID, &dbNodeID, &lastState)
-	if err != nil || dbWSID != wsID || dbNodeID != nodeID {
+		SELECT p.workspace_id, p.node_id, p.last_state
+		FROM node_printers p
+		JOIN nodes n ON n.id = p.node_id
+		WHERE p.id = $1
+		  AND p.node_id = $2
+		  AND (
+		    (n.node_kind = 'gateway' AND n.workspace_id = p.workspace_id AND p.workspace_id = $3)
+		    OR (
+		      n.node_kind = 'compute'
+		      AND COALESCE((n.compute_config->>'allow_printer_control')::boolean, FALSE) = TRUE
+		      AND EXISTS (
+		        SELECT 1 FROM node_workspace_bindings b
+		        WHERE b.node_id = n.id AND b.workspace_id = p.workspace_id AND b.enabled = TRUE
+		      )
+		    )
+		  )
+	`, printerID, nodeID, wsID).Scan(&dbWSID, &dbNodeID, &lastState)
+	if err != nil {
 		return printerOwnerCacheEntry{}, false
 	}
 	ent = printerOwnerCacheEntry{

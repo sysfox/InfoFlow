@@ -217,3 +217,72 @@ func TestServeTelemetrySSERejectsGuest(t *testing.T) {
 		t.Fatalf("expected 403 for guest, got %d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestTelemetryBrokerComputePrinterLiveTargets(t *testing.T) {
+	wsA := uuid.New()
+	wsB := uuid.New()
+	computeID := uuid.New()
+
+	h := NewHandler(nil, nil, nil, Options{})
+	b := h.Telemetry()
+
+	allowed := false
+	b.allowPrinterControlFn = func(_ context.Context, id uuid.UUID) bool {
+		return id == computeID && allowed
+	}
+	b.loadBindingsFn = func(_ context.Context, id uuid.UUID) []uuid.UUID {
+		if id == computeID {
+			return []uuid.UUID{wsA, wsB}
+		}
+		return nil
+	}
+	b.loadPrintersFn = func(_ context.Context, wsID, nodeID uuid.UUID) []map[string]any {
+		if nodeID != computeID || wsID != wsA {
+			return nil
+		}
+		return []map[string]any{{"printer_id": "p-win-1", "brand": "bambulab", "ip": "192.168.1.9"}}
+	}
+
+	var mu sync.Mutex
+	var sent []TelemetryControlPayload
+	b.sendControlFn = func(_ uuid.UUID, payload TelemetryControlPayload) error {
+		mu.Lock()
+		sent = append(sent, payload)
+		mu.Unlock()
+		return nil
+	}
+
+	subA := newTelemetrySubscriber(wsA, uuid.New(), auth.Principal{}, scopePrinters, uuid.Nil, false)
+	b.subs[wsA] = map[*telemetrySubscriber]struct{}{subA: {}}
+
+	// Compute node without allow_printer_control must NOT receive printer_live_targets.
+	b.ReconcileNode(context.Background(), computeID, wsB, NodeKindCompute, true)
+	mu.Lock()
+	if len(sent) != 1 || sent[0].PrinterLiveTargets != nil {
+		mu.Unlock()
+		t.Fatalf("expected no printer_live_targets when disabled, got %+v", sent)
+	}
+	sent = nil
+	mu.Unlock()
+
+	// Enable allow_printer_control -> must push targets from wsA even though node owner is wsB.
+	allowed = true
+	b.ReconcileNode(context.Background(), computeID, wsB, NodeKindCompute, false)
+	mu.Lock()
+	if len(sent) != 1 || len(sent[0].PrinterLiveTargets) != 1 {
+		mu.Unlock()
+		t.Fatalf("expected 1 printer target when enabled, got %+v", sent)
+	}
+	sent = nil
+	mu.Unlock()
+
+	// Turn allow_printer_control back off -> must clear active printer live targets.
+	allowed = false
+	b.ReconcileNode(context.Background(), computeID, wsB, NodeKindCompute, false)
+	mu.Lock()
+	if len(sent) != 1 || sent[0].PrinterLiveTargets == nil || len(sent[0].PrinterLiveTargets) != 0 {
+		mu.Unlock()
+		t.Fatalf("expected empty printer_live_targets reset when disabled, got %+v", sent)
+	}
+	mu.Unlock()
+}

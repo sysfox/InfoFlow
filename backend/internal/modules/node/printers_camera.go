@@ -145,8 +145,8 @@ func (h *Handler) CreatePrinterCameraTicket(w http.ResponseWriter, r *http.Reque
 		httpx.WriteError(w, err)
 		return
 	}
-	if !h.hub.IsOnline(rec.dto.NodeID) {
-		httpx.WriteError(w, httpx.Conflict("NODE_OFFLINE", "sub-node is currently offline"))
+	if _, err := h.ensureNodeInWorkspace(r.Context(), wsID, rec.dto.NodeID); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	ticket := h.hub.CreateCameraTicket(p.UserID, wsID, printerID, cameraTicketTTL)
@@ -220,8 +220,8 @@ func (h *Handler) PrinterCameraWS(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !h.hub.IsOnline(rec.dto.NodeID) {
-		httpx.WriteError(w, httpx.Conflict("NODE_OFFLINE", "sub-node is currently offline"))
+	if _, err := h.ensureNodeInWorkspace(r.Context(), wsID, rec.dto.NodeID); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	targetMap, err := h.buildPrinterTarget(rec)

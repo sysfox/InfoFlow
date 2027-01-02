@@ -91,6 +91,7 @@ type ComputeConfig struct {
 	DefaultTimeoutSec      int             `json:"default_timeout_sec,omitempty"`
 	MaxBundleMB            int64           `json:"max_bundle_mb,omitempty"`
 	AllowSlicer            *bool           `json:"allow_slicer,omitempty"`
+	AllowPrinterControl    *bool           `json:"allow_printer_control,omitempty"`
 	OrcaSlicerBin          string          `json:"orca_slicer_bin,omitempty"`
 	AllowRemoteEnvManage   *bool           `json:"allow_remote_env_manage,omitempty"`
 	EnvReadOnlyOverrides   map[string]bool `json:"env_read_only_overrides,omitempty"`

@@ -422,13 +422,20 @@ func (h *Handler) buildPrinterTarget(rec printerRecord) (map[string]any, error) 
 	return target, nil
 }
 
+func nodeAllowsPrinterControl(dto NodeDTO) bool {
+	if dto.NodeKind != NodeKindCompute {
+		return true
+	}
+	return dto.ComputeConfig != nil && dto.ComputeConfig.AllowPrinterControl != nil && *dto.ComputeConfig.AllowPrinterControl
+}
+
 func (h *Handler) ensureGatewayNodeInWorkspace(ctx context.Context, wsID, nodeID uuid.UUID) (NodeDTO, error) {
-	dto, err := h.getNodeDTO(ctx, wsID, nodeID)
+	dto, err := getNodeDTOForViewerFn(h, ctx, wsID, nodeID, false)
 	if err != nil {
 		return NodeDTO{}, err
 	}
-	if dto.NodeKind == NodeKindCompute {
-		return NodeDTO{}, httpx.BadRequest("INVALID_NODE_KIND", "3D printer operations require a gateway node")
+	if !nodeAllowsPrinterControl(dto) {
+		return NodeDTO{}, httpx.Forbidden("PRINTER_CONTROL_DISABLED", "3D printer operations require a gateway node or a compute node with allow_printer_control enabled")
 	}
 	return dto, nil
 }
@@ -492,7 +499,18 @@ func (h *Handler) ListPrinters(w http.ResponseWriter, r *http.Request) {
 		FROM node_printers p
 		LEFT JOIN nodes n ON n.id = p.node_id
 		WHERE p.workspace_id = $1
-		  AND (n.id IS NULL OR n.node_kind = 'gateway')
+		  AND (
+		    n.id IS NULL
+		    OR n.node_kind = 'gateway'
+		    OR (
+		      n.node_kind = 'compute'
+		      AND COALESCE((n.compute_config->>'allow_printer_control')::boolean, FALSE) = TRUE
+		      AND EXISTS (
+		        SELECT 1 FROM node_workspace_bindings b
+		        WHERE b.node_id = n.id AND b.workspace_id = $1 AND b.enabled = TRUE
+		      )
+		    )
+		  )
 		  AND ($2::uuid IS NULL OR p.node_id = $2)
 		  AND ($3 = '' OR p.brand = $3)
 		  AND ($4 = '' OR p.name ILIKE '%' || $4 || '%' ESCAPE '\' OR p.serial ILIKE '%' || $4 || '%' ESCAPE '\' OR p.ip ILIKE '%' || $4 || '%' ESCAPE '\' OR p.model ILIKE '%' || $4 || '%' ESCAPE '\')
@@ -969,10 +987,34 @@ type updatePrinterRequest struct {
 	Serial     *string        `json:"serial"`
 	IP         *string        `json:"ip"`
 	Port       *int           `json:"port"`
+	TCPPort    *int           `json:"tcp_port"`
 	AccessCode *string        `json:"access_code"`
 	Note       *string        `json:"note"`
 	Tags       []string       `json:"tags"`
 	Extra      map[string]any `json:"extra"`
+}
+
+func applyUpdatePrinterTCPPort(extra, existingExtra map[string]any, tcpPort *int) (map[string]any, bool, error) {
+	if tcpPort == nil {
+		return extra, false, nil
+	}
+	if err := validatePrinterPort(*tcpPort); err != nil {
+		return nil, false, err
+	}
+	src := extra
+	if src == nil {
+		src = existingExtra
+	}
+	merged := make(map[string]any, len(src)+1)
+	for k, v := range src {
+		merged[k] = v
+	}
+	if *tcpPort > 0 {
+		merged["tcp_port"] = *tcpPort
+	} else {
+		delete(merged, "tcp_port")
+	}
+	return merged, true, nil
 }
 
 // UpdatePrinter modifies printer metadata or credentials and drops stale agent sessions.
@@ -1062,6 +1104,12 @@ func (h *Handler) UpdatePrinter(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if mergedExtra, changed, tErr := applyUpdatePrinterTCPPort(req.Extra, existing.dto.Extra, req.TCPPort); tErr != nil {
+		httpx.WriteError(w, tErr)
+		return
+	} else if changed {
+		extraBytes, _ = json.Marshal(mergedExtra)
+	}
 
 	_, err = h.db.Exec(r.Context(), `
 		UPDATE node_printers SET
@@ -1090,7 +1138,7 @@ func (h *Handler) UpdatePrinter(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Best-effort disconnect old agent session so next request picks up new config.
-	if h.hub.IsOnline(existing.dto.NodeID) {
+	if _, ok := h.ensureNodeInWorkspace(r.Context(), wsID, existing.dto.NodeID); ok == nil {
 		_, _ = h.hub.SendRequest(r.Context(), existing.dto.NodeID, "printer_disconnect", map[string]any{
 			"printer_id": printerID.String(),
 		}, 5*time.Second)
@@ -1133,7 +1181,7 @@ func (h *Handler) DeletePrinter(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if h.hub.IsOnline(rec.dto.NodeID) {
+	if _, err := h.ensureNodeInWorkspace(r.Context(), wsID, rec.dto.NodeID); err == nil {
 		_, _ = h.hub.SendRequest(r.Context(), rec.dto.NodeID, "printer_disconnect", map[string]any{
 			"printer_id": printerID.String(),
 		}, 5*time.Second)
@@ -1174,8 +1222,8 @@ func (h *Handler) GetPrinterStatus(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !h.hub.IsOnline(rec.dto.NodeID) {
-		httpx.WriteError(w, httpx.Conflict("NODE_OFFLINE", "sub-node is currently offline"))
+	if _, err := h.ensureNodeInWorkspace(r.Context(), wsID, rec.dto.NodeID); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	target, err := h.buildPrinterTarget(rec)
@@ -1249,8 +1297,8 @@ func (h *Handler) simplePrinterLifecycle(w http.ResponseWriter, r *http.Request,
 		httpx.WriteError(w, err)
 		return
 	}
-	if !h.hub.IsOnline(rec.dto.NodeID) {
-		httpx.WriteError(w, httpx.Conflict("NODE_OFFLINE", "sub-node is currently offline"))
+	if _, err := h.ensureNodeInWorkspace(r.Context(), wsID, rec.dto.NodeID); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	var payload any
@@ -1309,8 +1357,8 @@ func (h *Handler) ExecutePrinterCommand(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteError(w, err)
 		return
 	}
-	if !h.hub.IsOnline(rec.dto.NodeID) {
-		httpx.WriteError(w, httpx.Conflict("NODE_OFFLINE", "sub-node is currently offline"))
+	if _, err := h.ensureNodeInWorkspace(r.Context(), wsID, rec.dto.NodeID); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	target, err := h.buildPrinterTarget(rec)
@@ -1356,8 +1404,8 @@ func (h *Handler) ListPrinterFiles(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !h.hub.IsOnline(rec.dto.NodeID) {
-		httpx.WriteError(w, httpx.Conflict("NODE_OFFLINE", "sub-node is currently offline"))
+	if _, err := h.ensureNodeInWorkspace(r.Context(), wsID, rec.dto.NodeID); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	target, err := h.buildPrinterTarget(rec)
@@ -1406,8 +1454,8 @@ func (h *Handler) FetchPrinterThumbnail(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteError(w, err)
 		return
 	}
-	if !h.hub.IsOnline(rec.dto.NodeID) {
-		httpx.WriteError(w, httpx.Conflict("NODE_OFFLINE", "sub-node is currently offline"))
+	if _, err := h.ensureNodeInWorkspace(r.Context(), wsID, rec.dto.NodeID); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	target, err := h.buildPrinterTarget(rec)
@@ -1479,8 +1527,8 @@ func (h *Handler) StartPrinterJob(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !h.hub.IsOnline(rec.dto.NodeID) {
-		httpx.WriteError(w, httpx.Conflict("NODE_OFFLINE", "sub-node is currently offline"))
+	if _, err := h.ensureNodeInWorkspace(r.Context(), wsID, rec.dto.NodeID); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	target, err := h.buildPrinterTarget(rec)
@@ -1527,8 +1575,8 @@ func (h *Handler) DeletePrinterFile(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if !h.hub.IsOnline(rec.dto.NodeID) {
-		httpx.WriteError(w, httpx.Conflict("NODE_OFFLINE", "sub-node is currently offline"))
+	if _, err := h.ensureNodeInWorkspace(r.Context(), wsID, rec.dto.NodeID); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	target, err := h.buildPrinterTarget(rec)
@@ -1579,8 +1627,8 @@ func (h *Handler) handleChunkedPrinterUpload(w http.ResponseWriter, r *http.Requ
 		httpx.WriteError(w, err)
 		return
 	}
-	if !h.hub.IsOnline(rec.dto.NodeID) {
-		httpx.WriteError(w, httpx.Conflict("NODE_OFFLINE", "sub-node is currently offline"))
+	if _, err := h.ensureNodeInWorkspace(r.Context(), wsID, rec.dto.NodeID); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 
@@ -1758,8 +1806,8 @@ func (h *Handler) DownloadPrinterTimelapse(w http.ResponseWriter, r *http.Reques
 		httpx.WriteError(w, err)
 		return
 	}
-	if !h.hub.IsOnline(rec.dto.NodeID) {
-		httpx.WriteError(w, httpx.Conflict("NODE_OFFLINE", "sub-node is currently offline"))
+	if _, err := h.ensureNodeInWorkspace(r.Context(), wsID, rec.dto.NodeID); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	target, err := h.buildPrinterTarget(rec)
@@ -1857,8 +1905,8 @@ func (h *Handler) GetPrinterCameraSnapshot(w http.ResponseWriter, r *http.Reques
 		httpx.WriteError(w, err)
 		return
 	}
-	if !h.hub.IsOnline(rec.dto.NodeID) {
-		httpx.WriteError(w, httpx.Conflict("NODE_OFFLINE", "sub-node is currently offline"))
+	if _, err := h.ensureNodeInWorkspace(r.Context(), wsID, rec.dto.NodeID); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	target, err := h.buildPrinterTarget(rec)
