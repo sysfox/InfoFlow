@@ -3,11 +3,13 @@ import type {
   AdminOverview,
   BackupRecord,
   BackupVerifyResult,
+  ClusterStatus,
   ReportListFilter,
   ReportPayload,
   ReportPeriodType,
   ReportScheduleSettings,
   StoredSystemReport,
+  SyncReport,
   SystemLogEntry,
   SystemLogFilterParams,
   SystemLogSummary,
@@ -122,5 +124,17 @@ export const adminApi = {
 
   deleteBackup(backupId: string) {
     return api.delete(`/api/v1/admin/backups/${encodeURIComponent(backupId)}`);
+  },
+
+  getDbStatus() {
+    return api.getData<ClusterStatus>("/api/v1/admin/db/status");
+  },
+
+  syncStandbyDb() {
+    return api.postData<SyncReport>("/api/v1/admin/db/sync", {});
+  },
+
+  failoverDb(payload: { target: "primary" | "secondary"; force: boolean }) {
+    return api.postData<ClusterStatus>("/api/v1/admin/db/failover", payload);
   },
 };

@@ -310,5 +310,39 @@
       "description": "Permanently delete \"{{filename}}\"?",
       "confirm": "Delete backup"
     }
+  },
+  "database": {
+    "title": "Database Cluster",
+    "active": "Active",
+    "latency": "Latency",
+    "pool": "Pool (active / idle / max)",
+    "recovery": "Role",
+    "syncNow": "Sync standby",
+    "failover": "Failover",
+    "loadError": "Failed to load database status",
+    "syncError": "Failed to sync standby database",
+    "failoverError": "Failed to perform failover",
+    "lastSync": "Last Sync",
+    "route": "Route",
+    "tablesSynced": "Tables",
+    "rowsSynced": "Rows",
+    "duration": "Duration",
+    "eventsTitle": "Failover History",
+    "noEvents": "No failover events recorded",
+    "events": {
+      "time": "Time",
+      "transition": "Transition",
+      "mode": "Mode",
+      "reason": "Reason",
+      "auto": "Automatic",
+      "manual": "Manual"
+    },
+    "failoverModal": {
+      "title": "Confirm database failover",
+      "description": "Switching the active database node may briefly interrupt in-flight writes.",
+      "targetLabel": "Target node",
+      "forceLabel": "Force switchover even if health checks are degraded",
+      "confirm": "Confirm failover"
+    }
   }
 }

@@ -75,6 +75,9 @@ const SystemOverviewPage = lazy(() =>
 const SystemBackupsPage = lazy(() =>
   import("./features/admin/SystemBackupsPage").then((m) => ({ default: m.SystemBackupsPage }))
 );
+const SystemDatabasePage = lazy(() =>
+  import("./features/admin/SystemDatabasePage").then((m) => ({ default: m.SystemDatabasePage }))
+);
 const SystemLogsPage = lazy(() =>
   import("./features/admin/SystemLogsPage").then((m) => ({ default: m.SystemLogsPage }))
 );
@@ -417,6 +420,14 @@ export function App() {
           element={
             <Suspense fallback={<PageSkeleton variant="default" />}>
               <SystemBackupsPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="admin/database"
+          element={
+            <Suspense fallback={<PageSkeleton variant="default" />}>
+              <SystemDatabasePage />
             </Suspense>
           }
         />

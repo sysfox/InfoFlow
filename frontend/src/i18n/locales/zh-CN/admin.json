@@ -310,5 +310,39 @@
       "description": "确认永久删除「{{filename}}」？",
       "confirm": "确认删除"
     }
+  },
+  "database": {
+    "title": "数据库集群",
+    "active": "主节点",
+    "latency": "延迟",
+    "pool": "连接池（活跃 / 空闲 / 上限）",
+    "recovery": "角色",
+    "syncNow": "同步备库",
+    "failover": "主备切换",
+    "loadError": "加载数据库状态失败",
+    "syncError": "同步备库失败",
+    "failoverError": "主备切换失败",
+    "lastSync": "最近同步",
+    "route": "方向",
+    "tablesSynced": "表数",
+    "rowsSynced": "行数",
+    "duration": "耗时",
+    "eventsTitle": "切换历史",
+    "noEvents": "暂无切换记录",
+    "events": {
+      "time": "时间",
+      "transition": "切换方向",
+      "mode": "方式",
+      "reason": "原因",
+      "auto": "自动",
+      "manual": "手动"
+    },
+    "failoverModal": {
+      "title": "确认执行数据库主备切换",
+      "description": "切换当前主节点可能短暂中断进行中的写入请求。",
+      "targetLabel": "目标节点",
+      "forceLabel": "即使健康检查异常也强制切换",
+      "confirm": "确认切换"
+    }
   }
 }

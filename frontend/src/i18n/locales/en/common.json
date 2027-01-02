@@ -181,6 +181,7 @@
     },
     "systemOverview": "System overview",
     "systemBackups": "Backups",
+    "systemDatabase": "Database",
     "systemLogs": "System logs",
     "systemReports": "Periodic reports",
     "breadcrumb": "Breadcrumb",
