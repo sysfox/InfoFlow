@@ -3,10 +3,14 @@ package page
 import (
 	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/jackc/pgx/v5"
 )
@@ -127,5 +131,31 @@ func TestReplaceWikiLinksInMarkdown(t *testing.T) {
 func TestEscapeLikePattern(t *testing.T) {
 	if got := escapeLikePattern(`100%_a\b`); got != `100\%\_a\\b` {
 		t.Fatalf("escapeLikePattern = %q, want %q", got, `100\%\_a\\b`)
+	}
+}
+
+func TestPageETagIfMatchPrecondition(t *testing.T) {
+	id := uuid.New().String()
+	t1 := time.Date(2027, 1, 2, 12, 0, 0, 456, time.UTC)
+	t2 := t1.Add(time.Second)
+	etag1 := httpx.WeakETag(id, t1)
+	etag2 := httpx.WeakETag(id, t2)
+
+	reqNone := httptest.NewRequest(http.MethodPatch, "/pages/"+id, nil)
+	if err := httpx.CheckIfMatch(reqNone, etag1); err != nil {
+		t.Fatalf("expected nil without If-Match, got %v", err)
+	}
+
+	reqMatch := httptest.NewRequest(http.MethodPatch, "/pages/"+id, nil)
+	reqMatch.Header.Set("If-Match", etag1)
+	if err := httpx.CheckIfMatch(reqMatch, etag1); err != nil {
+		t.Fatalf("expected nil on matching If-Match, got %v", err)
+	}
+
+	reqStale := httptest.NewRequest(http.MethodPatch, "/pages/"+id, nil)
+	reqStale.Header.Set("If-Match", etag1)
+	err := httpx.CheckIfMatch(reqStale, etag2)
+	if err == nil || err.Status != http.StatusPreconditionFailed || err.Code != "PRECONDITION_FAILED" {
+		t.Fatalf("expected 412 PRECONDITION_FAILED on stale If-Match, got %v", err)
 	}
 }

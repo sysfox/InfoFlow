@@ -463,6 +463,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.NotFound("page not found"))
 		return
 	}
+	httpx.SetETag(w, httpx.WeakETag(p.ID.String(), p.UpdatedAt))
 	httpx.WriteJSON(w, http.StatusOK, p)
 }
 
@@ -627,19 +628,24 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		curTitle     string
 		curContent   string
 		curIsLocked  bool
+		curUpdatedAt time.Time
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT project_id, parent_id, title, content, is_locked
+		SELECT project_id, parent_id, title, content, is_locked, updated_at
 		FROM pages
 		WHERE id = $1 AND workspace_id = $2
 		FOR UPDATE
-	`, pageID, wsID).Scan(&curProjectID, &curParentID, &curTitle, &curContent, &curIsLocked)
+	`, pageID, wsID).Scan(&curProjectID, &curParentID, &curTitle, &curContent, &curIsLocked, &curUpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.WriteError(w, httpx.NotFound("page not found"))
 			return
 		}
 		httpx.WriteError(w, err)
+		return
+	}
+	if preErr := httpx.CheckIfMatch(r, httpx.WeakETag(pageID.String(), curUpdatedAt)); preErr != nil {
+		httpx.WriteError(w, preErr)
 		return
 	}
 
@@ -741,6 +747,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	httpx.SetETag(w, httpx.WeakETag(updated.ID.String(), updated.UpdatedAt))
 	httpx.WriteJSON(w, http.StatusOK, updated)
 }
 
