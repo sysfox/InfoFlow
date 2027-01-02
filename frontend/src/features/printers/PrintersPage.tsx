@@ -210,37 +210,39 @@ export function PrintersPage() {
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <h1 className="text-20 font-semibold text-primary">{t("printers:hub.title")}</h1>
-        {canManage && (
-          <div className="flex flex-wrap items-center gap-2">
-            <Link
-              to={`/w/${wsId}/slicer`}
-              className="inline-flex items-center gap-1.5 h-8 rounded-md border border-subtle bg-surface-1 px-2.5 text-12 font-medium text-primary hover:bg-layer-transparent-hover transition-colors"
-            >
-              <Scissors className="h-3.5 w-3.5" />
-              {t("printers:hub.openSlicer")}
-            </Link>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                setDiscNodeId(onlineNodes[0]?.id || "");
-                setDiscError("");
-                setDiscoverOpen(true);
-              }}
-            >
-              <Radar className="h-3.5 w-3.5" />
-              {t("printers:hub.discoverBtn")}
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={() => openPairWithPrefill({ brand: "bambulab" })}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {t("printers:hub.addPrinterBtn")}
-            </Button>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to={`/w/${wsId}/slicer`}
+            className="inline-flex items-center gap-1.5 h-8 rounded-md border border-subtle bg-surface-1 px-2.5 text-12 font-medium text-primary hover:bg-layer-transparent-hover transition-colors"
+          >
+            <Scissors className="h-3.5 w-3.5" />
+            {t("printers:hub.openSlicer")}
+          </Link>
+          {canManage && (
+            <>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setDiscNodeId(onlineNodes[0]?.id || "");
+                  setDiscError("");
+                  setDiscoverOpen(true);
+                }}
+              >
+                <Radar className="h-3.5 w-3.5" />
+                {t("printers:hub.discoverBtn")}
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => openPairWithPrefill({ brand: "bambulab" })}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {t("printers:hub.addPrinterBtn")}
+              </Button>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Tabs */}
@@ -349,8 +351,8 @@ export function PrintersPage() {
                 onChange={(e) => setBrandFilter(e.target.value as PrinterBrand | "")}
               >
                 <option value="">{t("printers:filters.allBrands")}</option>
-                <option value="flashforge">FlashForge</option>
-                <option value="bambulab">Bambu Lab</option>
+                <option value="flashforge">{t("printers:kpi.flashforge")}</option>
+                <option value="bambulab">{t("printers:kpi.bambulab")}</option>
               </select>
               <span className="hidden sm:inline-flex shrink-0">
                 <Button
@@ -511,8 +513,8 @@ export function PrintersPage() {
                 onChange={(e) => setDiscBrand(e.target.value)}
               >
                 <option value="all">{t("printers:discover.allBrands")}</option>
-                <option value="flashforge">FlashForge</option>
-                <option value="bambulab">Bambu Lab</option>
+                <option value="flashforge">{t("printers:kpi.flashforge")}</option>
+                <option value="bambulab">{t("printers:kpi.bambulab")}</option>
               </select>
             </label>
             <Input
@@ -635,8 +637,8 @@ export function PrintersPage() {
                   setPairModel("");
                 }}
               >
-                <option value="bambulab">Bambu Lab</option>
-                <option value="flashforge">FlashForge</option>
+                <option value="bambulab">{t("printers:kpi.bambulab")}</option>
+                <option value="flashforge">{t("printers:kpi.flashforge")}</option>
               </select>
             </label>
           </div>
