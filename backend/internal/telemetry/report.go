@@ -24,6 +24,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/db"
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
+	"github.com/infoflow/infoflow/backend/internal/storage"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -143,6 +144,10 @@ type StoredReport struct {
 	Payload         SystemReport `json:"payload"`
 	WebhookStatus   string       `json:"webhook_status"`
 	WebhookError    string       `json:"webhook_error,omitempty"`
+	StorageBackend  string       `json:"storage_backend,omitempty"`
+	StorageBucket   string       `json:"storage_bucket,omitempty"`
+	StorageKeyMD    string       `json:"storage_key_md,omitempty"`
+	StorageKeyJSON  string       `json:"storage_key_json,omitempty"`
 	CreatedAt       time.Time    `json:"created_at"`
 }
 
@@ -163,6 +168,7 @@ type Reporter struct {
 	db         *db.Manager
 	redis      *redisx.Client
 	backupSvc  *backup.Service
+	storage    storage.Service
 	sseCountFn func() int64
 	startedAt  time.Time
 	httpClient *http.Client
@@ -200,6 +206,52 @@ func NewReporter(
 		startedAt:   now,
 		periodStart: now,
 		httpClient:  &http.Client{Timeout: 5 * time.Second},
+	}
+}
+
+type reportUsageProvider struct {
+	db *db.Manager
+}
+
+func (p reportUsageProvider) Name() string { return "reports" }
+
+func (p reportUsageProvider) CountS3Objects(ctx context.Context, bucket string) (int64, error) {
+	if p.db == nil || p.db.ActivePool() == nil {
+		return 0, nil
+	}
+	var count int64
+	err := p.db.QueryRow(ctx, `
+		SELECT COUNT(*) FROM system_reports
+		WHERE storage_backend = 's3' AND ($1 = '' OR storage_bucket = $1)
+	`, bucket).Scan(&count)
+	return count, err
+}
+
+// WithStorage attaches the unified object storage service so generated system report
+// artifacts (.md and .json) are uploaded to COS/S3 when enabled.
+func (r *Reporter) WithStorage(svc storage.Service) *Reporter {
+	r.storage = svc
+	if svc != nil {
+		svc.RegisterUsageProvider(reportUsageProvider{db: r.db})
+	}
+	return r
+}
+
+func (r *Reporter) deleteReportObjects(ctx context.Context, backend, bucket, keyMD, keyJSON string) {
+	if backend != storage.BackendS3 || r.storage == nil {
+		return
+	}
+	for _, key := range []string{keyMD, keyJSON} {
+		if key == "" {
+			continue
+		}
+		if err := r.storage.DeleteObject(ctx, storage.ObjectRef{
+			Backend: storage.BackendS3,
+			Bucket:  bucket,
+			Key:     key,
+		}); err != nil && !errors.Is(err, storage.ErrObjectNotFound) && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("failed to delete system report object from COS", "key", key, "err", err)
+		}
 	}
 }
 
@@ -611,14 +663,61 @@ func (r *Reporter) GenerateReport(ctx context.Context, opts GenerateOptions) (*S
 		CreatedAt:       now,
 	}
 
-	// 1. Save local markdown & JSON report files if configured.
-	if r.opts.ReportDir != "" {
-		stamp := rec.CreatedAt.UTC().Format("20060102-150405")
-		short := strings.ReplaceAll(rec.ID.String(), "-", "")[:6]
-		base := filepath.Join(r.opts.ReportDir, fmt.Sprintf("report-%s-%s", stamp, short))
+	// 1. Save markdown & JSON report files to COS/S3 when enabled; fall back to local ReportDir.
+	stamp := rec.CreatedAt.UTC().Format("20060102-150405")
+	short := strings.ReplaceAll(rec.ID.String(), "-", "")[:6]
+	baseName := fmt.Sprintf("report-%s-%s", stamp, short)
+	rec.StorageBackend = storage.BackendLocal
+	rawJSON, marshalErr := json.MarshalIndent(rec, "", "  ")
+	if marshalErr != nil {
+		slog.Warn("failed to marshal system report JSON", "report_id", rec.ID, "err", marshalErr)
+	}
+	uploadedToS3 := false
+	if r.storage != nil && r.storage.IsWriteS3() {
+		mdKey, mdErr := r.storage.BuildKey(storage.KeySpec{
+			Domain:    storage.DomainReports,
+			CreatedAt: rec.CreatedAt,
+			ObjectID:  baseName,
+			Ext:       ".md",
+		})
+		jsonKey, jsonErr := r.storage.BuildKey(storage.KeySpec{
+			Domain:    storage.DomainReports,
+			CreatedAt: rec.CreatedAt,
+			ObjectID:  baseName,
+			Ext:       ".json",
+		})
+		if mdErr != nil || jsonErr != nil {
+			slog.Warn("failed to build COS keys for system report; falling back to local disk", "report_id", rec.ID)
+		} else {
+			mdRef, _, putMDErr := r.storage.PutObject(ctx, mdKey, strings.NewReader(md), storage.PutOptions{
+				ContentType:        "text/markdown; charset=utf-8",
+				ContentDisposition: storage.BuildContentDisposition("attachment", baseName+".md"),
+			})
+			if putMDErr != nil {
+				slog.Warn("failed to upload markdown report to COS; falling back to local disk", "report_id", rec.ID, "err", putMDErr)
+			} else {
+				rec.StorageBackend = storage.BackendS3
+				rec.StorageBucket = mdRef.Bucket
+				rec.StorageKeyMD = mdRef.Key
+				uploadedToS3 = true
+				if marshalErr == nil {
+					if jsonRef, _, putJSONErr := r.storage.PutObject(ctx, jsonKey, bytes.NewReader(rawJSON), storage.PutOptions{
+						ContentType:        "application/json; charset=utf-8",
+						ContentDisposition: storage.BuildContentDisposition("attachment", baseName+".json"),
+					}); putJSONErr != nil {
+						slog.Warn("failed to upload JSON report to COS", "report_id", rec.ID, "err", putJSONErr)
+					} else {
+						rec.StorageKeyJSON = jsonRef.Key
+					}
+				}
+			}
+		}
+	}
+	if !uploadedToS3 && r.opts.ReportDir != "" {
+		base := filepath.Join(r.opts.ReportDir, baseName)
 		_ = os.WriteFile(base+".md", []byte(md), 0o640)
-		if raw, err := json.MarshalIndent(rec, "", "  "); err == nil {
-			_ = os.WriteFile(base+".json", raw, 0o640)
+		if marshalErr == nil {
+			_ = os.WriteFile(base+".json", rawJSON, 0o640)
 		}
 	}
 
@@ -646,19 +745,26 @@ func (r *Reporter) GenerateReport(ctx context.Context, opts GenerateOptions) (*S
 					    payload = $4,
 					    webhook_status = $5,
 					    webhook_error = $6,
-					    error_message = ''
+					    error_message = '',
+					    storage_backend = $7,
+					    storage_bucket = $8,
+					    storage_key_md = $9,
+					    storage_key_json = $10
 					WHERE id = $1
-				`, rec.ID, ReportStatusCompleted, rec.SummaryMarkdown, payloadBytes, rec.WebhookStatus, rec.WebhookError)
+				`, rec.ID, ReportStatusCompleted, rec.SummaryMarkdown, payloadBytes, rec.WebhookStatus, rec.WebhookError,
+					rec.StorageBackend, rec.StorageBucket, rec.StorageKeyMD, rec.StorageKeyJSON)
 			} else {
 				_, dbErr = r.db.Exec(pctx, `
 					INSERT INTO system_reports (
 						id, title, period_type, period_key, trigger_type, status,
 						period_start, period_end, summary_markdown, payload,
-						webhook_status, webhook_error, generated_by, created_at
-					) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+						webhook_status, webhook_error, generated_by, created_at,
+						storage_backend, storage_bucket, storage_key_md, storage_key_json
+					) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
 				`, rec.ID, rec.Title, rec.PeriodType, rec.PeriodKey, rec.TriggerType, rec.Status,
 					rec.PeriodStart, rec.PeriodEnd, rec.SummaryMarkdown, payloadBytes,
-					rec.WebhookStatus, rec.WebhookError, rec.GeneratedBy, rec.CreatedAt)
+					rec.WebhookStatus, rec.WebhookError, rec.GeneratedBy, rec.CreatedAt,
+					rec.StorageBackend, rec.StorageBucket, rec.StorageKeyMD, rec.StorageKeyJSON)
 			}
 			cancel()
 			if dbErr != nil {
@@ -814,7 +920,8 @@ func (r *Reporter) ListReportsFiltered(ctx context.Context, f ReportFilter) ([]S
 	rows, err := r.db.Query(ctx, fmt.Sprintf(`
 		SELECT id, title, period_type, period_key, trigger_type, status, error_message,
 		       generated_by, period_start, period_end, summary_markdown,
-		       payload, webhook_status, webhook_error, created_at
+		       payload, webhook_status, webhook_error, created_at,
+		       storage_backend, storage_bucket, storage_key_md, storage_key_json
 		FROM system_reports
 		WHERE %s
 		ORDER BY created_at DESC
@@ -834,6 +941,7 @@ func (r *Reporter) ListReportsFiltered(ctx context.Context, f ReportFilter) ([]S
 			&rep.Status, &rep.ErrorMessage, &rep.GeneratedBy,
 			&rep.PeriodStart, &rep.PeriodEnd, &rep.SummaryMarkdown,
 			&raw, &rep.WebhookStatus, &rep.WebhookError, &rep.CreatedAt,
+			&rep.StorageBackend, &rep.StorageBucket, &rep.StorageKeyMD, &rep.StorageKeyJSON,
 		); err != nil {
 			return nil, 0, err
 		}
@@ -853,7 +961,8 @@ func (r *Reporter) GetReport(ctx context.Context, reportID uuid.UUID) (*StoredRe
 	err := r.db.QueryRow(ctx, `
 		SELECT id, title, period_type, period_key, trigger_type, status, error_message,
 		       generated_by, period_start, period_end, summary_markdown,
-		       payload, webhook_status, webhook_error, created_at
+		       payload, webhook_status, webhook_error, created_at,
+		       storage_backend, storage_bucket, storage_key_md, storage_key_json
 		FROM system_reports
 		WHERE id = $1
 	`, reportID).Scan(
@@ -861,6 +970,7 @@ func (r *Reporter) GetReport(ctx context.Context, reportID uuid.UUID) (*StoredRe
 		&rep.Status, &rep.ErrorMessage, &rep.GeneratedBy,
 		&rep.PeriodStart, &rep.PeriodEnd, &rep.SummaryMarkdown,
 		&raw, &rep.WebhookStatus, &rep.WebhookError, &rep.CreatedAt,
+		&rep.StorageBackend, &rep.StorageBucket, &rep.StorageKeyMD, &rep.StorageKeyJSON,
 	)
 	if err != nil {
 		return nil, err
@@ -869,18 +979,20 @@ func (r *Reporter) GetReport(ctx context.Context, reportID uuid.UUID) (*StoredRe
 	return &rep, nil
 }
 
-// DeleteReport deletes a persisted system report on the write pool.
+// DeleteReport deletes a persisted system report on the write pool and removes any COS artifacts.
 func (r *Reporter) DeleteReport(ctx context.Context, reportID uuid.UUID) error {
 	if r.db == nil || r.db.ActivePool() == nil {
 		return pgx.ErrNoRows
 	}
-	tag, err := r.db.Exec(ctx, "DELETE FROM system_reports WHERE id = $1", reportID)
+	var backend, bucket, keyMD, keyJSON string
+	err := r.db.QueryRow(ctx, `
+		DELETE FROM system_reports WHERE id = $1
+		RETURNING storage_backend, storage_bucket, storage_key_md, storage_key_json
+	`, reportID).Scan(&backend, &bucket, &keyMD, &keyJSON)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return pgx.ErrNoRows
-	}
+	r.deleteReportObjects(ctx, backend, bucket, keyMD, keyJSON)
 	return nil
 }
 

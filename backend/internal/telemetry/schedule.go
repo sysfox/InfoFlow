@@ -272,15 +272,41 @@ func (r *Reporter) recordScheduleRun(ctx context.Context, periodKey, status, err
 	}
 }
 
-// CleanupExpiredReports removes reports older than retentionDays.
+// CleanupExpiredReports removes reports older than retentionDays and deletes their COS artifacts.
 func (r *Reporter) CleanupExpiredReports(ctx context.Context, retentionDays int) (int64, error) {
 	if r == nil || r.db == nil || r.db.ActivePool() == nil || retentionDays <= 0 {
 		return 0, nil
 	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays)
-	tag, err := r.db.Exec(ctx, "DELETE FROM system_reports WHERE created_at < $1", cutoff)
+	rows, err := r.db.Query(ctx, `
+		DELETE FROM system_reports
+		WHERE created_at < $1
+		RETURNING storage_backend, storage_bucket, storage_key_md, storage_key_json
+	`, cutoff)
 	if err != nil {
 		return 0, err
 	}
-	return tag.RowsAffected(), nil
+	defer rows.Close()
+	type expiredObj struct {
+		backend, bucket, keyMD, keyJSON string
+	}
+	var objs []expiredObj
+	var count int64
+	for rows.Next() {
+		var o expiredObj
+		if scanErr := rows.Scan(&o.backend, &o.bucket, &o.keyMD, &o.keyJSON); scanErr != nil {
+			return count, scanErr
+		}
+		count++
+		if o.backend == "s3" {
+			objs = append(objs, o)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return count, err
+	}
+	for _, o := range objs {
+		r.deleteReportObjects(ctx, o.backend, o.bucket, o.keyMD, o.keyJSON)
+	}
+	return count, nil
 }

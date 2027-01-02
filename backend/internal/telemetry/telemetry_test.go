@@ -10,12 +10,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
+	"github.com/infoflow/infoflow/backend/internal/storage"
 )
 
 func TestLogStatsHandlerCountsAndReset(t *testing.T) {
@@ -234,5 +236,76 @@ func TestManualReportConcurrencyGuard(t *testing.T) {
 	}
 	if stored.Status != ReportStatusCompleted || stored.PeriodType != PeriodManual {
 		t.Fatalf("unexpected stored report: %+v", stored)
+	}
+}
+
+type stubReportStorage struct {
+	storage.Service
+	providers []storage.UsageProvider
+	puts      map[string]string
+	deleted   []string
+}
+
+func (s *stubReportStorage) RegisterUsageProvider(p storage.UsageProvider) {
+	s.providers = append(s.providers, p)
+}
+
+func (s *stubReportStorage) IsWriteS3() bool { return true }
+
+func (s *stubReportStorage) BuildKey(spec storage.KeySpec) (string, error) {
+	return storage.BuildKey("", spec)
+}
+
+func (s *stubReportStorage) PutObject(_ context.Context, key string, r io.Reader, _ storage.PutOptions) (storage.ObjectRef, int64, error) {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return storage.ObjectRef{}, 0, err
+	}
+	s.puts[key] = string(b)
+	return storage.ObjectRef{Backend: storage.BackendS3, Bucket: "test-bucket", Key: key}, int64(len(b)), nil
+}
+
+func (s *stubReportStorage) DeleteObject(_ context.Context, ref storage.ObjectRef) error {
+	s.deleted = append(s.deleted, ref.Key)
+	return nil
+}
+
+func TestGenerateReportUploadsToCOS(t *testing.T) {
+	reportDir := t.TempDir()
+	stub := &stubReportStorage{puts: map[string]string{}}
+	rep := NewReporter(ReportOptions{ReportDir: reportDir}, NewLogStats(), NewHTTPCollector(100*time.Millisecond), nil, nil, nil, nil)
+	rep.WithStorage(stub)
+
+	if len(stub.providers) != 1 || stub.providers[0].Name() != "reports" {
+		t.Fatalf("expected reports usage provider to be registered, got %+v", stub.providers)
+	}
+
+	stored, err := rep.GenerateReport(context.Background(), GenerateOptions{Trigger: ReportTriggerManual})
+	if err != nil {
+		t.Fatalf("GenerateReport failed: %v", err)
+	}
+	if stored.StorageBackend != storage.BackendS3 || stored.StorageBucket != "test-bucket" {
+		t.Fatalf("expected S3 report metadata, got %+v", stored)
+	}
+	if !strings.HasSuffix(stored.StorageKeyMD, ".md") || !strings.HasSuffix(stored.StorageKeyJSON, ".json") {
+		t.Fatalf("expected both .md and .json COS keys, got md=%q json=%q", stored.StorageKeyMD, stored.StorageKeyJSON)
+	}
+	if _, ok := stub.puts[stored.StorageKeyMD]; !ok {
+		t.Fatalf("missing uploaded markdown key %q", stored.StorageKeyMD)
+	}
+	if _, ok := stub.puts[stored.StorageKeyJSON]; !ok {
+		t.Fatalf("missing uploaded json key %q", stored.StorageKeyJSON)
+	}
+	entries, err := os.ReadDir(reportDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected no local report files when COS succeeded, found %d", len(entries))
+	}
+
+	rep.deleteReportObjects(context.Background(), stored.StorageBackend, stored.StorageBucket, stored.StorageKeyMD, stored.StorageKeyJSON)
+	if len(stub.deleted) != 2 {
+		t.Fatalf("expected 2 deleted COS keys, got %v", stub.deleted)
 	}
 }
