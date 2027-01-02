@@ -69,6 +69,7 @@ type Config struct {
 	UpdateAllowInsecureHTTP bool
 	UpdateCheckInterval     time.Duration
 	S3AllowPrivateEndpoint  bool
+	MetricsToken            string
 }
 
 func Load() (*Config, error) {
@@ -151,6 +152,7 @@ func Load() (*Config, error) {
 		UpdateAllowInsecureHTTP: envBool("INFOFLOW_UPDATE_ALLOW_INSECURE_HTTP", false),
 		UpdateCheckInterval:     envDuration("INFOFLOW_UPDATE_CHECK_INTERVAL", 6*time.Hour),
 		S3AllowPrivateEndpoint:  envBool("INFOFLOW_S3_ALLOW_PRIVATE_ENDPOINT", false),
+		MetricsToken:            strings.TrimSpace(os.Getenv("INFOFLOW_METRICS_TOKEN")),
 	}
 
 	if rawOrigins := strings.TrimSpace(os.Getenv("INFOFLOW_CORS_ORIGINS")); rawOrigins != "" {

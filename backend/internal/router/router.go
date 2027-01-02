@@ -47,6 +47,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/modules/token"
 	"github.com/infoflow/infoflow/backend/internal/modules/whiteboard"
 	"github.com/infoflow/infoflow/backend/internal/modules/workspace"
+	"github.com/infoflow/infoflow/backend/internal/openapi"
 	"github.com/infoflow/infoflow/backend/internal/ota"
 	"github.com/infoflow/infoflow/backend/internal/realtime"
 	"github.com/infoflow/infoflow/backend/internal/redisx"
@@ -192,8 +193,16 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 	r.Get("/healthz", sysH.Healthz)
 	r.Get("/readyz", sysH.Readyz)
 
+	if cfg.MetricsToken != "" {
+		r.Handle("/metrics", telemetry.NewPrometheusHandler(telemetry.PrometheusOptions{
+			Collector:   deps.HTTPCollector,
+			BearerToken: cfg.MetricsToken,
+		}))
+	}
+
 	r.Route("/api/v1", func(api chi.Router) {
 		api.Get("/system/status", sysH.Status)
+		api.Get("/openapi.json", openapi.ServeSpec)
 
 		// Public auth routes
 		api.Post("/auth/setup", authH.Setup)
@@ -275,6 +284,8 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 
 			// Workspace members & invites
 			pr.Get("/workspaces/{wsId}/members", wsH.ListMembers)
+			pr.Get("/workspaces/{wsId}/members/{userId}/handoff-preview", wsH.HandoffPreview)
+			pr.With(auth.RequireSessionOnly).Post("/workspaces/{wsId}/members/{userId}/handoff", wsH.HandoffMemberIssues)
 			pr.With(auth.RequireSessionOnly).Patch("/workspaces/{wsId}/members/{userId}", wsH.UpdateMember)
 			pr.With(auth.RequireSessionOnly).Delete("/workspaces/{wsId}/members/{userId}", wsH.RemoveMember)
 			pr.Get("/workspaces/{wsId}/invites", wsH.ListInvites)
@@ -590,7 +601,12 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 				adm.With(auth.RequireSessionOnly).Get("/backups/{backupId}/download", adminH.DownloadBackup)
 				adm.With(auth.RequireSessionOnly).Delete("/backups/{backupId}", adminH.DeleteBackup)
 				adm.Get("/metrics/live", adminH.LiveMetrics)
+				adm.Get("/metrics/prometheus", telemetry.NewPrometheusHandler(telemetry.PrometheusOptions{
+					Collector: deps.HTTPCollector,
+					Authorize: func(*http.Request) bool { return true },
+				}).ServeHTTP)
 				adm.With(auth.RequireSessionOnly).Get("/logs", adminH.ListSystemLogs)
+				adm.With(auth.RequireSessionOnly).Get("/logs/export", adminH.ExportSystemLogs)
 				adm.With(auth.RequireSessionOnly).Get("/logs/summary", adminH.GetSystemLogsSummary)
 				adm.With(auth.RequireSessionOnly).Get("/logs/{logId}", adminH.GetSystemLog)
 				adm.Get("/reports", adminH.ListReports)
