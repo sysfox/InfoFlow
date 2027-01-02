@@ -267,6 +267,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			pr.Get("/workspaces", wsH.List)
 			pr.Post("/workspaces", wsH.Create)
 			pr.Get("/workspaces/{wsId}", wsH.Get)
+			pr.Get("/workspaces/{wsId}/insights", wsH.Insights)
 			pr.Patch("/workspaces/{wsId}", wsH.Update)
 			pr.With(auth.RequireSessionOnly).Delete("/workspaces/{wsId}", wsH.Delete)
 			pr.Post("/workspaces/{wsId}/logo", wsH.UploadLogo)
@@ -328,6 +329,7 @@ func NewWithRuntime(cfg *config.Config, pool *db.Manager, rdb *redisx.Client, st
 			pr.Delete("/workspaces/{wsId}/projects/{projId}/cycles/{cycleId}", cycleH.Delete)
 			pr.Post("/workspaces/{wsId}/projects/{projId}/cycles/{cycleId}/issues/{issueId}", cycleH.AddIssue)
 			pr.Delete("/workspaces/{wsId}/projects/{projId}/cycles/{cycleId}/issues/{issueId}", cycleH.RemoveIssue)
+			pr.Post("/workspaces/{wsId}/projects/{projId}/cycles/{cycleId}/rollover", cycleH.Rollover)
 
 			// Modules
 			pr.Get("/workspaces/{wsId}/projects/{projId}/modules", modH.List)
