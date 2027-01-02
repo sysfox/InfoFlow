@@ -472,13 +472,26 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if relProjID != projID {
-		relAccess, accessErr := auth.GetProjectAccess(ctx, h.db, wsID, relProjID, principal.UserID)
+	// Both endpoints' projects must be writable by the caller (mirrors Create).
+	for _, otherProjID := range []uuid.UUID{relProjID, targetProjID} {
+		if otherProjID == projID {
+			continue
+		}
+		otherAccess, accessErr := auth.GetProjectAccess(ctx, h.db, wsID, otherProjID, principal.UserID)
 		if accessErr != nil {
+			var apiErr *httpx.APIError
+			if errors.As(accessErr, &apiErr) && apiErr.Status != http.StatusNotFound {
+				httpx.WriteError(w, accessErr)
+				return
+			}
 			httpx.WriteError(w, httpx.NotFound("relation not found"))
 			return
 		}
-		if !relAccess.CanWrite {
+		if !otherAccess.CanRead {
+			httpx.WriteError(w, httpx.NotFound("relation not found"))
+			return
+		}
+		if !otherAccess.CanWrite {
 			httpx.WriteError(w, httpx.Forbidden("FORBIDDEN", "insufficient permissions to delete this relation"))
 			return
 		}
