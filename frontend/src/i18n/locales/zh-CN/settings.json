@@ -437,6 +437,7 @@
     "removeModalDescMid": " 从项目 ",
     "removeModalDescEnd": " 中移除吗？",
     "removePrivateHint": "由于这是私有项目，移除后该成员将无法再访问该项目。",
+    "privateAdminNotice": "工作区所有者和管理员始终可访问私有项目。",
     "removeGuestHint": "若该成员是工作区访客，移除后将无法再访问此项目。",
     "confirmRemove": "确认移除"
   },

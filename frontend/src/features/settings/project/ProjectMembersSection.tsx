@@ -170,6 +170,9 @@ export function ProjectMembersSection({
     <div className="space-y-4">
       {feedbackError && <SettingsNotice variant="danger">{feedbackError}</SettingsNotice>}
       {feedbackSuccess && <SettingsNotice variant="success">{feedbackSuccess}</SettingsNotice>}
+      {project.is_private && (
+        <SettingsNotice>{t("settings:projMembers.privateAdminNotice")}</SettingsNotice>
+      )}
 
       <SettingsCard
         title={
@@ -249,7 +252,9 @@ export function ProjectMembersSection({
                           />
                           <div className="min-w-0">
                             <p className="truncate font-medium text-primary">{pm.name}</p>
-                            <p className="truncate text-12 text-tertiary">{pm.email}</p>
+                            {pm.email && (
+                              <p className="truncate text-12 text-tertiary">{pm.email}</p>
+                            )}
                           </div>
                         </div>
                       </td>

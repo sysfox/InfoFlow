@@ -906,7 +906,21 @@ func (h *Handler) ListMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	maskMemberEmailsForGuest(members, access.WorkspaceRole, principal.UserID)
 	httpx.WriteJSON(w, http.StatusOK, members)
+}
+
+// maskMemberEmailsForGuest hides other members' emails from workspace guests,
+// matching the workspace members endpoint (guests only ever see themselves there).
+func maskMemberEmailsForGuest(members []ProjectMember, wsRole string, viewerID uuid.UUID) {
+	if wsRole != auth.RoleGuest {
+		return
+	}
+	for i := range members {
+		if members[i].UserID != viewerID {
+			members[i].Email = ""
+		}
+	}
 }
 
 func (h *Handler) AddMember(w http.ResponseWriter, r *http.Request) {

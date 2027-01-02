@@ -437,6 +437,7 @@
     "removeModalDescMid": " from project ",
     "removeModalDescEnd": "?",
     "removePrivateHint": " Because this is a private project, they will lose access to it.",
+    "privateAdminNotice": "Workspace owners and admins can always access private projects.",
     "removeGuestHint": " If they are a workspace Guest, they will lose access to this project.",
     "confirmRemove": "Confirm remove"
   },
