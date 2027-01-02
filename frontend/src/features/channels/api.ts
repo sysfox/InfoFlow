@@ -23,7 +23,29 @@ export const channelKeys = {
     ["channels", wsId, channelId, "thread", parentId] as const,
   commentReactions: (wsId: string, projId: string, issueId: string, commentId: string) =>
     ["comment-reactions", wsId, projId, issueId, commentId] as const,
+  members: (wsId: string) => ["channels", wsId, "members"] as const,
 };
+
+export interface ChannelWorkspaceMember {
+  user_id?: string;
+  id?: string;
+  role?: string;
+  user?: {
+    id: string;
+    name: string;
+    email?: string;
+    avatar_color?: string;
+  };
+  name?: string;
+  email?: string;
+  avatar_color?: string;
+}
+
+export function fetchWorkspaceMembers(wsId: string) {
+  return api.getData<ChannelWorkspaceMember[]>(
+    `/api/v1/workspaces/${encodeURIComponent(wsId)}/members`
+  );
+}
 
 export function fetchWorkspace(wsId: string) {
   return api.getData<Workspace>(`/api/v1/workspaces/${encodeURIComponent(wsId)}`);

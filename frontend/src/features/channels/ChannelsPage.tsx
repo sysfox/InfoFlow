@@ -36,6 +36,7 @@ import {
   fetchChannels,
   fetchMessages,
   fetchWorkspace,
+  fetchWorkspaceMembers,
   setMessagePin,
   toggleMessageReaction,
   updateChannel,
@@ -66,6 +67,10 @@ export function ChannelsPage() {
   const [isPrivate, setIsPrivate] = useState(false);
 
   const [composer, setComposer] = useState("");
+  const [composerCursor, setComposerCursor] = useState(0);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const [replyComposer, setReplyComposer] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingBody, setEditingBody] = useState("");
@@ -81,6 +86,65 @@ export function ChannelsPage() {
   const wsRole = workspaceQuery.data?.role;
   const isManager = wsRole === "owner" || wsRole === "admin";
   const canWrite = Boolean(wsRole) && wsRole !== "guest";
+
+  const membersQuery = useQuery({
+    queryKey: channelKeys.members(wsId ?? ""),
+    queryFn: () => fetchWorkspaceMembers(wsId!),
+    enabled: Boolean(wsId && canWrite),
+    staleTime: 60_000,
+  });
+
+  const mentionTrigger = useMemo(() => {
+    const before = composer.slice(0, composerCursor);
+    const match = /(^|[\s([{"'])@([^\s@]*)$/.exec(before);
+    if (!match) return null;
+    const start = match.index + (match[1]?.length ?? 0);
+    if (mentionDismissedAt === start) return null;
+    return { start, end: composerCursor, query: (match[2] ?? "").toLowerCase() };
+  }, [composer, composerCursor, mentionDismissedAt]);
+
+  const mentionCandidates = useMemo(() => {
+    if (!mentionTrigger) return [];
+    const items: Array<{ id: string; handle: string; label: string; sub?: string; color?: string }> = [];
+    if (isManager && "all".startsWith(mentionTrigger.query)) {
+      items.push({ id: "__all__", handle: "all", label: "@all", sub: t("mentionAll") });
+    }
+    const q = mentionTrigger.query;
+    for (const m of membersQuery.data ?? []) {
+      const uid = m.user?.id ?? m.user_id ?? m.id;
+      const mName = (m.user?.name ?? m.name ?? "").trim();
+      const mEmail = (m.user?.email ?? m.email ?? "").trim();
+      if (!uid || !mName) continue;
+      const handle = mName.replace(/\s+/g, "");
+      if (q && !handle.toLowerCase().includes(q) && !mName.toLowerCase().includes(q) && !mEmail.toLowerCase().includes(q)) {
+        continue;
+      }
+      items.push({
+        id: uid,
+        handle,
+        label: mName,
+        sub: mEmail || undefined,
+        color: m.user?.avatar_color ?? m.avatar_color,
+      });
+      if (items.length >= 8) break;
+    }
+    return items;
+  }, [mentionTrigger, membersQuery.data, isManager, t]);
+
+  const applyMention = (handle: string) => {
+    if (!mentionTrigger) return;
+    const insert = `@${handle} `;
+    const next = composer.slice(0, mentionTrigger.start) + insert + composer.slice(mentionTrigger.end);
+    const nextCursor = mentionTrigger.start + insert.length;
+    setComposer(next);
+    setComposerCursor(nextCursor);
+    setMentionIndex(0);
+    setMentionDismissedAt(null);
+    requestAnimationFrame(() => {
+      composerRef.current?.focus();
+      composerRef.current?.setSelectionRange(nextCursor, nextCursor);
+    });
+  };
 
   const channelsQuery = useQuery({
     queryKey: channelKeys.list(wsId ?? "", showArchived),
@@ -582,16 +646,84 @@ export function ChannelsPage() {
                   if (!composer.trim()) return;
                   sendMut.mutate({ body: composer.trim() });
                 }}
-                className="border-t border-subtle bg-surface-1 p-3"
+                className="relative border-t border-subtle bg-surface-1 p-3"
               >
+                {mentionTrigger && mentionCandidates.length > 0 && (
+                  <div
+                    role="listbox"
+                    className="absolute bottom-full left-3 right-3 z-30 mb-1 max-h-52 overflow-y-auto rounded-lg border border-subtle bg-surface-1 p-1 shadow-lg"
+                  >
+                    {mentionCandidates.map((cand, idx) => (
+                      <button
+                        key={cand.id}
+                        type="button"
+                        role="option"
+                        aria-selected={idx === mentionIndex}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applyMention(cand.handle);
+                        }}
+                        className={cn(
+                          "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-12 transition-colors",
+                          idx === mentionIndex ? "bg-accent-subtle text-accent-primary" : "text-primary hover:bg-layer-1"
+                        )}
+                      >
+                        {cand.id === "__all__" ? (
+                          <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-accent-subtle text-11 font-semibold text-accent-primary">
+                            @
+                          </span>
+                        ) : (
+                          <Avatar name={cand.label} color={cand.color} size="xs" />
+                        )}
+                        <span className="font-medium">{cand.label}</span>
+                        {cand.sub && <span className="truncate text-11 text-tertiary">{cand.sub}</span>}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <div className="flex items-end gap-2">
                   <textarea
+                    ref={composerRef}
                     value={composer}
                     aria-label={t("messagePlaceholder")}
-                    onChange={(e) => setComposer(e.target.value)}
+                    onChange={(e) => {
+                      setComposer(e.target.value);
+                      setComposerCursor(e.target.selectionStart ?? e.target.value.length);
+                      setMentionIndex(0);
+                      setMentionDismissedAt(null);
+                    }}
+                    onClick={(e) => setComposerCursor(e.currentTarget.selectionStart ?? composer.length)}
+                    onKeyUp={(e) => {
+                      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+                        setComposerCursor(e.currentTarget.selectionStart ?? composer.length);
+                      }
+                    }}
                     placeholder={t("messagePlaceholder")}
                     rows={2}
                     onKeyDown={(e) => {
+                      if (mentionTrigger && mentionCandidates.length > 0) {
+                        if (e.key === "ArrowDown") {
+                          e.preventDefault();
+                          setMentionIndex((i) => (i + 1) % mentionCandidates.length);
+                          return;
+                        }
+                        if (e.key === "ArrowUp") {
+                          e.preventDefault();
+                          setMentionIndex((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+                          return;
+                        }
+                        if (e.key === "Enter" || e.key === "Tab") {
+                          e.preventDefault();
+                          const pick = mentionCandidates[mentionIndex] ?? mentionCandidates[0];
+                          if (pick) applyMention(pick.handle);
+                          return;
+                        }
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          setMentionDismissedAt(mentionTrigger.start);
+                          return;
+                        }
+                      }
                       if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault();
                         if (composer.trim()) sendMut.mutate({ body: composer.trim() });

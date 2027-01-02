@@ -33,6 +33,7 @@
   "delete": "Delete",
   "edited": "(edited)",
   "addReaction": "Add reaction",
+  "mentionAll": "Notify everyone",
   "errors": {
     "loadFailed": "Failed to load channels",
     "saveFailed": "Operation failed"
