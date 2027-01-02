@@ -37,5 +37,20 @@
   "errors": {
     "loadFailed": "Failed to load insights",
     "saveFailed": "Failed to complete action"
+  },
+  "portfolio": {
+    "title": "Portfolio health",
+    "projects": "Projects",
+    "open": "Open",
+    "completed": "Completed",
+    "overdue": "Overdue",
+    "pendingIntake": "Pending intake",
+    "project": "Project",
+    "progress": "Progress",
+    "issuesLink": "Issues",
+    "insightsLink": "Insights",
+    "overdueBadge": "{{count}} overdue",
+    "empty": "No project metrics yet",
+    "retry": "Retry"
   }
 }

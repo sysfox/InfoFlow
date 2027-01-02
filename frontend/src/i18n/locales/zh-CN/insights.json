@@ -37,5 +37,20 @@
   "errors": {
     "loadFailed": "加载洞察数据失败",
     "saveFailed": "操作失败"
+  },
+  "portfolio": {
+    "title": "项目组合健康度",
+    "projects": "项目",
+    "open": "待完成",
+    "completed": "已完成",
+    "overdue": "已逾期",
+    "pendingIntake": "待审收集",
+    "project": "项目",
+    "progress": "完成进度",
+    "issuesLink": "任务",
+    "insightsLink": "洞察",
+    "overdueBadge": "逾期 {{count}}",
+    "empty": "暂无项目指标",
+    "retry": "重试"
   }
 }

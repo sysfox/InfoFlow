@@ -18,6 +18,7 @@ import {
 import { api, ApiError } from "../../api/client";
 import { nodesApi } from "../nodes/api";
 import { printersApi } from "../printers/api";
+import { PortfolioInsightsSection } from "./PortfolioInsightsSection";
 import type { Page, Project, Workspace } from "../../types/api";
 import {
   Avatar,
@@ -259,6 +260,11 @@ export function WorkspaceOverviewPage() {
             </div>
           </Link>
         </div>
+      )}
+
+      {/* Portfolio Insights Section */}
+      {wsId && canAccessWorkspaceTools && (
+        <PortfolioInsightsSection wsId={wsId} enabled={canAccessWorkspaceTools} />
       )}
 
       {/* Projects Section */}
