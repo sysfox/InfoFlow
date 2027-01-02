@@ -85,7 +85,6 @@ func TestHandlerRejectsInvalidUUIDParams(t *testing.T) {
 		{"CycleVelocity bad projId", http.MethodGet, "/workspaces/" + valid + "/projects/bad/cycles/velocity"},
 		{"GetCycleBurndown bad cycleId", http.MethodGet, "/workspaces/" + valid + "/projects/" + valid + "/cycles/bad/burndown"},
 		{"CaptureCycleSnapshot bad cycleId", http.MethodPost, "/workspaces/" + valid + "/projects/" + valid + "/cycles/bad/burndown"},
-		{"RolloverCycle bad cycleId", http.MethodPost, "/workspaces/" + valid + "/projects/" + valid + "/cycles/bad/rollover"},
 		{"ProjectInsights bad projId", http.MethodGet, "/workspaces/" + valid + "/projects/bad/insights"},
 	}
 
@@ -103,5 +102,13 @@ func TestHandlerRejectsInvalidUUIDParams(t *testing.T) {
 				t.Fatalf("expected INVALID_ID, got %s", rec.Body.String())
 			}
 		})
+	}
+
+	// Ensure insights does not shadow cycle.Handler.Rollover.
+	rolloverReq := httptest.NewRequest(http.MethodPost, "/workspaces/"+valid+"/projects/"+valid+"/cycles/"+valid+"/rollover", bytes.NewBufferString(`{}`))
+	rolloverRec := httptest.NewRecorder()
+	r.ServeHTTP(rolloverRec, rolloverReq)
+	if rolloverRec.Code != http.StatusNotFound {
+		t.Fatalf("insights RegisterRoutes must not register cycle rollover route; got status %d", rolloverRec.Code)
 	}
 }

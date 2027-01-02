@@ -29,13 +29,14 @@ func NewHandler(db *db.Manager, broker *realtime.Broker) *Handler {
 	return &Handler{db: db, broker: broker}
 }
 
-// RegisterRoutes mounts Phase 2 cycle burndown, velocity, rollover, and project
-// insights routes. Caller must apply authentication middleware.
+// RegisterRoutes mounts Phase 2 cycle burndown, velocity, and project
+// insights routes. Cycle rollover is owned by cycle.Handler.Rollover so its
+// archive guard and atomic CTE migration are never shadowed.
+// Caller must apply authentication middleware.
 func (h *Handler) RegisterRoutes(r chi.Router) {
 	r.Get("/workspaces/{wsId}/projects/{projId}/cycles/velocity", h.CycleVelocity)
 	r.Get("/workspaces/{wsId}/projects/{projId}/cycles/{cycleId}/burndown", h.GetCycleBurndown)
 	r.Post("/workspaces/{wsId}/projects/{projId}/cycles/{cycleId}/burndown", h.CaptureCycleSnapshot)
-	r.Post("/workspaces/{wsId}/projects/{projId}/cycles/{cycleId}/rollover", h.RolloverCycle)
 	r.Get("/workspaces/{wsId}/projects/{projId}/insights", h.ProjectInsights)
 }
 
