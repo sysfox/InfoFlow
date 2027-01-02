@@ -42,7 +42,7 @@ import {
   triggerSignedDownload,
   usageBarColor,
 } from "./utils";
-import type { ManagedNode, NodeAlertRule, NodeAuthCode, NodeAuthCodeCreateResult, NodeKind, NodeRelease, NodeTaskRun, Workspace } from "../../types/api";
+import type { ManagedNode, NodeAlertRule, NodeAuthCode, NodeAuthCodeCreateResult, NodeBatchUpdateItem, NodeKind, NodeRelease, NodeTaskRun, Workspace } from "../../types/api";
 import { Badge, Button, cn, EmptyState, Input, Modal, PageSkeleton, SkeletonCard } from "../../components/ui";
 
 type HubTab = "fleet" | "auth-codes" | "tasks" | "monitors" | "alerts" | "releases" | "audit";
@@ -211,14 +211,55 @@ function FleetTab({
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [kindFilter, setKindFilter] = useState<"" | NodeKind>("");
+  const [tagFilter, setTagFilter] = useState("");
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchExecOpen, setBatchExecOpen] = useState(false);
+  const [batchCmd, setBatchCmd] = useState("uptime");
+  const [batchTimeoutSec, setBatchTimeoutSec] = useState(60);
+  const [batchExecResults, setBatchExecResults] = useState<NodeTaskRun[] | null>(null);
+  const [batchExecError, setBatchExecError] = useState("");
+  const [batchUpdateSummary, setBatchUpdateSummary] = useState<NodeBatchUpdateItem[] | null>(null);
+  const [batchUpdateError, setBatchUpdateError] = useState("");
   const fleetUpdate = useFleetUpdate(wsId);
   const telemetry = useTelemetryStream({ wsId, scope: "nodes", enabled: Boolean(wsId) });
 
   const deleteNodeMut = useMutation({
     mutationFn: (nodeId: string) => nodesApi.deleteNode(wsId, nodeId),
-    onSuccess: () => {
+    onSuccess: (_res, nodeId) => {
+      setSelectedIds((prev) => {
+        if (!prev.has(nodeId)) return prev;
+        const next = new Set(prev);
+        next.delete(nodeId);
+        return next;
+      });
       void qc.invalidateQueries({ queryKey: ["nodes", wsId] });
+    },
+  });
+
+  const batchExecMut = useMutation({
+    mutationFn: (payload: { node_ids: string[]; command: string; timeout_sec: number }) =>
+      nodesApi.batchExec(wsId, payload),
+    onSuccess: (res) => {
+      setBatchExecError("");
+      setBatchExecResults(res);
+      void qc.invalidateQueries({ queryKey: ["node-task-runs", wsId] });
+    },
+    onError: (err) => {
+      setBatchExecError(errorMessage(err, t("fleet.bulk.execFailed")));
+    },
+  });
+
+  const batchUpdateMut = useMutation({
+    mutationFn: (nodeIds: string[]) =>
+      nodesApi.batchUpdate(wsId, { node_ids: nodeIds, sync_if_needed: true }),
+    onSuccess: (res) => {
+      setBatchUpdateError("");
+      setBatchUpdateSummary(res);
+      void qc.invalidateQueries({ queryKey: ["nodes", wsId] });
+    },
+    onError: (err) => {
+      setBatchUpdateError(errorMessage(err, t("fleet.bulk.updateFailed")));
     },
   });
 
@@ -234,9 +275,41 @@ function FleetTab({
     const live = telemetry.liveNodes[n.id];
     return live ? { ...n, latest_metrics: live } : n;
   });
-  const visibleNodes = kindFilter
-    ? nodes.filter((n) => (n.node_kind === "compute" ? "compute" : "gateway") === kindFilter)
-    : nodes;
+  const allTags = Array.from(
+    new Set(nodes.flatMap((n) => n.tags ?? []).filter((tag) => Boolean(tag?.trim())))
+  ).sort();
+  const visibleNodes = nodes.filter((n) => {
+    if (kindFilter && (n.node_kind === "compute" ? "compute" : "gateway") !== kindFilter) {
+      return false;
+    }
+    if (tagFilter && !(n.tags ?? []).includes(tagFilter)) {
+      return false;
+    }
+    return true;
+  });
+  const nodeIdSet = new Set(nodes.map((n) => n.id));
+  const activeSelectedIds = Array.from(selectedIds).filter((id) => nodeIdSet.has(id));
+  const allVisibleSelected =
+    visibleNodes.length > 0 && visibleNodes.every((n) => selectedIds.has(n.id));
+  const toggleSelectNode = (nodeId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(nodeId)) next.delete(nodeId);
+      else next.add(nodeId);
+      return next;
+    });
+  };
+  const toggleSelectAllVisible = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const n of visibleNodes) next.delete(n.id);
+      } else {
+        for (const n of visibleNodes) next.add(n.id);
+      }
+      return next;
+    });
+  };
   const totalNodes = nodesQuery.data?.meta?.total ?? nodes.length;
   const baseSummary = nodesQuery.data?.summary;
   const summary = (() => {
@@ -313,6 +386,21 @@ function FleetTab({
             <option value="offline">{t("fleet.statuses.offline")}</option>
             <option value="revoked">{t("fleet.statuses.revoked")}</option>
           </select>
+          {allTags.length > 0 && (
+            <select
+              value={tagFilter}
+              onChange={(e) => setTagFilter(e.target.value)}
+              aria-label={t("fleet.bulk.allTags")}
+              className="h-9 sm:h-8 rounded-md border border-subtle bg-layer-1 px-2.5 text-12 text-primary"
+            >
+              <option value="">{t("fleet.bulk.allTags")}</option>
+              {allTags.map((tag) => (
+                <option key={tag} value={tag}>
+                  {tag}
+                </option>
+              ))}
+            </select>
+          )}
           <div
             role="group"
             aria-label={t("fleet.columns.kind")}
@@ -361,6 +449,95 @@ function FleetTab({
         </div>
       </div>
 
+      {/* Inline batch action bar */}
+      {canManage && activeSelectedIds.length > 0 && (
+        <div
+          role="region"
+          aria-label={t("fleet.bulk.selectedCount", { count: activeSelectedIds.length })}
+          className="rounded-lg border border-accent-subtle bg-accent-subtle/30 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-3 text-12">
+            <span className="font-semibold text-primary">
+              {t("fleet.bulk.selectedCount", { count: activeSelectedIds.length })}
+            </span>
+            <button
+              type="button"
+              onClick={toggleSelectAllVisible}
+              className="text-accent-primary hover:underline"
+            >
+              {allVisibleSelected ? t("fleet.bulk.clear") : t("fleet.bulk.selectAll")}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="text-tertiary hover:text-primary"
+            >
+              {t("fleet.bulk.clear")}
+            </button>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setBatchExecResults(null);
+                setBatchExecError("");
+                setBatchExecOpen(true);
+              }}
+            >
+              <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("fleet.bulk.batchExec")}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={batchUpdateMut.isPending}
+              onClick={() => {
+                setBatchUpdateSummary(null);
+                setBatchUpdateError("");
+                batchUpdateMut.mutate(activeSelectedIds);
+              }}
+            >
+              <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("fleet.bulk.batchUpdate")}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {(batchUpdateError || batchUpdateSummary) && (
+        <div
+          className={cn(
+            "rounded-lg border px-3.5 py-2 text-12 flex items-center justify-between gap-2",
+            batchUpdateError
+              ? "border-danger-subtle bg-danger-subtle text-danger-primary"
+              : "border-subtle bg-surface-1 text-secondary"
+          )}
+        >
+          <span>
+            {batchUpdateError ||
+              (() => {
+                const items = batchUpdateSummary ?? [];
+                const dispatched = items.filter((r) => r.status === "dispatched").length;
+                const upToDate = items.filter((r) => r.status === "up_to_date").length;
+                const offline = items.filter((r) => r.status === "offline").length;
+                const failed = items.filter((r) => r.status === "error" || r.status === "no_release").length;
+                return t("fleet.bulk.updateSummary", { dispatched, upToDate, offline, failed });
+              })()}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setBatchUpdateError("");
+              setBatchUpdateSummary(null);
+            }}
+            className="text-tertiary hover:text-primary shrink-0"
+          >
+            {t("update.dismiss")}
+          </button>
+        </div>
+      )}
+
       {nodesQuery.isLoading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4" role="status" aria-busy="true">
           {Array.from({ length: 3 }).map((_, i) => (
@@ -387,20 +564,36 @@ function FleetTab({
           }
         />
       ) : viewMode === "cards" ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {visibleNodes.map((node) => (
-            <NodeCard
-              key={node.id}
-              wsId={wsId}
-              node={node}
-              canDeleteRevoked={canManage && node.status === "revoked"}
-              onDelete={() => {
-                if (window.confirm(t("detail.confirmDelete", { name: node.name }))) {
-                  deleteNodeMut.mutate(node.id);
-                }
-              }}
-            />
-          ))}
+        <div className="space-y-3">
+          {canManage && visibleNodes.length > 0 && (
+            <label className="inline-flex items-center gap-2 text-11 text-secondary cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={allVisibleSelected}
+                onChange={toggleSelectAllVisible}
+                className="h-3.5 w-3.5 rounded border-subtle accent-accent-primary"
+              />
+              <span>{t("fleet.bulk.selectAll")}</span>
+            </label>
+          )}
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {visibleNodes.map((node) => (
+              <NodeCard
+                key={node.id}
+                wsId={wsId}
+                node={node}
+                selectable={canManage}
+                selected={selectedIds.has(node.id)}
+                onToggleSelect={() => toggleSelectNode(node.id)}
+                canDeleteRevoked={canManage && node.status === "revoked"}
+                onDelete={() => {
+                  if (window.confirm(t("detail.confirmDelete", { name: node.name }))) {
+                    deleteNodeMut.mutate(node.id);
+                  }
+                }}
+              />
+            ))}
+          </div>
         </div>
       ) : (
         <div
@@ -412,6 +605,17 @@ function FleetTab({
           <table className="w-full text-12">
             <thead className="bg-surface-2 text-tertiary border-b border-subtle">
               <tr>
+                {canManage && (
+                  <th scope="col" className="w-9 px-3 py-2">
+                    <input
+                      type="checkbox"
+                      aria-label={t("fleet.bulk.selectAll")}
+                      checked={allVisibleSelected}
+                      onChange={toggleSelectAllVisible}
+                      className="h-3.5 w-3.5 rounded border-subtle accent-accent-primary"
+                    />
+                  </th>
+                )}
                 <th scope="col" className="text-left px-3 py-2 font-medium">{t("fleet.columns.node")}</th>
                 <th scope="col" className="text-left px-3 py-2 font-medium">{t("fleet.columns.kind")}</th>
                 <th scope="col" className="text-left px-3 py-2 font-medium">{t("fleet.columns.status")}</th>
@@ -426,8 +630,20 @@ function FleetTab({
             <tbody className="divide-y divide-subtle/60">
               {visibleNodes.map((n) => {
                 const m = n.latest_metrics;
+                const isSelected = selectedIds.has(n.id);
                 return (
-                  <tr key={n.id} className="hover:bg-layer-transparent-hover">
+                  <tr key={n.id} className={cn("hover:bg-layer-transparent-hover", isSelected && "bg-accent-subtle/20")}>
+                    {canManage && (
+                      <td className="px-3 py-2">
+                        <input
+                          type="checkbox"
+                          aria-label={t("fleet.bulk.selectNode", { name: n.name })}
+                          checked={isSelected}
+                          onChange={() => toggleSelectNode(n.id)}
+                          className="h-3.5 w-3.5 rounded border-subtle accent-accent-primary"
+                        />
+                      </td>
+                    )}
                     <td className="px-3 py-2">
                       <Link to={`/w/${wsId}/nodes/${n.id}`} className="font-medium text-primary hover:text-accent-primary">
                         {n.name}
@@ -478,6 +694,74 @@ function FleetTab({
           </table>
         </div>
       )}
+
+      <Modal
+        open={batchExecOpen}
+        onClose={() => setBatchExecOpen(false)}
+        title={t("fleet.bulk.execModalTitle", { count: activeSelectedIds.length })}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setBatchExecOpen(false)}>
+              {t("fleet.bulk.close")}
+            </Button>
+            <Button
+              variant="primary"
+              loading={batchExecMut.isPending}
+              disabled={!batchCmd.trim() || activeSelectedIds.length === 0}
+              onClick={() =>
+                batchExecMut.mutate({
+                  node_ids: activeSelectedIds,
+                  command: batchCmd.trim(),
+                  timeout_sec: Math.max(5, Math.min(3600, Number(batchTimeoutSec) || 60)),
+                })
+              }
+            >
+              <Play className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("fleet.bulk.runCommand")}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Input
+            id="bulk-exec-cmd"
+            label={t("fleet.bulk.commandLabel")}
+            placeholder={t("fleet.bulk.commandPlaceholder")}
+            value={batchCmd}
+            className="font-code"
+            onChange={(e) => setBatchCmd(e.target.value)}
+          />
+          <Input
+            id="bulk-exec-timeout"
+            label={t("fleet.bulk.timeoutLabel")}
+            type="number"
+            min={5}
+            max={3600}
+            value={String(batchTimeoutSec)}
+            onChange={(e) => setBatchTimeoutSec(Number(e.target.value) || 60)}
+          />
+          {batchExecError && (
+            <p className="text-12 text-danger-primary">{batchExecError}</p>
+          )}
+          {batchExecResults && (
+            <div className="max-h-60 overflow-y-auto rounded-lg border border-subtle divide-y divide-subtle/60 bg-layer-1">
+              {batchExecResults.map((run) => (
+                <div key={run.id} className="p-2.5 space-y-1 text-11">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-primary">{run.node_name || run.node_id}</span>
+                    <Badge variant={run.status === "succeeded" ? "success" : "danger"}>{run.status}</Badge>
+                  </div>
+                  {(run.stdout || run.stderr) && (
+                    <pre className="whitespace-pre-wrap break-all font-code text-secondary max-h-24 overflow-y-auto">
+                      {run.stdout || run.stderr}
+                    </pre>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </Modal>
     </div>
   );
 }
@@ -496,11 +780,17 @@ function KpiCard({ label, value, accent }: { label: string; value: string; accen
 function NodeCard({
   wsId,
   node,
+  selectable = false,
+  selected = false,
+  onToggleSelect,
   canDeleteRevoked = false,
   onDelete,
 }: {
   wsId: string;
   node: ManagedNode;
+  selectable?: boolean;
+  selected?: boolean;
+  onToggleSelect?: () => void;
   canDeleteRevoked?: boolean;
   onDelete?: () => void;
 }) {
@@ -510,11 +800,26 @@ function NodeCard({
   const showUpdateRow = Boolean(node.update_status || node.available_version || canDeleteRevoked);
 
   return (
-    <div className="group rounded-xl border border-subtle bg-surface-1 hover:border-strong transition-colors shadow-raised-100 flex flex-col">
+    <div
+      className={cn(
+        "group rounded-xl border bg-surface-1 hover:border-strong transition-colors shadow-raised-100 flex flex-col",
+        selected ? "border-accent-strong ring-1 ring-accent-strong/40" : "border-subtle"
+      )}
+    >
       <Link to={`/w/${wsId}/nodes/${node.id}`} className="p-4 space-y-3 block flex-1">
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
+              {selectable && onToggleSelect && (
+                <input
+                  type="checkbox"
+                  aria-label={t("fleet.bulk.selectNode", { name: node.name })}
+                  checked={selected}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={onToggleSelect}
+                  className="h-3.5 w-3.5 rounded border-subtle accent-accent-primary shrink-0"
+                />
+              )}
               <span className={cn("h-2 w-2 rounded-full shrink-0", online ? "bg-success-primary" : node.status === "revoked" ? "bg-danger-primary" : "bg-icon-placeholder")} />
               <span className="text-14 font-semibold text-primary truncate group-hover:text-accent-primary">{node.name}</span>
             </div>

@@ -71,7 +71,25 @@
     "statusCheckFailed": "Remote update check failed",
     "statusCheckFailedDetail": "Remote update check failed: {{message}}",
     "statusNodeFailed": "{{count}} node(s) failed to update",
-    "statusNoOnline": "No online nodes"
+    "statusNoOnline": "No online nodes",
+    "bulk": {
+      "allTags": "All tags",
+      "selectAll": "Select all",
+      "selectNode": "Select {{name}}",
+      "selectedCount": "{{count}} selected",
+      "clear": "Clear",
+      "batchExec": "Batch Exec",
+      "batchUpdate": "Batch Update",
+      "execModalTitle": "Batch Command ({{count}} node(s))",
+      "commandLabel": "Command",
+      "commandPlaceholder": "uptime",
+      "timeoutLabel": "Timeout (sec)",
+      "runCommand": "Run Command",
+      "execFailed": "Batch command failed",
+      "updateFailed": "Batch update failed",
+      "updateSummary": "{{dispatched}} dispatched · {{upToDate}} up to date · {{offline}} offline · {{failed}} failed",
+      "close": "Close"
+    }
   },
   "update": {
     "stages": {

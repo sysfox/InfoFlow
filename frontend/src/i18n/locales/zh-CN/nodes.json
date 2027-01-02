@@ -71,7 +71,25 @@
     "statusCheckFailed": "检查远端更新失败",
     "statusCheckFailedDetail": "检查远端更新失败：{{message}}",
     "statusNodeFailed": "{{count}} 台节点更新失败",
-    "statusNoOnline": "暂无在线节点"
+    "statusNoOnline": "暂无在线节点",
+    "bulk": {
+      "allTags": "全部标签",
+      "selectAll": "全选当前",
+      "selectNode": "选择 {{name}}",
+      "selectedCount": "已选 {{count}} 台",
+      "clear": "取消选择",
+      "batchExec": "批量执行",
+      "batchUpdate": "批量更新",
+      "execModalTitle": "批量执行命令（{{count}} 台）",
+      "commandLabel": "命令",
+      "commandPlaceholder": "uptime",
+      "timeoutLabel": "超时（秒）",
+      "runCommand": "执行命令",
+      "execFailed": "批量执行失败",
+      "updateFailed": "批量更新失败",
+      "updateSummary": "已下发 {{dispatched}} · 最新 {{upToDate}} · 离线 {{offline}} · 失败 {{failed}}",
+      "close": "关闭"
+    }
   },
   "update": {
     "stages": {
