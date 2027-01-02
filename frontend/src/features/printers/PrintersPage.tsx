@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { Cloud, Plus, Printer, Radar, RefreshCw, Scissors, Search } from "lucide-react";
+import { Cloud, Plus, Printer, Radar, RefreshCw, Scissors, Search, Stethoscope } from "lucide-react";
 import { api } from "../../api/client";
 import { useTelemetryStream } from "../../hooks/useTelemetryStream";
 import { nodesApi } from "../nodes/api";
@@ -17,6 +17,7 @@ import {
   stateBadgeVariant,
 } from "./constants";
 import { PrinterCloudPanel } from "./PrinterCloudPanel";
+import { PrinterHmsModal } from "./PrinterHmsModal";
 import type { ManagedNode, Workspace } from "../../types/api";
 import type { DiscoveredPrinter, PrinterBrand } from "./types";
 import { Badge, Button, cn, EmptyState, Input, Modal, PageSkeleton, SkeletonCard } from "../../components/ui";
@@ -50,6 +51,7 @@ export function PrintersPage() {
 
   const [discoverOpen, setDiscoverOpen] = useState(false);
   const [pairOpen, setPairOpen] = useState(false);
+  const [hmsOpen, setHmsOpen] = useState(false);
 
   // Pair form state
   const [pairNodeId, setPairNodeId] = useState("");
@@ -224,6 +226,10 @@ export function PrintersPage() {
             <Scissors className="h-3.5 w-3.5" />
             {t("printers:hub.openSlicer")}
           </Link>
+          <Button size="sm" variant="secondary" onClick={() => setHmsOpen(true)}>
+            <Stethoscope className="h-3.5 w-3.5" />
+            {t("printers:hub.hmsBtn")}
+          </Button>
           {canManage && (
             <>
               <Button
@@ -735,6 +741,14 @@ export function PrintersPage() {
           {pairError && <p className="text-12 text-danger-primary">{pairError}</p>}
         </div>
       </Modal>
+
+      <PrinterHmsModal
+        open={hmsOpen}
+        onClose={() => setHmsOpen(false)}
+        wsId={wsId}
+        nodes={nodes}
+        canManage={canManage}
+      />
     </div>
   );
 }

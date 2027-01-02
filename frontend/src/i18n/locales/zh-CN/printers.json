@@ -4,6 +4,7 @@
     "discoverBtn": "局域网扫描",
     "addPrinterBtn": "添加打印机",
     "openSlicer": "切片工作台",
+    "hmsBtn": "HMS 解码",
     "tabs": {
       "fleet": "设备列表",
       "cloud": "云端账号"

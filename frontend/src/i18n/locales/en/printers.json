@@ -4,6 +4,7 @@
     "discoverBtn": "LAN Scan",
     "addPrinterBtn": "Add Printer",
     "openSlicer": "Slicer",
+    "hmsBtn": "HMS Decoder",
     "tabs": {
       "fleet": "Fleet",
       "cloud": "Cloud Accounts"
