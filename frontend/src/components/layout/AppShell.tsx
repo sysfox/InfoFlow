@@ -50,7 +50,7 @@ import type { ManagedNode, Project, RealtimeEvent, Workspace } from "../../types
 import type { ManagedPrinter } from "../../features/printers/types";
 import { computeApi } from "../../features/compute/api";
 import type { JobDTO } from "../../features/compute/types";
-import { NotificationBellPopover } from "../../features/inbox";
+import { fetchInbox, inboxKeys, NotificationBellPopover } from "../../features/inbox";
 import { Avatar, Button, cn, Input, Modal, ProjectLogo, RouteProgressBar } from "../ui";
 import {
   PROJECT_IDENTIFIER_MAX_RUNES,
@@ -268,6 +268,13 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
   const activeWorkspace = wsId ? workspaces.find((w) => w.id === wsId) : workspaces[0];
   const activeProject = projects.find((p) => p.id === projId);
   const canAccessWorkspaceTools = Boolean(activeWorkspace && activeWorkspace.role !== "guest");
+  const inboxUnreadQuery = useQuery({
+    queryKey: inboxKeys.list(wsId ?? "", { is_archived: false, limit: 15 }),
+    queryFn: () => fetchInbox(wsId!, { is_archived: false, limit: 15 }),
+    enabled: Boolean(wsId && canAccessWorkspaceTools),
+    refetchInterval: 60_000,
+  });
+  const inboxUnreadCount = inboxUnreadQuery.data?.unread_count ?? 0;
   const isWorkspaceAdmin = Boolean(
     activeWorkspace && (activeWorkspace.role === "owner" || activeWorkspace.role === "admin")
   );
@@ -622,6 +629,7 @@ export function AppShell({ onOpenCommandPalette, children }: AppShellProps) {
                     touch={isMobileDrawer}
                     icon={<Inbox className="h-4 w-4" />}
                     label={t("nav.inbox")}
+                    badge={inboxUnreadCount > 0 ? (inboxUnreadCount > 99 ? "99+" : String(inboxUnreadCount)) : undefined}
                   />
                   <SidebarLink
                     to={`/w/${wsId}/my-issues`}
@@ -1608,6 +1616,7 @@ function SidebarLink({
   icon,
   label,
   compact,
+  badge,
 }: {
   to: string;
   end?: boolean;
@@ -1616,6 +1625,7 @@ function SidebarLink({
   icon: ReactNode;
   label: string;
   compact?: boolean;
+  badge?: string;
 }) {
   return (
     <NavLink
@@ -1639,8 +1649,21 @@ function SidebarLink({
         )
       }
     >
-      <span className="shrink-0">{icon}</span>
-      {!collapsed && <span className="truncate">{label}</span>}
+      <span className="shrink-0 relative">
+        {icon}
+        {collapsed && badge && (
+          <span
+            aria-hidden="true"
+            className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-danger-primary"
+          />
+        )}
+      </span>
+      {!collapsed && <span className="truncate flex-1">{label}</span>}
+      {!collapsed && badge && (
+        <span className="ml-auto inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-danger-primary px-1 text-[10px] font-semibold leading-none text-on-color tabular-nums">
+          {badge}
+        </span>
+      )}
     </NavLink>
   );
 }
