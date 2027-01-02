@@ -17,6 +17,7 @@ import (
 	"github.com/infoflow/infoflow/backend/internal/httpx"
 	"github.com/infoflow/infoflow/backend/internal/id"
 	"github.com/infoflow/infoflow/backend/internal/storage"
+	"github.com/infoflow/infoflow/backend/internal/sysaudit"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -338,6 +339,23 @@ func (h *Handler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		"is_system_admin", u.IsSystemAdmin,
 		"source_ip", httpx.ClientIP(r),
 	)
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategoryUser,
+		Action:      "admin.user.create",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "admin created user",
+		ActorUserID: &actor.UserID,
+		ActorEmail:  actor.Email,
+		ActorName:   actor.Name,
+		TargetType:  "user",
+		TargetID:    u.ID.String(),
+		TargetLabel: u.Email,
+		Details: map[string]any{
+			"is_system_admin": u.IsSystemAdmin,
+			"workspace_count": u.WorkspaceCount,
+		},
+	})
 	httpx.WriteJSON(w, http.StatusCreated, u)
 }
 
@@ -493,6 +511,24 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		"sessions_revoked", sessionsRevoked,
 		"source_ip", httpx.ClientIP(r),
 	)
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelInfo,
+		Category:    sysaudit.CategoryUser,
+		Action:      "admin.user.update",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "admin updated user",
+		ActorUserID: &actor.UserID,
+		ActorEmail:  actor.Email,
+		ActorName:   actor.Name,
+		TargetType:  "user",
+		TargetID:    u.ID.String(),
+		TargetLabel: u.Email,
+		Details: map[string]any{
+			"is_active":        u.IsActive,
+			"is_system_admin":  u.IsSystemAdmin,
+			"sessions_revoked": sessionsRevoked,
+		},
+	})
 	httpx.WriteJSON(w, http.StatusOK, u)
 }
 
@@ -569,6 +605,22 @@ func (h *Handler) ResetUserPassword(w http.ResponseWriter, r *http.Request) {
 		"sessions_revoked", sessionsRevoked,
 		"source_ip", httpx.ClientIP(r),
 	)
+	sysaudit.RecordFromRequest(r, sysaudit.Event{
+		Level:       sysaudit.LevelSecurity,
+		Category:    sysaudit.CategoryUser,
+		Action:      "admin.user.password_reset",
+		Outcome:     sysaudit.OutcomeSuccess,
+		Message:     "admin reset user password",
+		ActorUserID: &actor.UserID,
+		ActorEmail:  actor.Email,
+		ActorName:   actor.Name,
+		TargetType:  "user",
+		TargetID:    targetID.String(),
+		TargetLabel: targetEmail,
+		Details: map[string]any{
+			"sessions_revoked": sessionsRevoked,
+		},
+	})
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"message":          "password updated",
 		"sessions_revoked": sessionsRevoked,
