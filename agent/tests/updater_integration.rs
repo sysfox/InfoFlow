@@ -37,6 +37,7 @@ fn make_agent_config(master_url: String) -> AgentConfig {
         allow_remote_exec: true,
         allow_terminal: true,
         allow_file_manage: true,
+        allow_printer_control: false,
     }
 }
 

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -94,6 +95,13 @@ var (
 		"create_project": true, "get_slicer_settings": true, "get_user_uid": true,
 		"get_device_versions": true, "cloud_mqtt_config": true,
 	}
+	allowedBambuCloudBaseURLs = map[string]string{
+		"https://api.bambulab.com": "https://api.bambulab.com",
+		"https://api.bambulab.cn":  "https://api.bambulab.cn",
+	}
+	allowedFFCloudBaseURLs = map[string]string{
+		"https://api.fdmcloud.flashforge.com": "https://api.fdmcloud.flashforge.com",
+	}
 	allowedFFCloudActions = map[string]bool{
 		"oauth_password_login": true, "send_mobile_captcha": true,
 		"oauth_captcha_login": true, "oauth_refresh_token": true,
@@ -134,6 +142,110 @@ func validatePrinterIP(raw string) (string, error) {
 		return "", httpx.BadRequest("INVALID_IP", "invalid printer IP address")
 	}
 	return addr.String(), nil
+}
+
+func validateCloudBaseURL(brand, raw string) (string, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return "", nil
+	}
+	lower := strings.ToLower(trimmed)
+	var allowlist map[string]string
+	switch brand {
+	case "bambulab":
+		allowlist = allowedBambuCloudBaseURLs
+	case "flashforge":
+		allowlist = allowedFFCloudBaseURLs
+	default:
+		return "", httpx.BadRequest("INVALID_BRAND", "unsupported cloud brand")
+	}
+	canonical, ok := allowlist[lower]
+	if !ok {
+		return "", httpx.BadRequest("INVALID_BASE_URL", "unsupported cloud base_url")
+	}
+	return canonical, nil
+}
+
+func isBlockedCameraAddr(addr netip.Addr) bool {
+	if !addr.IsValid() || addr.Zone() != "" {
+		return true
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
+		addr.IsUnspecified() || addr.IsMulticast() {
+		return true
+	}
+	// Block CGNAT (100.64.0.0/10, includes Alibaba IMDS 100.100.100.200) and NAT64 prefixes.
+	cgnatPrefix := netip.MustParsePrefix("100.64.0.0/10")
+	nat64WellKnown := netip.MustParsePrefix("64:ff9b::/96")
+	nat64Local := netip.MustParsePrefix("64:ff9b:1::/48")
+	if cgnatPrefix.Contains(addr) || nat64WellKnown.Contains(addr) || nat64Local.Contains(addr) {
+		return true
+	}
+	return false
+}
+
+func validateCameraStreamURL(rawURL, printerIP string) (string, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(trimmed, "\r\n\x00") {
+		return "", httpx.BadRequest("INVALID_CAMERA_URL", "camera_stream_url contains invalid control characters")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", httpx.BadRequest("INVALID_CAMERA_URL", "invalid camera_stream_url")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" && scheme != "rtsp" {
+		return "", httpx.BadRequest("INVALID_CAMERA_URL", "camera_stream_url scheme must be http, https, or rtsp")
+	}
+	if u.User != nil {
+		return "", httpx.BadRequest("INVALID_CAMERA_URL", "camera_stream_url must not contain userinfo")
+	}
+	host := u.Hostname()
+	if host == "" {
+		return "", httpx.BadRequest("INVALID_CAMERA_URL", "camera_stream_url must include a host")
+	}
+	camAddr, err := netip.ParseAddr(host)
+	if err != nil {
+		return "", httpx.BadRequest("INVALID_CAMERA_URL", "camera_stream_url host must be a literal IP matching the printer")
+	}
+	if isBlockedCameraAddr(camAddr) {
+		return "", httpx.BadRequest("INVALID_CAMERA_URL", "camera_stream_url target IP is not allowed")
+	}
+	if ipStr := strings.TrimSpace(printerIP); ipStr != "" {
+		printerAddr, pErr := netip.ParseAddr(ipStr)
+		if pErr != nil || camAddr.Unmap() != printerAddr.Unmap() {
+			return "", httpx.BadRequest("INVALID_CAMERA_URL", "camera_stream_url host must match the registered printer IP")
+		}
+	}
+	return trimmed, nil
+}
+
+func validatePrinterExtra(extra map[string]any, printerIP string) error {
+	if extra == nil {
+		return nil
+	}
+	rawCam, exists := extra["camera_stream_url"]
+	if !exists || rawCam == nil {
+		return nil
+	}
+	camURL, ok := rawCam.(string)
+	if !ok {
+		return httpx.BadRequest("INVALID_CAMERA_URL", "camera_stream_url must be a string")
+	}
+	validated, err := validateCameraStreamURL(camURL, printerIP)
+	if err != nil {
+		return err
+	}
+	if validated == "" {
+		delete(extra, "camera_stream_url")
+	} else {
+		extra["camera_stream_url"] = validated
+	}
+	return nil
 }
 
 func validatePrinterPort(port int) error {
@@ -278,7 +390,13 @@ func (h *Handler) buildPrinterTarget(rec printerRecord) (map[string]any, error) 
 		target["access_code"] = accessCode
 	}
 	if camURL, ok := rec.dto.Extra["camera_stream_url"].(string); ok && strings.TrimSpace(camURL) != "" {
-		target["camera_stream_url"] = camURL
+		validatedCam, err := validateCameraStreamURL(camURL, rec.dto.IP)
+		if err != nil {
+			return nil, err
+		}
+		if validatedCam != "" {
+			target["camera_stream_url"] = validatedCam
+		}
 	}
 	if tp, ok := rec.dto.Extra["tcp_port"].(float64); ok && tp > 0 {
 		target["tcp_port"] = int(tp)
@@ -642,6 +760,10 @@ func (h *Handler) CreatePrinter(w http.ResponseWriter, r *http.Request) {
 	if extra == nil {
 		extra = map[string]any{}
 	}
+	if err := validatePrinterExtra(extra, ipStr); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
 	if req.TCPPort > 0 {
 		extra["tcp_port"] = req.TCPPort
 	}
@@ -906,8 +1028,21 @@ func (h *Handler) UpdatePrinter(w http.ResponseWriter, r *http.Request) {
 	if req.Tags != nil {
 		tagsBytes, _ = json.Marshal(req.Tags)
 	}
+	effectiveIP := existing.dto.IP
+	if req.IP != nil {
+		effectiveIP = *req.IP
+	}
 	if req.Extra != nil {
+		if err := validatePrinterExtra(req.Extra, effectiveIP); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
 		extraBytes, _ = json.Marshal(req.Extra)
+	} else if req.IP != nil {
+		if err := validatePrinterExtra(existing.dto.Extra, effectiveIP); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
 	}
 
 	_, err = h.db.Exec(r.Context(), `
@@ -1869,7 +2004,34 @@ func (h *Handler) proxyPrinterCloud(w http.ResponseWriter, r *http.Request, bran
 		httpx.WriteError(w, err)
 		return
 	}
-	raw, err := h.sendPrinterRPC(r.Context(), nodeID, op, req, 45*time.Second)
+	rpcPayload := map[string]any{
+		"action": action,
+	}
+	if rawBase, exists := req["base_url"]; exists && rawBase != nil {
+		baseStr, ok := rawBase.(string)
+		if !ok {
+			httpx.WriteError(w, httpx.BadRequest("INVALID_BASE_URL", "base_url must be a string"))
+			return
+		}
+		canonicalBase, bErr := validateCloudBaseURL(brand, baseStr)
+		if bErr != nil {
+			httpx.WriteError(w, bErr)
+			return
+		}
+		if canonicalBase != "" {
+			rpcPayload["base_url"] = canonicalBase
+		}
+	}
+	if region, ok := req["region"].(string); ok && strings.TrimSpace(region) != "" {
+		rpcPayload["region"] = strings.TrimSpace(region)
+	}
+	if token, ok := req["token"].(string); ok && strings.TrimSpace(token) != "" {
+		rpcPayload["token"] = strings.TrimSpace(token)
+	}
+	if params, ok := req["params"]; ok && params != nil {
+		rpcPayload["params"] = params
+	}
+	raw, err := h.sendPrinterRPC(r.Context(), nodeID, op, rpcPayload, 45*time.Second)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

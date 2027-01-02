@@ -102,6 +102,60 @@ func TestPrinterValidationHelpers(t *testing.T) {
 	if err := validatePrinterCommandParams("jog", map[string]any{"distance_mm": 999.0}); err == nil {
 		t.Fatal("expected jog bound rejection")
 	}
+
+	// Cloud proxy base_url allowlist
+	if got, err := validateCloudBaseURL("bambulab", "https://api.bambulab.com/"); err != nil || got != "https://api.bambulab.com" {
+		t.Fatalf("expected canonical bambu global URL, got %q %v", got, err)
+	}
+	if got, err := validateCloudBaseURL("bambulab", "https://api.bambulab.cn"); err != nil || got != "https://api.bambulab.cn" {
+		t.Fatalf("expected canonical bambu CN URL, got %q %v", got, err)
+	}
+	if got, err := validateCloudBaseURL("flashforge", "https://api.fdmcloud.flashforge.com/"); err != nil || got != "https://api.fdmcloud.flashforge.com" {
+		t.Fatalf("expected canonical flashforge URL, got %q %v", got, err)
+	}
+	for _, bad := range []string{
+		"http://169.254.169.254/latest/meta-data",
+		"http://127.0.0.1:8080",
+		"https://evil.example.com",
+		"http://api.bambulab.com",
+		"https://api.bambulab.com/v1",
+		"https://api.bambulab.com@evil.example.com",
+		"https://api.fdmcloud.flashforge.com",
+	} {
+		if _, err := validateCloudBaseURL("bambulab", bad); err == nil {
+			t.Fatalf("expected bambulab cloud base_url %q to be rejected", bad)
+		}
+	}
+	if _, err := validateCloudBaseURL("flashforge", "https://api.bambulab.com"); err == nil {
+		t.Fatal("expected cross-brand cloud base_url to be rejected")
+	}
+
+	// Camera stream URL validation
+	if _, err := validateCameraStreamURL("http://192.168.1.50:8080/?action=stream", "192.168.1.50"); err != nil {
+		t.Fatalf("expected valid LAN camera URL, got %v", err)
+	}
+	if _, err := validateCameraStreamURL("rtsp://192.168.1.50:554/stream", "192.168.1.50"); err != nil {
+		t.Fatalf("expected valid LAN rtsp URL, got %v", err)
+	}
+	for _, tc := range []struct {
+		url, printerIP string
+	}{
+		{"http://127.0.0.1:8080/?action=stream", "127.0.0.1"},
+		{"http://169.254.169.254/latest/meta-data", "169.254.169.254"},
+		{"http://100.100.100.200/latest/meta-data", "100.100.100.200"},
+		{"http://[::1]:8080/stream", "::1"},
+		{"http://[64:ff9b::169.254.169.254]/stream", "64:ff9b::169.254.169.254"},
+		{"http://[fe80::1]/stream", "fe80::1"},
+		{"http://192.168.1.51:8080/?action=stream", "192.168.1.50"},
+		{"http://camera.local:8080/?action=stream", "192.168.1.50"},
+		{"file:///etc/passwd", "192.168.1.50"},
+		{"http://user:pass@192.168.1.50:8080/?action=stream", "192.168.1.50"},
+		{"http://192.168.1.50:8080/\r\nX-Test: 1", "192.168.1.50"},
+	} {
+		if _, err := validateCameraStreamURL(tc.url, tc.printerIP); err == nil {
+			t.Fatalf("expected camera URL %q (printer=%q) to be rejected", tc.url, tc.printerIP)
+		}
+	}
 }
 
 type mockCameraBridge struct {

@@ -62,6 +62,7 @@ fn make_config(
         allow_remote_exec,
         allow_terminal,
         allow_file_manage,
+        allow_printer_control: false,
     }
 }
 

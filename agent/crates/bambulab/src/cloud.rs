@@ -101,6 +101,26 @@ pub struct BoundDevice {
     pub dev_access_code: Option<String>,
 }
 
+/// Allowed official Bambu Lab cloud API origins.
+pub const ALLOWED_CLOUD_BASE_URLS: &[&str] = &[
+    "https://api.bambulab.com",
+    "https://api.bambulab.cn",
+];
+
+/// Validate a caller-supplied Bambu Lab cloud `base_url` against the strict official allowlist.
+pub fn validate_cloud_base_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let lower = trimmed.to_ascii_lowercase();
+    for &allowed in ALLOWED_CLOUD_BASE_URLS {
+        if lower == allowed {
+            return Ok(allowed.to_string());
+        }
+    }
+    Err(PrinterError::Protocol(format!(
+        "disallowed Bambu cloud base_url: {raw}"
+    )))
+}
+
 /// Client for Bambu Lab Cloud REST APIs using user-supplied account credentials.
 #[derive(Clone)]
 pub struct BambuCloudClient {
@@ -114,8 +134,10 @@ impl BambuCloudClient {
     pub fn new(region: BambuRegion) -> Self {
         let client = Client::builder()
             .default_headers(default_client_headers())
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(30))
             .build()
-            .unwrap_or_else(|_| Client::new());
+            .expect("failed to build BambuCloudClient HTTP client");
         Self {
             region,
             base_url: region.api_base().to_string(),
@@ -407,5 +429,32 @@ impl BambuCloudClient {
             user_id,
             token,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_allowed_bambu_cloud_base_urls() {
+        assert_eq!(
+            validate_cloud_base_url("https://api.bambulab.com/").unwrap(),
+            "https://api.bambulab.com"
+        );
+        assert_eq!(
+            validate_cloud_base_url("https://api.bambulab.cn").unwrap(),
+            "https://api.bambulab.cn"
+        );
+        for bad in [
+            "http://api.bambulab.com",
+            "http://127.0.0.1:8080",
+            "http://169.254.169.254/latest/meta-data",
+            "https://api.bambulab.com@evil.example",
+            "https://api.bambulab.com/v1",
+            "https://api.fdmcloud.flashforge.com",
+        ] {
+            assert!(validate_cloud_base_url(bad).is_err(), "expected reject for {bad}");
+        }
     }
 }

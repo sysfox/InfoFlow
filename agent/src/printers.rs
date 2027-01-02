@@ -147,12 +147,22 @@ pub struct PrinterHub {
     cameras: Mutex<HashMap<String, JoinHandle<()>>>,
     live_tasks: Mutex<HashMap<String, LivePrinterTask>>,
     hms_catalog: RwLock<HmsCatalog>,
+    allow_loopback_camera: bool,
 }
 
 impl PrinterHub {
+    /// Test-only knob: permit loopback camera URLs so integration tests can use local mocks.
+    /// Never reachable from remote RPC; production hubs always reject loopback targets.
+    #[doc(hidden)]
+    pub fn with_loopback_camera_for_tests(mut self) -> Self {
+        self.allow_loopback_camera = true;
+        self
+    }
+
     pub fn new(out_tx: mpsc::Sender<Envelope>) -> Self {
         printer_kit::bambulab::tls::install_ring_provider();
         Self {
+            allow_loopback_camera: false,
             out_tx,
             sessions: Mutex::new(HashMap::new()),
             uploads: Mutex::new(HashMap::new()),
@@ -497,7 +507,7 @@ impl PrinterHub {
             prev.abort();
         }
 
-        let mut client = build_camera_client(&target)?;
+        let mut client = build_camera_client(&target, self.allow_loopback_camera)?;
         let out_tx = self.out_tx.clone();
         let session_id = req.session_id.clone();
         let handle = tokio::spawn(async move {
@@ -1406,7 +1416,7 @@ impl PrinterHub {
                 "camera_info": info,
             }));
         }
-        let mut client = build_camera_client(&target)?;
+        let mut client = build_camera_client(&target, self.allow_loopback_camera)?;
         let frame = tokio::time::timeout(Duration::from_secs(12), client.snapshot())
             .await
             .map_err(|_| "camera snapshot timed out".to_string())?
@@ -1458,8 +1468,15 @@ impl PrinterHub {
             _ => BambuRegion::China,
         };
         let mut cloud = BambuCloudClient::new(region);
-        if let Some(base) = opt_non_empty_str(&p, "base_url") {
-            cloud = cloud.with_base_url(base);
+        if let Some(raw_base) = p.get("base_url").filter(|v| !v.is_null()) {
+            let base = raw_base
+                .as_str()
+                .ok_or_else(|| "base_url must be a string".to_string())?;
+            if !base.trim().is_empty() {
+                let validated = printer_kit::bambulab::cloud::validate_cloud_base_url(base)
+                    .map_err(|e| e.to_string())?;
+                cloud = cloud.with_base_url(validated);
+            }
         }
         if let Some(tok) = opt_non_empty_str(&p, "token") {
             cloud = cloud.with_token(tok);
@@ -1542,7 +1559,20 @@ impl PrinterHub {
     async fn rpc_cloud_flashforge(&self, p: Value) -> Result<Value, String> {
         let action = req_str(&p, "action")?;
         let params = p.get("params").cloned().unwrap_or_else(|| json!({}));
-        let base_url = opt_non_empty_str(&p, "base_url").unwrap_or_else(|| FDM_CLOUD_BASE.to_string());
+        let base_url = match p.get("base_url").filter(|v| !v.is_null()) {
+            Some(raw_base) => {
+                let base = raw_base
+                    .as_str()
+                    .ok_or_else(|| "base_url must be a string".to_string())?;
+                if base.trim().is_empty() {
+                    FDM_CLOUD_BASE.to_string()
+                } else {
+                    printer_kit::flashforge::cloud::validate_cloud_base_url(base)
+                        .map_err(|e| e.to_string())?
+                }
+            }
+            None => FDM_CLOUD_BASE.to_string(),
+        };
         let mut cloud = FlashForgeCloudClient::new(base_url);
         if let Some(tok) = opt_non_empty_str(&p, "token") {
             cloud = cloud.with_token(tok);
@@ -2653,10 +2683,94 @@ fn build_unified_printer(target: &PrinterTarget) -> Result<UnifiedPrinter, Strin
     }
 }
 
-fn build_camera_client(target: &PrinterTarget) -> Result<Box<dyn CameraClient>, String> {
+fn is_blocked_camera_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            if v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+            {
+                return true;
+            }
+            let octets = v4.octets();
+            // Block CGNAT 100.64.0.0/10 (includes Alibaba IMDS 100.100.100.200).
+            octets[0] == 100 && (octets[1] & 0xC0) == 64
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_blocked_camera_ip(IpAddr::V4(v4));
+            }
+            let segs = v6.segments();
+            // Block NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48) prefixes.
+            let is_nat64 = segs[0] == 0x0064 && segs[1] == 0xff9b
+                && ((segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0) || segs[2] == 1);
+            let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+            v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || is_link_local || is_nat64
+        }
+    }
+}
+
+fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
+        v4 => v4,
+    }
+}
+
+pub fn validate_camera_stream_url(raw: &str, printer_ip: IpAddr) -> Result<String, String> {
+    validate_camera_stream_url_opts(raw, printer_ip, false)
+}
+
+fn validate_camera_stream_url_opts(
+    raw: &str,
+    printer_ip: IpAddr,
+    allow_loopback: bool,
+) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("camera_stream_url must not be empty".into());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("camera_stream_url contains invalid control characters".into());
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| format!("invalid camera_stream_url: {e}"))?;
+    let scheme = parsed.scheme();
+    if !matches!(scheme, "http" | "https" | "rtsp") {
+        return Err(format!("disallowed camera_stream_url scheme: {scheme}"));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("camera_stream_url must not contain userinfo".into());
+    }
+    let cam_ip: IpAddr = match parsed.host() {
+        Some(url_host) => url_host
+            .to_string()
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .map_err(|_| "camera_stream_url host must be a literal IP matching the printer".to_string())?,
+        None => return Err("camera_stream_url must include a host".into()),
+    };
+    if is_blocked_camera_ip(cam_ip) && !(allow_loopback && cam_ip.is_loopback()) {
+        return Err("camera_stream_url target IP is not allowed".into());
+    }
+    if normalize_ip(cam_ip) != normalize_ip(printer_ip) {
+        return Err("camera_stream_url host must match the registered printer IP".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn build_camera_client(
+    target: &PrinterTarget,
+    allow_loopback: bool,
+) -> Result<Box<dyn CameraClient>, String> {
     match target.brand {
         Brand::FlashForge => {
-            if let Some(url) = target.camera_stream_url.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Some(raw_url) = target.camera_stream_url.as_deref().filter(|s| !s.trim().is_empty()) {
+                let url = validate_camera_stream_url_opts(raw_url, target.ip, allow_loopback)?;
+                if url.starts_with("rtsp://") {
+                    return Err("MJPEG camera client only supports http/https URLs".into());
+                }
                 let snap_url = url.replace("action=stream", "action=snapshot");
                 Ok(Box::new(MjpegCameraClient::new(url, snap_url)))
             } else {
@@ -2690,8 +2804,9 @@ fn camera_info_for_target(target: &PrinterTarget) -> Value {
         Brand::FlashForge => {
             let stream_url = target
                 .camera_stream_url
-                .clone()
+                .as_deref()
                 .filter(|s| !s.trim().is_empty())
+                .and_then(|u| validate_camera_stream_url(u, target.ip).ok())
                 .unwrap_or_else(|| {
                     format!(
                         "http://{}:{}/?action=stream",
@@ -3029,5 +3144,24 @@ mod tests {
         assert_eq!(next_ff_backoff(1, Duration::ZERO, true), Duration::from_secs(1));
         assert_eq!(next_ff_backoff(2, Duration::ZERO, true), Duration::from_secs(2));
         assert_eq!(next_ff_backoff(5, Duration::ZERO, true), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn validates_camera_stream_url_against_ssrf_and_host_mismatch() {
+        let lan: IpAddr = "192.168.1.50".parse().unwrap();
+        assert!(validate_camera_stream_url("http://192.168.1.50:8080/?action=stream", lan).is_ok());
+        assert!(validate_camera_stream_url("https://192.168.1.50:8443/stream", lan).is_ok());
+        assert!(validate_camera_stream_url("rtsp://192.168.1.50:554/stream", lan).is_ok());
+
+        assert!(validate_camera_stream_url("http://127.0.0.1:8080/", "127.0.0.1".parse().unwrap()).is_err());
+        assert!(validate_camera_stream_url("http://169.254.169.254/latest/meta-data", "169.254.169.254".parse().unwrap()).is_err());
+        assert!(validate_camera_stream_url("http://100.100.100.200/latest/meta-data", "100.100.100.200".parse().unwrap()).is_err());
+        assert!(validate_camera_stream_url("http://[::1]:8080/", "::1".parse().unwrap()).is_err());
+        assert!(validate_camera_stream_url("http://[64:ff9b::169.254.169.254]/", "64:ff9b::169.254.169.254".parse().unwrap()).is_err());
+        assert!(validate_camera_stream_url("http://[fe80::1]/", "fe80::1".parse().unwrap()).is_err());
+        assert!(validate_camera_stream_url("http://192.168.1.51:8080/?action=stream", lan).is_err());
+        assert!(validate_camera_stream_url("http://cam.local:8080/?action=stream", lan).is_err());
+        assert!(validate_camera_stream_url("http://user:pass@192.168.1.50:8080/", lan).is_err());
+        assert!(validate_camera_stream_url("file:///etc/passwd", lan).is_err());
     }
 }

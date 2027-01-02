@@ -740,6 +740,7 @@ mod tests {
             allow_remote_exec: false,
             allow_terminal: false,
             allow_file_manage: false,
+            allow_printer_control: false,
         };
         let cmd = UpdateCommandPayload {
             release_id: "rel-1".into(),
@@ -773,6 +774,7 @@ mod tests {
             allow_remote_exec: true,
             allow_terminal: true,
             allow_file_manage: true,
+            allow_printer_control: false,
         };
         let cmd = UpdateCommandPayload {
             release_id: "rel-2".into(),

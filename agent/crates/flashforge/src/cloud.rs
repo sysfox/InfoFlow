@@ -6,6 +6,22 @@ use serde_json::{json, Value};
 
 /// Base URL for FlashForge FDM cloud API (verified from `FlashNetwork.dll`).
 pub const FDM_CLOUD_BASE: &str = "https://api.fdmcloud.flashforge.com";
+/// Allowed official FlashForge cloud API origins.
+pub const ALLOWED_CLOUD_BASE_URLS: &[&str] = &[FDM_CLOUD_BASE];
+
+/// Validate a caller-supplied FlashForge cloud `base_url` against the strict official allowlist.
+pub fn validate_cloud_base_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let lower = trimmed.to_ascii_lowercase();
+    for &allowed in ALLOWED_CLOUD_BASE_URLS {
+        if lower == allowed {
+            return Ok(allowed.to_string());
+        }
+    }
+    Err(PrinterError::Protocol(format!(
+        "disallowed FlashForge cloud base_url: {raw}"
+    )))
+}
 /// Base URL for Flash3DCloud API.
 pub const FLASH3D_CLOUD_BASE: &str = "https://api.flash3dcloud.com";
 /// Base URL for VoxelShare global API.
@@ -68,8 +84,10 @@ impl FlashForgeCloudClient {
         );
         let client = Client::builder()
             .default_headers(headers)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(30))
             .build()
-            .unwrap_or_else(|_| Client::new());
+            .expect("failed to build FlashForgeCloudClient HTTP client");
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             client,
@@ -451,5 +469,27 @@ impl FlashForgeCloudClient {
     /// Check desktop/app software updates (`GET /api/v3/message/getSoftUpdateMsg`).
     pub async fn check_software_update(&self) -> Result<Value> {
         self.get_authed("/api/v3/message/getSoftUpdateMsg").await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_allowed_flashforge_cloud_base_urls() {
+        assert_eq!(
+            validate_cloud_base_url("https://api.fdmcloud.flashforge.com/").unwrap(),
+            "https://api.fdmcloud.flashforge.com"
+        );
+        for bad in [
+            "http://api.fdmcloud.flashforge.com",
+            "http://127.0.0.1:8080",
+            "http://169.254.169.254/latest/meta-data",
+            "https://api.bambulab.com",
+            "https://api.fdmcloud.flashforge.com/api",
+        ] {
+            assert!(validate_cloud_base_url(bad).is_err(), "expected reject for {bad}");
+        }
     }
 }

@@ -160,6 +160,7 @@ async fn cli_status_missing_and_existing_config() {
         allow_remote_exec: true,
         allow_terminal: false,
         allow_file_manage: true,
+        allow_printer_control: false,
     };
     cfg.save_atomic(&cfg_path).expect("save test config");
 
@@ -204,6 +205,7 @@ async fn cli_uninstall_removes_config_and_is_idempotent() {
         allow_remote_exec: true,
         allow_terminal: true,
         allow_file_manage: true,
+        allow_printer_control: false,
     };
     cfg.save_atomic(&cfg_path).expect("save config");
     assert!(cfg_path.exists());

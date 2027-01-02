@@ -26,6 +26,8 @@ pub struct AgentConfig {
     pub allow_terminal: bool,
     #[serde(default = "default_true")]
     pub allow_file_manage: bool,
+    #[serde(default)]
+    pub allow_printer_control: bool,
 }
 
 fn default_telemetry_interval() -> u64 {
@@ -163,6 +165,7 @@ mod tests {
             allow_remote_exec: true,
             allow_terminal: true,
             allow_file_manage: true,
+            allow_printer_control: false,
         };
         assert_eq!(cfg.ws_url().unwrap(), "wss://panel.example.com/api/v1/agent/ws");
         cfg.master_url = "http://127.0.0.1:8080".into();
@@ -183,6 +186,7 @@ mod tests {
             allow_remote_exec: true,
             allow_terminal: false,
             allow_file_manage: true,
+            allow_printer_control: false,
         };
         cfg.save_atomic(&path).unwrap();
         let raw = fs::read_to_string(&path).unwrap();
@@ -215,10 +219,24 @@ mod tests {
             allow_remote_exec: false,
             allow_terminal: false,
             allow_file_manage: false,
+            allow_printer_control: false,
         };
         cfg.save_atomic(&bare).unwrap();
         let loaded = AgentConfig::load(&bare).unwrap();
         assert_eq!(loaded.node_id, "node-bare");
         assert_eq!(loaded.telemetry_interval_sec, 5);
+        assert!(!loaded.allow_printer_control);
+    }
+
+    #[test]
+    fn test_allow_printer_control_defaults_false_for_legacy_config() {
+        let legacy = r#"
+master_url = "https://panel.example.com"
+node_id = "node-legacy"
+node_token = "ifnd_tok"
+"#;
+        let cfg: AgentConfig = toml::from_str(legacy).unwrap();
+        assert!(!cfg.allow_printer_control);
+        assert!(cfg.allow_remote_exec);
     }
 }

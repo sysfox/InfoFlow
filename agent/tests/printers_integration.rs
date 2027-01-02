@@ -274,7 +274,7 @@ async fn mjpeg_snapshot_and_live_camera_stream() {
     });
 
     let (tx, mut rx) = mpsc::channel::<Envelope>(16);
-    let hub = PrinterHub::new(tx);
+    let hub = PrinterHub::new(tx).with_loopback_camera_for_tests();
 
     let target = json!({
         "printer_id": "p-cam-1",
@@ -425,31 +425,46 @@ async fn threemf_inspect_hms_and_cloud_mock() {
     let ip = insp.payload.unwrap();
     assert_eq!(ip["threemf"]["plates"], json!(["Metadata/plate_1.gcode"]));
 
-    // 3. Bambu Cloud mock
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let srv = tokio::spawn(async move {
-        let (mut sock, _) = listener.accept().await.unwrap();
-        let _ = read_http_request(&mut sock).await;
-        write_json_response(
-            &mut sock,
-            json!({ "devices": [{ "dev_id": "01S123", "name": "Office P1S", "online": true }] }),
-        )
-        .await;
-    });
-    let cloud = hub
+    // 3. Cloud proxy must reject arbitrary base_url (SSRF protection)
+    let bad_bambu = hub
         .handle_rpc(
             "printer_cloud_bambu",
             Some(json!({
                 "action": "get_bound_devices",
-                "base_url": format!("http://127.0.0.1:{port}"),
+                "base_url": "http://127.0.0.1:18080",
                 "token": "tok_demo"
             })),
         )
         .await;
-    assert!(cloud.ok, "cloud failed: {:?}", cloud.error);
-    assert_eq!(cloud.payload.unwrap()["devices"][0]["dev_id"], "01S123");
-    let _ = srv.await;
+    assert!(!bad_bambu.ok, "arbitrary Bambu base_url must be rejected");
+
+    let bad_imds = hub
+        .handle_rpc(
+            "printer_cloud_flashforge",
+            Some(json!({
+                "action": "list_devices",
+                "base_url": "http://169.254.169.254/latest/meta-data",
+                "token": "tok_demo"
+            })),
+        )
+        .await;
+    assert!(!bad_imds.ok, "IMDS FlashForge base_url must be rejected");
+
+    let bad_cam = hub
+        .handle_rpc(
+            "printer_camera_snapshot",
+            Some(json!({
+                "target": {
+                    "printer_id": "p-cam-ssrf",
+                    "brand": "flashforge",
+                    "ip": "192.168.1.50",
+                    "extra": {},
+                    "camera_stream_url": "http://169.254.169.254/latest/meta-data"
+                }
+            })),
+        )
+        .await;
+    assert!(!bad_cam.ok, "IMDS camera_stream_url must be rejected");
 }
 
 #[tokio::test]

@@ -45,11 +45,15 @@ impl MjpegCameraClient {
     /// hitting `/?action=snapshot` (which stalls and can wedge FlashForge `v5.2.1` `mjpg-streamer`).
     /// Call [`Self::with_snapshot_url`] when a printer explicitly reports a dedicated snapshot URL.
     pub fn new(stream_url: impl Into<String>, snapshot_url: impl Into<String>) -> Self {
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("failed to build MjpegCameraClient HTTP client");
         Self {
             stream_url: stream_url.into(),
             snapshot_url: snapshot_url.into(),
             explicit_snapshot: false,
-            client: Client::new(),
+            client,
             buffer: Vec::new(),
             stream: Mutex::new(None),
         }

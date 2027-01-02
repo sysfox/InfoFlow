@@ -341,7 +341,11 @@ pub async fn connect_and_serve(
                                     let _ = telemetry_interval_tx.send(clamped);
                                 }
                                 if let Some(raw_targets) = ctrl.printer_live_targets {
-                                    printer_hub.set_live_targets_json(raw_targets).await;
+                                    if cfg_lock.read().await.allow_printer_control {
+                                        printer_hub.set_live_targets_json(raw_targets).await;
+                                    } else {
+                                        printer_hub.set_live_targets_json(Vec::new()).await;
+                                    }
                                 }
                             }
                         }
@@ -376,7 +380,11 @@ pub async fn connect_and_serve(
                                 let p_hub = printer_hub.clone();
                                 tokio::spawn(async move {
                                     let resp = if rpc_req.op.starts_with("printer_") {
-                                        p_hub.handle_rpc(&rpc_req.op, rpc_req.payload).await
+                                        if !c_lock.read().await.allow_printer_control {
+                                            RpcResponse::err("printer control disabled on this node")
+                                        } else {
+                                            p_hub.handle_rpc(&rpc_req.op, rpc_req.payload).await
+                                        }
                                     } else {
                                         handle_rpc(rpc_req, c_lock, c_path).await
                                     };
@@ -459,9 +467,20 @@ pub async fn connect_and_serve(
                         }
                     }
                     "camera_open" => {
+                        let allowed = cfg_lock.read().await.allow_printer_control;
                         if let Some(p) = env.payload {
                             if let Ok(open_req) = serde_json::from_value::<CameraOpenPayload>(p) {
-                                if let Err(e) = printer_hub.open_camera_stream(open_req.clone()).await {
+                                if !allowed {
+                                    let _ = out_tx
+                                        .try_send(Envelope {
+                                            msg_type: "camera_exit".to_string(),
+                                            id: None,
+                                            payload: Some(json!({
+                                                "session_id": open_req.session_id,
+                                                "reason": "printer control disabled on this node"
+                                            })),
+                                        });
+                                } else if let Err(e) = printer_hub.open_camera_stream(open_req.clone()).await {
                                     let _ = out_tx
                                         .try_send(Envelope {
                                             msg_type: "camera_exit".to_string(),
@@ -767,6 +786,7 @@ mod tests {
             allow_remote_exec: allow_exec,
             allow_terminal: allow_term,
             allow_file_manage: true,
+            allow_printer_control: false,
         }
     }
 

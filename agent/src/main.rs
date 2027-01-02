@@ -37,6 +37,8 @@ enum Commands {
         #[arg(long)]
         no_files: bool,
         #[arg(long)]
+        allow_printer_control: bool,
+        #[arg(long)]
         no_auto_update: bool,
     },
     /// Run the agent background daemon
@@ -75,6 +77,7 @@ async fn main() {
             no_exec,
             no_terminal,
             no_files,
+            allow_printer_control,
             no_auto_update,
         } => {
             let res = run_enroll(EnrollOptions {
@@ -86,6 +89,7 @@ async fn main() {
                 allow_remote_exec: !no_exec,
                 allow_terminal: !no_terminal,
                 allow_file_manage: !no_files,
+                allow_printer_control,
             })
             .await;
             match res {
@@ -124,6 +128,7 @@ async fn main() {
                     println!("allow_remote_exec: {}", cfg.allow_remote_exec);
                     println!("allow_terminal: {}", cfg.allow_terminal);
                     println!("allow_file_manage: {}", cfg.allow_file_manage);
+                    println!("allow_printer_control: {}", cfg.allow_printer_control);
                 }
                 Err(e) => {
                     eprintln!("not enrolled: {}", e);

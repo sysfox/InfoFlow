@@ -68,6 +68,7 @@ pub struct EnrollOptions {
     pub allow_remote_exec: bool,
     pub allow_terminal: bool,
     pub allow_file_manage: bool,
+    pub allow_printer_control: bool,
 }
 
 pub async fn run_enroll(opts: EnrollOptions) -> Result<AgentConfig, String> {
@@ -145,6 +146,7 @@ pub async fn run_enroll(opts: EnrollOptions) -> Result<AgentConfig, String> {
         allow_remote_exec: opts.allow_remote_exec,
         allow_terminal: opts.allow_terminal,
         allow_file_manage: opts.allow_file_manage,
+        allow_printer_control: opts.allow_printer_control,
     };
     cfg.save_atomic(Path::new(&opts.config_path))?;
     Ok(cfg)
