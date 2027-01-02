@@ -43,6 +43,10 @@
   "attachFile": "上传附件",
   "uploading": "上传中...",
   "uploadFailed": "上传失败",
+  "newDm": "发起私信",
+  "directMessages": "私信",
+  "selectTeammate": "选择成员",
+  "noTeammates": "暂无其他成员",
   "errors": {
     "loadFailed": "加载频道失败",
     "saveFailed": "操作失败"

@@ -43,6 +43,10 @@
   "attachFile": "Attach file",
   "uploading": "Uploading...",
   "uploadFailed": "Upload failed",
+  "newDm": "New DM",
+  "directMessages": "Direct messages",
+  "selectTeammate": "Select a teammate",
+  "noTeammates": "No other members",
   "errors": {
     "loadFailed": "Failed to load channels",
     "saveFailed": "Operation failed"

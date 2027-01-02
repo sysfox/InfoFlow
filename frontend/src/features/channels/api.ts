@@ -112,6 +112,12 @@ export function createChannel(wsId: string, payload: CreateChannelPayload) {
   return api.postData<ChannelItem>(channelsBase(wsId), payload);
 }
 
+export function createDirectMessage(wsId: string, targetUserId: string) {
+  return api.postData<ChannelItem>(`${channelsBase(wsId)}/dm`, {
+    target_user_id: targetUserId,
+  });
+}
+
 export function updateChannel(wsId: string, channelId: string, payload: UpdateChannelPayload) {
   return api.patchData<ChannelItem>(`${channelsBase(wsId)}/${channelId}`, payload);
 }
