@@ -715,8 +715,16 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Lock child and target parent in deterministic UUID order to prevent concurrent A->B / B->A cycles & deadlocks.
+	// Serialize parent reparenting within the workspace/project scope to prevent 3+ node concurrent cycles.
 	if requestedParentID != nil {
+		lockScopeKey := "page-tree:" + wsID.String()
+		if preCur.ProjectID != nil {
+			lockScopeKey += ":" + preCur.ProjectID.String()
+		}
+		if _, lockErr := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lockScopeKey); lockErr != nil {
+			httpx.WriteError(w, lockErr)
+			return
+		}
 		lockRows, lockErr := tx.Query(ctx, `
 			SELECT id FROM pages
 			WHERE workspace_id = $1 AND id = ANY($2)
