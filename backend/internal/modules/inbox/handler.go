@@ -89,7 +89,7 @@ func visibilityClause(wsRole string, userParam string) string {
 	case auth.RoleOwner, auth.RoleAdmin:
 		return "TRUE"
 	case auth.RoleGuest:
-		return fmt.Sprintf(`(n.project_id IS NULL OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = n.project_id AND pm.user_id = %s))`, userParam)
+		return fmt.Sprintf(`((n.project_id IS NULL AND n.kind = 'system') OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = n.project_id AND pm.user_id = %s))`, userParam)
 	default:
 		return fmt.Sprintf(`(n.project_id IS NULL OR EXISTS (SELECT 1 FROM projects p LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = %s WHERE p.id = n.project_id AND (p.is_private = FALSE OR pm.user_id IS NOT NULL)))`, userParam)
 	}
@@ -251,10 +251,10 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *Handler) fetchOwned(ctx context.Context, wsID, userID, notifID uuid.UUID) (Notification, error) {
+func (h *Handler) fetchOwned(ctx context.Context, wsID, userID, notifID uuid.UUID, wsRole string) (Notification, error) {
 	row := h.db.QueryRow(ctx, notificationSelectSQL+`
 		WHERE n.id = $1 AND n.workspace_id = $2 AND n.user_id = $3
-	`, notifID, wsID, userID)
+		  AND `+visibilityClause(wsRole, "$3"), notifID, wsID, userID)
 	n, err := scanNotification(row)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -277,7 +277,8 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal := auth.MustPrincipal(r.Context())
-	if _, err := auth.GetWorkspaceRole(r.Context(), h.db, wsID, principal.UserID); err != nil {
+	wsRole, err := auth.GetWorkspaceRole(r.Context(), h.db, wsID, principal.UserID)
+	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -320,10 +321,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	tag, err := h.db.Exec(ctx, fmt.Sprintf(`
-		UPDATE notifications
+		UPDATE notifications n
 		SET %s
-		WHERE id = %s AND workspace_id = %s AND user_id = %s
-	`, strings.Join(sets, ", "), pID, pWS, pUser), args...)
+		WHERE n.id = %s AND n.workspace_id = %s AND n.user_id = %s AND %s
+	`, strings.Join(sets, ", "), pID, pWS, pUser, visibilityClause(wsRole, pUser)), args...)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -333,7 +334,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := h.fetchOwned(ctx, wsID, principal.UserID, notifID)
+	updated, err := h.fetchOwned(ctx, wsID, principal.UserID, notifID, wsRole)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
