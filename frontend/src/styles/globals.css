@@ -186,6 +186,39 @@ dialog.if-modal[open]:not([data-closing]) {
   }
 }
 
+.scrollbar-sm {
+  scrollbar-width: thin;
+  scrollbar-color: var(--bg-layer-transparent-active) transparent;
+  scroll-padding-bottom: calc(1rem + env(safe-area-inset-bottom));
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--bg-layer-transparent-active) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--bg-layer-transparent-active);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--border-strong);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
 .scrollbar-none {
   scrollbar-width: none;
   -ms-overflow-style: none;
@@ -193,11 +226,6 @@ dialog.if-modal[open]:not([data-closing]) {
 
 .scrollbar-none::-webkit-scrollbar {
   display: none;
-}
-
-.scrollbar-sm {
-  scrollbar-width: thin;
-  scroll-padding-bottom: calc(1rem + env(safe-area-inset-bottom));
 }
 
 .if-scroll-fade-x {
